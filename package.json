@@ -10,7 +10,9 @@
   "scripts": {
     "start": "node server/hub.mjs",
     "install-hooks": "node install.mjs",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "test:ui": "node --test test/ui.test.mjs",
+    "test:backend": "node --test test/hub.test.mjs test/hub-restart.test.mjs test/scripts.test.mjs"
   },
   "engines": {
     "node": ">=20"
@@ -19,5 +21,8 @@
     "@earendil-works/pi-ai": "^0.80.10",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.61.1"
   }
 }

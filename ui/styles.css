@@ -980,3 +980,7 @@ a.pr:hover { border-color: var(--line-strong); }
   .editor { grid-template-columns: minmax(0, 1fr); }
   .editor-side { max-height: 160px; }
 }
+
+/* muted sessions */
+.tag-muted { color: var(--amber, #d29922); border-color: color-mix(in srgb, var(--amber, #d29922) 45%, transparent); }
+.banner-muted { border-color: color-mix(in srgb, var(--amber, #d29922) 45%, transparent); }

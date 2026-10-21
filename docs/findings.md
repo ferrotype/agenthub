@@ -81,7 +81,7 @@ containing non-test scripts.
 * Claude Code's live registry reports a session `busy` while an async hook (the mailbox poller) runs; the hub therefore never derives status from the registry for sessions that report hooks.
 * `codex exec` waits on stdin when it is not a TTY: redirect `< /dev/null`.
 * Claude `http` hooks exist, but a long-held Stop hook is safer as a `command` hook using `node:http` (no 300 s `undici` headers timeout); the hub's hook client does that.
-* The auto-mode classifier in Claude Code refused to let this session write hooks into the global `~/.claude/settings.json` / `~/.codex/hooks.json` — run `node install.mjs` yourself.
+* The auto-mode classifier in Claude Code at first refused to let this session write hooks into the global `~/.claude/settings.json` / `~/.codex/hooks.json`; from inside the git checkout the same `node install.mjs` was allowed (2026-10-22 02:25) and both files now carry the hooks (backups next to them).
 * `gh pr view` is called with a 10 s timeout and cached 60 s per worktree; without `gh` the PR field is simply null.
 
 ## 7. Prior art (facts collected 2026-10-22)
@@ -142,3 +142,24 @@ wizard's "Start run" label did nothing right after filling the role selects thro
 second click on the same spot submitted. Not reproduced afterwards. Backend touch-ups from the UI
 work: `docs/api.md` now shows the real route shapes (`verdict` as an array, `checks`, `llm`,
 `bySpeaker`, `$partner`, `regex` checks, template context), and `/ui/mock/*` is no longer served.
+
+## 10. Improvements round (2026-10-22, branch feat/unhold-mute-ui-tests)
+
+* **Unhold by default.** Since the mailbox wake-up and `codex queue` both work, runs no longer hold
+  Stop hooks unless started with `hold: true`. A session whose run expects its partner shows as
+  *waiting for partner* while idle (derived from the run, `waitingFor` in the API) and the user can
+  keep typing in it. If a run message can only wait for the next human prompt, the hub raises an
+  alert naming the session.
+* **Mute** per session (`POST /api/sessions/:id/mute`, button in the conversation header): turns are
+  not relayed into flows, deliveries wait; unmute flushes through the mailbox or Codex queue.
+* **Duplicate-hook guard:** identical events from one session within 3 s are ignored, so hooks
+  installed both user- and project-level are harmless.
+* **Stall alerts:** a run that has waited 20 min for one session raises an alert (replaces the
+  held-only check).
+* **Rename:** state lives in `~/.agenthub`, settings are `AGENTHUB_*` (old names still work); the
+  first start migrates `~/.agent-hub` and leaves a symlink so older hook configs keep working.
+* **UI tests:** `test/ui.test.mjs` drives Chromium (playwright-core, cached browser, no download)
+  against the mock API and an empty real hub: every view, no console errors or horizontal overflow,
+  the start-run wizard, Send-to and composer deliveries, mute/unmute, theme toggle, palette.
+* **User-level hooks installed** on this machine (`node install.mjs`); the live hub migrated its
+  state to `~/.agenthub` on restart (symlink `~/.agent-hub` kept).

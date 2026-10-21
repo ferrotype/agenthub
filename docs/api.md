@@ -1,7 +1,7 @@
 # agent-hub HTTP API (v2 contract)
 
 Base URL `http://127.0.0.1:4777`. All responses are JSON unless noted. If the hub was started with
-`AGENT_HUB_TOKEN`, every `/api`, `/hook`, `/mailbox` and `/events` request must carry
+`AGENTHUB_TOKEN`, every `/api`, `/hook`, `/mailbox` and `/events` request must carry
 `Authorization: Bearer <token>` or `?token=<token>`.
 
 ## Live updates
@@ -28,14 +28,14 @@ The UI should refetch `/api/state` (debounced) on `session`/`run`/`repo`/`state`
 {
   "id": "claude:540fdf71-…",          "agent": "claude" | "codex",
   "sessionId": "540fdf71-…",           "name": "Live app editing" | null,
-  "status": "working" | "idle" | "waiting" | "ended",
+  "status": "working" | "idle" | "waiting" | "ended",   // "waiting": held Stop hook, or idle while its run expects the partner (see waitingFor)
   "statusAt": 1792617000000,           "attention": { "type": "permission_prompt", "message": "…", "ts": … } | null,
   "cwd": "/Users/me/git/app",          "project": "app", "repoRoot": "/Users/me/git/app", "branch": "feat/x",
   "worktree": { "path": "/Users/me/git/app/.claude/worktrees/foo", "isMain": false } | null,
   "model": "gpt-6.1-sol", "permissionMode": "default", "entrypoint": "claude-desktop" | null, "pid": 3019,
   "startedAt": …, "endedAt": null, "lastEventAt": …, "lastEvent": "Stop",
   "turns": 12, "toolCalls": 80, "messageCount": 95, "pendingCount": 0,
-  "held": false, "mailbox": true,
+  "held": false, "mailbox": true, "muted": false, "waitingFor": "codex:…" | null,
   "lastMessage": { "kind": "assistant", "ts": …, "preview": "first 140 chars" } | null,
   "summary": { "ts": …, "headline": "Wiring the hub UI", "summary": "…≤80 words…", "state": "implementing", "needsHuman": false, "openQuestions": [] } | null,
   "run": { "id": "r1", "flowId": "implement-review", "role": "reviewer", "step": "review" } | null,
@@ -118,20 +118,21 @@ Route evaluation order on a turn-final message: `bySpeaker` (role of the speaker
 * `GET /api/sessions/:id/transcript?limit=300` → `{ entries: TranscriptEntry[], total, file }` or `{ entries: [], error }`
 * `POST /api/sessions/:id/send` `{ text, kind?: "hub" }` → `{ ok, transport }` — deliver an instruction to this session (held Stop hook → mailbox → codex queue → next prompt)
 * `POST /api/sessions/:id/release` → release a held Stop hook (session goes idle)
+* `POST /api/sessions/:id/mute` `{ muted: boolean }` → `{ ok, muted, flushed }` — muted: turn-final messages are not relayed into flows and deliveries wait in the outbox (transport `muted`); unmuting flushes through the mailbox or Codex queue when the session is idle (`flushed` names the transport or is null)
 * `POST /api/sessions/:id/name` `{ name }` → rename in the hub
 * `POST /api/sessions/:id/summarize` → force an LLM summary refresh → `{ summary }`
 * `DELETE /api/sessions/:id` → forget
 
 ### Flows and runs
 * `GET /api/flows` → Flow[]; `GET /api/flows/:id` → Flow
-* `PUT /api/flows/:id` body Flow → save a user flow (stored in `~/.agent-hub/flows/<id>.json`); `DELETE /api/flows/:id` (user flows only)
-* `POST /api/runs` `{ flowId, bindings: { role: sessionId }, params: {…}, hold?: boolean }` → Run (starts immediately: first step's prompt is delivered)
+* `PUT /api/flows/:id` body Flow → save a user flow (stored in `~/.agenthub/flows/<id>.json`); `DELETE /api/flows/:id` (user flows only)
+* `POST /api/runs` `{ flowId, bindings: { role: sessionId }, params: {…}, hold?: boolean }` → Run (starts immediately: first step's prompt is delivered). `hold` defaults to the flow's `hold` (false for all built-ins): with hold, a session's Stop hook is kept open while the partner works; without, it goes idle and the partner's answer arrives by mailbox / Codex queue / next prompt
 * `GET /api/runs` → Run[] (history included, flow snapshot omitted); `GET /api/runs/:id` → Run with `flow` (the definition snapshot taken when the run started)
 * `POST /api/runs/:id/stop` → stop (releases holds); `POST /api/runs/:id/advance` `{ stepId }` → force-route to a step now; `POST /api/runs/:id/swap` `{ a: role, b: role }` → swap two role bindings; `POST /api/runs/:id/retry-checks` → re-run the current step's checks
 * `POST /api/runs/:id/message` `{ role, text }` → send an ad-hoc message to a role's session inside the run context
 
 ### Repos and worktrees
-* `GET /api/repos` → Repo[] (derived from sessions' repo roots + `~/.agent-hub/repos.json` extras)
+* `GET /api/repos` → Repo[] (derived from sessions' repo roots + `~/.agenthub/repos.json` extras)
 * `POST /api/repos` `{ root }` → add a repo to watch; `DELETE /api/repos?root=…`
 * `POST /api/repos/refresh` `{ root? }` → refresh now
 * `POST /api/repos/worktrees` `{ root, branch, base?: "main", path? }` → create a worktree (`git worktree add`) → `{ path, branch }`

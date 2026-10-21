@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * agent-hub hook client — shared by Claude Code and Codex CLI.
+ * agenthub hook client — shared by Claude Code and Codex CLI.
  *
  * Both tools run this as a `command` hook: they pipe the hook's JSON input on
  * stdin and read an optional JSON decision from stdout. This script forwards
@@ -25,8 +25,8 @@ if (agent !== 'claude' && agent !== 'codex') {
   process.exit(0);
 }
 
-const hubUrl = new URL(process.env.AGENT_HUB_URL || 'http://127.0.0.1:4777');
-const token = process.env.AGENT_HUB_TOKEN || '';
+const hubUrl = new URL(process.env.AGENTHUB_URL || process.env.AGENT_HUB_URL || 'http://127.0.0.1:4777');
+const token = process.env.AGENTHUB_TOKEN || process.env.AGENT_HUB_TOKEN || '';
 
 let raw = '';
 try { raw = fs.readFileSync(0, 'utf8'); } catch { raw = ''; }

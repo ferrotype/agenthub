@@ -1,7 +1,7 @@
 /**
  * LLM access for the hub, through pi-ai (@earendil-works/pi-ai).
  *
- * Model selection:  AGENT_HUB_MODEL=<provider>/<model>[,<provider>/<model>…]  (first that resolves wins)
+ * Model selection:  AGENTHUB_MODEL=<provider>/<model>[,<provider>/<model>…]  (first that resolves wins)
  *                   default: openai-codex/gpt-5.6-luna, then gpt-5.6-terra (ChatGPT plan), then API-key models
  * Credentials:      API-key providers read their env var (OPENAI_API_KEY, ANTHROPIC_API_KEY, …);
  *                   OAuth providers (openai-codex = ChatGPT plan, anthropic = Claude plan) read and
@@ -47,7 +47,7 @@ class JsonCredentialStore {
 }
 
 export class LLM {
-  constructor({ modelSpec = process.env.AGENT_HUB_MODEL || DEFAULT_MODEL, authFile = process.env.AGENT_HUB_AUTH_FILE || '~/.pi-ai/auth.json', log = () => {} } = {}) {
+  constructor({ modelSpec = process.env.AGENTHUB_MODEL || process.env.AGENT_HUB_MODEL || DEFAULT_MODEL, authFile = process.env.AGENTHUB_AUTH_FILE || process.env.AGENT_HUB_AUTH_FILE || '~/.pi-ai/auth.json', log = () => {} } = {}) {
     this.modelSpec = modelSpec; this.authFile = expandHome(authFile); this.log = log;
     this.enabled = false; this.reason = 'not initialised'; this.model = null; this.models = null;
     this.stats = { calls: 0, errors: 0, inputTokens: 0, outputTokens: 0, cost: 0, lastError: null, lastCallAt: null };
@@ -84,7 +84,7 @@ export class LLM {
   }
 
   /** Plain text answer. */
-  async ask(prompt, { system = 'You are the agent-hub assistant. Be precise and brief.', reasoning = 'low', signal } = {}) {
+  async ask(prompt, { system = 'You are the agenthub assistant. Be precise and brief.', reasoning = 'low', signal } = {}) {
     if (!this.enabled) throw new Error(`llm disabled: ${this.reason}`);
     await this.acquire();
     const controller = new AbortController();

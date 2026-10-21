@@ -19,25 +19,25 @@ const run = (script, args, { input, env = {} } = {}) => new Promise((resolve) =>
 test('hook-client: forwards to the hub, prints only non-empty decisions, never fails the agent', async () => {
   const H = await startHub();
   const base = { session_id: 'hc-1', cwd: H.tmp, hook_event_name: 'SessionStart', source: 'startup' };
-  let r = await run('hook-client.mjs', ['claude'], { input: JSON.stringify(base), env: { AGENT_HUB_URL: H.base } });
+  let r = await run('hook-client.mjs', ['claude'], { input: JSON.stringify(base), env: { AGENTHUB_URL: H.base } });
   assert.equal(r.code, 0); assert.equal(r.out, '', 'empty decision prints nothing');
   assert.equal((await H.api('/api/sessions/claude:hc-1')).status, 200);
   await H.api('/api/sessions/claude:hc-1/send', { text: 'injected' });
-  r = await run('hook-client.mjs', ['claude'], { input: JSON.stringify({ ...base, hook_event_name: 'UserPromptSubmit', prompt: 'hi' }), env: { AGENT_HUB_URL: H.base } });
+  r = await run('hook-client.mjs', ['claude'], { input: JSON.stringify({ ...base, hook_event_name: 'UserPromptSubmit', prompt: 'hi' }), env: { AGENTHUB_URL: H.base } });
   assert.equal(r.code, 0); assert.match(JSON.parse(r.out).hookSpecificOutput.additionalContext, /injected/);
   // hub down → silent exit 0, fast
   const t0 = Date.now();
-  r = await run('hook-client.mjs', ['codex'], { input: JSON.stringify(base), env: { AGENT_HUB_URL: 'http://127.0.0.1:1' } });
+  r = await run('hook-client.mjs', ['codex'], { input: JSON.stringify(base), env: { AGENTHUB_URL: 'http://127.0.0.1:1' } });
   assert.equal(r.code, 0); assert.equal(r.out, ''); assert.ok(Date.now() - t0 < 2000);
   // garbage stdin, bad agent name
-  r = await run('hook-client.mjs', ['claude'], { input: 'not json', env: { AGENT_HUB_URL: H.base } }); assert.equal(r.code, 0);
+  r = await run('hook-client.mjs', ['claude'], { input: 'not json', env: { AGENTHUB_URL: H.base } }); assert.equal(r.code, 0);
   r = await run('hook-client.mjs', ['gemini'], { input: '{}' }); assert.equal(r.code, 0); assert.match(r.err, /usage/);
   // token
   await H.stop();
-  const T = await startHub({ env: { AGENT_HUB_TOKEN: 'tok' } });
-  r = await run('hook-client.mjs', ['claude'], { input: JSON.stringify(base), env: { AGENT_HUB_URL: T.base } });
+  const T = await startHub({ env: { AGENTHUB_TOKEN: 'tok' } });
+  r = await run('hook-client.mjs', ['claude'], { input: JSON.stringify(base), env: { AGENTHUB_URL: T.base } });
   assert.equal((await T.api('/api/sessions/claude:hc-1')).status, 404, 'unauthorized post was ignored');
-  r = await run('hook-client.mjs', ['claude'], { input: JSON.stringify(base), env: { AGENT_HUB_URL: T.base, AGENT_HUB_TOKEN: 'tok' } });
+  r = await run('hook-client.mjs', ['claude'], { input: JSON.stringify(base), env: { AGENTHUB_URL: T.base, AGENTHUB_TOKEN: 'tok' } });
   assert.equal((await T.api('/api/sessions/claude:hc-1')).status, 200);
   await T.stop();
 });
@@ -46,27 +46,27 @@ test('mailbox: exits 2 with the message when woken, 0 when replaced or on hub lo
   const H = await startHub();
   await H.hook('claude', 'mb-1', 'SessionStart', { source: 'startup' });
   const input = JSON.stringify({ session_id: 'mb-1', hook_event_name: 'Stop' });
-  const p1 = run('mailbox.mjs', ['claude'], { input, env: { AGENT_HUB_URL: H.base } });
+  const p1 = run('mailbox.mjs', ['claude'], { input, env: { AGENTHUB_URL: H.base } });
   await H.until((s) => s.sessions.find((x) => x.id === 'claude:mb-1')?.mailbox, 5000);
-  const p2 = run('mailbox.mjs', ['claude'], { input, env: { AGENT_HUB_URL: H.base } });
+  const p2 = run('mailbox.mjs', ['claude'], { input, env: { AGENTHUB_URL: H.base } });
   const r1 = await p1; assert.equal(r1.code, 0, 'replaced poller exits quietly');
   await H.until((s) => s.sessions.find((x) => x.id === 'claude:mb-1')?.mailbox, 5000);
   const sent = await H.api('/api/sessions/claude:mb-1/send', { text: 'wake up now' });
   assert.equal(sent.body.transport, 'mailbox');
   const r2 = await p2; assert.equal(r2.code, 2); assert.equal(r2.err, 'wake up now');
   // no session id → exit 0 immediately; hub down → exit 0
-  assert.equal((await run('mailbox.mjs', ['claude'], { input: '{}', env: { AGENT_HUB_URL: H.base } })).code, 0);
-  assert.equal((await run('mailbox.mjs', ['claude'], { input, env: { AGENT_HUB_URL: 'http://127.0.0.1:1' } })).code, 0);
-  const p3 = run('mailbox.mjs', ['claude'], { input, env: { AGENT_HUB_URL: H.base } });
+  assert.equal((await run('mailbox.mjs', ['claude'], { input: '{}', env: { AGENTHUB_URL: H.base } })).code, 0);
+  assert.equal((await run('mailbox.mjs', ['claude'], { input, env: { AGENTHUB_URL: 'http://127.0.0.1:1' } })).code, 0);
+  const p3 = run('mailbox.mjs', ['claude'], { input, env: { AGENTHUB_URL: H.base } });
   await H.until((s) => s.sessions.find((x) => x.id === 'claude:mb-1')?.mailbox, 5000);
   await H.stop();
   assert.equal((await p3).code, 0, 'hub shutdown releases the poller cleanly');
 });
 
 test('install.mjs: user-level install/uninstall against a fake HOME, idempotent', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-hub-install-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-install-'));
   fs.mkdirSync(path.join(home, '.claude')); fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ model: 'x', hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] } }));
-  const env = { ...process.env, HOME: home, AGENT_HUB_HOME: path.join(home, '.agent-hub') };
+  const env = { ...process.env, HOME: home, AGENTHUB_HOME: path.join(home, '.agenthub') };
   const out = execFileSync(process.execPath, [path.join(ROOT, 'install.mjs')], { env, encoding: 'utf8' });
   assert.match(out, /hook scripts copied/);
   const cl = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'));
@@ -74,7 +74,7 @@ test('install.mjs: user-level install/uninstall against a fake HOME, idempotent'
   assert.equal(cl.hooks.Stop[0].hooks[0].command, 'echo mine', 'existing hook preserved');
   assert.equal(cl.hooks.Stop.length, 2); assert.equal(cl.hooks.Stop[1].hooks.length, 2, 'client + mailbox on Stop');
   assert.ok(cl.hooks.Stop[1].hooks[1].asyncRewake);
-  assert.ok(fs.existsSync(path.join(home, '.agent-hub', 'hooks', 'hook-client.mjs')));
+  assert.ok(fs.existsSync(path.join(home, '.agenthub', 'hooks', 'hook-client.mjs')));
   const cx = JSON.parse(fs.readFileSync(path.join(home, '.codex', 'hooks.json'), 'utf8'));
   assert.deepEqual(Object.keys(cx.hooks).sort(), ['Interrupt', 'PostToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
   assert.equal(cx.hooks.SessionEnd[0].hooks[0].timeout, 3, 'codex SessionEnd max timeout');
@@ -86,7 +86,7 @@ test('install.mjs: user-level install/uninstall against a fake HOME, idempotent'
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, '.codex', 'hooks.json'), 'utf8')).hooks, {});
   assert.ok(fs.readdirSync(path.join(home, '.claude')).some((f) => f.includes('agent-hub.bak')), 'backup written');
   // project-level
-  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-hub-proj-'));
+  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-proj-'));
   execFileSync(process.execPath, [path.join(ROOT, 'install.mjs'), '--project', proj, '--claude'], { env, encoding: 'utf8' });
   assert.ok(fs.existsSync(path.join(proj, '.claude', 'settings.json'))); assert.ok(!fs.existsSync(path.join(proj, '.codex', 'hooks.json')));
 });

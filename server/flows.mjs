@@ -151,7 +151,7 @@ export class FlowEngine {
     const run = {
       id: crypto.randomBytes(3).toString('hex'), flowId, flow, status: 'running', outcome: null,
       bindings: { ...bindings }, params: p, step: null, expecting: null, visits: {},
-      createdAt: Date.now(), endedAt: null, hold: hold ?? flow.hold !== false, history: [], lastMessage: '', lastChecks: null,
+      createdAt: Date.now(), endedAt: null, hold: hold ?? flow.hold === true, history: [], lastMessage: '', lastChecks: null,
     };
     this.runs[run.id] = run;
     for (const sid of Object.values(bindings)) { const s = this.hub.sessions[sid]; if (s) s.runId = run.id; }
@@ -221,7 +221,7 @@ export class FlowEngine {
     } else {
       this.history(run, { step: stepId, role, sessionId: sid, event: 'waiting', note: 'no prompt sent; waiting for this role to end a turn' });
     }
-    run.expecting = { stepId, sessionId: sid, listen: (step.listen || [role]).map((r) => run.bindings[r]).filter(Boolean) };
+    run.expecting = { stepId, sessionId: sid, listen: (step.listen || [role]).map((r) => run.bindings[r]).filter(Boolean), since: Date.now() };
     this.touch(run);
     return run;
   }
@@ -360,7 +360,7 @@ export class FlowEngine {
     const run = this.runs[id]; if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
     if (!(a in run.bindings) || !(b in run.bindings)) throw Object.assign(new Error('unknown role'), { status: 400 });
     [run.bindings[a], run.bindings[b]] = [run.bindings[b], run.bindings[a]];
-    if (run.expecting) { const step = this.stepOf(run, run.expecting.stepId); const role = this.roleOf(run, run.expecting.sessionId) === a ? b : this.roleOf(run, run.expecting.sessionId) === b ? a : step.role; run.expecting = { stepId: step.id, sessionId: run.bindings[role] || run.expecting.sessionId, listen: (step.listen || [role]).map((r) => run.bindings[r]).filter(Boolean) }; }
+    if (run.expecting) { const step = this.stepOf(run, run.expecting.stepId); const role = this.roleOf(run, run.expecting.sessionId) === a ? b : this.roleOf(run, run.expecting.sessionId) === b ? a : step.role; run.expecting = { stepId: step.id, sessionId: run.bindings[role] || run.expecting.sessionId, listen: (step.listen || [role]).map((r) => run.bindings[r]).filter(Boolean), since: run.expecting.since || Date.now() }; }
     this.history(run, { event: 'swapped', note: `${a} ⇄ ${b}` });
     this.touch(run);
     return run;

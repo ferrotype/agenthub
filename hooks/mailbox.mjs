@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * agent-hub mailbox — lets the hub wake an IDLE Claude Code session.
+ * agenthub mailbox — lets the hub wake an IDLE Claude Code session.
  *
  * Installed as an async + asyncRewake command hook on SessionStart and Stop (Claude Code only).
  * Claude Code starts it in the background and keeps the session idle; this process long-polls
@@ -14,9 +14,9 @@ import http from 'node:http';
 import fs from 'node:fs';
 
 const agent = process.argv[2] || 'claude';
-const hubUrl = new URL(process.env.AGENT_HUB_URL || 'http://127.0.0.1:4777');
-const token = process.env.AGENT_HUB_TOKEN || '';
-const DEADLINE_MS = Number(process.env.AGENT_HUB_MAILBOX_TOTAL_SECONDS || 20 * 3600) * 1000; // stay well under the hook timeout
+const hubUrl = new URL(process.env.AGENTHUB_URL || process.env.AGENT_HUB_URL || 'http://127.0.0.1:4777');
+const token = process.env.AGENTHUB_TOKEN || process.env.AGENT_HUB_TOKEN || '';
+const DEADLINE_MS = Number(process.env.AGENTHUB_MAILBOX_TOTAL_SECONDS || process.env.AGENT_HUB_MAILBOX_TOTAL_SECONDS || 20 * 3600) * 1000; // stay well under the hook timeout
 const POLL_MS = 20 * 60 * 1000;
 
 let input = {};

@@ -34,7 +34,7 @@
       "default": false
     }
   },
-  "hold": true,
+  "hold": false,
   "checks": {
     "tests": {
       "type": "shell",

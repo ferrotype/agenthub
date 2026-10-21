@@ -152,7 +152,7 @@ export function inlineHooks(agent, hookClient) {
 function tomlString(s) { return JSON.stringify(String(s)); } // JSON string escaping is valid TOML basic-string escaping for our paths
 
 export function spawnSession({ agent, cwd, prompt, model, background = false, logDir, hookClient = null, hubUrl = null }) {
-  const dir = logDir || path.join(HOME, '.agent-hub', 'spawned');
+  const dir = logDir || path.join(HOME, '.agenthub', 'spawned');
   fs.mkdirSync(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const logFile = path.join(dir, `${agent}-${stamp}.log`);
@@ -182,7 +182,7 @@ export function spawnSession({ agent, cwd, prompt, model, background = false, lo
   }
   const env = { ...process.env };
   delete env.CLAUDECODE; // allow starting claude from inside a claude session
-  if (hubUrl) env.AGENT_HUB_URL = hubUrl;
+  if (hubUrl) { env.AGENTHUB_URL = hubUrl; env.AGENT_HUB_URL = hubUrl; }
   const child = spawn(cmd, args, { cwd, env, detached: true, stdio: ['ignore', out, out] });
   child.unref();
   return { pid: child.pid, logFile, command: [cmd, ...args].join(' '), hooksInline: !!hookClient };

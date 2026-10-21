@@ -14,14 +14,15 @@ export function freePort() {
   return new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
 }
 
-export async function startHub({ env = {}, home } = {}) {
+export async function startHub({ env = {}, home, noHomeEnv = false } = {}) {
   const port = await freePort();
   const tmp = home || fs.mkdtempSync(path.join(os.tmpdir(), 'agent-hub-test-'));
   const fakeHome = path.join(tmp, 'HOME');
   fs.mkdirSync(path.join(fakeHome, '.claude', 'sessions'), { recursive: true });
   fs.mkdirSync(path.join(fakeHome, '.codex'), { recursive: true });
+  const childEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('AGENT_HUB_') && !k.startsWith('AGENTHUB_')));
   const child = spawn(process.execPath, [path.join(ROOT, 'server', 'hub.mjs'), `test${port}`], {
-    env: { ...process.env, HOME: fakeHome, AGENT_HUB_PORT: String(port), AGENT_HUB_HOME: path.join(tmp, 'hub'), AGENT_HUB_MODEL: 'faux/none', ...env },
+    env: { ...childEnv, HOME: fakeHome, AGENTHUB_PORT: String(port), ...(noHomeEnv ? {} : { AGENTHUB_HOME: path.join(tmp, 'hub') }), AGENTHUB_MODEL: 'faux/none', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
@@ -32,7 +33,7 @@ export async function startHub({ env = {}, home } = {}) {
     try { const r = await fetch(`${base}/healthz`); if (r.ok) break; } catch { /* not yet */ }
     await sleep(100);
   }
-  const headers = env.AGENT_HUB_TOKEN ? { authorization: `Bearer ${env.AGENT_HUB_TOKEN}` } : {};
+  const headers = env.AGENTHUB_TOKEN ? { authorization: `Bearer ${env.AGENTHUB_TOKEN}` } : {};
   const api = async (p, body, method = body ? 'POST' : 'GET') => {
     const r = await fetch(`${base}${p}`, { method, headers: { 'content-type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined });
     const text = await r.text();

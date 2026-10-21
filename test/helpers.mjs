@@ -1,0 +1,55 @@
+// Test helpers: boot an isolated hub (own port, state dir, HOME) and talk to it.
+import { spawn, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export function freePort() {
+  return new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
+}
+
+export async function startHub({ env = {}, home } = {}) {
+  const port = await freePort();
+  const tmp = home || fs.mkdtempSync(path.join(os.tmpdir(), 'agent-hub-test-'));
+  const fakeHome = path.join(tmp, 'HOME');
+  fs.mkdirSync(path.join(fakeHome, '.claude', 'sessions'), { recursive: true });
+  fs.mkdirSync(path.join(fakeHome, '.codex'), { recursive: true });
+  const child = spawn(process.execPath, [path.join(ROOT, 'server', 'hub.mjs'), `test${port}`], {
+    env: { ...process.env, HOME: fakeHome, AGENT_HUB_PORT: String(port), AGENT_HUB_HOME: path.join(tmp, 'hub'), AGENT_HUB_MODEL: 'faux/none', ...env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let log = '';
+  child.stdout.on('data', (c) => { log += c; });
+  child.stderr.on('data', (c) => { log += c; });
+  const base = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 100; i++) {
+    try { const r = await fetch(`${base}/healthz`); if (r.ok) break; } catch { /* not yet */ }
+    await sleep(100);
+  }
+  const headers = env.AGENT_HUB_TOKEN ? { authorization: `Bearer ${env.AGENT_HUB_TOKEN}` } : {};
+  const api = async (p, body, method = body ? 'POST' : 'GET') => {
+    const r = await fetch(`${base}${p}`, { method, headers: { 'content-type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined });
+    const text = await r.text();
+    let json; try { json = JSON.parse(text); } catch { json = text; }
+    return { status: r.status, body: json };
+  };
+  const hook = (agent, sid, ev, extra = {}) => api(`/hook/${agent}`, { session_id: sid, cwd: tmp, hook_event_name: ev, transcript_path: path.join(tmp, 'nope.jsonl'), permission_mode: 'default', model: 'test', ...extra });
+  const until = async (pred, ms = 8000) => { const t0 = Date.now(); let last; while (Date.now() - t0 < ms) { last = (await api('/api/state')).body; if (pred(last)) return last; await sleep(80); } return last; };
+  const stop = () => new Promise((resolve) => { if (child.exitCode !== null) return resolve(); child.on('exit', resolve); child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 2000); });
+  return { port, base, tmp, fakeHome, child, api, hook, until, stop, log: () => log };
+}
+
+export function makeRepo(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const g = (args) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
+  g(['init', '-q', '-b', 'main', '.']);
+  fs.writeFileSync(path.join(dir, 'README.md'), '# t\n');
+  g(['add', '-A']); g(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init']);
+  return dir;
+}

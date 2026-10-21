@@ -1,0 +1,125 @@
+/**
+ * LLM access for the hub, through pi-ai (@earendil-works/pi-ai).
+ *
+ * Model selection:  AGENT_HUB_MODEL=<provider>/<model>[,<provider>/<model>…]  (first that resolves wins)
+ *                   default: openai-codex/gpt-5.6-luna, then gpt-5.6-terra (ChatGPT plan), then API-key models
+ * Credentials:      API-key providers read their env var (OPENAI_API_KEY, ANTHROPIC_API_KEY, …);
+ *                   OAuth providers (openai-codex = ChatGPT plan, anthropic = Claude plan) read and
+ *                   refresh tokens in AGENT_HUB_AUTH_FILE (default ~/.pi-ai/auth.json, the same
+ *                   file `npx @earendil-works/pi-ai login` writes).
+ * If nothing resolves, the hub runs with llm.enabled=false and every LLM feature degrades to "off".
+ */
+import { readFile, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+const DEFAULT_MODEL = 'openai-codex/gpt-5.6-luna,openai-codex/gpt-5.6-terra,openai/gpt-5.4-mini,anthropic/claude-haiku-5-5';
+const TIMEOUT_MS = 90_000;
+const MAX_IN_FLIGHT = 2;
+
+function expandHome(p) {
+  if (!p) return p;
+  if (p === '~') return os.homedir();
+  if (p.startsWith('~/')) return path.join(os.homedir(), p.slice(2));
+  return path.resolve(p);
+}
+
+/** Credential store over a JSON auth file; writes serialized per provider (token refresh must land once). */
+class JsonCredentialStore {
+  constructor(filePath) { this.filePath = filePath; this.chains = new Map(); }
+  async readAll() { try { return JSON.parse(await readFile(this.filePath, 'utf8')); } catch { return {}; } }
+  async writeAll(c) { await writeFile(this.filePath, `${JSON.stringify(c, null, 2)}\n`, { mode: 0o600 }); }
+  async read(id) { return (await this.readAll())[id]; }
+  async list() { return Object.entries(await this.readAll()).map(([providerId, c]) => ({ providerId, type: c?.type })); }
+  async modify(id, fn) {
+    let result;
+    const prev = this.chains.get(id) ?? Promise.resolve();
+    const op = prev.catch(() => {}).then(async () => {
+      const all = await this.readAll();
+      const next = await fn(all[id]);
+      if (next !== undefined) { all[id] = next; await this.writeAll(all); }
+      result = next ?? all[id];
+    });
+    this.chains.set(id, op);
+    try { await op; return result; } finally { if (this.chains.get(id) === op) this.chains.delete(id); }
+  }
+  async delete(id) { await this.modify(id, () => undefined); }
+}
+
+export class LLM {
+  constructor({ modelSpec = process.env.AGENT_HUB_MODEL || DEFAULT_MODEL, authFile = process.env.AGENT_HUB_AUTH_FILE || '~/.pi-ai/auth.json', log = () => {} } = {}) {
+    this.modelSpec = modelSpec; this.authFile = expandHome(authFile); this.log = log;
+    this.enabled = false; this.reason = 'not initialised'; this.model = null; this.models = null;
+    this.stats = { calls: 0, errors: 0, inputTokens: 0, outputTokens: 0, cost: 0, lastError: null, lastCallAt: null };
+    this.inFlight = 0; this.queue = [];
+  }
+
+  async init() {
+    const candidates = this.modelSpec.split(',').map((s) => s.trim()).filter(Boolean);
+    const reasons = [];
+    try {
+      const { builtinModels } = await import('@earendil-works/pi-ai/providers/all');
+      this.models = builtinModels({ credentials: new JsonCredentialStore(this.authFile) });
+      for (const spec of candidates) {
+        const [provider, ...rest] = spec.split('/');
+        const model = this.models.getModel(provider, rest.join('/'));
+        if (!model) { reasons.push(`${spec}: unknown model`); continue; }
+        let auth = null;
+        try { auth = await this.models.getAuth(model); } catch (err) { reasons.push(`${spec}: ${err.message}`); continue; }
+        if (!auth) { reasons.push(`${spec}: no credentials`); continue; }
+        this.model = model; this.modelSpec = spec; this.enabled = true; this.reason = `via ${auth.source || 'credentials'}`;
+        this.log(`llm: ${spec} ready (${this.reason})`);
+        return this;
+      }
+      this.reason = `no usable model — ${reasons.join('; ')} (env API key or ${this.authFile})`;
+    } catch (err) {
+      this.reason = `init failed: ${err.message}`;
+    }
+    this.log(`llm: disabled — ${this.reason}`);
+    return this;
+  }
+
+  status() {
+    return { enabled: this.enabled, model: this.modelSpec, reason: this.reason, authFile: this.authFile, ...this.stats };
+  }
+
+  /** Plain text answer. */
+  async ask(prompt, { system = 'You are the agent-hub assistant. Be precise and brief.', reasoning = 'low', signal } = {}) {
+    if (!this.enabled) throw new Error(`llm disabled: ${this.reason}`);
+    await this.acquire();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    if (signal) signal.addEventListener('abort', () => controller.abort(), { once: true });
+    try {
+      this.stats.calls += 1; this.stats.lastCallAt = Date.now();
+      const res = await this.models.completeSimple(this.model, {
+        systemPrompt: system,
+        messages: [{ role: 'user', content: prompt, timestamp: Date.now() }],
+      }, { reasoning, signal: controller.signal });
+      const u = res.usage || {};
+      this.stats.inputTokens += u.input || 0; this.stats.outputTokens += u.output || 0; this.stats.cost += u.cost?.total || 0;
+      if (res.stopReason === 'error') throw new Error(res.errorMessage || 'model error');
+      return res.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
+    } catch (err) {
+      this.stats.errors += 1; this.stats.lastError = `${new Date().toISOString()} ${err.message}`;
+      throw err;
+    } finally { clearTimeout(timer); this.release(); }
+  }
+
+  /** JSON answer: the prompt must describe the object; the first {...} block in the reply is parsed. One retry. */
+  async askJson(prompt, opts = {}) {
+    const wrapped = `${prompt}\n\nAnswer with a single JSON object and nothing else.`;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const text = await this.ask(wrapped, opts);
+      const m = text.match(/\{[\s\S]*\}/);
+      if (m) { try { return JSON.parse(m[0]); } catch { /* retry */ } }
+    }
+    throw new Error('model did not return valid JSON');
+  }
+
+  acquire() {
+    if (this.inFlight < MAX_IN_FLIGHT) { this.inFlight += 1; return Promise.resolve(); }
+    return new Promise((resolve) => this.queue.push(() => { this.inFlight += 1; resolve(); }));
+  }
+  release() { this.inFlight -= 1; const next = this.queue.shift(); if (next) next(); }
+}

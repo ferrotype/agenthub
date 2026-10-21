@@ -1,0 +1,127 @@
+# Findings: making Claude Code and Codex CLI talk through a hub
+
+Researched and tested hands-on on 2026-10-21/22 with Claude Code 2.1.302 (terminal) / 2.1.304
+(desktop app) and Codex CLI 0.160.0 (TUI reports 0.163 after its daemon self-update).
+Verdicts: ✅ verified by running it · ⚠️ works with caveats · ❌ not usable / not possible.
+
+## 1. Getting every message out of the agents (observe)
+
+| Mechanism | Claude Code | Codex | Verdict |
+| --- | --- | --- | --- |
+| **Hooks** (`SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `SessionEnd`, …) | `~/.claude/settings.json` or project `.claude/settings.json`; `command`, `http`, `prompt`, `agent`, `mcp_tool` types; `Stop` carries `last_assistant_message` | `~/.codex/hooks.json` or project `.codex/hooks.json`; `command` and `mcp_tool` only; same event names and input fields (`session_id`, `cwd`, `transcript_path`, `prompt`, `last_assistant_message`, `turn_id`) | ✅ both. This is the backbone of the hub. |
+| Metadata available per event | `session_id`, `cwd`, `transcript_path`, `permission_mode`, `model`, `effort`, `prompt_id`; env `CLAUDE_CODE_ENTRYPOINT` (desktop/terminal), `CLAUDE_PID`, `CLAUDE_CODE_HOST_SESSION_ID` | `session_id` (= thread id, usable with `codex resume`/`codex queue`), `cwd`, `transcript_path` (rollout jsonl, "not a stable format"), `model`, `permission_mode`, `turn_id` | ✅ Project name and branch are derived by the hub from `cwd` with git. |
+| Live "is it working?" | Hooks: prompt→Stop brackets a turn. Additionally Claude Code keeps `~/.claude/sessions/<pid>.json` with `status: busy/idle`, name, cwd (same data as `claude agents --json`) — the hub reads it, so desktop sessions started before the hooks existed still show up | Hooks only (plus app-server `thread/list` → `status` if you connect to the daemon; not needed) | ✅ |
+| Full transcript | `~/.claude/projects/<slug>/<session>.jsonl` (user/assistant content blocks, tool_use/tool_result) | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` (`response_item`, `event_msg`) | ✅ hub parses both on demand (`/api/sessions/:id/transcript`) |
+| Hot reload | Project-level hooks were picked up by a **running desktop session** without restart (verified on this very session) | New hooks need trust: the TUI shows *Hooks need review → Trust all and continue* once; `codex exec` needs `--dangerously-bypass-hook-trust`; trust hashes are stored in `config.toml` under `[hooks.state."<file>:<event>:i:j"]` | ✅ / ⚠️ |
+
+Cost of the hook client: one `node` process per event (~40 ms); `PostToolUse` and `Notification` are
+`async` so they never block the agent. If the hub is down the hooks exit silently.
+
+## 2. Getting a message INTO a session (push)
+
+| Mechanism | Claude Code | Codex | Verdict |
+| --- | --- | --- | --- |
+| **Held Stop hook** — the hub keeps the `Stop` hook request open until the partner answers, then returns `{"decision":"block","reason":"<message>"}`; the message becomes the agent's next instruction in the same turn | ✅ documented; `stop_hook_active` tells you it is a continuation; cap of 8 consecutive continuations (resets on any tool call; `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`) | ✅ documented: "the reason becomes a new continuation prompt" | ✅ **primary relay for paired sessions on both tools.** The agent shows as *waiting for partner* while held (hook `timeout` 3600 s; `statusMessage` shown in the UI). Tested end-to-end with the simulated runs. |
+| **`codex queue --thread <id> --message …`** | – | ✅ verified: a queued message into an idle TUI ran a turn immediately (`queued-pong`); requires the shared app-server daemon (default `daemon_auto_start=true`); the hub shells out to it | ✅ **Codex push for idle sessions** |
+| **asyncRewake mailbox hook** (`async: true, asyncRewake: true`; exit code 2 + stderr wakes an idle session) | ✅ verified on a desktop-app session: the hub answered the poller, it exited 2 with the message, and the idle session woke and handled it (the hub recorded transport `mailbox`). Note: Claude's registry reports the session `busy` while the poller runs, so the hub must not read status from the registry for hook-reporting sessions | – | ✅ **Claude push for idle sessions** |
+| **Channels** (`--channels` / `--dangerously-load-development-channels server:<name>`): an MCP server with capability `claude/channel` pushes `notifications/claude/channel` | research preview; custom channels need the dev flag + a confirmation dialog in an **interactive terminal** session; ignored with `-p`; cannot be passed to desktop-app sessions | – | ⚠️ viable for terminal sessions only; not used by the hub |
+| **UserPromptSubmit `additionalContext`** — pending messages are injected the next time the human types anything | ✅ | ✅ | ✅ the always-available fallback ("outbox"); also used at `SessionStart` (resume) |
+| Internal messaging socket (`/tmp/cc-socks/<pid>.sock`, `CLAUDE_CODE_MESSAGING_*`) | undocumented; frames are vouched by a per-session key file and peer-pid checks | – | ❌ not worth depending on |
+| Codex app-server JSON-RPC (`thread/resume` + `turn/start`) to a TUI thread | – | the TUI attaches to the shared daemon; `codex queue` is the supported façade for exactly this | ⚠️ possible (the Codex companion plugin for Claude Code does this to spawn its own threads), not needed |
+
+Delivery order used by the hub: held Stop hook → mailbox (idle Claude) → `codex queue` (idle Codex) →
+outbox (injected at the session's next Stop if it is working, else at its next prompt).
+
+## 3. Starting new sessions from the hub
+
+* Codex: `codex exec --json --dangerously-bypass-hook-trust -C <dir> "<prompt>"` (hooks fire; the thread is resumable with `codex resume <id>`); `--worktree` exists.
+* Claude: `claude -p "<prompt>"` or `claude --bg "<prompt>"` (attachable with `claude attach <id>`); `-w <name>` creates a worktree. ⚠️ needs the terminal `claude` to be logged in (`claude auth status` → not logged in here; desktop-app sessions use the app's own auth).
+* Desktop-app Claude sessions cannot be created from outside the app.
+
+## 4. What was built (agent-hub)
+
+* `server/hub.mjs` — HTTP+SSE server; hook endpoints; delivery with holds/mailbox/queue/outbox; Claude registry sync; repos; alerts; static UI.
+* `server/flows.mjs` — runbook engine: steps bound to roles, prompts as templates, checks (shell / regex / llm / git-clean), routing by speaker / verdict regex / check results / LLM router / default, bounded loops, holds. Built-ins: `implement-review`, `plan-implement-review`, `ping-pong` (roles alternate every turn), `relay`, `review-only`.
+* `server/brain.mjs` + `server/llm.mjs` — pi-ai (`@earendil-works/pi-ai`) with the ChatGPT plan (`openai-codex/gpt-5.6-luna`; `gpt-5.6-terra` fallback; `gpt-5.4-mini`, `gpt-5.4`, `gpt-5.5`, `gpt-5.3-codex-spark` are refused for plan accounts). Per-turn evaluation (gist/state/needsHuman), rolling per-session summaries, cross-session digest, LLM checks and LLM routing, "ask the hub". A full simulated review loop cost $0.003.
+* `server/git.mjs` — worktrees (`git worktree list`), dirty/ahead/behind, recent commits, `gh pr view`, create/remove worktrees, spawn an agent in a worktree.
+* `hooks/hook-client.mjs` (both tools), `hooks/mailbox.mjs` (Claude), `install.mjs` (user-level or `--project <dir>`; backups; `--uninstall`).
+* `ui/` — web UI (overview with digest and alerts, sessions, conversations with transcripts and send-to-any-session, flows and runs, repos/worktrees, activity/ask).
+
+## 5. Tests that ran
+
+Automated suite (`npm test`, 21 tests, ~1 min): each test boots an isolated hub (own port, state dir
+and fake HOME) and drives it through the real HTTP hook endpoints — session lifecycle, every delivery
+path (next prompt, at stop, mailbox incl. poller replacement, codex-queue fallback), holds and hold
+timeout, flow validation and user flows, run-start validation, implement-review exhausted path,
+relay/ping-pong/review-only, run controls (advance/swap/message/retry-checks/delete), shell-check
+routing and alerts, superseded messages, repos and worktrees, transcript parsing, Claude registry
+discovery and "process gone", the stale rule, alerts, SSE, state across restart, token auth, the
+hook client and mailbox poller as child processes, the installer against a fake HOME, and a burst of
+300 concurrent hook events. Bugs it caught: `endedAt` not cleared when a session came back after
+`SessionEnd`; the stale rule ending a session that was bound to a running run; repo roots not
+normalised against symlinked paths (`/var` vs `/private/var` on macOS); the `test/` directory
+containing non-test scripts.
+
+| Test | Result |
+| --- | --- |
+| `test/sim-pair.mjs` (v1) and `test/sim-run.mjs` (v2): two simulated sessions through the real hook endpoints; implement → review (CHANGES REQUESTED) → fix → review (APPROVED); real `node --test` shell check failing then passing; holds on both sides; superseded-message handling; mailbox delivery; LLM eval + summary | ✅ pass |
+| Real `codex exec` session reporting through hooks (project, branch, model, turns, tools, status transitions) | ✅ |
+| Real Codex TUI through a pty: trust dialog, hooks firing, `codex queue` push → immediate turn | ✅ |
+| Real desktop Claude session (this one) picking up project hooks live: tool calls, status, name from the registry | ✅ |
+| Real desktop Claude session receiving a hub message through its own Stop hook (queued while working → `{"decision":"block"}` at turn end → the session continued with the message as its instruction and acknowledged it) | ✅ |
+| Real desktop Claude session, idle, woken by the mailbox hook (message sent 15 s after the turn ended; transport `mailbox`; the session answered on its own) | ✅ |
+| `test/sim-pingpong.mjs`: ping-pong flow, roles alternating every turn, `$partner` dynamic role for the terminal note, DONE verdict | ✅ pass |
+| `test/sim-smart.mjs`: `plan-implement-review` — an LLM check rejects a vague plan (1.7 s) and accepts a concrete one; the LLM router classifies a verdict-less review ("no blocking findings; ship it") as approval (2.0 s); 3 LLM calls, $0.0009 | ✅ pass |
+| Real Codex TUI as reviewer of a simulated implementer (planted bug in `greet.js`) | see the "Real reviewer loop" note appended below |
+
+## 6. Gotchas found
+
+* Codex daemon + very long `CODEX_HOME` path → `Error: path must be shorter than SUN_LEN` (unix socket path limit); keep `CODEX_HOME`/test homes on short paths.
+* After trusting changed hooks in the Codex TUI, restart the TUI (keep the daemon) before relying on them; a freshly spawned daemon skipped the hooks for its first thread in testing.
+* Claude Code's live registry reports a session `busy` while an async hook (the mailbox poller) runs; the hub therefore never derives status from the registry for sessions that report hooks.
+* `codex exec` waits on stdin when it is not a TTY: redirect `< /dev/null`.
+* Claude `http` hooks exist, but a long-held Stop hook is safer as a `command` hook using `node:http` (no 300 s `undici` headers timeout); the hub's hook client does that.
+* The auto-mode classifier in Claude Code refused to let this session write hooks into the global `~/.claude/settings.json` / `~/.codex/hooks.json` — run `node install.mjs` yourself.
+* `gh pr view` is called with a 10 s timeout and cached 60 s per worktree; without `gh` the PR field is simply null.
+
+## 7. Prior art (facts collected 2026-10-22)
+
+See [prior-art.md](prior-art.md) (20+ tools compared, official multi-agent features of both tools, how others do Claude ↔ Codex cross-review).
+
+## 8. Real reviewer loop (Codex TUI as reviewer, 2026-10-22 00:02 local)
+
+Setup: a live `codex` TUI (isolated `CODEX_HOME` under `~/.agent-hub/test-codex-home`, hooks trusted
+once through the TUI dialog, folder pre-trusted in `config.toml`) in `~/.agent-hub/test-repo`, where
+`greet.js` was planted with a bug (`nam` instead of `name`, missing `!`) and staged; a simulated
+implementer driven through the hook endpoints; flow `implement-review`, `maxRounds: 3`,
+`testCommand: node --test`.
+
+| Round | What happened | Transport |
+| --- | --- | --- |
+| 1 | hub ran `node --test` in the implementer's tree → FAIL; review request pushed into the **idle** Codex TUI, which started a turn immediately; Codex reviewed the real diff and reported in 10 s: `CHANGES REQUESTED — greet.js:2 references undefined variable nam … also lacks the exclamation mark … node --test currently fails` | `codex queue` |
+| 1→impl | the verdict regex routed `review → fix`; the implementer (held in its Stop hook for 10 s) was released with the review as its next instruction | held Stop hook |
+| 2 | the implementer "fixed" the working tree (but, in the first run, did not stage it); its Stop → `node --test` PASS; Codex (held in **its** Stop hook) was released with the round-2 request, re-reviewed in 6 s and correctly found the unstaged fix: `the staged version still references undefined nam … git add greet.js` | held Stop hook |
+| 3 | same finding → `maxRounds` reached → run ended `failed/exhausted`, the implementer received the "needs a human" note with Codex's last review | held Stop hook |
+
+Both push paths into Codex were exercised (queue for an idle session, held Stop hook for a session
+in the loop), the check results reached the reviewer, routing/bounding behaved, and the reviewer's
+findings were correct each time.
+
+**Second run (implementer stages its fix), 00:19–00:20 local: APPROVED in 2 rounds.** Round 1 went in
+through `codex queue`; Codex answered in 11 s:
+
+```
+CHANGES REQUESTED — followed by a numbered list of concrete findings
+
+1. [greet.js:2](/Users/cristian/.agent-hub/test-repo/greet.js:2): `nam` is undefined, so `greet('Ana')` throws a `ReferenceError`. The return value also lacks the `!` expected by the test. Change it to `return "Hello, " + name + "!";` and rerun `node --test` (currently 0 passed, 1 failed).
+```
+
+The implementer fixed and staged the file, the hub's `node --test` check passed, the held Codex
+session was released with the round-2 request and answered `APPROVED` in 7 s; the run ended
+`done/approved` with routes `implement→review (default) → fix (verdict) → review (default) → finish (verdict)`.
+
+**Codex daemon gotcha found on the way:** after the TUI trusts new hooks, a daemon that is spawned
+fresh by the next TUI start did not run the hooks for its first thread (only `SessionEnd` when it was
+shut down). What worked every time: start the TUI, trust the hooks, quit the TUI, leave the daemon
+running, start the TUI again. In normal use (one long-lived daemon per `~/.codex`) this does not
+occur; it bit the test because the test killed its daemon between phases.

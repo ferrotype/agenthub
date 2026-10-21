@@ -1,0 +1,153 @@
+/**
+ * Global state, render scheduling, preferences and toasts.
+ * Views read `st`; anything that changes it calls invalidate() to schedule one re-render.
+ */
+const PREFIX = 'agenthub.';
+
+export function loadPref(key, fallback) {
+  try {
+    const v = localStorage.getItem(PREFIX + key);
+    return v == null ? fallback : JSON.parse(v);
+  } catch { return fallback; }
+}
+
+export function savePref(key, value) {
+  try { localStorage.setItem(PREFIX + key, JSON.stringify(value)); } catch { /* storage unavailable */ }
+}
+
+function loadTheme() {
+  try {
+    const t = localStorage.getItem(`${PREFIX}theme`);
+    return t === 'light' || t === 'dark' ? t : null;
+  } catch { return null; }
+}
+
+export function saveTheme(t) {
+  try { if (t) localStorage.setItem(`${PREFIX}theme`, t); else localStorage.removeItem(`${PREFIX}theme`); } catch { /* storage unavailable */ }
+}
+
+const savedSessions = loadPref('sessionsFilter', {});
+
+export const st = {
+  booted: false,
+  loadError: null,
+  conn: 'connecting', // live | connecting | down
+  route: { view: 'overview', id: null },
+  hub: {},
+  sessions: [],
+  runs: [],
+  flows: [],
+  repos: [],
+  digest: null,
+  alerts: [],
+  pairs: [],
+  llm: null,
+  log: [],
+  logSeq: 0,
+  details: {}, // sessionId -> { data, loading, error }
+  runDetails: {}, // runId -> { data, loading, error }
+  transcript: null, // { id, limit, loading, data, error }
+  unread: loadPref('unread', {}),
+  ui: {
+    theme: loadTheme(),
+    board: { filter: 'all' },
+    overview: { showAcked: false },
+    sessions: {
+      agent: savedSessions.agent || 'all',
+      status: savedSessions.status || 'all',
+      project: savedSessions.project || 'all',
+      showEnded: !!savedSessions.showEnded,
+      sort: savedSessions.sort === 'asc' ? 'asc' : 'desc',
+      q: '',
+    },
+    conv: { q: '', sumOpen: loadPref('summaryOpen', true) !== false, showTools: !!loadPref('showTools', false), drafts: {}, expanded: {}, groups: {}, lastSend: {}, freshAfter: {}, last: loadPref('lastConversation', null) },
+    flows: { selected: null },
+    runs: { filter: 'all', msgRole: '', msgText: '', advanceTo: '', swapA: '', swapB: '', open: {} },
+    log: { q: '', errorsOnly: false, follow: true },
+    ask: { q: '', pending: false, history: [] },
+    dialog: null,
+    palette: null,
+    toasts: [],
+    busy: {},
+    focus: null,
+  },
+};
+
+// ------------------------------------------------------------------ render scheduling
+let renderer = null;
+let scheduled = false;
+let lastRender = 0;
+
+export function setRenderer(fn) { renderer = fn; }
+
+export function invalidate() {
+  if (scheduled) return;
+  scheduled = true;
+  const wait = Math.max(0, 50 - (performance.now() - lastRender));
+  setTimeout(() => {
+    requestAnimationFrame(() => {
+      scheduled = false;
+      lastRender = performance.now();
+      try { renderer?.(); } catch (err) { console.error('render failed', err); }
+    });
+  }, wait);
+}
+
+// ------------------------------------------------------------------ path binding (data-bind)
+export function setPath(target, path, value, key) {
+  const parts = path.split('.');
+  let o = target;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (o[parts[i]] == null || typeof o[parts[i]] !== 'object') o[parts[i]] = {};
+    o = o[parts[i]];
+  }
+  const last = parts[parts.length - 1];
+  if (key != null) {
+    if (o[last] == null || typeof o[last] !== 'object') o[last] = {};
+    o[last][key] = value;
+  } else {
+    o[last] = value;
+  }
+}
+
+export function getPath(target, path) {
+  return path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), target);
+}
+
+// ------------------------------------------------------------------ toasts
+let toastSeq = 0;
+
+export function dismissToast(id) {
+  const before = st.ui.toasts.length;
+  st.ui.toasts = st.ui.toasts.filter((t) => t.id !== id);
+  if (st.ui.toasts.length !== before) invalidate();
+}
+
+/** kind: info | ok | error | attn. `href` adds an "Open" link. */
+export function toast(text, { kind = 'info', title = null, href = null, ttl } = {}) {
+  const id = ++toastSeq;
+  st.ui.toasts.push({ id, text: String(text ?? ''), kind, title, href });
+  while (st.ui.toasts.length > 4) st.ui.toasts.shift();
+  setTimeout(() => dismissToast(id), ttl ?? (kind === 'error' ? 9000 : kind === 'attn' ? 8000 : 4500));
+  invalidate();
+  return id;
+}
+
+// ------------------------------------------------------------------ selectors
+export const sessionById = (id) => st.sessions.find((s) => s.id === id) || null;
+export const flowById = (id) => st.flows.find((f) => f.id === id) || null;
+export const runById = (id) => st.runDetails[id]?.data || st.runs.find((r) => r.id === id) || null;
+
+/** Flow definition for a run: its own snapshot, then the cached detail's snapshot, then the current definition. */
+export function flowForRun(run) {
+  if (!run) return null;
+  return run.flow || st.runDetails[run.id]?.data?.flow || flowById(run.flowId);
+}
+
+export function setBusy(key, on) {
+  if (on) st.ui.busy[key] = true;
+  else delete st.ui.busy[key];
+  invalidate();
+}
+
+export const isBusy = (key) => !!st.ui.busy[key];

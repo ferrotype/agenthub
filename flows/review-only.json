@@ -1,0 +1,77 @@
+{
+  "id": "review-only",
+  "name": "Review a branch / PR",
+  "description": "One session reviews the current branch (or a PR) of a repo and reports; the hub records the verdict. Optional shell check first.",
+  "roles": {
+    "reviewer": {
+      "label": "Reviewer"
+    }
+  },
+  "params": {
+    "cwd": {
+      "type": "text",
+      "label": "Repository / worktree to review (defaults to the reviewer's cwd)",
+      "default": ""
+    },
+    "base": {
+      "type": "text",
+      "label": "Base ref to diff against",
+      "default": "origin/main"
+    },
+    "focus": {
+      "type": "text",
+      "label": "What to focus on",
+      "default": "correctness, tests, regressions"
+    },
+    "testCommand": {
+      "type": "text",
+      "label": "Shell check before the review (auto-detected from the repo when empty)",
+      "default": ""
+    }
+  },
+  "hold": false,
+  "checks": {
+    "tests": {
+      "type": "shell",
+      "label": "Tests pass",
+      "command": "{{params.testCommand|auto.testCommand}}",
+      "cwd": "{{params.cwd|roles.reviewer.cwd}}",
+      "skipIfEmpty": true,
+      "timeoutSec": 600
+    }
+  },
+  "steps": [
+    {
+      "id": "review",
+      "role": "reviewer",
+      "label": "Review",
+      "prompt": "[agent-hub] Review the changes in {{params.cwd|roles.reviewer.cwd}} against {{params.base}} (`git diff {{params.base}}...HEAD`, `git log {{params.base}}..HEAD`). Focus: {{params.focus}}. Do not modify files. End your turn with the review; first line exactly APPROVED or CHANGES REQUESTED, then numbered findings with file:line and how to fix.",
+      "checks": [
+        "tests"
+      ],
+      "route": {
+        "verdict": [
+          {
+            "pattern": "^\\s*(\\*\\*)?\\s*(APPROVED|LGTM)\\b",
+            "to": "approved"
+          }
+        ],
+        "default": "changes"
+      }
+    },
+    {
+      "id": "approved",
+      "role": "reviewer",
+      "label": "Approved",
+      "terminal": true,
+      "outcome": "approved"
+    },
+    {
+      "id": "changes",
+      "role": "reviewer",
+      "label": "Changes requested",
+      "terminal": true,
+      "outcome": "changes-requested"
+    }
+  ]
+}

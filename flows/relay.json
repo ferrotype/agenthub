@@ -1,0 +1,68 @@
+{
+  "id": "relay",
+  "name": "Relay (forward final messages, no waiting)",
+  "description": "Every turn-final message of either session is forwarded to the other as context. Nobody is held; useful for two sessions working on related things that should hear about each other.",
+  "roles": {
+    "a": {
+      "label": "Session A"
+    },
+    "b": {
+      "label": "Session B"
+    }
+  },
+  "params": {
+    "maxMessages": {
+      "type": "number",
+      "label": "Stop after this many forwarded messages",
+      "default": 50
+    }
+  },
+  "hold": false,
+  "checks": {},
+  "steps": [
+    {
+      "id": "a",
+      "role": "a",
+      "label": "A speaks",
+      "prompt": "[agent-hub] Message from {{roles.b.agent}}{{#if roles.b.name}} \"{{roles.b.name}}\"{{/if}} (relay):\n---\n{{message}}\n---",
+      "skipPromptIfEmpty": "message",
+      "listen": [
+        "a",
+        "b"
+      ],
+      "maxVisits": "{{params.maxMessages}}",
+      "onExhausted": "end",
+      "route": {
+        "bySpeaker": {
+          "a": "b",
+          "b": "a"
+        }
+      }
+    },
+    {
+      "id": "b",
+      "role": "b",
+      "label": "B speaks",
+      "prompt": "[agent-hub] Message from {{roles.a.agent}}{{#if roles.a.name}} \"{{roles.a.name}}\"{{/if}} (relay):\n---\n{{message}}\n---",
+      "listen": [
+        "a",
+        "b"
+      ],
+      "maxVisits": "{{params.maxMessages}}",
+      "onExhausted": "end",
+      "route": {
+        "bySpeaker": {
+          "a": "b",
+          "b": "a"
+        }
+      }
+    },
+    {
+      "id": "end",
+      "role": "$partner",
+      "label": "Stopped",
+      "terminal": true,
+      "outcome": "done"
+    }
+  ]
+}

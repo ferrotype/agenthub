@@ -1,0 +1,23 @@
+{
+  "name": "agenthub",
+  "version": "0.1.0",
+  "description": "Local hub that connects Claude Code and Codex CLI sessions: observes them via hooks, shows them in a web UI, and relays messages between paired sessions (implementer / reviewer loops).",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "agenthub": "./server/hub.mjs"
+  },
+  "scripts": {
+    "start": "node server/hub.mjs",
+    "install-hooks": "node install.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "^0.80.10",
+    "@modelcontextprotocol/sdk": "^1.32.1",
+    "zod": "^4.6.7"
+  }
+}

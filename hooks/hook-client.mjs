@@ -1,0 +1,70 @@
+#!/usr/bin/env node
+/**
+ * agent-hub hook client — shared by Claude Code and Codex CLI.
+ *
+ * Both tools run this as a `command` hook: they pipe the hook's JSON input on
+ * stdin and read an optional JSON decision from stdout. This script forwards
+ * the input to the local hub and relays the hub's answer back verbatim.
+ *
+ *   node hook-client.mjs claude      # from ~/.claude/settings.json
+ *   node hook-client.mjs codex       # from ~/.codex/hooks.json
+ *
+ * Design rules:
+ *  - never fail the agent: any hub error -> exit 0 with empty output
+ *  - no client-side timeout: the hub decides how long a Stop hook is held
+ *    (the agent's own per-hook `timeout` is the hard upper bound)
+ *  - uses node:http (not fetch) so long-polls are not cut by undici's
+ *    300s headersTimeout
+ */
+import http from 'node:http';
+import fs from 'node:fs';
+
+const agent = process.argv[2];
+if (agent !== 'claude' && agent !== 'codex') {
+  process.stderr.write('usage: hook-client.mjs <claude|codex>\n');
+  process.exit(0);
+}
+
+const hubUrl = new URL(process.env.AGENT_HUB_URL || 'http://127.0.0.1:4777');
+const token = process.env.AGENT_HUB_TOKEN || '';
+
+let raw = '';
+try { raw = fs.readFileSync(0, 'utf8'); } catch { raw = ''; }
+let input = {};
+try { input = raw.trim() ? JSON.parse(raw) : {}; } catch { input = { raw }; }
+
+// A few environment facts the hooks' JSON does not carry.
+const env = {};
+for (const k of ['CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_HOST_SESSION_ID', 'CLAUDE_PID', 'CLAUDE_CODE_MESSAGING_SOCKET', 'TERM_PROGRAM', 'TMUX']) {
+  if (process.env[k]) env[k] = process.env[k];
+}
+if (process.ppid) env.PPID = String(process.ppid);
+
+const payload = JSON.stringify({ ...input, hub_agent: agent, hub_env: env, hub_client_version: 1 });
+
+const req = http.request({
+  host: hubUrl.hostname,
+  port: hubUrl.port || 80,
+  path: `/hook/${agent}`,
+  method: 'POST',
+  headers: {
+    'content-type': 'application/json',
+    'content-length': Buffer.byteLength(payload),
+    ...(token ? { authorization: `Bearer ${token}` } : {}),
+  },
+  // No socket timeout on purpose; see header comment.
+}, (res) => {
+  let body = '';
+  res.setEncoding('utf8');
+  res.on('data', (c) => { body += c; });
+  res.on('end', () => {
+    const text = body.trim();
+    if (res.statusCode >= 200 && res.statusCode < 300 && text && text !== '{}') {
+      // Only ever print the JSON decision object — both tools parse stdout.
+      process.stdout.write(text + '\n');
+    }
+    process.exit(0);
+  });
+});
+req.on('error', () => process.exit(0)); // hub not running: stay silent, never block the agent
+req.end(payload);

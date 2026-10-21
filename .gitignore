@@ -1,0 +1,6 @@
+node_modules/
+*.log
+.DS_Store
+# machine-specific hook configs written by `node install.mjs --project .`
+.claude/settings.json
+.codex/hooks.json

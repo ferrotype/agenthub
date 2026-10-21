@@ -1,0 +1,36 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { startHub } from './helpers.mjs';
+
+test('state survives restart; running runs keep going; token auth', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-hub-restart-'));
+  let H = await startHub({ home, env: { AGENT_HUB_HOLD_SECONDS: '1' } });
+  await H.hook('claude', 'p1', 'SessionStart', { source: 'startup' }); await H.hook('codex', 'p2', 'SessionStart', { source: 'startup' });
+  const run = (await H.api('/api/runs', { flowId: 'ping-pong', bindings: { a: 'claude:p1', b: 'codex:p2' }, params: { task: 'T' } })).body;
+  await H.hook('claude', 'p1', 'UserPromptSubmit', { prompt: 'go' });
+  await H.hook('claude', 'p1', 'Stop', { last_assistant_message: 'line 1' }); // held 1s then times out
+  await H.stop();
+  H = await startHub({ home, env: { AGENT_HUB_HOLD_SECONDS: '1' } });
+  const st = (await H.api('/api/state')).body;
+  assert.ok(st.sessions.some((s) => s.id === 'claude:p1' && s.status !== 'waiting'));
+  const R = st.runs.find((r) => r.id === run.id);
+  assert.equal(R.status, 'running', 'a run with an expectation keeps running across restarts');
+  assert.equal(R.step, 'b-turn');
+  // the partner answers after the restart → continues
+  await H.hook('codex', 'p2', 'UserPromptSubmit', { prompt: 'x' });
+  const r = await H.hook('codex', 'p2', 'Stop', { last_assistant_message: 'DONE all good' });
+  assert.deepEqual(r.body, {});
+  assert.equal((await H.api(`/api/runs/${run.id}`)).body.status, 'done');
+  await H.stop();
+  // token auth
+  H = await startHub({ env: { AGENT_HUB_TOKEN: 'sekrit' } });
+  assert.equal((await fetch(`${H.base}/api/state`)).status, 401);
+  assert.equal((await fetch(`${H.base}/api/state?token=sekrit`)).status, 200);
+  assert.equal((await H.api('/api/state')).status, 200);
+  assert.equal((await fetch(`${H.base}/`)).status, 200, 'UI shell is public');
+  assert.equal((await fetch(`${H.base}/hook/claude`, { method: 'POST', body: '{}' })).status, 401);
+  await H.stop();
+});

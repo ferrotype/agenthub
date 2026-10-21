@@ -1,0 +1,118 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { startHub, sleep } from './helpers.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const run = (script, args, { input, env = {} } = {}) => new Promise((resolve) => {
+  const c = spawn(process.execPath, [path.join(ROOT, 'hooks', script), ...args], { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+  let out = '', err = '';
+  c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
+  c.on('close', (code) => resolve({ code, out, err }));
+  c.stdin.end(input ?? '');
+});
+
+test('hook-client: forwards to the hub, prints only non-empty decisions, never fails the agent', async () => {
+  const H = await startHub();
+  const base = { session_id: 'hc-1', cwd: H.tmp, hook_event_name: 'SessionStart', source: 'startup' };
+  let r = await run('hook-client.mjs', ['claude'], { input: JSON.stringify(base), env: { AGENT_HUB_URL: H.base } });
+  assert.equal(r.code, 0); assert.equal(r.out, '', 'empty decision prints nothing');
+  assert.equal((await H.api('/api/sessions/claude:hc-1')).status, 200);
+  await H.api('/api/sessions/claude:hc-1/send', { text: 'injected' });
+  r = await run('hook-client.mjs', ['claude'], { input: JSON.stringify({ ...base, hook_event_name: 'UserPromptSubmit', prompt: 'hi' }), env: { AGENT_HUB_URL: H.base } });
+  assert.equal(r.code, 0); assert.match(JSON.parse(r.out).hookSpecificOutput.additionalContext, /injected/);
+  // hub down → silent exit 0, fast
+  const t0 = Date.now();
+  r = await run('hook-client.mjs', ['codex'], { input: JSON.stringify(base), env: { AGENT_HUB_URL: 'http://127.0.0.1:1' } });
+  assert.equal(r.code, 0); assert.equal(r.out, ''); assert.ok(Date.now() - t0 < 2000);
+  // garbage stdin, bad agent name
+  r = await run('hook-client.mjs', ['claude'], { input: 'not json', env: { AGENT_HUB_URL: H.base } }); assert.equal(r.code, 0);
+  r = await run('hook-client.mjs', ['gemini'], { input: '{}' }); assert.equal(r.code, 0); assert.match(r.err, /usage/);
+  // token
+  await H.stop();
+  const T = await startHub({ env: { AGENT_HUB_TOKEN: 'tok' } });
+  r = await run('hook-client.mjs', ['claude'], { input: JSON.stringify(base), env: { AGENT_HUB_URL: T.base } });
+  assert.equal((await T.api('/api/sessions/claude:hc-1')).status, 404, 'unauthorized post was ignored');
+  r = await run('hook-client.mjs', ['claude'], { input: JSON.stringify(base), env: { AGENT_HUB_URL: T.base, AGENT_HUB_TOKEN: 'tok' } });
+  assert.equal((await T.api('/api/sessions/claude:hc-1')).status, 200);
+  await T.stop();
+});
+
+test('mailbox: exits 2 with the message when woken, 0 when replaced or on hub loss', async () => {
+  const H = await startHub();
+  await H.hook('claude', 'mb-1', 'SessionStart', { source: 'startup' });
+  const input = JSON.stringify({ session_id: 'mb-1', hook_event_name: 'Stop' });
+  const p1 = run('mailbox.mjs', ['claude'], { input, env: { AGENT_HUB_URL: H.base } });
+  await H.until((s) => s.sessions.find((x) => x.id === 'claude:mb-1')?.mailbox, 5000);
+  const p2 = run('mailbox.mjs', ['claude'], { input, env: { AGENT_HUB_URL: H.base } });
+  const r1 = await p1; assert.equal(r1.code, 0, 'replaced poller exits quietly');
+  await H.until((s) => s.sessions.find((x) => x.id === 'claude:mb-1')?.mailbox, 5000);
+  const sent = await H.api('/api/sessions/claude:mb-1/send', { text: 'wake up now' });
+  assert.equal(sent.body.transport, 'mailbox');
+  const r2 = await p2; assert.equal(r2.code, 2); assert.equal(r2.err, 'wake up now');
+  // no session id → exit 0 immediately; hub down → exit 0
+  assert.equal((await run('mailbox.mjs', ['claude'], { input: '{}', env: { AGENT_HUB_URL: H.base } })).code, 0);
+  assert.equal((await run('mailbox.mjs', ['claude'], { input, env: { AGENT_HUB_URL: 'http://127.0.0.1:1' } })).code, 0);
+  const p3 = run('mailbox.mjs', ['claude'], { input, env: { AGENT_HUB_URL: H.base } });
+  await H.until((s) => s.sessions.find((x) => x.id === 'claude:mb-1')?.mailbox, 5000);
+  await H.stop();
+  assert.equal((await p3).code, 0, 'hub shutdown releases the poller cleanly');
+});
+
+test('install.mjs: user-level install/uninstall against a fake HOME, idempotent', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-hub-install-'));
+  fs.mkdirSync(path.join(home, '.claude')); fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ model: 'x', hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] } }));
+  const env = { ...process.env, HOME: home, AGENT_HUB_HOME: path.join(home, '.agent-hub') };
+  const out = execFileSync(process.execPath, [path.join(ROOT, 'install.mjs')], { env, encoding: 'utf8' });
+  assert.match(out, /hook scripts copied/);
+  const cl = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'));
+  assert.equal(cl.model, 'x', 'other settings preserved');
+  assert.equal(cl.hooks.Stop[0].hooks[0].command, 'echo mine', 'existing hook preserved');
+  assert.equal(cl.hooks.Stop.length, 2); assert.equal(cl.hooks.Stop[1].hooks.length, 2, 'client + mailbox on Stop');
+  assert.ok(cl.hooks.Stop[1].hooks[1].asyncRewake);
+  assert.ok(fs.existsSync(path.join(home, '.agent-hub', 'hooks', 'hook-client.mjs')));
+  const cx = JSON.parse(fs.readFileSync(path.join(home, '.codex', 'hooks.json'), 'utf8'));
+  assert.deepEqual(Object.keys(cx.hooks).sort(), ['Interrupt', 'PostToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  assert.equal(cx.hooks.SessionEnd[0].hooks[0].timeout, 3, 'codex SessionEnd max timeout');
+  execFileSync(process.execPath, [path.join(ROOT, 'install.mjs')], { env, encoding: 'utf8' }); // again
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8')).hooks.Stop.length, 2, 'idempotent');
+  execFileSync(process.execPath, [path.join(ROOT, 'install.mjs'), '--uninstall'], { env, encoding: 'utf8' });
+  const after = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'));
+  assert.deepEqual(after.hooks, { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] }, 'only ours removed');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, '.codex', 'hooks.json'), 'utf8')).hooks, {});
+  assert.ok(fs.readdirSync(path.join(home, '.claude')).some((f) => f.includes('agent-hub.bak')), 'backup written');
+  // project-level
+  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-hub-proj-'));
+  execFileSync(process.execPath, [path.join(ROOT, 'install.mjs'), '--project', proj, '--claude'], { env, encoding: 'utf8' });
+  assert.ok(fs.existsSync(path.join(proj, '.claude', 'settings.json'))); assert.ok(!fs.existsSync(path.join(proj, '.codex', 'hooks.json')));
+});
+
+test('burst: 300 concurrent hook events keep state consistent', async () => {
+  const H = await startHub();
+  await H.hook('claude', 'burst', 'SessionStart', { source: 'startup' });
+  await H.hook('claude', 'burst', 'UserPromptSubmit', { prompt: 'go' });
+  await Promise.all(Array.from({ length: 300 }, (_, i) => H.hook('claude', 'burst', 'PostToolUse', { tool_name: 'Read', tool_input: { file_path: `/f/${i}` }, tool_use_id: `t${i}` })));
+  const s = (await H.api('/api/sessions/claude:burst')).body;
+  assert.equal(s.toolCalls, 300); assert.equal(s.status, 'working');
+  assert.ok(s.messages.length <= 400);
+  assert.ok(s.messages.some((m) => m.kind === 'user'), 'conversation survives tool eviction');
+  await H.hook('claude', 'burst', 'Stop', { last_assistant_message: 'done' });
+  await sleep(400); // store debounce
+  const state = JSON.parse(fs.readFileSync(path.join(H.tmp, 'hub', 'state.json'), 'utf8'));
+  assert.equal(state.sessions['claude:burst'].toolCalls, 300);
+  await H.stop();
+});
+
+test('inlineHooks: every lifecycle event, quoted paths, async where expected', async () => {
+  const { inlineHooks } = await import('../server/adapters.mjs');
+  const cx = inlineHooks('codex', '/some dir/hook-client.mjs');
+  assert.deepEqual(Object.keys(cx).sort(), ['Interrupt', 'PostToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  assert.match(cx.Stop[0].hooks[0].command, /"\/some dir\/hook-client.mjs" codex$/);
+  assert.equal(cx.PostToolUse[0].hooks[0].async, true); assert.equal(cx.SessionEnd[0].hooks[0].timeout, 3);
+  const cl = inlineHooks('claude', '/x/hook-client.mjs');
+  assert.ok(!cl.Interrupt, 'claude has no Interrupt event'); assert.match(cl.SessionStart[0].hooks[0].command, / claude$/);
+});

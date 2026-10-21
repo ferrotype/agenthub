@@ -1,0 +1,124 @@
+{
+  "id": "implement-review",
+  "name": "Implement \u2192 review loop",
+  "description": "The implementer works on a task; when it ends a turn the reviewer reviews the actual diff. CHANGES REQUESTED goes back as the implementer's next instruction; APPROVED finishes. Optional shell check (tests) runs after every implementer turn.",
+  "roles": {
+    "implementer": {
+      "label": "Implementer (main)",
+      "hint": "the session that writes the code"
+    },
+    "reviewer": {
+      "label": "Reviewer",
+      "hint": "prefer the other tool for an independent view"
+    }
+  },
+  "params": {
+    "task": {
+      "type": "text",
+      "label": "Task for the implementer (leave empty if it is already working)",
+      "default": ""
+    },
+    "testCommand": {
+      "type": "text",
+      "label": "Shell check run in the implementer's tree after each of its turns (auto-detected from the repo when empty)",
+      "default": ""
+    },
+    "maxRounds": {
+      "type": "number",
+      "label": "Max review rounds",
+      "default": 5
+    },
+    "postToGithub": {
+      "type": "boolean",
+      "label": "Ask the reviewer to post the review on the PR (gh)",
+      "default": false
+    }
+  },
+  "hold": true,
+  "checks": {
+    "tests": {
+      "type": "shell",
+      "label": "Tests pass",
+      "command": "{{params.testCommand|auto.testCommand}}",
+      "cwd": "{{roles.implementer.cwd}}",
+      "skipIfEmpty": true,
+      "timeoutSec": 600
+    },
+    "verdict-present": {
+      "type": "regex",
+      "label": "Review starts with a verdict",
+      "pattern": "^\\s*(\\*\\*)?\\s*(APPROVED|CHANGES REQUESTED)",
+      "flags": "i"
+    }
+  },
+  "steps": [
+    {
+      "id": "implement",
+      "role": "implementer",
+      "label": "Implement",
+      "prompt": "[agent-hub] You are the IMPLEMENTER in flow run {{run.id}}. A {{roles.reviewer.agent}} session will review your work.\n\nTask:\n---\n{{params.task}}\n---\nWork in {{roles.implementer.cwd}}. When you finish a complete, reviewable increment, end your turn with a summary of what you changed and how you verified it. That final message is relayed to the reviewer automatically; their review arrives as your next instruction.",
+      "skipPromptIfEmpty": "params.task",
+      "checks": [
+        "tests"
+      ],
+      "next": "review"
+    },
+    {
+      "id": "review",
+      "role": "reviewer",
+      "label": "Review",
+      "prompt": "[agent-hub] You are the REVIEWER in flow run {{run.id}} (review round {{run.round}} of {{params.maxRounds}}). The implementer is a {{roles.implementer.agent}} session{{#if roles.implementer.name}} \"{{roles.implementer.name}}\"{{/if}}; its working tree is {{roles.implementer.cwd}}{{#if roles.implementer.branch}} (branch {{roles.implementer.branch}}){{/if}}.\n\nThe implementer just finished and reported:\n---\n{{message}}\n---\n{{#if checks}}Automated checks the hub ran on that tree:\n{{checks}}\n\n{{/if}}Review the actual changes in that working tree: run `git -C \"{{roles.implementer.cwd}}\" status --short`, `git -C \"{{roles.implementer.cwd}}\" diff` (and `diff --cached`, `log -n 5`), and read the touched files. Look for bugs, missing or weak tests, regressions, and deviations from the task. Do NOT edit files in the implementer's tree.\n\nEnd your turn with the review as your final message. Its first line must be exactly one of:\nAPPROVED \u2014 the work is acceptable (minor notes may follow), or\nCHANGES REQUESTED \u2014 followed by a numbered list of concrete findings (file:line, what is wrong, how to fix).{{#if params.postToGithub}}\n\nAlso post the same review on the pull request for this branch with `gh pr review` (or `gh pr comment` if a formal review is not possible); if no PR exists, say so in your message.{{/if}}",
+      "checks": [
+        "verdict-present"
+      ],
+      "maxVisits": "{{params.maxRounds}}",
+      "onExhausted": "exhausted",
+      "route": {
+        "verdict": [
+          {
+            "pattern": "^\\s*(\\*\\*)?\\s*(APPROVED|LGTM)\\b",
+            "to": "finish"
+          },
+          {
+            "pattern": "CHANGES\\s+REQUESTED",
+            "to": "fix"
+          }
+        ],
+        "llm": {
+          "question": "Did the reviewer approve the work or request changes?",
+          "options": {
+            "finish": "the reviewer approved / has no blocking findings",
+            "fix": "the reviewer requests changes or found blocking problems"
+          }
+        },
+        "default": "fix"
+      }
+    },
+    {
+      "id": "fix",
+      "role": "implementer",
+      "label": "Fix",
+      "prompt": "[agent-hub] Review round {{run.round}} from the REVIEWER ({{roles.reviewer.agent}}):\n---\n{{message}}\n---\nAddress every finding (or state precisely why a finding is wrong), run the relevant tests, and end your turn with a summary of what you changed. The reviewer will check again.",
+      "checks": [
+        "tests"
+      ],
+      "next": "review"
+    },
+    {
+      "id": "finish",
+      "role": "implementer",
+      "label": "Approved",
+      "terminal": true,
+      "outcome": "approved",
+      "prompt": "[agent-hub] The reviewer APPROVED the work after {{run.fromRound}} review round(s):\n---\n{{message}}\n---\nWrap up: leave the tree in the state the task requires (commit/push if that was asked), then end your turn with a final summary. No further review will be requested."
+    },
+    {
+      "id": "exhausted",
+      "role": "implementer",
+      "label": "Needs a human",
+      "terminal": true,
+      "outcome": "failed",
+      "prompt": "[agent-hub] The review loop stopped after {{run.fromRound}} rounds without approval. Last review:\n---\n{{message}}\n---\nEnd your turn with a summary of the remaining open findings so a human can decide."
+    }
+  ]
+}

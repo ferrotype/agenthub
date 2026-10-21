@@ -1,0 +1,379 @@
+/**
+ * agent-hub web UI entry point: shell (rail + top bar), hash routing, event delegation,
+ * keyboard shortcuts, theme, and the render loop (morphing the DOM from state).
+ */
+import { html, raw, cls } from './lib/html.js';
+import { morph, markRendered } from './lib/morph.js';
+import { icon } from './lib/icons.js';
+import * as F from './lib/format.js';
+import { st, invalidate, setRenderer, setPath, savePref, saveTheme, dismissToast } from './lib/store.js';
+import { token } from './lib/api.js';
+import { loadState, loadLog, loadLlm, loadSession, loadRun, connectLive, clearUnread, isOpenConversation } from './lib/ops.js';
+import { VIEWS, parseRoute, navView } from './views/nav.js';
+import { lamp } from './views/components.js';
+import { renderOverview, overviewActions, attentionItems } from './views/overview.js';
+import { renderSessions, sessionsActions, persistSessionFilters } from './views/sessions.js';
+import { renderConversations, conversationsActions, transcriptDrawer } from './views/conversations.js';
+import { renderFlows, flowsActions } from './views/flows.js';
+import { renderRepos, reposActions } from './views/repos.js';
+import { renderActivity, activityActions } from './views/activity.js';
+import { renderDialog, dialogActions, confirmHandlers, closeDialog } from './views/dialogs.js';
+import { renderPalette, paletteActions, openPalette, closePalette, movePalette, runPaletteItem, setPaletteRunner } from './views/palette.js';
+
+const root = document.getElementById('app');
+
+// ------------------------------------------------------------------ theme
+const media = window.matchMedia('(prefers-color-scheme: light)');
+const effectiveTheme = () => st.ui.theme || (media.matches ? 'light' : 'dark');
+function applyTheme() {
+  if (st.ui.theme) document.documentElement.dataset.theme = st.ui.theme;
+  else delete document.documentElement.dataset.theme;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', effectiveTheme() === 'light' ? '#eef1f5' : '#11161d');
+}
+media.addEventListener?.('change', () => { applyTheme(); invalidate(); });
+
+// ------------------------------------------------------------------ actions
+const ACTIONS = {
+  ...overviewActions,
+  ...sessionsActions,
+  ...conversationsActions,
+  ...flowsActions,
+  ...reposActions,
+  ...activityActions,
+  ...dialogActions,
+  ...paletteActions,
+  'open-session': (el) => { location.hash = `#/conversations/${encodeURIComponent(el.dataset.id)}`; },
+  'toggle-theme': () => {
+    st.ui.theme = effectiveTheme() === 'dark' ? 'light' : 'dark';
+    saveTheme(st.ui.theme);
+    applyTheme();
+    invalidate();
+  },
+  'toast-close': (el) => dismissToast(Number(el.dataset.id)),
+  retry: () => { loadState(); loadLog(); connectLive(); },
+};
+Object.assign(confirmHandlers, ACTIONS);
+setPaletteRunner((name) => ACTIONS[name]?.(document.body, new Event('click')));
+
+// ------------------------------------------------------------------ shell
+const TITLES = { overview: 'Overview', sessions: 'Sessions', conversations: 'Conversations', flows: 'Flows', runs: 'Runs', repos: 'Repos', activity: 'Activity' };
+
+function brandMark() {
+  return raw('<svg class="brand-mark" width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><path class="bm-line" d="M5 18.5C5 9 21 9 21 18.5"/><path class="bm-line" d="M3 18.5h20"/><circle class="bm-claude" cx="5" cy="18.5" r="3"/><rect class="bm-codex" x="18.6" y="16.1" width="4.8" height="4.8" rx=".8" transform="rotate(45 21 18.5)"/><circle class="bm-hub" cx="13" cy="18.5" r="3.4"/></svg>');
+}
+
+function navBadge(id) {
+  if (id === 'overview') { const n = attentionItems().length; return n ? html`<span class="nav-badge nav-badge-hot" title="${F.plural(n, 'item')} need you">${n}</span>` : ''; }
+  if (id === 'sessions') { const n = st.sessions.filter(F.isLive).length; return n ? html`<span class="nav-badge">${n}</span>` : ''; }
+  if (id === 'conversations') { const n = Object.values(st.unread).reduce((a, b) => a + b, 0); return n ? html`<span class="nav-badge nav-badge-unread" title="${F.plural(n, 'unread message')}">${n > 99 ? '99+' : n}</span>` : ''; }
+  if (id === 'flows') { const n = st.runs.filter((r) => r.status === 'running').length; return n ? html`<span class="nav-badge nav-badge-live" title="${F.plural(n, 'running flow')}">${n}</span>` : ''; }
+  if (id === 'repos') { const n = st.repos.length; return n ? html`<span class="nav-badge">${n}</span>` : ''; }
+  return '';
+}
+
+function rail() {
+  const cur = navView(st.route);
+  return html`<nav class="rail" aria-label="Main">
+    <a class="brand" href="#/overview" aria-label="agent hub overview">${brandMark()}<span class="brand-name">agent hub</span></a>
+    <ul class="nav">${VIEWS.map((v, i) => html`<li><a class="${cls('nav-item', cur === v.id && 'is-on')}" href="${v.href}"${cur === v.id ? raw(' aria-current="page"') : ''} title="${`${v.label} (${i + 1})`}">${icon(v.icon, 18)}<span class="nav-label">${v.label}</span>${navBadge(v.id)}<kbd class="nav-kbd">${i + 1}</kbd></a></li>`)}</ul>
+    <div class="rail-foot">
+      <button type="button" class="btn btn-primary rail-spawn" data-act="open-spawn" title="Spawn an agent">${icon('terminal')}<span>Spawn agent</span></button>
+      <p class="rail-meta mono" title="${st.hub.home || ''}">${st.hub.version ? `hub ${st.hub.version}` : 'hub'}</p>
+    </div>
+  </nav>`;
+}
+
+function connBadge() {
+  const c = st.conn;
+  const label = c === 'live' ? 'Live' : c === 'down' ? 'Offline' : 'Reconnecting';
+  const title = c === 'live' ? 'Receiving live events from the hub' : c === 'down' ? 'The live event stream is down; retrying with backoff' : 'Connecting to the live event stream…';
+  return html`<span class="${cls('conn', `conn-${c}`)}" title="${title}" role="status">${lamp(c === 'live' ? 'working' : c === 'down' ? 'attention' : 'waiting')}<span>${label}</span></span>`;
+}
+
+function topbar() {
+  const live = st.sessions.filter(F.isLive).length;
+  const running = st.runs.filter((r) => r.status === 'running').length;
+  const attn = attentionItems().length;
+  const dark = effectiveTheme() === 'dark';
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  return html`<header class="topbar">
+    <h1 class="topbar-title">${TITLES[st.route.view] || 'agent hub'}</h1>
+    <div class="topbar-stats">
+      ${connBadge()}
+      <a class="stat" href="#/sessions" title="Live sessions"><strong>${live}</strong> live</a>
+      <a class="stat" href="#/runs" title="Running flows"><strong>${running}</strong> running</a>
+      <a class="${cls('stat', attn > 0 && 'stat-hot')}" href="#/overview" title="Unacknowledged alerts and sessions that need you"><strong>${attn}</strong> ${attn === 1 ? 'needs' : 'need'} you</a>
+    </div>
+    <div class="topbar-actions">
+      <button type="button" class="btn btn-sm" data-act="open-send-to" title="Send a message to any live session">${icon('send')}<span class="hide-narrow">Send to…</span></button>
+      <button type="button" class="btn btn-sm search-btn" data-act="open-palette" aria-keyshortcuts="${mac ? 'Meta+K' : 'Control+K'}">${icon('search')}<span class="hide-narrow">Jump to…</span><kbd>${mac ? '⌘K' : 'Ctrl K'}</kbd></button>
+      <button type="button" class="btn btn-ghost btn-icon btn-sm" data-act="toggle-theme" aria-label="${dark ? 'Switch to light theme' : 'Switch to dark theme'}" title="${dark ? 'Light theme' : 'Dark theme'}">${icon(dark ? 'sun' : 'moon')}</button>
+    </div>
+  </header>`;
+}
+
+function unreachable() {
+  const auth = st.loadErrorStatus === 401;
+  return html`<div class="view-pad"><div class="fatal">
+    <p class="fatal-title">${auth ? (token ? 'The hub rejected this token.' : 'This hub needs a token.') : `Can't reach the hub at ${location.host}.`}</p>
+    <p class="fatal-body">${auth ? html`The hub was started with <code class="mono">AGENT_HUB_TOKEN</code>. Open this page as <code class="mono">${location.origin}/?token=…</code> with that value.` : st.loadError}</p>
+    ${auth ? '' : html`<p class="fatal-body">Start it with <code class="mono">node server/hub.mjs</code>. This page keeps retrying on its own.</p>`}
+    <button type="button" class="btn btn-primary" data-act="retry">${icon('refresh')}<span>Try again</span></button>
+  </div></div>`;
+}
+
+function viewContent() {
+  if (!st.booted && st.loadError) return unreachable();
+  switch (st.route.view) {
+    case 'sessions': return renderSessions();
+    case 'conversations': return renderConversations();
+    case 'flows':
+    case 'runs': return renderFlows();
+    case 'repos': return renderRepos();
+    case 'activity': return renderActivity();
+    default: return renderOverview();
+  }
+}
+
+function toasts() {
+  const ic = { ok: 'check', error: 'alert', attn: 'alert', info: 'info' };
+  return html`<div class="toasts" aria-live="polite">${st.ui.toasts.map((t) => html`<div class="${cls('toast', `toast-${t.kind}`)}" data-key="${`t${t.id}`}" role="${t.kind === 'error' ? 'alert' : 'status'}">
+    <span class="toast-ic">${icon(ic[t.kind] || 'info', 16)}</span>
+    <div class="toast-body">${t.title ? html`<p class="toast-title">${t.title}</p>` : ''}<p class="toast-text">${t.text}</p></div>
+    ${t.href ? html`<a class="toast-link" href="${t.href}">Open</a>` : ''}
+    <button type="button" class="btn btn-ghost btn-icon btn-sm" data-act="toast-close" data-id="${t.id}" aria-label="Dismiss">${icon('x', 14)}</button>
+  </div>`)}</div>`;
+}
+
+function shell() {
+  const v = navView(st.route);
+  return html`<div class="${cls('app', st.conn === 'down' && 'is-offline')}">
+    ${rail()}
+    <div class="main">
+      ${topbar()}
+      ${st.booted && st.loadError ? html`<div class="banner banner-error" role="alert">${icon('alert', 16)}<span>Lost contact with the hub: ${st.loadError}</span><span class="grow"></span><button type="button" class="btn btn-sm" data-act="retry">Retry now</button></div>` : ''}
+      <main class="${cls('view', `view-${v}`)}" id="view">${viewContent()}</main>
+    </div>
+  </div>
+  ${st.route.view === 'conversations' ? transcriptDrawer() : ''}
+  ${renderDialog()}
+  ${renderPalette()}
+  ${toasts()}`;
+}
+
+// ------------------------------------------------------------------ render
+const scroll = { timeline: { sid: null, stick: true }, log: true };
+
+function render() {
+  morph(root, shell());
+  afterRender();
+}
+
+function afterRender() {
+  // focus requests (dialogs, palette, drawer)
+  if (st.ui.focus) {
+    const el = document.querySelector(st.ui.focus);
+    st.ui.focus = null;
+    if (el) { try { el.focus({ preventScroll: false }); if (el.select && el.matches('input[type="text"], input:not([type])')) el.select(); } catch { /* not focusable */ } }
+  }
+  // conversation timeline sticks to the bottom unless the reader scrolled up
+  const tl = document.getElementById('timeline');
+  if (tl) {
+    const sid = tl.dataset.session;
+    if (scroll.timeline.sid !== sid) { scroll.timeline = { sid, stick: true }; }
+    if (scroll.timeline.stick) tl.scrollTop = tl.scrollHeight;
+  }
+  const log = document.getElementById('hub-log');
+  if (log && st.ui.log.follow) log.scrollTop = log.scrollHeight;
+  const on = document.querySelector('.pal-item.is-on');
+  if (on) on.scrollIntoView({ block: 'nearest' });
+  ensureRouteData();
+}
+
+/** Idempotent: make sure the data the current route shows is loading or loaded. */
+function ensureRouteData() {
+  const r = st.route;
+  if (r.view === 'conversations' && r.id && !st.details[r.id]) loadSession(r.id).then(() => setFreshBaseline(r.id));
+  if (r.view === 'runs') {
+    const id = r.id || st.runs[0]?.id;
+    if (id && !st.runDetails[id]) loadRun(id);
+  }
+}
+
+function setFreshBaseline(id) {
+  if (st.ui.conv.freshAfter[id] !== undefined) return;
+  const msgs = st.details[id]?.data?.messages || [];
+  st.ui.conv.freshAfter[id] = msgs.reduce((m, x) => (typeof x.id === 'number' && x.id > m ? x.id : m), 0);
+}
+
+document.addEventListener('scroll', (e) => {
+  const t = e.target;
+  if (t && t.id === 'timeline') scroll.timeline.stick = t.scrollHeight - t.scrollTop - t.clientHeight < 48;
+}, true);
+
+// ------------------------------------------------------------------ routing
+function onRoute() {
+  const prev = st.route;
+  const r = parseRoute(location.hash);
+  st.route = r;
+  if (r.view === 'conversations') {
+    if (!r.id) {
+      const last = st.ui.conv.last && st.sessions.some((s) => s.id === st.ui.conv.last) ? st.ui.conv.last : null;
+      const pick = last || F.sortSessions(st.sessions.filter(F.isLive))[0]?.id || null;
+      if (pick) { location.replace(`#/conversations/${encodeURIComponent(pick)}`); return; }
+    } else {
+      st.ui.conv.last = r.id;
+      savePref('lastConversation', r.id);
+      clearUnread(r.id);
+      if (prev.view !== 'conversations' || prev.id !== r.id) {
+        delete st.ui.conv.freshAfter[r.id];
+        loadSession(r.id).then(() => setFreshBaseline(r.id));
+        if (st.transcript && st.transcript.id !== r.id) st.transcript = null;
+      }
+    }
+  } else if (st.transcript) {
+    st.transcript = null;
+  }
+  if (r.view === 'runs' && r.id && (prev.view !== 'runs' || prev.id !== r.id)) loadRun(r.id);
+  if (r.view === 'activity' && prev.view !== 'activity') loadLlm();
+  if (r.view !== 'conversations' && (navView(prev) !== navView(r) || prev.id !== r.id)) document.getElementById('view')?.scrollTo?.(0, 0);
+  invalidate();
+}
+
+// ------------------------------------------------------------------ events
+function runAction(name, el, ev) {
+  const fn = ACTIONS[name];
+  if (!fn) return;
+  try {
+    const out = fn(el, ev);
+    if (out && typeof out.catch === 'function') out.catch((err) => console.error(`action ${name} failed`, err));
+  } catch (err) {
+    console.error(`action ${name} failed`, err);
+  }
+}
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest?.('[data-act]');
+  if (!el) return;
+  const act = el.dataset.act;
+  if (act === 'open-session') {
+    const inner = e.target.closest('a, button, input, select, textarea, label, summary');
+    if (inner && inner !== el && el.contains(inner)) return;
+  }
+  if (el.tagName === 'A' || el.tagName === 'SUMMARY') e.preventDefault();
+  runAction(act, el, e);
+});
+
+document.addEventListener('submit', (e) => {
+  const form = e.target.closest?.('form[data-submit]');
+  if (!form) return;
+  e.preventDefault();
+  runAction(form.dataset.submit, form, e);
+});
+
+function onBind(e) {
+  const el = e.target;
+  if (!el?.matches?.('[data-bind]')) return;
+  const textual = el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !['checkbox', 'radio'].includes(el.type));
+  if (e.type === 'change' && textual && el.type !== 'number') return;
+  let v;
+  if (el.type === 'checkbox') v = el.checked;
+  else if (el.type === 'radio') { if (!el.checked) return; v = el.value; }
+  else if (el.type === 'number') v = el.value === '' ? '' : Number(el.value);
+  else v = el.value;
+  setPath(st, el.dataset.bind, v, el.dataset.bindKey ?? null);
+  markRendered(el);
+  if (el.dataset.persist === 'sessions') persistSessionFilters();
+  if (el.dataset.persist === 'showTools') savePref('showTools', !!st.ui.conv.showTools);
+  if (el.hasAttribute('data-palette-input') && st.ui.palette) st.ui.palette.idx = 0;
+  if (el.hasAttribute('data-rerender')) invalidate();
+}
+document.addEventListener('input', onBind);
+document.addEventListener('change', onBind);
+
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+document.addEventListener('keydown', (e) => {
+  const k = e.key;
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && (k === 'k' || k === 'K')) {
+    e.preventDefault();
+    if (st.ui.palette) closePalette(); else if (!st.ui.dialog) openPalette();
+    return;
+  }
+  if (k === 'Escape') {
+    if (st.ui.palette) { e.preventDefault(); closePalette(); return; }
+    if (st.ui.dialog) { e.preventDefault(); if (!st.ui.dialog.busy) closeDialog(); return; }
+    if (st.transcript && st.route.view === 'conversations') { e.preventDefault(); st.transcript = null; invalidate(); return; }
+    return;
+  }
+  if (st.ui.palette) {
+    if (k === 'ArrowDown' || (k === 'Tab' && !e.shiftKey)) { e.preventDefault(); movePalette(1); }
+    else if (k === 'ArrowUp' || (k === 'Tab' && e.shiftKey)) { e.preventDefault(); movePalette(-1); }
+    else if (k === 'Enter') { e.preventDefault(); runPaletteItem(st.ui.palette.idx); }
+    return;
+  }
+  // Cmd/Ctrl+Enter submits the form around a textarea marked data-enter-submit
+  if (k === 'Enter' && mod && e.target.matches?.('[data-enter-submit]')) {
+    e.preventDefault();
+    e.target.form?.requestSubmit();
+    return;
+  }
+  if (k === 'Tab') {
+    const box = st.ui.dialog ? document.querySelector('.dlg') : st.transcript && st.route.view === 'conversations' ? document.querySelector('.drawer') : null;
+    if (!box) return;
+    const list = [...box.querySelectorAll(FOCUSABLE)].filter((x) => x.offsetParent !== null || x.getClientRects().length);
+    if (!list.length) return;
+    const first = list[0];
+    const last = list[list.length - 1];
+    if (!box.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    return;
+  }
+  if (st.ui.dialog) return;
+  // Enter / Space on focusable rows and cards that act like links
+  if ((k === 'Enter' || k === ' ') && e.target.matches?.('[data-act][tabindex]') && !/^(A|BUTTON|INPUT|TEXTAREA|SELECT|SUMMARY)$/.test(e.target.tagName)) {
+    e.preventDefault();
+    runAction(e.target.dataset.act, e.target, e);
+    return;
+  }
+  const typing = e.target.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
+  if (typing || mod || e.altKey) return;
+  if (/^[1-6]$/.test(k)) {
+    e.preventDefault();
+    location.hash = VIEWS[Number(k) - 1].href;
+    return;
+  }
+  if (k === '/') {
+    const s = document.querySelector('#view [data-search]');
+    if (s) { e.preventDefault(); s.focus(); s.select?.(); }
+  }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (st.route.view === 'conversations' && st.route.id && isOpenConversation(st.route.id)) clearUnread(st.route.id);
+  if (st.conn === 'down') connectLive();
+  invalidate();
+});
+
+window.addEventListener('hashchange', onRoute);
+
+// relative times ("12s ago") stay fresh
+setInterval(() => { if (document.visibilityState === 'visible') invalidate(); }, 5000);
+
+// ------------------------------------------------------------------ boot
+applyTheme();
+setRenderer(render);
+st.route = parseRoute(location.hash);
+if (!location.hash) history.replaceState(null, '', `${location.pathname}${location.search}#/overview`);
+render();
+onRoute();
+loadState().then(() => {
+  if (st.route.view === 'conversations' && !st.route.id) onRoute();
+  invalidate();
+});
+loadLog();
+connectLive();

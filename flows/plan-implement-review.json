@@ -1,0 +1,149 @@
+{
+  "id": "plan-implement-review",
+  "name": "Plan \u2192 implement \u2192 review",
+  "description": "A planner writes a short plan (no code), the implementer executes it, the reviewer reviews the diff against the plan. Three roles; two sessions can be bound to two of them (e.g. the reviewer also plans).",
+  "roles": {
+    "planner": {
+      "label": "Planner",
+      "hint": "writes the plan, touches no files"
+    },
+    "implementer": {
+      "label": "Implementer"
+    },
+    "reviewer": {
+      "label": "Reviewer",
+      "hint": "prefer the other tool"
+    }
+  },
+  "params": {
+    "task": {
+      "type": "text",
+      "label": "Task",
+      "required": true
+    },
+    "testCommand": {
+      "type": "text",
+      "label": "Shell check after each implementer turn (auto-detected from the repo when empty)",
+      "default": ""
+    },
+    "maxRounds": {
+      "type": "number",
+      "label": "Max review rounds",
+      "default": 4
+    }
+  },
+  "hold": true,
+  "checks": {
+    "tests": {
+      "type": "shell",
+      "label": "Tests pass",
+      "command": "{{params.testCommand|auto.testCommand}}",
+      "cwd": "{{roles.implementer.cwd}}",
+      "skipIfEmpty": true,
+      "timeoutSec": 600
+    },
+    "plan-has-steps": {
+      "type": "llm",
+      "label": "Plan is concrete",
+      "prompt": "Here is a plan an engineer wrote for the task \"{{params.task}}\":\n---\n{{message}}\n---\nDoes it list concrete, ordered steps naming the files or modules to change and how the result will be verified? Answer {\"pass\": true|false, \"reason\": \"one sentence\"}."
+    }
+  },
+  "steps": [
+    {
+      "id": "plan",
+      "role": "planner",
+      "label": "Plan",
+      "prompt": "[agent-hub] You are the PLANNER in flow run {{run.id}}. Task:\n---\n{{params.task}}\n---\nInvestigate the repository in {{roles.implementer.cwd}} (read only, change nothing) and end your turn with a concise implementation plan: ordered steps, files/modules to change, how to verify (tests/commands), risks. The plan is handed to a {{roles.implementer.agent}} implementer session.",
+      "checks": [
+        "plan-has-steps"
+      ],
+      "route": {
+        "checks": {
+          "any_fail": "replan"
+        },
+        "default": "implement"
+      }
+    },
+    {
+      "id": "replan",
+      "role": "planner",
+      "label": "Replan",
+      "prompt": "[agent-hub] The plan check failed:\n{{checks}}\nRewrite the plan so it has concrete ordered steps, named files, and a verification step. End your turn with the plan.",
+      "maxVisits": 3,
+      "onExhausted": "implement",
+      "checks": [
+        "plan-has-steps"
+      ],
+      "route": {
+        "checks": {
+          "any_fail": "replan"
+        },
+        "default": "implement"
+      }
+    },
+    {
+      "id": "implement",
+      "role": "implementer",
+      "label": "Implement",
+      "prompt": "[agent-hub] You are the IMPLEMENTER in flow run {{run.id}}. Task:\n---\n{{params.task}}\n---\nPlan from the planner ({{roles.planner.agent}}):\n---\n{{message}}\n---\nImplement it in {{roles.implementer.cwd}}. When done, end your turn with a summary of what you changed and how you verified it; a reviewer will check the diff.",
+      "checks": [
+        "tests"
+      ],
+      "next": "review"
+    },
+    {
+      "id": "review",
+      "role": "reviewer",
+      "label": "Review",
+      "prompt": "[agent-hub] You are the REVIEWER in flow run {{run.id}} (round {{run.round}} of {{params.maxRounds}}). Task: {{params.task}}\nThe implementer ({{roles.implementer.agent}}) reported:\n---\n{{message}}\n---\n{{#if checks}}Hub checks:\n{{checks}}\n\n{{/if}}Review the real diff in {{roles.implementer.cwd}} (git status/diff/log, read files). Do NOT edit files there. End your turn with the review; first line exactly APPROVED or CHANGES REQUESTED (then numbered findings with file:line and fix).",
+      "maxVisits": "{{params.maxRounds}}",
+      "onExhausted": "exhausted",
+      "route": {
+        "verdict": [
+          {
+            "pattern": "^\\s*(\\*\\*)?\\s*(APPROVED|LGTM)\\b",
+            "to": "finish"
+          },
+          {
+            "pattern": "CHANGES\\s+REQUESTED",
+            "to": "fix"
+          }
+        ],
+        "default": "fix",
+        "llm": {
+          "question": "Did the reviewer approve the work or request changes?",
+          "options": {
+            "finish": "the reviewer approved / has no blocking findings",
+            "fix": "the reviewer requests changes or found blocking problems"
+          }
+        }
+      }
+    },
+    {
+      "id": "fix",
+      "role": "implementer",
+      "label": "Fix",
+      "prompt": "[agent-hub] Review round {{run.round}} from the reviewer:\n---\n{{message}}\n---\nAddress every finding, run the tests, end your turn with a summary.",
+      "checks": [
+        "tests"
+      ],
+      "next": "review"
+    },
+    {
+      "id": "finish",
+      "role": "implementer",
+      "label": "Approved",
+      "terminal": true,
+      "outcome": "approved",
+      "prompt": "[agent-hub] The reviewer APPROVED:\n---\n{{message}}\n---\nWrap up and end your turn with a final summary."
+    },
+    {
+      "id": "exhausted",
+      "role": "implementer",
+      "label": "Needs a human",
+      "terminal": true,
+      "outcome": "failed",
+      "prompt": "[agent-hub] Review loop stopped without approval after {{run.fromRound}} rounds. Last review:\n---\n{{message}}\n---\nSummarise the open findings for a human."
+    }
+  ]
+}

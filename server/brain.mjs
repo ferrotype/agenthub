@@ -1,0 +1,141 @@
+/**
+ * The hub's "brain": LLM-powered evaluation and summarisation (all optional — if the LLM is
+ * disabled every method is a no-op that returns null).
+ *
+ *  - evaluateTurn(session)   after each Stop: gist/state/needsHuman for that turn (stored on the message)
+ *  - summarize(session)      rolling per-session summary (headline, state, open questions)
+ *  - digest()                cross-session "what is happening" markdown, refreshed on change (throttled)
+ *  - check(prompt)           {pass, reason} for flow checks of type llm
+ *  - route(question, options, context) → {next, reason} for smart routing in flows
+ *  - answer(question)        free-form question about the current state
+ */
+const TURN_DEBOUNCE_MS = 4000;
+const DIGEST_MIN_INTERVAL_MS = 90_000;
+const STATES = ['planning', 'implementing', 'testing', 'reviewing', 'blocked', 'waiting_for_input', 'done', 'idle'];
+
+const clip = (s, n) => (typeof s === 'string' && s.length > n ? `${s.slice(0, n)}…` : s || '');
+
+export class Brain {
+  constructor(hub, llm) {
+    this.hub = hub; this.llm = llm;
+    this.turnTimers = new Map();
+    this.digestTimer = null; this.lastDigestAt = 0; this.digestDirty = false;
+  }
+
+  get enabled() { return !!this.llm?.enabled; }
+
+  // ------------------------------------------------------------ per-turn evaluation + rolling summary
+  onTurn(session) {
+    if (!this.enabled) return;
+    clearTimeout(this.turnTimers.get(session.id));
+    this.turnTimers.set(session.id, setTimeout(() => { this.turnTimers.delete(session.id); this.evaluateTurn(session).catch((e) => this.hub.log(`brain: eval failed for ${session.id}: ${e.message}`)); }, TURN_DEBOUNCE_MS));
+    this.markDirty();
+  }
+
+  turnContext(session) {
+    const msgs = session.messages;
+    let i = msgs.length - 1;
+    while (i >= 0 && msgs[i].kind !== 'assistant') i -= 1;
+    if (i < 0) return null;
+    const assistant = msgs[i];
+    let j = i - 1; const tools = []; let user = null; let partner = null;
+    while (j >= 0 && msgs[j].kind !== 'assistant') {
+      const m = msgs[j];
+      if (m.kind === 'tool') tools.unshift(m.text);
+      else if (m.kind === 'user' && !user) user = m.text;
+      else if ((m.kind === 'partner' || m.kind === 'hub') && !partner) partner = m.text;
+      j -= 1;
+    }
+    return { assistant, user, partner, tools: tools.slice(-40) };
+  }
+
+  async evaluateTurn(session) {
+    const ctx = this.turnContext(session);
+    if (!ctx || ctx.assistant.eval) return null;
+    const prompt = `You evaluate one turn of an AI coding agent (${session.agent}) working in project "${session.project || session.cwd}"${session.branch ? ` on branch ${session.branch}` : ''}.
+${ctx.user ? `The user asked:\n"""${clip(ctx.user, 1500)}"""\n` : ''}${ctx.partner ? `Instruction delivered by the hub/partner:\n"""${clip(ctx.partner, 1500)}"""\n` : ''}Tool calls in this turn (${ctx.tools.length}):\n${ctx.tools.map((t) => `- ${clip(t, 160)}`).join('\n') || '- none'}
+The agent ended the turn with:\n"""${clip(ctx.assistant.text, 4000)}"""
+
+Return {"gist": "≤15 words, what happened", "state": one of ${JSON.stringify(STATES)}, "needsHuman": true|false (true only if the agent is blocked, asks a question, or hit a permission/credential wall), "concern": "≤20 words or null"}.`;
+    const ev = await this.llm.askJson(prompt, { reasoning: 'low' });
+    ctx.assistant.eval = { gist: String(ev.gist || '').slice(0, 200), state: STATES.includes(ev.state) ? ev.state : 'implementing', needsHuman: !!ev.needsHuman, concern: ev.concern ? String(ev.concern).slice(0, 200) : null, ts: Date.now() };
+    this.hub.emit('message', { sessionId: session.id, message: ctx.assistant });
+    await this.summarize(session);
+    return ctx.assistant.eval;
+  }
+
+  async summarize(session, { force = false } = {}) {
+    if (!this.enabled) return null;
+    const turns = [];
+    for (const m of session.messages) {
+      if (m.kind === 'user') turns.push(`USER: ${clip(m.text, 300)}`);
+      else if (m.kind === 'partner' || m.kind === 'hub') turns.push(`HUB→AGENT: ${clip(m.text, 300)}`);
+      else if (m.kind === 'assistant') turns.push(`AGENT${m.eval ? ` [${m.eval.state}] ${m.eval.gist}` : ''}: ${clip(m.text, 500)}`);
+    }
+    const recent = turns.slice(-8).join('\n');
+    if (!recent && !force) return null;
+    const prompt = `Maintain a rolling summary of an AI coding agent session (${session.agent}${session.name ? ` "${session.name}"` : ''}, project ${session.project || '?'}${session.branch ? `, branch ${session.branch}` : ''}, status now: ${session.status}).
+${session.summary ? `Previous summary:\n${JSON.stringify(session.summary)}\n` : ''}Recent exchanges (oldest first):\n${recent || '(none yet)'}
+
+Return {"headline": "≤12 words, present tense", "summary": "≤80 words: goal, what is done, what is next", "state": one of ${JSON.stringify(STATES)}, "needsHuman": true|false, "openQuestions": ["…"]}.`;
+    const s = await this.llm.askJson(prompt, { reasoning: 'low' });
+    session.summary = {
+      ts: Date.now(), model: this.llm.modelSpec,
+      headline: String(s.headline || '').slice(0, 120), summary: String(s.summary || '').slice(0, 800),
+      state: STATES.includes(s.state) ? s.state : 'implementing', needsHuman: !!s.needsHuman,
+      openQuestions: Array.isArray(s.openQuestions) ? s.openQuestions.slice(0, 5).map((q) => String(q).slice(0, 200)) : [],
+    };
+    if (session.summary.needsHuman && session.status !== 'ended') {
+      this.hub.alert({ level: 'warn', sessionId: session.id, title: `${session.agent} "${session.name || session.project || session.sessionId.slice(0, 8)}" may need you`, detail: session.summary.openQuestions[0] || session.summary.headline, key: `needs-human:${session.id}:${session.turns}` });
+    }
+    this.hub.save(); this.hub.emit('session', session);
+    this.markDirty();
+    return session.summary;
+  }
+
+  // ------------------------------------------------------------ digest
+  markDirty() {
+    if (!this.enabled) return;
+    this.digestDirty = true;
+    if (this.digestTimer) return;
+    const wait = Math.max(15_000, DIGEST_MIN_INTERVAL_MS - (Date.now() - this.lastDigestAt));
+    this.digestTimer = setTimeout(() => { this.digestTimer = null; this.digest().catch((e) => this.hub.log(`brain: digest failed: ${e.message}`)); }, wait);
+  }
+
+  async digest() {
+    if (!this.enabled) return null;
+    this.digestDirty = false; this.lastDigestAt = Date.now();
+    const live = Object.values(this.hub.sessions).filter((s) => s.status !== 'ended');
+    const runs = Object.values(this.hub.runs).filter((r) => r.status === 'running');
+    const lines = live.map((s) => `- ${s.agent}${s.name ? ` "${s.name}"` : ''} · ${s.project || s.cwd}${s.branch ? `@${s.branch}` : ''} · status ${s.status}${s.attention ? ' (waiting for human: ' + s.attention.type + ')' : ''}${s.summary ? ` · ${s.summary.headline} [${s.summary.state}]${s.summary.needsHuman ? ' NEEDS HUMAN' : ''}` : s.lastMessage ? ` · last: ${clip(s.messages.at(-1)?.text, 160)}` : ''}`);
+    const runLines = runs.map((r) => `- run ${r.id} (${r.flowId}) at step "${r.step}" round ${r.visits?.[r.step] || 0}; roles ${Object.entries(r.bindings).map(([k, v]) => `${k}=${v}`).join(', ')}`);
+    const text = await this.llm.ask(`You write the status board for a developer running several AI coding agents. Sessions now:\n${lines.join('\n') || '- none'}\n\nActive multi-agent flows:\n${runLines.join('\n') || '- none'}\n\nWrite ≤150 words of markdown: one short paragraph per project saying what each agent is doing and where it stands, then a bold "Needs you:" line listing anything blocked or waiting for a human (or "nothing"). No preamble.`, { reasoning: 'low' });
+    this.hub.digest = { ts: Date.now(), text, model: this.llm.modelSpec };
+    this.hub.save(); this.hub.emit('digest', this.hub.digest);
+    if (this.digestDirty) this.markDirty();
+    return this.hub.digest;
+  }
+
+  // ------------------------------------------------------------ flow helpers
+  async check(prompt) {
+    if (!this.enabled) return { pass: null, reason: 'llm disabled', skipped: true };
+    const r = await this.llm.askJson(`${prompt}\n\nReturn {"pass": true|false, "reason": "one sentence"}.`, { reasoning: 'low' });
+    return { pass: !!r.pass, reason: String(r.reason || '').slice(0, 300) };
+  }
+
+  async route(question, options, context) {
+    if (!this.enabled) return null;
+    const keys = Object.keys(options);
+    const r = await this.llm.askJson(`You route a multi-agent workflow. ${question}\n\nContext:\n"""${clip(context, 6000)}"""\n\nOptions (choose exactly one key):\n${keys.map((k) => `- ${k}: ${options[k]}`).join('\n')}\n\nReturn {"next": "<key>", "reason": "one sentence"}.`, { reasoning: 'low' });
+    const next = keys.includes(r.next) ? r.next : null;
+    return next ? { next, reason: String(r.reason || '').slice(0, 300) } : null;
+  }
+
+  async answer(question) {
+    if (!this.enabled) throw new Error(`llm disabled: ${this.llm?.reason || ''}`);
+    const live = Object.values(this.hub.sessions).filter((s) => s.status !== 'ended');
+    const ctx = live.map((s) => `${s.id}: ${s.agent} "${s.name || ''}" project=${s.project} branch=${s.branch} cwd=${s.cwd} status=${s.status} summary=${JSON.stringify(s.summary || null)} last=${clip(s.messages.at(-1)?.text, 300)}`).join('\n');
+    const runs = Object.values(this.hub.runs).map((r) => `${r.id}: ${r.flowId} ${r.status} step=${r.step} bindings=${JSON.stringify(r.bindings)}`).join('\n');
+    return this.llm.ask(`Current sessions:\n${ctx || 'none'}\n\nFlow runs:\n${runs || 'none'}\n\nDigest:\n${this.hub.digest?.text || 'none'}\n\nQuestion: ${question}\n\nAnswer concisely in markdown, citing session names.`, { reasoning: 'low' });
+  }
+}

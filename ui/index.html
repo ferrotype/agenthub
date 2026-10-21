@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#11161d">
+<title>agent hub</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 26'%3E%3Crect width='26' height='26' rx='6' fill='%2311161d'/%3E%3Cpath d='M4 17h18' stroke='%23a2adbb' stroke-width='2'/%3E%3Ccircle cx='6' cy='17' r='3' fill='%23d97757'/%3E%3Crect x='17.6' y='14.6' width='4.8' height='4.8' rx='.8' transform='rotate(45 20 17)' fill='%2310a37f'/%3E%3Ccircle cx='13' cy='17' r='3.2' fill='%23e4e9f0'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Recursive:wght,MONO@300..900,0..1&display=swap">
+<link rel="stylesheet" href="/ui/styles.css">
+<script>
+  // Apply a saved theme before first paint (the app keeps it in sync afterwards).
+  try { var t = localStorage.getItem('agenthub.theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) { /* storage unavailable */ }
+</script>
+<script type="module" src="/ui/app.js"></script>
+</head>
+<body>
+<div id="app"><noscript><p style="padding:24px">agent hub needs JavaScript enabled.</p></noscript></div>
+</body>
+</html>

@@ -1,0 +1,136 @@
+/** Small building blocks shared by the views. Every function returns escaped markup. */
+import { html, raw, cls, attr, esc } from '../lib/html.js';
+import { icon } from '../lib/icons.js';
+import * as F from '../lib/format.js';
+import { st, sessionById, flowById, isBusy } from '../lib/store.js';
+import { enc } from '../lib/api.js';
+
+export const convHref = (id) => `#/conversations/${enc(id)}`;
+export const runHref = (id) => `#/runs/${enc(id)}`;
+export const flowHref = (id) => `#/flows/${enc(id)}`;
+
+export function agentMark(agent, extra = '') {
+  return html`<span class="${cls('amark', `amark-${F.agentKey(agent)}`, extra)}" aria-hidden="true"></span>`;
+}
+
+export function agentBadge(agent, { compact = false } = {}) {
+  const k = F.agentKey(agent);
+  return html`<span class="${cls('agent', `agent-${k}`, compact && 'agent-compact')}" title="${F.agentLabel(agent)}">${agentMark(agent)}${compact ? html`<span class="sr-only">${F.agentLabel(agent)}</span>` : F.agentLabel(agent)}</span>`;
+}
+
+export function lamp(key, title = null) {
+  return html`<span class="${cls('lamp', `lamp-${key}`)}"${attr('title', title)} aria-hidden="${title ? 'false' : 'true'}"></span>`;
+}
+
+export function statusPill(s) {
+  const k = F.statusKey(s);
+  return html`<span class="${cls('pill', `pill-${k}`)}" title="${F.statusTitle(s)}">${lamp(k)}<span>${F.STATUS[k].label}</span></span>`;
+}
+
+export function timeAgo(ts, { prefix = '' } = {}) {
+  const t = F.toMs(ts);
+  if (!t) return html`<span class="ago">—</span>`;
+  return html`<time class="ago" datetime="${new Date(t).toISOString()}" title="${F.stamp(t)}">${prefix}${F.rel(t)}</time>`;
+}
+
+export function chip(text, kind = '', title = null) {
+  if (text == null || text === '') return '';
+  return html`<span class="${cls('chip', kind && `chip-${kind}`)}"${attr('title', title)}>${text}</span>`;
+}
+
+export function transportChip(t, { queued = false } = {}) {
+  if (queued) return html`<span class="chip chip-queued" title="Waiting in the hub's outbox">${lamp('waiting')}queued</span>`;
+  if (!t) return '';
+  if (t === 'superseded') return html`<span class="chip chip-superseded" title="Replaced by a newer message before delivery">superseded</span>`;
+  return html`<span class="chip chip-transport" title="How the hub delivered it">via ${F.transportLabel(t)}</span>`;
+}
+
+function dataAttrs(data) {
+  return raw(Object.entries(data || {}).map(([k, v]) => (v == null || v === false ? '' : ` data-${k}="${esc(v)}"`)).join(''));
+}
+
+/** Button. variant: '' | primary | ghost | danger | quiet, plus size 'sm'. */
+export function btn(label, { act = null, data = null, ic = null, variant = '', size = '', title = null, disabled = false, type = 'button', busyKey = null, extra = '' } = {}) {
+  const busy = busyKey && isBusy(busyKey);
+  const iconOnly = !label;
+  return html`<button type="${type}" class="${cls('btn', variant && variant.split(' ').map((v) => `btn-${v}`), size && `btn-${size}`, iconOnly && 'btn-icon', busy && 'is-busy', extra)}"${attr('data-act', act)}${dataAttrs(data)}${attr('title', title)}${attr('aria-label', iconOnly ? title : null)}${attr('disabled', disabled || busy)}>${ic ? icon(busy ? 'refresh' : ic, 16, busy ? 'spin' : '') : ''}${label ? html`<span>${label}</span>` : ''}</button>`;
+}
+
+export function linkBtn(label, href, { ic = null, variant = 'ghost', size = 'sm', external = false } = {}) {
+  return html`<a class="${cls('btn', `btn-${variant}`, size && `btn-${size}`)}" href="${href}"${external ? raw(' target="_blank" rel="noopener noreferrer"') : ''}>${ic ? icon(ic) : ''}<span>${label}</span></a>`;
+}
+
+export function secHead(title, { count = null, meta = null, actions = null, id = null, level = 2, hot = false } = {}) {
+  const h = level === 3 ? raw('h3') : raw('h2');
+  return html`<div class="sec-head"><${h} class="sec-title"${attr('id', id)}>${title}${count != null ? html`<span class="${cls('count', hot && count > 0 && 'count-hot')}">${count}</span>` : ''}</${h}>${meta ? html`<span class="sec-meta">${meta}</span>` : ''}${actions ? html`<div class="sec-actions">${actions}</div>` : ''}</div>`;
+}
+
+export function empty(title, body = null, action = null, { tone = '' } = {}) {
+  return html`<div class="${cls('empty', tone && `empty-${tone}`)}"><p class="empty-title">${title}</p>${body ? html`<p class="empty-body">${body}</p>` : ''}${action ? html`<div class="empty-actions">${action}</div>` : ''}</div>`;
+}
+
+export function skeleton(lines = 3) {
+  return html`<div class="skel" aria-busy="true" aria-label="Loading">${Array.from({ length: lines }, (_, i) => html`<span class="skel-line" style="width:${[92, 76, 84, 60, 70][i % 5]}%"></span>`)}</div>`;
+}
+
+export function whereLine(s, { showCwd = false } = {}) {
+  const wt = F.isWorktree(s);
+  return html`<span class="where">
+    <span class="where-project">${s.project || F.basename(s.cwd) || 'no folder'}</span>
+    ${s.branch ? html`<span class="where-branch" title="Branch">${icon('branch', 13)}<span class="mono">${s.branch}</span></span>` : ''}
+    ${wt ? html`<span class="tag tag-wt" title="${`Git worktree: ${s.worktree.path}`}">${icon('worktree', 13)}worktree</span>` : ''}
+    ${showCwd && s.cwd ? html`<span class="where-cwd mono" title="${s.cwd}">${F.shortPath(s.cwd)}</span>` : ''}
+  </span>`;
+}
+
+/** "reviewer in Implement → review loop" badge for a session in a run (v2), or the v1 pair role. */
+export function runBadge(s, { link = true } = {}) {
+  const r = s?.run;
+  if (r && r.id) {
+    const flow = flowById(r.flowId);
+    const inner = html`${icon('flows', 14)}<span class="runbadge-role">${F.humanize(r.role || 'role')}</span><span class="runbadge-flow">in ${flow?.name || r.flowId || r.id}</span>`;
+    return link ? html`<a class="runbadge" href="${runHref(r.id)}" title="${`Run ${r.id}, step ${r.step || '?'}`}">${inner}</a>` : html`<span class="runbadge">${inner}</span>`;
+  }
+  if (s?.role) return html`<span class="runbadge">${icon('flows', 14)}<span class="runbadge-role">${F.humanize(s.role)}</span></span>`;
+  return '';
+}
+
+export function sessionChip(id, { showStatus = true } = {}) {
+  const s = sessionById(id);
+  if (!s) return html`<span class="schip schip-unknown mono" title="${id}">${String(id).slice(0, 14)}…</span>`;
+  return html`<a class="${cls('schip', `schip-${F.statusKey(s)}`)}" href="${convHref(s.id)}" title="${`${F.agentLabel(s.agent)} · ${F.STATUS[F.statusKey(s)].label}`}">${agentMark(s.agent)}<span class="schip-name">${F.sessionTitle(s)}</span>${showStatus ? lamp(F.statusKey(s)) : ''}</a>`;
+}
+
+export function unreadBadge(id) {
+  const n = st.unread[id] || 0;
+  return n ? html`<span class="unread" title="${F.plural(n, 'new message')}">${n > 99 ? '99+' : n}</span>` : '';
+}
+
+export function sessionCard(s) {
+  const k = F.statusKey(s);
+  const title = F.sessionTitle(s);
+  const sum = s.summary && typeof s.summary === 'object' ? s.summary : null;
+  const lm = s.lastMessage;
+  return html`<article class="${cls('scard', `st-${k}`)}" data-key="${s.id}" data-act="open-session" data-id="${s.id}" tabindex="0" role="link" aria-label="${`${title}, ${F.agentLabel(s.agent)}, ${F.STATUS[k].label}`}">
+    <header class="scard-top">${agentBadge(s.agent)}${unreadBadge(s.id)}<span class="grow"></span>${statusPill(s)}</header>
+    <h3 class="scard-title">${title}</h3>
+    <div class="scard-where">${whereLine(s)}</div>
+    ${s.attention ? html`<p class="scard-attn">${icon('alert', 14)}<span>${s.attention.message || F.humanize(s.attention.type)}</span></p>` : ''}
+    ${sum?.headline ? html`<div class="scard-sum"><p class="scard-headline">${sum.headline}</p>${sum.state ? chip(sum.state, sum.needsHuman ? 'attn' : 'state', sum.needsHuman ? 'The summary says a human is needed' : 'State from the LLM summary') : ''}</div>` : ''}
+    ${lm?.preview ? html`<p class="scard-last"><span class="scard-kind">${F.KIND_LABEL[lm.kind] || lm.kind}</span>${F.plain(lm.preview)}</p>` : html`<p class="scard-last scard-last-none">No messages yet</p>`}
+    <footer class="scard-foot">${runBadge(s, { link: false })}<span class="grow"></span>${s.held ? html`<span class="tag" title="Stop hook held by the hub">${icon('pause', 12)}held</span>` : ''}${s.pendingCount ? html`<span class="tag tag-queued">${s.pendingCount} queued</span>` : ''}<span class="scard-ago">${timeAgo(s.lastEventAt)}</span></footer>
+  </article>`;
+}
+
+export function kv(rows) {
+  return html`<dl class="kv">${rows.filter(Boolean).map(([k, v, mono]) => html`<div class="kv-row"><dt>${k}</dt><dd class="${mono ? 'mono' : ''}">${v == null || v === '' ? '—' : v}</dd></div>`)}</dl>`;
+}
+
+/** Field wrapper with label + optional hint/error. */
+export function field(label, control, { hint = null, error = null, id = null, required = false, wide = false } = {}) {
+  return html`<div class="${cls('field', wide && 'field-wide', error && 'has-error')}"><label class="field-label"${attr('for', id)}>${label}${required ? html`<span class="req" aria-hidden="true">*</span>` : ''}</label>${control}${error ? html`<p class="field-error" role="alert">${error}</p>` : hint ? html`<p class="field-hint">${hint}</p>` : ''}</div>`;
+}
+
+export function sessionOptions(list, selected, { placeholder = 'Choose a session' } = {}) {
+  return html`<option value=""${attr('selected', !selected)}>${placeholder}</option>${list.map((s) => html`<option value="${s.id}"${attr('selected', s.id === selected)}>${F.agentLabel(s.agent)} · ${F.sessionTitle(s)} (${F.STATUS[F.statusKey(s)].label.toLowerCase()})</option>`)}`;
+}

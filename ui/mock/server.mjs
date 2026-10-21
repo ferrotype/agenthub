@@ -1,0 +1,1226 @@
+#!/usr/bin/env node
+/**
+ * agent-hub mock API: every endpoint of docs/api.md (v2) over in-memory fake data, plus the
+ * static UI, so the web UI can be built and checked without a real hub or real agents.
+ *
+ *   node ui/mock/server.mjs                         http://127.0.0.1:4780, simulated activity
+ *   node ui/mock/server.mjs --port 4781 --token s3  require Authorization: Bearer s3 (or ?token=s3)
+ *   node ui/mock/server.mjs --still                 no simulated activity (static data)
+ *   node ui/mock/server.mjs --tick 1500 --latency 300
+ *   node ui/mock/server.mjs --proxy http://127.0.0.1:4777          UI from ui/, API from a real hub (GET only)
+ *   node ui/mock/server.mjs --proxy http://127.0.0.1:4777 --proxy-write   also forward POST/PUT/DELETE
+ *
+ * Nothing is read from or written to disk except the files under ui/ that it serves.
+ */
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+// ------------------------------------------------------------------ options
+const argv = process.argv.slice(2);
+const opt = (name, fallback = null) => {
+  const i = argv.indexOf(`--${name}`);
+  return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : fallback;
+};
+const flag = (name) => argv.includes(`--${name}`);
+if (flag('help')) {
+  console.log('usage: node ui/mock/server.mjs [--port 4780] [--token T] [--still] [--tick ms] [--latency ms] [--proxy URL [--proxy-write]]');
+  process.exit(0);
+}
+const HOST = '127.0.0.1';
+const PORT = Number(opt('port', process.env.PORT || 4780));
+const TOKEN = opt('token', process.env.AGENT_HUB_TOKEN || null);
+const PROXY = opt('proxy');
+const PROXY_WRITE = flag('proxy-write');
+const STILL = flag('still');
+const TICK_MS = Math.max(500, Number(opt('tick', 3000)));
+const LATENCY = Math.max(0, Number(opt('latency', 0)));
+const UI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const VERSION = '0.2.0-mock';
+const LLM_MODEL = 'openai-codex/gpt-5.4-mini';
+
+// ------------------------------------------------------------------ helpers
+const T0 = Date.now();
+const now = () => Date.now();
+const ago = (minutes) => T0 - Math.round(minutes * 60_000);
+const uuid = () => crypto.randomUUID();
+const hex = (n = 7) => crypto.randomBytes(8).toString('hex').slice(0, n);
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+const preview = (t, n = 140) => { const s = String(t ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
+const shortSid = (id) => id.replace(/^(\w+):(.{8}).*$/, '$1:$2…');
+class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
+
+// ------------------------------------------------------------------ hub log
+const logs = [];
+function log(text, ts = now()) {
+  const entry = { ts, text };
+  logs.push(entry);
+  if (logs.length > 300) logs.shift();
+  emit('log', entry);
+}
+
+// ------------------------------------------------------------------ SSE
+const clients = new Set();
+function emit(type, data) {
+  const chunk = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const res of clients) { try { res.write(chunk); } catch { /* gone */ } }
+}
+
+// ------------------------------------------------------------------ data: flows
+const flows = new Map();
+function addFlow(f) { flows.set(f.id, f); }
+
+addFlow({
+  id: 'implement-review', name: 'Implement → review loop', builtin: true, hold: true,
+  description: 'One session implements, the other reviews. Changes requested go back to the implementer until the reviewer approves or the round limit is hit.',
+  roles: {
+    implementer: { label: 'Implementer', hint: 'the session that writes code' },
+    reviewer: { label: 'Reviewer', hint: 'prefer the other tool' },
+  },
+  params: {
+    task: { type: 'text', label: 'Task', required: false },
+    testCommand: { type: 'text', label: 'Test command (shell check)', default: '' },
+    maxRounds: { type: 'number', label: 'Max review rounds', default: 5 },
+    postToGithub: { type: 'boolean', label: 'Post each review on the GitHub PR', default: false },
+  },
+  steps: [
+    { id: 'implement', role: 'implementer', label: 'Implement', prompt: '{{params.task}}\n\nWhen you are done, end your turn with a short summary of what changed and how you tested it.', next: 'review' },
+    { id: 'review', role: 'reviewer', label: 'Review', prompt: 'Review the change. Start your answer with APPROVED or CHANGES REQUESTED, then list concrete issues.\n\n{{message}}', checks: ['tests'], route: { verdict: { '^\\s*APPROVED': 'finish', 'CHANGES REQUESTED': 'fix' }, default: 'fix' }, maxVisits: '{{params.maxRounds}}', onExhausted: 'exhausted' },
+    { id: 'fix', role: 'implementer', label: 'Fix', prompt: 'The reviewer asked for changes:\n\n{{message}}', next: 'review' },
+    { id: 'finish', role: 'implementer', label: 'Finish', terminal: true },
+    { id: 'exhausted', role: 'implementer', label: 'Needs a human', terminal: true, outcome: 'failed' },
+  ],
+  checks: {
+    tests: { type: 'shell', label: 'Tests pass', command: '{{params.testCommand}}', cwd: '{{roles.implementer.cwd}}', skipIfEmpty: true },
+    actionable: { type: 'llm', label: 'Review is actionable', prompt: 'Is this review specific enough to act on?\n\n{{message}}' },
+  },
+});
+
+addFlow({
+  id: 'ping-pong', name: 'Ping-pong', builtin: true, hold: true,
+  description: 'Every turn-final message goes to the other session as its next turn. Ends when either side answers DONE or the round limit is hit.',
+  roles: { a: { label: 'Side A', hint: 'opens the exchange' }, b: { label: 'Side B', hint: 'answers' } },
+  params: {
+    topic: { type: 'text', label: 'Opening message', required: true },
+    rounds: { type: 'number', label: 'Rounds', default: 6 },
+  },
+  steps: [
+    { id: 'a', role: 'a', label: 'A speaks', prompt: '{{params.topic}}', next: 'b', maxVisits: '{{params.rounds}}', onExhausted: 'done' },
+    { id: 'b', role: 'b', label: 'B answers', prompt: '{{message}}', route: { verdict: { '^\\s*DONE': 'done' }, default: 'a' } },
+    { id: 'done', role: 'a', label: 'Done', terminal: true },
+  ],
+  checks: {},
+});
+
+addFlow({
+  id: 'relay', name: 'Relay', builtin: true, hold: false,
+  description: 'Forward each final message to the other session without waiting. Runs until you stop it.',
+  roles: { left: { label: 'Left', hint: 'any session' }, right: { label: 'Right', hint: 'any session' } },
+  params: {},
+  steps: [
+    { id: 'left', role: 'left', label: 'Left speaks', next: 'right' },
+    { id: 'right', role: 'right', label: 'Right speaks', next: 'left' },
+  ],
+  checks: {},
+});
+
+addFlow({
+  id: 'spec-build-verify', name: 'Spec → build → verify', builtin: true, hold: true,
+  description: 'An architect writes a short spec, a builder implements it behind build and test checks, and the architect verifies the result against the spec.',
+  roles: {
+    architect: { label: 'Architect', hint: 'writes the spec and verifies; a strong reasoning model' },
+    builder: { label: 'Builder', hint: 'implements the spec' },
+  },
+  params: {
+    feature: { type: 'text', label: 'Feature', required: true },
+    buildCommand: { type: 'text', label: 'Build command', default: 'npm run build' },
+    testCommand: { type: 'text', label: 'Test command', default: 'npm test' },
+    maxRounds: { type: 'number', label: 'Max verify rounds', default: 3 },
+    strictness: { type: 'select', label: 'Verification strictness', options: ['lenient', 'normal', 'strict'], default: 'normal' },
+  },
+  steps: [
+    { id: 'spec', role: 'architect', label: 'Write spec', prompt: 'Write a one-page spec for: {{params.feature}}', next: 'build' },
+    { id: 'build', role: 'builder', label: 'Build', prompt: 'Implement this spec:\n\n{{message}}', checks: ['build', 'tests'], route: { checks: { fail: 'repair' }, default: 'verify' } },
+    { id: 'repair', role: 'builder', label: 'Repair', prompt: 'Checks failed:\n\n{{checks}}', next: 'build' },
+    { id: 'verify', role: 'architect', label: 'Verify', prompt: 'Verify the build against your spec. Answer APPROVED or REJECTED with reasons.', route: { verdict: { '^\\s*APPROVED': 'ship', '^\\s*REJECTED': 'spec' }, default: 'repair' }, maxVisits: '{{params.maxRounds}}', onExhausted: 'stuck' },
+    { id: 'ship', role: 'builder', label: 'Ship', terminal: true },
+    { id: 'stuck', role: 'architect', label: 'Stuck', terminal: true, outcome: 'failed' },
+  ],
+  checks: {
+    build: { type: 'shell', label: 'Build succeeds', command: '{{params.buildCommand}}', cwd: '{{roles.builder.cwd}}' },
+    tests: { type: 'shell', label: 'Tests pass', command: '{{params.testCommand}}', cwd: '{{roles.builder.cwd}}', skipIfEmpty: true },
+  },
+});
+
+addFlow({
+  id: 'docs-pass', name: 'Docs pass', builtin: false, hold: true,
+  description: 'A writer drafts or updates docs and an editor tightens them until the editor says LGTM.',
+  roles: { writer: { label: 'Writer', hint: 'drafts and revises' }, editor: { label: 'Editor', hint: 'prefer the other tool' } },
+  params: {
+    paths: { type: 'text', label: 'Docs to cover', default: 'docs/**/*.md' },
+    tone: { type: 'select', label: 'Tone', options: ['plain', 'friendly', 'formal'], default: 'plain' },
+  },
+  steps: [
+    { id: 'draft', role: 'writer', label: 'Draft', prompt: 'Update the docs in {{params.paths}}. Tone: {{params.tone}}.', next: 'edit' },
+    { id: 'edit', role: 'editor', label: 'Edit', checks: ['actionable'], route: { verdict: { '^\\s*LGTM': 'publish' }, default: 'revise' } },
+    { id: 'revise', role: 'writer', label: 'Revise', next: 'edit' },
+    { id: 'publish', role: 'writer', label: 'Publish', terminal: true },
+  ],
+  checks: { actionable: { type: 'llm', label: 'Edit notes are actionable', prompt: 'Is this editorial feedback specific enough to act on?\n\n{{message}}' } },
+});
+
+const BUILTIN_IDS = new Set([...flows.values()].filter((f) => f.builtin).map((f) => f.id));
+
+// ------------------------------------------------------------------ data: sessions
+const sessions = new Map();
+let msgSeq = 100;
+
+const S1 = 'claude:7c1e9a40-58d2-4f0b-9b8e-1f2a3c4d5e6f';
+const S2 = 'codex:019a3f2e-77c1-7d40-a1b2-c3d4e5f60718';
+const S3 = 'claude:b3d0c7e1-2a4f-4e6b-8c9d-0e1f2a3b4c5d';
+const S4 = 'codex:019a40aa-1b2c-7e3d-9f80-a1b2c3d4e5f6';
+const S5 = 'claude:e8f7a6b5-c4d3-4e2f-9a1b-2c3d4e5f6a7b';
+const S6 = 'codex:019a3b11-9c8d-7a6e-b5f4-0a1b2c3d4e5f';
+
+const LEDGER = '/Users/dev/git/ledger-api';
+const STORE = '/Users/dev/git/storefront';
+const WT_RATE = `${LEDGER}/.worktrees/feat-rate-limit`;
+const WT_FLAKY = `${LEDGER}/.worktrees/fix-flaky-settlement`;
+const WT_CHECKOUT = `${STORE}/.worktrees/feat-checkout-v2`;
+
+function addSession(s) {
+  const [agent, sessionId] = s.id.split(/:(.*)/s);
+  const full = {
+    agent, sessionId, name: null, status: 'idle', statusAt: s.startedAt, attention: null,
+    model: agent === 'codex' ? 'gpt-6.1-sol' : 'claude-opus-5-5', permissionMode: 'default', entrypoint: null, pid: null,
+    endedAt: null, lastEvent: 'Stop', turns: 0, toolCalls: 0, held: false, mailbox: false, summary: null,
+    transcriptPath: agent === 'claude'
+      ? `/Users/dev/.claude/projects/${(s.cwd || '').replace(/[/.]/g, '-')}/${sessionId}.jsonl`
+      : `/Users/dev/.codex/sessions/2026/10/22/rollout-2026-10-22T09-12-44-${sessionId}.jsonl`,
+    messages: [], outbox: [],
+    ...s,
+  };
+  full.lastEventAt ??= full.startedAt;
+  sessions.set(full.id, full);
+  return full;
+}
+
+function addMsg(s, minutesAgo, kind, text, extra = {}) {
+  const m = { id: ++msgSeq, ts: typeof minutesAgo === 'number' && minutesAgo < 1e6 ? ago(minutesAgo) : minutesAgo, kind, text, ...extra };
+  s.messages.push(m);
+  if (kind === 'tool') s.toolCalls += 1;
+  if (kind === 'assistant') s.turns += 1;
+  return m;
+}
+function tools(s, fromMin, toMin, list) {
+  const step = list.length > 1 ? (fromMin - toMin) / (list.length - 1) : 0;
+  list.forEach((t, i) => addMsg(s, fromMin - step * i, 'tool', t, { meta: { tool: t.split(':')[0] } }));
+}
+
+const IMPL_R1 = 'Rate limiting is in for `POST /v2/transfers`.\n\n- `src/limiter/bucket.ts`: per-key token bucket (capacity 20, refill 100/min), state in Redis through the existing client so limits hold across instances.\n- `src/limiter/middleware.ts`: resolves the API key, takes a token, and answers **429** with `Retry-After` (seconds until the next token) when the bucket is empty.\n- `src/routes/transfers.ts`: middleware mounted on the POST route only.\n\nTests: `npm test -- limiter` → 14 passed. GET routes are untouched.';
+const REVIEW_R1 = 'CHANGES REQUESTED\n\n1. `refill()` calls `Date.now()` twice, so tokens can be over-granted when the clock ticks between the two reads. Read the clock once.\n2. The burst cap is applied after adding refilled tokens, so a long-idle key gets 20 + refill. Clamp to capacity before taking.\n3. No test covers `Retry-After` rounding. It should round **up** to whole seconds.\n\nTests: 2 failing on my side (`limiter › refills after window`, `limiter › burst cap`).';
+const FIX_R1 = 'Addressed all three review points:\n\n1. `refill()` now reads the clock once per call and passes `now` through.\n2. Tokens are clamped to capacity **before** a take, so idle keys cannot exceed the burst of 20.\n3. Added `retry-after rounds up to whole seconds` and a burst-cap regression test.\n\n`npm test -- limiter` → 17 passed (5 runs with `--runInBand`, no flakes).';
+const TASK_R1 = 'Add token-bucket rate limiting to POST /v2/transfers: 100 requests/min per API key, burst of 20. Over the limit, return 429 with a Retry-After header.';
+const TASK_R2 = 'Address autocomplete on the checkout form (Places API), debounce 250 ms, fully keyboard navigable.';
+
+function seed() {
+  // S1 — Claude implementer, waiting for the reviewer (held Stop hook)
+  const s1 = addSession({ id: S1, name: 'Rate limiter middleware', status: 'waiting', statusAt: ago(6), cwd: WT_RATE, project: 'ledger-api', repoRoot: LEDGER, branch: 'feat/rate-limit', worktree: { path: WT_RATE, isMain: false }, permissionMode: 'acceptEdits', entrypoint: 'cli', pid: 48211, startedAt: ago(44), lastEventAt: ago(6), lastEvent: 'Stop', held: true, mailbox: true });
+  addMsg(s1, 44, 'event', 'session start (startup)');
+  addMsg(s1, 42, 'hub', `[agent-hub] implement-review · Implement (round 1)\n\n${TASK_R1}\n\nWhen you are done, end your turn with a short summary of what changed and how you tested it. Your summary goes to the reviewer.`, { direction: 'in', transport: 'mailbox', deliveredAt: ago(42), meta: { from: 'hub', runId: 'r1', type: 'step-prompt', step: 'implement' } });
+  tools(s1, 41, 28, ['Read: src/routes/transfers.ts', 'Read: src/infra/redis.ts', 'Grep: rateLimit|throttle', 'Write: src/limiter/bucket.ts', 'Write: src/limiter/middleware.ts', 'Edit: src/routes/transfers.ts', 'Write: test/limiter.test.ts', 'Bash: npm test -- limiter', 'Edit: src/limiter/bucket.ts', 'Bash: npm test -- limiter']);
+  addMsg(s1, 27, 'assistant', IMPL_R1, { eval: { gist: 'limiter + middleware added, 14 tests pass', state: 'implemented', needsHuman: false, concern: null } });
+  addMsg(s1, 18, 'partner', `[agent-hub] Review from Codex · Rate limiter review (round 1)\n\n${REVIEW_R1}`, { direction: 'in', transport: 'stop-hook', deliveredAt: ago(18), meta: { from: S2, runId: 'r1', type: 'review' } });
+  tools(s1, 17, 7, ['Read: src/limiter/bucket.ts', 'Edit: src/limiter/bucket.ts', 'Edit: test/limiter.test.ts', 'Bash: npm test -- limiter', 'Bash: npm test -- limiter --runInBand']);
+  addMsg(s1, 6, 'assistant', FIX_R1, { eval: { gist: 'fixed 3 review points, 17 tests pass', state: 'waiting for review', needsHuman: false, concern: null } });
+  addMsg(s1, 6, 'event', 'Stop hook held: waiting for partner');
+  s1.summary = { ts: ago(5), headline: 'Limiter fixes done; waiting on the round 2 review', summary: 'Implemented a Redis-backed token bucket for POST /v2/transfers and fixed the three issues from round 1 (single clock read, clamp before take, Retry-After rounding). 17 limiter tests pass. Held until Codex finishes the re-review.', state: 'waiting', needsHuman: false, openQuestions: [] };
+
+  // S2 — Codex reviewer, working on round 2
+  const s2 = addSession({ id: S2, name: 'Rate limiter review', status: 'working', statusAt: ago(6), cwd: WT_RATE, project: 'ledger-api', repoRoot: LEDGER, branch: 'feat/rate-limit', worktree: { path: WT_RATE, isMain: false }, permissionMode: 'workspace-write', entrypoint: 'codex-tui', pid: 48390, startedAt: ago(40), lastEventAt: ago(1), lastEvent: 'PostToolUse' });
+  addMsg(s2, 40, 'event', 'session start (startup)');
+  addMsg(s2, 39, 'user', "You're the reviewer for the rate limiter work in this worktree. Wait for review requests from the hub.");
+  addMsg(s2, 39, 'assistant', "Ready. I'll review each request against the diff on `feat/rate-limit` and run `npm test -- limiter` before answering.", { eval: { gist: 'standing by for review requests', state: 'idle', needsHuman: false, concern: null } });
+  addMsg(s2, 27, 'partner', `[agent-hub] Review request from Claude · Rate limiter middleware (round 1)\n\n${IMPL_R1}\n\nReview the change on \`feat/rate-limit\`. Start your answer with APPROVED or CHANGES REQUESTED, then list concrete issues.`, { direction: 'in', transport: 'codex-queue', deliveredAt: ago(27), meta: { from: S1, runId: 'r1', type: 'review-request' } });
+  tools(s2, 26, 19, ['shell: git diff --stat main...HEAD', 'shell: git diff main...HEAD -- src/limiter', 'shell: npm test -- limiter', 'shell: rg -n "Retry-After" src test']);
+  addMsg(s2, 18, 'assistant', REVIEW_R1, { eval: { gist: 'requested 3 changes; 2 tests failing', state: 'reviewing', needsHuman: false, concern: 'refill can over-grant tokens when the clock advances between reads' } });
+  addMsg(s2, 18, 'event', 'Stop hook held: waiting for partner');
+  addMsg(s2, 9, 'hub', 'Reminder: the round 2 review request is queued behind your current turn.', { direction: 'in', transport: 'superseded', meta: { from: 'hub', runId: 'r1', type: 'reminder' } });
+  addMsg(s2, 6, 'partner', `[agent-hub] Review request from Claude · Rate limiter middleware (round 2)\n\n${FIX_R1}\n\nRe-review the change. Start with APPROVED or CHANGES REQUESTED.`, { direction: 'in', transport: 'stop-hook', deliveredAt: ago(6), meta: { from: S1, runId: 'r1', type: 'review-request' } });
+  tools(s2, 5, 1, ['shell: git diff HEAD~1 -- src/limiter/bucket.ts', 'shell: sed -n 1,140p src/limiter/bucket.ts', 'shell: npm test -- limiter']);
+  s2.summary = { ts: ago(2), headline: 'Re-reviewing the limiter fixes (round 2)', summary: 'Reviewing the implementer’s fixes for the three round 1 issues. Has re-read bucket.ts and is running the limiter tests before answering.', state: 'reviewing', needsHuman: false, openQuestions: [] };
+
+  // S3 — Claude, blocked on a permission prompt
+  const s3 = addSession({ id: S3, name: 'Flaky settlement test', status: 'working', statusAt: ago(30), cwd: WT_FLAKY, project: 'ledger-api', repoRoot: LEDGER, branch: 'fix/flaky-settlement', worktree: { path: WT_FLAKY, isMain: false }, entrypoint: 'claude-desktop', pid: 51022, startedAt: ago(31), lastEventAt: ago(3), lastEvent: 'Notification' });
+  addMsg(s3, 31, 'event', 'session start (startup)');
+  addMsg(s3, 30, 'user', '`settlement.int.test.ts` fails about 1 run in 5 on CI with a timeout. Find the cause and fix it. Don\'t skip or retry the test.');
+  tools(s3, 29, 4, ['Bash: npm test -- settlement --runInBand', 'Read: test/settlement.int.test.ts', 'Read: src/settlement/worker.ts', 'Grep: setTimeout\\(|sleep\\(', 'Bash: for i in $(seq 1 10); do npm test -- settlement || break; done', 'Read: test/helpers/db.ts', 'Edit: test/helpers/db.ts']);
+  addMsg(s3, 3, 'event', 'permission_prompt: Claude needs your permission to use Bash');
+  s3.attention = { type: 'permission_prompt', message: 'Claude needs your permission to use Bash: docker compose -f test/compose.yml up -d ledger-db', ts: ago(3) };
+  s3.summary = { ts: ago(2.5), headline: 'Found a race in test DB setup; needs Docker to verify', summary: 'The settlement worker starts polling before the test helper finishes migrations, so the first poll sometimes hits an empty schema and times out. Patched the helper to await migrations and wants to start the integration Postgres to confirm across 20 runs.', state: 'blocked', needsHuman: true, openQuestions: ['Allow `docker compose -f test/compose.yml up -d ledger-db` so the fix can be checked against a real Postgres?'] };
+
+  // S4 — Codex, idle after run r2 (implementer)
+  const s4 = addSession({ id: S4, name: 'Checkout v2 address form', status: 'idle', statusAt: ago(97), cwd: WT_CHECKOUT, project: 'storefront', repoRoot: STORE, branch: 'feat/checkout-v2', worktree: { path: WT_CHECKOUT, isMain: false }, permissionMode: 'workspace-write', entrypoint: 'codex-exec', pid: 39117, startedAt: ago(195), lastEventAt: ago(97) });
+  addMsg(s4, 195, 'event', 'session start (exec)');
+  addMsg(s4, 190, 'hub', `[agent-hub] implement-review · Implement (round 1)\n\n${TASK_R2}`, { direction: 'in', transport: 'codex-queue', deliveredAt: ago(190), meta: { from: 'hub', runId: 'r2', type: 'step-prompt', step: 'implement' } });
+  tools(s4, 188, 162, ['shell: rg -n "AddressForm" src', 'shell: sed -n 1,200p src/checkout/AddressForm.tsx', 'apply_patch: src/checkout/AddressForm.tsx', 'apply_patch: src/checkout/usePlaces.ts', 'shell: pnpm test checkout']);
+  addMsg(s4, 160, 'assistant', 'Autocomplete is wired into `AddressForm`:\n\n- `usePlaces()` wraps the Places API with a 250 ms debounce and cancels stale requests.\n- Suggestions render in a listbox under the street field; click or Enter fills street, city and postcode.\n\n`pnpm test checkout` → 22 passed.', { eval: { gist: 'autocomplete wired, 22 tests pass', state: 'implemented', needsHuman: false, concern: null } });
+  addMsg(s4, 140, 'partner', '[agent-hub] Review from Claude · Storefront copy pass (round 1)\n\nCHANGES REQUESTED\n\n1. Arrow Down from the input skips the first suggestion.\n2. The listbox has no `aria-activedescendant`, so screen readers announce nothing while you move.\n3. Escape should close the list without clearing the field.', { direction: 'in', transport: 'codex-queue', deliveredAt: ago(140), meta: { from: S5, runId: 'r2', type: 'review' } });
+  tools(s4, 138, 122, ['apply_patch: src/checkout/AddressForm.tsx', 'apply_patch: src/checkout/AddressForm.test.tsx', 'shell: pnpm test checkout']);
+  addMsg(s4, 120, 'assistant', 'Fixed keyboard navigation (first suggestion is reachable), added `aria-activedescendant` and `aria-expanded`, and Escape now only closes the list. Three new tests; `pnpm test checkout` → 25 passed.', { eval: { gist: 'fixed a11y + keyboard nav, 25 tests pass', state: 'implemented', needsHuman: false, concern: null } });
+  addMsg(s4, 100, 'partner', '[agent-hub] Review from Claude · Storefront copy pass (round 2)\n\nAPPROVED. Keyboard navigation and ARIA look right and the tests cover them.', { direction: 'in', transport: 'codex-queue', deliveredAt: ago(100), meta: { from: S5, runId: 'r2', type: 'review' } });
+  addMsg(s4, 97, 'assistant', 'Thanks. Squashed into 3 commits and pushed `feat/checkout-v2`; PR #57 is ready to merge.', { eval: { gist: 'pushed; PR #57 ready', state: 'done', needsHuman: false, concern: null } });
+  s4.summary = { ts: ago(96), headline: 'Address autocomplete shipped; PR #57 approved', summary: 'Built Places autocomplete for the checkout address form with debounce, keyboard navigation and ARIA. Approved by the reviewer after one round of fixes; branch pushed.', state: 'done', needsHuman: false, openQuestions: [] };
+
+  // S5 — Claude, idle on storefront main (reviewer in r2), mailbox hook active
+  const s5 = addSession({ id: S5, name: 'Storefront copy pass', status: 'idle', statusAt: ago(35), cwd: STORE, project: 'storefront', repoRoot: STORE, branch: 'main', worktree: { path: STORE, isMain: true }, entrypoint: 'claude-desktop', pid: 39550, startedAt: ago(170), lastEventAt: ago(35), mailbox: true });
+  addMsg(s5, 170, 'event', 'session start (startup)');
+  addMsg(s5, 160, 'partner', `[agent-hub] Review request from Codex · Checkout v2 address form (round 1)\n\nAutocomplete is wired into \`AddressForm\`. Review the change on \`feat/checkout-v2\`. Start with APPROVED or CHANGES REQUESTED.`, { direction: 'in', transport: 'mailbox', deliveredAt: ago(160), meta: { from: S4, runId: 'r2', type: 'review-request' } });
+  tools(s5, 158, 142, ['Bash: git -C ../storefront/.worktrees/feat-checkout-v2 diff main --stat', 'Read: src/checkout/AddressForm.tsx', 'Bash: pnpm test checkout']);
+  addMsg(s5, 141, 'assistant', 'CHANGES REQUESTED\n\n1. Arrow Down from the input skips the first suggestion.\n2. The listbox has no `aria-activedescendant`, so screen readers announce nothing while you move.\n3. Escape should close the list without clearing the field.', { eval: { gist: 'requested 3 accessibility fixes', state: 'reviewing', needsHuman: false, concern: null } });
+  addMsg(s5, 120, 'partner', '[agent-hub] Review request from Codex · Checkout v2 address form (round 2)\n\nFixed keyboard navigation, added aria-activedescendant and aria-expanded; Escape only closes the list.', { direction: 'in', transport: 'stop-hook', deliveredAt: ago(120), meta: { from: S4, runId: 'r2', type: 'review-request' } });
+  tools(s5, 118, 102, ['Read: src/checkout/AddressForm.tsx', 'Bash: pnpm test checkout']);
+  addMsg(s5, 101, 'assistant', 'APPROVED. Keyboard navigation and ARIA look right and the tests cover them.', { eval: { gist: 'approved round 2', state: 'done', needsHuman: false, concern: null } });
+  addMsg(s5, 40, 'user', "Tighten the copy on the empty-cart page. Keep it under 20 words and keep the 'Browse products' button.");
+  tools(s5, 39, 36, ['Read: src/pages/cart/EmptyCart.tsx', 'Edit: src/pages/cart/EmptyCart.tsx', 'Bash: pnpm test cart']);
+  addMsg(s5, 35, 'assistant', 'Updated `EmptyCart.tsx`:\n\n> Your cart is empty. Find something you like and it will wait here for you.\n\n16 words; the **Browse products** button is unchanged. `pnpm test cart` → 9 passed.', { eval: { gist: 'rewrote empty-cart copy (16 words)', state: 'idle', needsHuman: false, concern: null } });
+  s5.summary = { ts: ago(34), headline: 'Empty-cart copy updated; ready for the next task', summary: 'Reviewed and approved the checkout autocomplete in run r2, then rewrote the empty-cart page copy (16 words) with tests passing.', state: 'idle', needsHuman: false, openQuestions: [] };
+
+  // S6 — Codex, ended
+  const s6 = addSession({ id: S6, name: 'Dependency audit', status: 'ended', statusAt: ago(255), cwd: LEDGER, project: 'ledger-api', repoRoot: LEDGER, branch: 'main', worktree: { path: LEDGER, isMain: true }, entrypoint: 'codex-exec', pid: null, startedAt: ago(300), endedAt: ago(255), lastEventAt: ago(255), lastEvent: 'SessionEnd' });
+  addMsg(s6, 300, 'event', 'session start (exec)');
+  addMsg(s6, 299, 'user', "Audit our npm dependencies for known CVEs and list the upgrades we need. Don't change anything yet.");
+  tools(s6, 298, 262, ['shell: npm audit --json', 'shell: npm outdated', 'shell: npm ls undici']);
+  addMsg(s6, 260, 'assistant', 'Found 3 advisories in production dependencies:\n\n| package | current | fixed in | severity |\n| --- | --- | --- | --- |\n| `undici` | 6.19.2 | 6.21.1 | high |\n| `jsonwebtoken` | 9.0.0 | 9.0.2 | moderate |\n| `semver` | 7.5.1 | 7.5.4 | moderate |\n\nAll three are patch or minor bumps. `undici` is the only one reachable from request handling (through `fetch` in the webhook sender), so upgrade that first.', { eval: { gist: '3 advisories; undici is high and reachable', state: 'done', needsHuman: false, concern: null } });
+  addMsg(s6, 255, 'event', 'session end (exit)');
+  s6.summary = { ts: ago(255), headline: 'Audit done: 3 advisories, undici first', summary: 'Listed three vulnerable production dependencies with fixed versions; recommends upgrading undici first because it is reachable from request handling.', state: 'done', needsHuman: false, openQuestions: [] };
+}
+
+// ------------------------------------------------------------------ data: runs
+const runs = new Map();
+let runSeq = 2;
+
+function seedRuns() {
+  const flow = flows.get('implement-review');
+  runs.set('r1', {
+    id: 'r1', flowId: 'implement-review', flow: structuredClone(flow), status: 'running', hold: true,
+    bindings: { implementer: S1, reviewer: S2 },
+    params: { task: TASK_R1, testCommand: 'npm test -- limiter', maxRounds: 5, postToGithub: true },
+    step: 'review', expecting: { stepId: 'review', sessionId: S2 }, visits: { implement: 1, review: 2, fix: 1 },
+    createdAt: ago(42), endedAt: null, outcome: null,
+    history: [
+      { ts: ago(42), step: 'implement', role: 'implementer', sessionId: S1, event: 'started' },
+      { ts: ago(42), step: 'implement', role: 'implementer', sessionId: S1, event: 'delivered', message: TASK_R1, transport: 'mailbox' },
+      { ts: ago(27), step: 'implement', role: 'implementer', sessionId: S1, event: 'message', message: IMPL_R1 },
+      { ts: ago(27), step: 'implement', role: 'implementer', sessionId: S1, event: 'routed', route: { to: 'review', by: 'default', reason: 'next step' } },
+      { ts: ago(27), step: 'review', role: 'reviewer', sessionId: S2, event: 'delivered', message: IMPL_R1, transport: 'codex-queue' },
+      { ts: ago(18), step: 'review', role: 'reviewer', sessionId: S2, event: 'message', message: REVIEW_R1 },
+      { ts: ago(18), step: 'review', role: 'reviewer', sessionId: S2, event: 'checks', checks: [{ id: 'tests', label: 'Tests pass', pass: false, skipped: false, ms: 8420, detail: '$ npm test -- limiter\n\n  limiter\n    ✓ takes a token (4 ms)\n    ✓ returns 429 when empty (3 ms)\n    ✗ refills after window (5002 ms)\n      expected 20 tokens, got 21\n    ✗ burst cap (6 ms)\n      expected 20, got 37\n\n  12 passing, 2 failing' }] },
+      { ts: ago(18), step: 'review', role: 'reviewer', sessionId: S2, event: 'routed', route: { to: 'fix', by: 'verdict', reason: 'reply starts with "CHANGES REQUESTED"' } },
+      { ts: ago(18), step: 'fix', role: 'implementer', sessionId: S1, event: 'delivered', message: REVIEW_R1, transport: 'stop-hook' },
+      { ts: ago(6), step: 'fix', role: 'implementer', sessionId: S1, event: 'message', message: FIX_R1 },
+      { ts: ago(6), step: 'fix', role: 'implementer', sessionId: S1, event: 'routed', route: { to: 'review', by: 'default', reason: 'next step' } },
+      { ts: ago(6), step: 'review', role: 'reviewer', sessionId: S2, event: 'delivered', message: FIX_R1, transport: 'stop-hook' },
+    ],
+  });
+  runs.set('r2', {
+    id: 'r2', flowId: 'implement-review', flow: structuredClone(flow), status: 'done', hold: true,
+    bindings: { implementer: S4, reviewer: S5 },
+    params: { task: TASK_R2, testCommand: 'pnpm test checkout', maxRounds: 4, postToGithub: true },
+    step: 'finish', expecting: null, visits: { implement: 1, review: 2, fix: 1, finish: 1 },
+    createdAt: ago(190), endedAt: ago(100), outcome: 'approved',
+    history: [
+      { ts: ago(190), step: 'implement', role: 'implementer', sessionId: S4, event: 'started' },
+      { ts: ago(190), step: 'implement', role: 'implementer', sessionId: S4, event: 'delivered', message: TASK_R2, transport: 'codex-queue' },
+      { ts: ago(160), step: 'implement', role: 'implementer', sessionId: S4, event: 'message', message: 'Autocomplete is wired into `AddressForm` (debounced Places lookups, listbox, Enter fills the address). 22 tests pass.' },
+      { ts: ago(160), step: 'implement', role: 'implementer', sessionId: S4, event: 'routed', route: { to: 'review', by: 'default', reason: 'next step' } },
+      { ts: ago(160), step: 'review', role: 'reviewer', sessionId: S5, event: 'delivered', message: 'Review request (round 1)', transport: 'mailbox' },
+      { ts: ago(141), step: 'review', role: 'reviewer', sessionId: S5, event: 'message', message: 'CHANGES REQUESTED\n\n1. Arrow Down skips the first suggestion.\n2. No aria-activedescendant.\n3. Escape should only close the list.' },
+      { ts: ago(141), step: 'review', role: 'reviewer', sessionId: S5, event: 'checks', checks: [{ id: 'tests', label: 'Tests pass', pass: true, skipped: false, ms: 6120, detail: '22 passing' }, { id: 'actionable', label: 'Review is actionable', pass: true, skipped: false, ms: 1830, detail: 'Three concrete, testable issues.' }] },
+      { ts: ago(141), step: 'review', role: 'reviewer', sessionId: S5, event: 'routed', route: { to: 'fix', by: 'verdict', reason: 'reply starts with "CHANGES REQUESTED"' } },
+      { ts: ago(140), step: 'fix', role: 'implementer', sessionId: S4, event: 'delivered', message: 'Review round 1', transport: 'codex-queue' },
+      { ts: ago(120), step: 'fix', role: 'implementer', sessionId: S4, event: 'message', message: 'Fixed keyboard navigation, ARIA and Escape. 25 tests pass.' },
+      { ts: ago(120), step: 'fix', role: 'implementer', sessionId: S4, event: 'routed', route: { to: 'review', by: 'default', reason: 'next step' } },
+      { ts: ago(120), step: 'review', role: 'reviewer', sessionId: S5, event: 'delivered', message: 'Review request (round 2)', transport: 'stop-hook' },
+      { ts: ago(101), step: 'review', role: 'reviewer', sessionId: S5, event: 'message', message: 'APPROVED. Keyboard navigation and ARIA look right and the tests cover them.' },
+      { ts: ago(101), step: 'review', role: 'reviewer', sessionId: S5, event: 'checks', checks: [{ id: 'tests', label: 'Tests pass', pass: true, skipped: false, ms: 6390, detail: '25 passing' }, { id: 'actionable', label: 'Review is actionable', pass: false, skipped: true, ms: 0, detail: 'skipped: approval needs no action' }] },
+      { ts: ago(101), step: 'review', role: 'reviewer', sessionId: S5, event: 'routed', route: { to: 'finish', by: 'verdict', reason: 'reply starts with "APPROVED"' } },
+    ],
+  });
+}
+
+// ------------------------------------------------------------------ data: repos
+const repos = new Map();
+function seedRepos() {
+  repos.set(LEDGER, {
+    root: LEDGER, name: 'ledger-api', defaultBranch: 'main',
+    worktrees: [
+      { path: LEDGER, branch: 'main', head: '9f3c2e1', isMain: true, dirty: 0, ahead: 0, behind: 0, upstream: true },
+      { path: WT_RATE, branch: 'feat/rate-limit', head: '4be81a7', isMain: false, dirty: 5, ahead: 3, behind: 1, upstream: true },
+      { path: WT_FLAKY, branch: 'fix/flaky-settlement', head: 'c07d9b2', isMain: false, dirty: 2, ahead: 1, behind: 0, upstream: false },
+    ],
+    pr: { number: 128, title: 'Token-bucket rate limiting for /v2/transfers', url: 'https://github.com/acme/ledger-api/pull/128', state: 'OPEN', reviewDecision: 'CHANGES_REQUESTED', branch: 'feat/rate-limit', draft: false },
+    recentCommits: [
+      { hash: '4be81a7', subject: 'limiter: refill tokens lazily on read', when: '12 minutes ago', branch: 'feat/rate-limit', author: 'Claude' },
+      { hash: 'a91f0c3', subject: 'transfers: answer 429 with Retry-After', when: '38 minutes ago', branch: 'feat/rate-limit', author: 'Claude' },
+      { hash: '77d2e54', subject: 'limiter: token bucket per API key', when: '41 minutes ago', branch: 'feat/rate-limit', author: 'Claude' },
+      { hash: '9f3c2e1', subject: 'Merge pull request #126 from acme/fix/idempotency-keys', when: '3 hours ago', branch: 'main', author: 'Dana Ruiz' },
+      { hash: '1c0b9aa', subject: 'settlement: retry ledger writes on serialization failure', when: '5 hours ago', branch: 'main', author: 'Dana Ruiz' },
+    ],
+    refreshedAt: ago(1.5),
+  });
+  repos.set(STORE, {
+    root: STORE, name: 'storefront', defaultBranch: 'main',
+    worktrees: [
+      { path: STORE, branch: 'main', head: 'e41d7f0', isMain: true, dirty: 1, ahead: 0, behind: 0, upstream: true },
+      { path: WT_CHECKOUT, branch: 'feat/checkout-v2', head: '3aa9c51', isMain: false, dirty: 0, ahead: 6, behind: 2, upstream: true },
+    ],
+    pr: { number: 57, title: 'Checkout v2: address autocomplete', url: 'https://github.com/acme/storefront/pull/57', state: 'OPEN', reviewDecision: 'APPROVED', branch: 'feat/checkout-v2', draft: false },
+    recentCommits: [
+      { hash: '3aa9c51', subject: 'checkout: Escape closes suggestions without clearing', when: '2 hours ago', branch: 'feat/checkout-v2', author: 'Codex' },
+      { hash: 'b2c0e19', subject: 'checkout: aria-activedescendant on address listbox', when: '2 hours ago', branch: 'feat/checkout-v2', author: 'Codex' },
+      { hash: '5d8a7f2', subject: 'checkout: Places autocomplete for the address form', when: '3 hours ago', branch: 'feat/checkout-v2', author: 'Codex' },
+      { hash: 'e41d7f0', subject: 'cart: tighten empty-cart copy', when: '35 minutes ago', branch: 'main', author: 'Claude' },
+    ],
+    refreshedAt: ago(4),
+  });
+}
+
+// ------------------------------------------------------------------ data: digest, alerts, llm
+let digest = null;
+const alerts = [];
+let alertSeq = 0;
+const llm = { enabled: true, model: LLM_MODEL, reason: 'via oauth (~/.pi-ai/auth.json)', calls: 214, errors: 3, inputTokens: 1_284_330, outputTokens: 96_420, cost: 0.4127, lastError: '2026-10-22T07:41:09.311Z model error: overloaded', lastCallAt: ago(2) };
+
+function addAlert(a) {
+  const alert = { id: `a${++alertSeq}`, ts: now(), level: 'info', sessionId: null, runId: null, detail: '', acked: false, ...a };
+  alerts.unshift(alert);
+  if (alerts.length > 50) alerts.pop();
+  emit('alert', alert);
+  return alert;
+}
+
+function seedAlerts() {
+  alerts.push(
+    { id: `a${++alertSeq}`, ts: ago(3), level: 'warn', sessionId: S3, runId: null, title: 'Flaky settlement test needs your permission', detail: 'Claude wants to run: docker compose -f test/compose.yml up -d ledger-db', acked: false },
+    { id: `a${++alertSeq}`, ts: ago(18), level: 'warn', sessionId: S2, runId: 'r1', title: 'Round 1 review: tests failing', detail: 'The "Tests pass" check failed on step Review: 2 failing (limiter › refills after window, limiter › burst cap).', acked: false },
+    { id: `a${++alertSeq}`, ts: ago(100), level: 'info', sessionId: S4, runId: 'r2', title: 'Run r2 finished: approved', detail: 'Checkout v2 address form was approved after 2 review rounds.', acked: true },
+  );
+}
+
+const sessionName = (id) => sessions.get(id)?.name || shortSid(id);
+const agentLabel = (s) => (s.agent === 'codex' ? 'Codex' : 'Claude');
+
+function makeDigest() {
+  const live = [...sessions.values()].filter((s) => s.status !== 'ended');
+  const lines = [];
+  const need = live.filter((s) => s.attention);
+  if (need.length) lines.push(`**Needs you:** ${need.map((s) => `*${s.name || shortSid(s.id)}* (${agentLabel(s)}) is blocked on a permission prompt${s.attention.message.includes(':') ? `: \`${s.attention.message.split(': ').slice(1).join(': ')}\`` : ''}`).join('; ')}.`);
+  for (const r of runs.values()) {
+    if (r.status !== 'running') continue;
+    const f = flows.get(r.flowId);
+    const st = f?.steps.find((x) => x.id === r.step);
+    const who = r.expecting ? sessions.get(r.expecting.sessionId) : null;
+    lines.push(`**${f?.name || r.flowId} (${r.id}):** ${who ? `${agentLabel(who)} is on *${st?.label || r.step}*` : `at *${st?.label || r.step}*`}, review round ${r.visits.review || 1}. ${r.history.some((h) => h.event === 'checks' && h.checks?.some((c) => !c.pass && !c.skipped)) ? 'An earlier round had failing tests; the latest fix reports them green.' : 'Checks are green so far.'}`);
+  }
+  lines.push('');
+  for (const s of live) {
+    if (s.attention || s.status === 'working' || s.status === 'waiting') continue;
+    lines.push(`- *${s.name || shortSid(s.id)}* (${agentLabel(s)}) is idle: ${s.summary?.headline?.toLowerCase() || 'no recent activity'}.`);
+  }
+  lines.push('', 'Nothing else is stuck.');
+  return { ts: now(), text: lines.join('\n').replace(/\n{3,}/g, '\n\n').trim(), model: LLM_MODEL };
+}
+
+function seedLog() {
+  const add = (m, text) => logs.push({ ts: ago(m), text });
+  add(200, `agent-hub ${VERSION} listening on http://127.0.0.1:4777 (state in ~/.agent-hub)`);
+  add(200, `llm: ${LLM_MODEL} ready (via oauth)`);
+  add(195, `session ${shortSid(S4)} started (codex exec) in ${WT_CHECKOUT}`);
+  add(190, `run r2 started: implement-review (implementer ${shortSid(S4)}, reviewer ${shortSid(S5)})`);
+  add(190, `→ ${shortSid(S4)} via codex-queue: [agent-hub] implement-review · Implement (round 1)`);
+  add(160, 'run r2: implement → review (default)');
+  add(141, 'run r2: review → fix (verdict: CHANGES REQUESTED)');
+  add(120, 'run r2: fix → review (default)');
+  add(101, 'run r2: review → finish (verdict: APPROVED)');
+  add(100, 'run r2 done: approved');
+  add(44, `session ${shortSid(S1)} started (cli) in ${WT_RATE}`);
+  add(42, `run r1 started: implement-review (implementer ${shortSid(S1)}, reviewer ${shortSid(S2)})`);
+  add(42, `→ ${shortSid(S1)} via mailbox: [agent-hub] implement-review · Implement (round 1)`);
+  add(31, `session ${shortSid(S3)} started (claude-desktop) in ${WT_FLAKY}`);
+  add(27, 'run r1: implement → review (default)');
+  add(27, `→ ${shortSid(S2)} via codex-queue: [agent-hub] Review request from Claude · Rate limiter middleware (round 1)`);
+  add(18, 'run r1: check "Tests pass" failed (2 failing) in 8.4s');
+  add(18, 'run r1: review → fix (verdict: CHANGES REQUESTED)');
+  add(18, `→ ${shortSid(S1)} via stop-hook: [agent-hub] Review from Codex · Rate limiter review (round 1)`);
+  add(9, `outbox for ${shortSid(S2)}: 1 message superseded by run r1`);
+  add(6, 'run r1: fix → review (default)');
+  add(6, `→ ${shortSid(S2)} via stop-hook: [agent-hub] Review request from Claude · Rate limiter middleware (round 2)`);
+  add(3, `attention: ${shortSid(S3)} permission_prompt (Bash)`);
+  add(2, `digest refreshed (${LLM_MODEL}, 1.8s)`);
+  add(1.5, 'repos refreshed: ledger-api (3 worktrees), storefront (2 worktrees)');
+}
+
+// ------------------------------------------------------------------ views
+function runRefFor(sessionId) {
+  for (const r of runs.values()) {
+    if (r.status !== 'running') continue;
+    const role = Object.keys(r.bindings).find((k) => r.bindings[k] === sessionId);
+    if (role) return { id: r.id, flowId: r.flowId, role, step: r.step };
+  }
+  return null;
+}
+function sessionView(s) {
+  const { messages, outbox, ...rest } = s;
+  const last = messages[messages.length - 1];
+  return {
+    ...rest,
+    messageCount: messages.length,
+    pendingCount: outbox.length,
+    lastMessage: last ? { kind: last.kind, ts: last.ts, preview: preview(last.text) } : null,
+    run: runRefFor(s.id),
+  };
+}
+const runSummaryView = (r) => { const { flow, history, ...rest } = r; return rest; };
+const runFullView = (r) => ({ ...r, flow: r.flow || flows.get(r.flowId) || null });
+function repoView(r) {
+  const worktrees = r.worktrees.map((w) => ({
+    ...w,
+    sessions: [...sessions.values()].filter((s) => s.status !== 'ended' && s.cwd && (s.cwd === w.path || s.cwd.startsWith(`${w.path}/`)) && !r.worktrees.some((o) => o !== w && o.path.length > w.path.length && (s.cwd === o.path || s.cwd.startsWith(`${o.path}/`)))).map((s) => s.id),
+  }));
+  return { ...r, worktrees };
+}
+function hubInfo() {
+  return {
+    version: VERSION, startedAt: ago(200), home: '/Users/dev/.agent-hub',
+    holds: [...sessions.values()].filter((s) => s.held).map((s) => s.id),
+    mailboxes: [...sessions.values()].filter((s) => s.mailbox && s.status !== 'ended').map((s) => s.id),
+    llm: { ...llm },
+  };
+}
+function stateView() {
+  const order = { running: 0, failed: 1, stopped: 2, done: 3 };
+  return {
+    hub: hubInfo(),
+    sessions: [...sessions.values()].map(sessionView).sort((a, b) => b.lastEventAt - a.lastEventAt),
+    runs: [...runs.values()].sort((a, b) => b.createdAt - a.createdAt || (order[a.status] ?? 9) - (order[b.status] ?? 9)).map(runSummaryView),
+    flows: [...flows.values()],
+    repos: [...repos.values()].map(repoView),
+    digest,
+    alerts: [...alerts].sort((a, b) => Number(a.acked) - Number(b.acked) || b.ts - a.ts),
+  };
+}
+
+// ------------------------------------------------------------------ mutations
+function setStatus(s, status) {
+  if (s.status !== status) { s.status = status; s.statusAt = now(); }
+}
+function touch(s, lastEvent) { s.lastEventAt = now(); if (lastEvent) s.lastEvent = lastEvent; }
+function emitSession(s) { emit('session', sessionView(s)); }
+function recordMessage(s, kind, text, extra = {}) {
+  const m = { id: ++msgSeq, ts: now(), kind, text, ...extra };
+  s.messages.push(m);
+  if (s.messages.length > 600) s.messages.splice(0, s.messages.length - 600);
+  if (kind === 'tool') s.toolCalls += 1;
+  if (kind === 'assistant') s.turns += 1;
+  touch(s, kind === 'tool' ? 'PostToolUse' : kind === 'assistant' ? 'Stop' : kind === 'user' ? 'UserPromptSubmit' : s.lastEvent);
+  emit('message', { sessionId: s.id, message: m });
+  return m;
+}
+
+const sim = { tick: 0, queue: [], phaseTicks: 0, restartAt: null, attentionToggleAt: 40 };
+
+function deliver(s, text, { kind = 'hub', meta = {} } = {}) {
+  if (s.status === 'ended') throw new HttpError(409, `${s.name || shortSid(s.id)} has ended; it can't receive messages`);
+  let transport;
+  if (s.held) { transport = 'stop-hook'; s.held = false; setStatus(s, 'working'); }
+  else if (s.status === 'working') transport = 'outbox-at-stop';
+  else if (s.agent === 'claude' && s.mailbox) { transport = 'mailbox'; setStatus(s, 'working'); }
+  else if (s.agent === 'codex') { transport = 'codex-queue'; setStatus(s, 'working'); }
+  else transport = 'outbox-next-prompt';
+  const queued = transport.startsWith('outbox');
+  const m = recordMessage(s, kind, text, queued ? { direction: 'in', meta } : { direction: 'in', meta, transport, deliveredAt: now() });
+  if (queued) {
+    s.outbox.push({ id: m.id, text, transport, runId: meta.runId || null });
+    sim.queue.push({ sid: s.id, mid: m.id, at: sim.tick + 3 });
+  }
+  if (s.id === S3 && s.attention) { s.attention = null; setStatus(s, 'working'); s.summary = { ...s.summary, needsHuman: false, state: 'verifying', headline: 'Verifying the DB setup fix across 20 runs', openQuestions: [], ts: now() }; }
+  log(`→ ${shortSid(s.id)} via ${transport}: ${preview(text, 80)}`);
+  emitSession(s);
+  return transport;
+}
+
+function renderTemplate(tpl, run, message = '') {
+  return String(tpl || '').replace(/\{\{\s*([\w.]+)\s*\}\}/g, (all, key) => {
+    if (key === 'message') return message;
+    const [head, a, b] = key.split('.');
+    if (head === 'params') return run.params?.[a] ?? '';
+    if (head === 'roles' && b === 'cwd') return sessions.get(run.bindings[a])?.cwd ?? '';
+    return all;
+  });
+}
+
+function pushHistory(run, entry) { run.history.push({ ts: now(), ...entry }); }
+
+function deliverStep(run, stepId, message, { by = 'default', reason = 'next step', fromStep = null } = {}) {
+  const flow = run.flow || flows.get(run.flowId);
+  const target = flow.steps.find((x) => x.id === stepId);
+  if (!target) throw new HttpError(400, `unknown step "${stepId}"`);
+  if (fromStep) {
+    const from = flow.steps.find((x) => x.id === fromStep);
+    pushHistory(run, { step: fromStep, role: from?.role, sessionId: run.bindings[from?.role], event: 'routed', route: { to: stepId, by, reason } });
+    log(`run ${run.id}: ${fromStep} → ${stepId} (${by}${reason ? `: ${reason}` : ''})`);
+  }
+  run.step = stepId;
+  run.visits[stepId] = (run.visits[stepId] || 0) + 1;
+  if (target.terminal) {
+    run.status = target.outcome === 'failed' ? 'failed' : 'done';
+    run.outcome = target.outcome === 'failed' ? 'failed' : 'approved';
+    run.endedAt = now();
+    run.expecting = null;
+    for (const sid of Object.values(run.bindings)) {
+      const x = sessions.get(sid);
+      if (!x) continue;
+      x.held = false;
+      if (x.status === 'waiting') setStatus(x, 'idle');
+      emitSession(x);
+    }
+    log(`run ${run.id} ${run.status}: ${run.outcome}`);
+    addAlert({ level: run.outcome === 'failed' ? 'warn' : 'info', runId: run.id, sessionId: run.bindings[target.role] || null, title: `Run ${run.id} finished: ${run.outcome}`, detail: `${flow.name} ended at "${target.label}" after ${run.visits.review || 1} review round(s).` });
+    sim.restartAt = sim.tick + 12;
+    return null;
+  }
+  const sid = run.bindings[target.role];
+  const s = sessions.get(sid);
+  if (!s) throw new HttpError(409, `role ${target.role} is bound to an unknown session`);
+  const round = run.visits[stepId];
+  const text = `[agent-hub] ${run.flowId} · ${target.label} (round ${round})\n\n${renderTemplate(target.prompt || '{{message}}', run, message)}`.trim();
+  const fromSid = fromStep ? run.bindings[flow.steps.find((x) => x.id === fromStep)?.role] : null;
+  const kind = fromSid && fromSid !== sid ? 'partner' : 'hub';
+  const transport = deliver(s, text, { kind, meta: { from: kind === 'partner' ? fromSid : 'hub', runId: run.id, type: target.id === 'review' ? 'review-request' : 'step-prompt', step: target.id } });
+  run.expecting = { stepId, sessionId: sid };
+  pushHistory(run, { step: stepId, role: target.role, sessionId: sid, event: 'delivered', message: preview(message || text, 600), transport });
+  return transport;
+}
+
+function createRun({ flowId, bindings = {}, params = {}, hold }) {
+  const flow = flows.get(flowId);
+  if (!flow) throw new HttpError(404, `unknown flow "${flowId}"`);
+  for (const role of Object.keys(flow.roles || {})) {
+    const sid = bindings[role];
+    if (!sid) throw new HttpError(400, `role "${role}" is not bound`);
+    const s = sessions.get(sid);
+    if (!s) throw new HttpError(400, `role "${role}": unknown session ${sid}`);
+    if (s.status === 'ended') throw new HttpError(400, `role "${role}": ${s.name || shortSid(sid)} has ended`);
+    for (const r of runs.values()) if (r.status === 'running' && Object.values(r.bindings).includes(sid)) throw new HttpError(409, `${s.name || shortSid(sid)} is already in run ${r.id}`);
+  }
+  for (const [key, spec] of Object.entries(flow.params || {})) {
+    if (spec.required && (params[key] === undefined || params[key] === '')) throw new HttpError(400, `parameter "${spec.label || key}" is required`);
+  }
+  const merged = {};
+  for (const [key, spec] of Object.entries(flow.params || {})) merged[key] = params[key] ?? spec.default ?? (spec.type === 'boolean' ? false : '');
+  const id = `r${++runSeq}`;
+  const run = {
+    id, flowId, flow: structuredClone(flow), status: 'running', hold: hold ?? flow.hold ?? true,
+    bindings: { ...bindings }, params: merged, step: null, expecting: null, visits: {},
+    createdAt: now(), endedAt: null, outcome: null, history: [],
+  };
+  runs.set(id, run);
+  const first = flow.steps[0];
+  pushHistory(run, { step: first.id, role: first.role, sessionId: bindings[first.role], event: 'started' });
+  log(`run ${id} started: ${flowId} (${Object.entries(bindings).map(([r, s]) => `${r} ${shortSid(s)}`).join(', ')})`);
+  deliverStep(run, first.id, merged.task || merged.topic || merged.feature || '');
+  emit('run', runFullView(run));
+  emit('state', { reason: 'run created' });
+  return run;
+}
+
+// ------------------------------------------------------------------ simulation
+const TOOL_POOL = {
+  [S1]: ['Read: src/limiter/bucket.ts', 'Edit: src/limiter/bucket.ts', 'Bash: npm test -- limiter', 'Edit: test/limiter.test.ts', 'Grep: Retry-After'],
+  [S2]: ['shell: git diff HEAD~1 --stat', 'shell: sed -n 1,160p src/limiter/bucket.ts', 'shell: npm test -- limiter', 'shell: rg -n "capacity" src/limiter', 'shell: git log --oneline -5'],
+  [S3]: ['Bash: npm test -- settlement --runInBand', 'Read: src/settlement/worker.ts', 'Grep: await migrate', 'Edit: test/helpers/db.ts', 'Bash: for i in $(seq 1 20); do npm test -- settlement || break; done'],
+};
+const GENERIC_TOOLS = ['Read: README.md', 'Bash: git status --short', 'Grep: TODO', 'Bash: npm test', 'Edit: src/index.ts'];
+
+const REVIEW_TEXTS = [
+  'CHANGES REQUESTED\n\n1. `Retry-After` is computed from the refill rate but ignores the tokens already owed; under burst it reports 0. Use `ceil((1 - tokens) / ratePerSec)`.\n2. The Redis key has no TTL, so idle API keys accumulate forever. Set a TTL of two windows.\n\nTests: green on my side.',
+  'CHANGES REQUESTED\n\n1. The middleware swallows Redis errors and lets the request through. Fail closed with 503 behind a flag, default open, and log it.\n\nTests: green.',
+];
+const APPROVED_TEXT = 'APPROVED\n\nClock reads, clamping and `Retry-After` rounding all look right, the Redis TTL is in place, and the new tests cover the burst and refill edges. `npm test -- limiter` → 19 passed.';
+const FIX_TEXTS = [
+  'Fixed: `Retry-After` now uses `ceil((1 - tokens) / ratePerSec)` and bucket keys expire after two windows. Added tests for both. `npm test -- limiter` → 19 passed.',
+  'Redis failures now fail open by default and log a warning; `LIMITER_FAIL_CLOSED=1` answers 503 instead. Added a test with a stubbed Redis outage. `npm test -- limiter` → 20 passed.',
+];
+
+function completeStep(run) {
+  const flow = run.flow || flows.get(run.flowId);
+  const step = flow.steps.find((x) => x.id === run.step);
+  if (!step || step.terminal) return;
+  const sid = run.bindings[step.role];
+  const s = sessions.get(sid);
+  if (!s || s.status === 'ended') return;
+  const round = run.visits.review || 1;
+  if (step.id === 'review') {
+    const approve = round >= 4;
+    const text = approve ? APPROVED_TEXT : REVIEW_TEXTS[(round - 2 + REVIEW_TEXTS.length) % REVIEW_TEXTS.length];
+    recordMessage(s, 'assistant', text, { eval: approve ? { gist: 'approved; 19 tests pass', state: 'approved', needsHuman: false, concern: null } : { gist: `requested changes (round ${round})`, state: 'reviewing', needsHuman: false, concern: round === 3 ? 'fail-open on Redis errors may hide outages' : null } });
+    s.summary = { ...s.summary, ts: now(), headline: approve ? 'Approved the rate limiter' : `Requested changes in round ${round}`, state: approve ? 'done' : 'reviewing' };
+    pushHistory(run, { step: step.id, role: step.role, sessionId: sid, event: 'message', message: text });
+    const pass = Math.random() > 0.25 || approve;
+    pushHistory(run, { step: step.id, role: step.role, sessionId: sid, event: 'checks', checks: [{ id: 'tests', label: 'Tests pass', pass, skipped: false, ms: 6000 + Math.round(Math.random() * 4000), detail: pass ? `$ npm test -- limiter\n\n  ${17 + round} passing` : '$ npm test -- limiter\n\n  ✗ limiter › ttl expires idle keys\n    expected key to expire, still present after 2 windows\n\n  18 passing, 1 failing' }] });
+    if (!pass) addAlert({ level: 'warn', runId: run.id, sessionId: sid, title: `Round ${round} review: tests failing`, detail: 'The "Tests pass" check failed: 1 failing (limiter › ttl expires idle keys).' });
+    if (!approve) s.held = run.hold;
+    setStatus(s, approve ? 'idle' : run.hold ? 'waiting' : 'idle');
+    emitSession(s);
+    deliverStep(run, approve ? 'finish' : 'fix', text, { by: 'verdict', reason: `reply starts with "${approve ? 'APPROVED' : 'CHANGES REQUESTED'}"`, fromStep: step.id });
+  } else {
+    const text = step.id === 'implement' ? IMPL_R1 : FIX_TEXTS[(round - 2 + FIX_TEXTS.length) % FIX_TEXTS.length];
+    recordMessage(s, 'assistant', text, { eval: { gist: step.id === 'implement' ? 'implemented, tests pass' : `fixed round ${round} review items`, state: 'waiting for review', needsHuman: false, concern: null } });
+    s.summary = { ...s.summary, ts: now(), headline: `Fixes for round ${round} done; waiting on review`, state: 'waiting' };
+    pushHistory(run, { step: step.id, role: step.role, sessionId: sid, event: 'message', message: text });
+    s.held = run.hold;
+    setStatus(s, run.hold ? 'waiting' : 'idle');
+    emitSession(s);
+    deliverStep(run, 'review', text, { by: 'default', reason: 'next step', fromStep: step.id });
+  }
+  emit('run', runFullView(run));
+  emit('state', { reason: 'run advanced' });
+}
+
+function simTick() {
+  sim.tick += 1;
+  // queued outbox deliveries ("at the next Stop")
+  for (const q of sim.queue.filter((x) => x.at <= sim.tick)) {
+    sim.queue.splice(sim.queue.indexOf(q), 1);
+    const s = sessions.get(q.sid);
+    if (!s) continue;
+    const item = s.outbox.find((o) => o.id === q.mid);
+    const m = s.messages.find((x) => x.id === q.mid);
+    s.outbox = s.outbox.filter((o) => o.id !== q.mid);
+    if (m && item) { m.transport = item.transport; m.deliveredAt = now(); log(`outbox → ${shortSid(s.id)} at Stop: ${preview(m.text, 60)}`); }
+    emitSession(s);
+  }
+  // tool activity for working sessions
+  for (const s of sessions.values()) {
+    if (s.status !== 'working' || s.attention) continue;
+    if (Math.random() < 0.55) {
+      const t = pick(TOOL_POOL[s.id] || GENERIC_TOOLS);
+      recordMessage(s, 'tool', t, { meta: { tool: t.split(':')[0] } });
+      emitSession(s);
+    }
+  }
+  // run progression
+  const active = [...runs.values()].find((r) => r.status === 'running' && r.flowId === 'implement-review' && Object.values(r.bindings).includes(S1));
+  if (active) {
+    sim.phaseTicks += 1;
+    if (sim.phaseTicks >= 7) { sim.phaseTicks = 0; try { completeStep(active); } catch (err) { log(`sim: ${err.message}`); } }
+  } else if (sim.restartAt !== null && sim.tick >= sim.restartAt) {
+    sim.restartAt = null;
+    try {
+      const s1 = sessions.get(S1); const s2 = sessions.get(S2);
+      if (s1 && s2 && s1.status !== 'ended' && s2.status !== 'ended') {
+        s1.held = false; s2.held = false; setStatus(s1, 'idle'); setStatus(s2, 'idle');
+        createRun({ flowId: 'implement-review', bindings: { implementer: S1, reviewer: S2 }, params: { task: 'Expose the limiter config (rate, burst) through env vars and document them in README.', testCommand: 'npm test -- limiter', maxRounds: 5 }, hold: true });
+        sim.phaseTicks = 0;
+      }
+    } catch (err) { log(`sim: ${err.message}`); }
+  }
+  // S3 permission prompt comes back now and then
+  const s3 = sessions.get(S3);
+  if (s3 && !s3.attention && s3.status !== 'ended' && sim.tick >= sim.attentionToggleAt) {
+    sim.attentionToggleAt = sim.tick + 60;
+    s3.attention = { type: 'permission_prompt', message: 'Claude needs your permission to use Bash: docker compose -f test/compose.yml down -v', ts: now() };
+    s3.summary = { ...s3.summary, ts: now(), needsHuman: true, state: 'blocked', headline: 'Wants to reset the test database', openQuestions: ['Allow `docker compose -f test/compose.yml down -v` to reset the test database?'] };
+    recordMessage(s3, 'event', 'permission_prompt: Claude needs your permission to use Bash');
+    emitSession(s3);
+    addAlert({ level: 'warn', sessionId: S3, title: 'Flaky settlement test needs your permission', detail: s3.attention.message });
+    log(`attention: ${shortSid(S3)} permission_prompt (Bash)`);
+  }
+  // digest every ~20 ticks
+  if (sim.tick % 20 === 0) {
+    digest = makeDigest();
+    llm.calls += 1; llm.cost += 0.0011; llm.lastCallAt = now();
+    emit('digest', digest);
+    log(`digest refreshed (${LLM_MODEL}, ${(1 + Math.random()).toFixed(1)}s)`);
+  }
+  if (sim.tick % 25 === 0) {
+    for (const r of repos.values()) { r.refreshedAt = now(); emit('repo', repoView(r)); }
+  }
+}
+
+// ------------------------------------------------------------------ HTTP plumbing
+function send(res, status, body) {
+  if (res.headersSent) return;
+  const data = typeof body === 'string' ? body : JSON.stringify(body);
+  res.writeHead(status, { 'content-type': typeof body === 'string' ? 'text/plain; charset=utf-8' : 'application/json', 'cache-control': 'no-store' });
+  res.end(data);
+}
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => { size += c.length; if (size > 2 << 20) { reject(new HttpError(413, 'body too large')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => {
+      const text = Buffer.concat(chunks).toString('utf8');
+      if (!text.trim()) return resolve({});
+      try { resolve(JSON.parse(text)); } catch { reject(new HttpError(400, 'body is not valid JSON')); }
+    });
+    req.on('error', reject);
+  });
+}
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
+function serveStatic(res, rel) {
+  let file;
+  try { file = path.resolve(UI_DIR, decodeURIComponent(rel)); } catch { return send(res, 400, { error: 'bad path' }); }
+  if (!file.startsWith(UI_DIR + path.sep)) return send(res, 404, { error: 'not found' });
+  const type = TYPES[path.extname(file)];
+  if (!type) return send(res, 404, { error: 'not found' });
+  fs.readFile(file, (err, buf) => {
+    if (err) return send(res, 404, { error: 'not found' });
+    res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store' });
+    res.end(buf);
+  });
+}
+function authorized(req, url) {
+  if (!TOKEN) return true;
+  return req.headers.authorization === `Bearer ${TOKEN}` || url.searchParams.get('token') === TOKEN;
+}
+function proxy(req, res, url) {
+  if (!PROXY_WRITE && req.method !== 'GET' && req.method !== 'HEAD') return send(res, 403, { error: `the mock proxy is read-only; restart with --proxy-write to forward ${req.method} ${url.pathname}` });
+  const target = new URL(url.pathname + url.search, PROXY);
+  const preq = http.request(target, { method: req.method, headers: { ...req.headers, host: target.host } }, (pres) => {
+    res.writeHead(pres.statusCode || 502, pres.headers);
+    pres.pipe(res);
+  });
+  preq.on('error', (err) => { if (!res.headersSent) send(res, 502, { error: `proxy: ${err.message}` }); else res.end(); });
+  res.on('close', () => preq.destroy());
+  req.pipe(preq);
+}
+const getSession = (raw) => {
+  const s = sessions.get(decodeURIComponent(raw));
+  if (!s) throw new HttpError(404, 'unknown session');
+  return s;
+};
+const getRun = (raw) => {
+  const r = runs.get(decodeURIComponent(raw));
+  if (!r) throw new HttpError(404, 'unknown run');
+  return r;
+};
+
+// ------------------------------------------------------------------ routes
+async function route(req, res, url) {
+  const p = url.pathname;
+  const M = req.method;
+  let m;
+
+  if (p === '/api/state' && M === 'GET') return send(res, 200, stateView());
+  if (p === '/api/log' && M === 'GET') return send(res, 200, logs.slice(-300));
+
+  // sessions
+  if ((m = p.match(/^\/api\/sessions\/([^/]+)$/))) {
+    const s = getSession(m[1]);
+    if (M === 'GET') {
+      const r = [...runs.values()].find((x) => x.status === 'running' && Object.values(x.bindings).includes(s.id));
+      return send(res, 200, { ...sessionView(s), messages: s.messages, outbox: s.outbox, run: r ? runFullView(r) : null });
+    }
+    if (M === 'DELETE') {
+      for (const r of runs.values()) if (r.status === 'running' && Object.values(r.bindings).includes(s.id)) { r.status = 'stopped'; r.outcome = 'stopped'; r.endedAt = now(); r.expecting = null; emit('run', runFullView(r)); }
+      sessions.delete(s.id);
+      log(`session ${shortSid(s.id)} forgotten`);
+      emit('state', { reason: 'session forgotten' });
+      return send(res, 200, { ok: true });
+    }
+  }
+  if ((m = p.match(/^\/api\/sessions\/([^/]+)\/transcript$/)) && M === 'GET') {
+    const s = getSession(m[1]);
+    return send(res, 200, transcriptFor(s, Math.max(1, Math.min(5000, Number(url.searchParams.get('limit') || 300)))));
+  }
+  if ((m = p.match(/^\/api\/sessions\/([^/]+)\/send$/)) && M === 'POST') {
+    const s = getSession(m[1]);
+    const body = await readJson(req);
+    if (!String(body.text || '').trim()) throw new HttpError(400, 'text required');
+    const transport = deliver(s, String(body.text), { kind: body.kind || 'hub', meta: { from: 'ui' } });
+    return send(res, 200, { ok: true, transport });
+  }
+  if ((m = p.match(/^\/api\/sessions\/([^/]+)\/release$/)) && M === 'POST') {
+    const s = getSession(m[1]);
+    if (s.held) { s.held = false; setStatus(s, 'idle'); touch(s, 'Stop'); }
+    log(`hold on ${shortSid(s.id)} released by user`);
+    emitSession(s);
+    return send(res, 200, { ok: true });
+  }
+  if ((m = p.match(/^\/api\/sessions\/([^/]+)\/name$/)) && M === 'POST') {
+    const s = getSession(m[1]);
+    const body = await readJson(req);
+    s.name = String(body.name || '').trim() || null;
+    emitSession(s);
+    return send(res, 200, { ok: true });
+  }
+  if ((m = p.match(/^\/api\/sessions\/([^/]+)\/summarize$/)) && M === 'POST') {
+    const s = getSession(m[1]);
+    await sleep(700);
+    const lastA = [...s.messages].reverse().find((x) => x.kind === 'assistant');
+    s.summary = {
+      ts: now(),
+      headline: s.attention ? 'Blocked on a permission prompt' : lastA?.eval?.gist ? lastA.eval.gist.replace(/^./, (c) => c.toUpperCase()) : (s.summary?.headline || 'No activity yet'),
+      summary: `${s.status === 'working' ? 'Working' : s.status === 'waiting' ? 'Waiting for its partner' : s.status === 'ended' ? 'Ended' : 'Idle'} in ${s.project || s.cwd}${s.branch ? ` on ${s.branch}` : ''}. ${lastA ? `Last turn: ${preview(lastA.text, 160)}` : 'No turn has finished yet.'}`,
+      state: s.attention ? 'blocked' : (lastA?.eval?.state || s.status),
+      needsHuman: !!s.attention,
+      openQuestions: s.attention ? [s.attention.message] : [],
+    };
+    llm.calls += 1; llm.cost += 0.0004; llm.lastCallAt = now();
+    emitSession(s);
+    return send(res, 200, { summary: s.summary });
+  }
+
+  // flows
+  if (p === '/api/flows' && M === 'GET') return send(res, 200, [...flows.values()]);
+  if ((m = p.match(/^\/api\/flows\/([^/]+)$/))) {
+    const id = decodeURIComponent(m[1]);
+    if (M === 'GET') { const f = flows.get(id); if (!f) throw new HttpError(404, 'unknown flow'); return send(res, 200, f); }
+    if (M === 'PUT') {
+      const body = await readJson(req);
+      if (BUILTIN_IDS.has(id)) throw new HttpError(400, `"${id}" is a built-in flow; save your version under a new id`);
+      if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(id)) throw new HttpError(400, 'flow id: letters, digits, . _ - (max 64)');
+      if (body.id && body.id !== id) throw new HttpError(400, `body id "${body.id}" does not match the URL id "${id}"`);
+      if (!Array.isArray(body.steps) || !body.steps.length) throw new HttpError(400, 'steps: at least one step is required');
+      if (!body.roles || typeof body.roles !== 'object' || !Object.keys(body.roles).length) throw new HttpError(400, 'roles: at least one role is required');
+      const ids = new Set(body.steps.map((x) => x.id));
+      for (const st of body.steps) {
+        if (!st.id) throw new HttpError(400, 'every step needs an id');
+        if (!body.roles[st.role]) throw new HttpError(400, `step "${st.id}": unknown role "${st.role}"`);
+        if (st.next && !ids.has(st.next)) throw new HttpError(400, `step "${st.id}": next → unknown step "${st.next}"`);
+      }
+      const flow = { ...body, id, builtin: false };
+      const existed = flows.has(id);
+      flows.set(id, flow);
+      log(`flow ${id} ${existed ? 'updated' : 'created'}`);
+      emit('state', { reason: 'flow saved' });
+      return send(res, 200, flow);
+    }
+    if (M === 'DELETE') {
+      if (!flows.has(id)) throw new HttpError(404, 'unknown flow');
+      if (BUILTIN_IDS.has(id)) throw new HttpError(400, `"${id}" is a built-in flow and can't be deleted`);
+      flows.delete(id);
+      log(`flow ${id} deleted`);
+      emit('state', { reason: 'flow deleted' });
+      return send(res, 200, { ok: true });
+    }
+  }
+
+  // runs
+  if (p === '/api/runs' && M === 'GET') return send(res, 200, [...runs.values()].sort((a, b) => b.createdAt - a.createdAt).map(runFullView));
+  if (p === '/api/runs' && M === 'POST') {
+    const body = await readJson(req);
+    const run = createRun(body);
+    return send(res, 200, runFullView(run));
+  }
+  if ((m = p.match(/^\/api\/runs\/([^/]+)$/)) && M === 'GET') return send(res, 200, runFullView(getRun(m[1])));
+  if ((m = p.match(/^\/api\/runs\/([^/]+)\/(stop|advance|swap|retry-checks|message)$/)) && M === 'POST') {
+    const run = getRun(m[1]);
+    const action = m[2];
+    const body = await readJson(req);
+    const flow = run.flow || flows.get(run.flowId);
+    if (action !== 'message' && run.status !== 'running') throw new HttpError(409, `run ${run.id} is ${run.status}`);
+    if (action === 'stop') {
+      run.status = 'stopped'; run.outcome = 'stopped'; run.endedAt = now(); run.expecting = null;
+      pushHistory(run, { step: run.step, event: 'stopped', message: 'stopped from the UI' });
+      for (const sid of Object.values(run.bindings)) { const x = sessions.get(sid); if (x) { x.held = false; if (x.status === 'waiting') setStatus(x, 'idle'); emitSession(x); } }
+      log(`run ${run.id} stopped by user (holds released)`);
+      emit('run', runFullView(run)); emit('state', { reason: 'run stopped' });
+      return send(res, 200, runFullView(run));
+    }
+    if (action === 'advance') {
+      if (!body.stepId || !flow.steps.some((x) => x.id === body.stepId)) throw new HttpError(400, `unknown step "${body.stepId}"`);
+      const from = run.step;
+      const prev = flow.steps.find((x) => x.id === from);
+      const fromSession = sessions.get(run.bindings[prev?.role]);
+      if (fromSession?.held) { fromSession.held = false; setStatus(fromSession, 'idle'); emitSession(fromSession); }
+      const lastMsg = [...run.history].reverse().find((h) => h.event === 'message')?.message || '';
+      deliverStep(run, body.stepId, lastMsg, { by: 'manual', reason: 'advanced from the UI', fromStep: from });
+      sim.phaseTicks = 0;
+      emit('run', runFullView(run)); emit('state', { reason: 'run advanced' });
+      return send(res, 200, runFullView(run));
+    }
+    if (action === 'swap') {
+      const { a, b } = body;
+      if (!(a in run.bindings) || !(b in run.bindings) || a === b) throw new HttpError(400, 'swap needs two different roles of this run');
+      [run.bindings[a], run.bindings[b]] = [run.bindings[b], run.bindings[a]];
+      if (run.expecting) { const st = flow.steps.find((x) => x.id === run.expecting.stepId); run.expecting.sessionId = run.bindings[st.role]; }
+      pushHistory(run, { step: run.step, event: 'swapped', message: `${a} ↔ ${b}` });
+      log(`run ${run.id}: swapped ${a} ↔ ${b}`);
+      emit('run', runFullView(run)); emit('state', { reason: 'run swapped' });
+      return send(res, 200, runFullView(run));
+    }
+    if (action === 'retry-checks') {
+      const st = flow.steps.find((x) => x.id === run.step);
+      const ids = st?.checks || [];
+      await sleep(900);
+      const checks = ids.map((cid) => {
+        const def = flow.checks?.[cid] || {};
+        const skipped = def.skipIfEmpty && !renderTemplate(def.command, run);
+        const pass = skipped ? false : Math.random() > 0.3;
+        return { id: cid, label: def.label || cid, pass, skipped, ms: skipped ? 0 : 2000 + Math.round(Math.random() * 6000), detail: skipped ? 'skipped: command is empty' : pass ? `$ ${renderTemplate(def.command, run) || '(llm)'}\n\n  ok` : `$ ${renderTemplate(def.command, run) || '(llm)'}\n\n  1 failing` };
+      });
+      pushHistory(run, { step: run.step, role: st?.role, sessionId: run.bindings[st?.role], event: 'checks', checks });
+      log(`run ${run.id}: re-ran ${checks.length} check(s) on ${run.step}`);
+      emit('run', runFullView(run));
+      return send(res, 200, runFullView(run));
+    }
+    if (action === 'message') {
+      const { role, text } = body;
+      if (!run.bindings[role]) throw new HttpError(400, `unknown role "${role}"`);
+      if (!String(text || '').trim()) throw new HttpError(400, 'text required');
+      const s = sessions.get(run.bindings[role]);
+      if (!s) throw new HttpError(409, 'that role is bound to a session the hub no longer knows');
+      const transport = deliver(s, `[agent-hub] message for the ${role} (run ${run.id})\n\n${text}`, { kind: 'hub', meta: { from: 'ui', runId: run.id, type: 'run-message', role } });
+      pushHistory(run, { step: run.step, role, sessionId: s.id, event: 'delivered', message: String(text), transport });
+      emit('run', runFullView(run));
+      return send(res, 200, { ok: true, transport });
+    }
+  }
+
+  // repos
+  if (p === '/api/repos' && M === 'GET') return send(res, 200, [...repos.values()].map(repoView));
+  if (p === '/api/repos' && M === 'POST') {
+    const body = await readJson(req);
+    const root = String(body.root || '').trim().replace(/\/+$/, '');
+    if (!root.startsWith('/')) throw new HttpError(400, 'root must be an absolute path');
+    if (repos.has(root)) throw new HttpError(409, `already watching ${root}`);
+    const r = { root, name: path.basename(root), defaultBranch: 'main', worktrees: [{ path: root, branch: 'main', head: hex(), isMain: true, dirty: 0, ahead: 0, behind: 0, upstream: true }], pr: null, recentCommits: [{ hash: hex(), subject: 'Initial import', when: '2 days ago', branch: 'main', author: 'You' }], refreshedAt: now() };
+    repos.set(root, r);
+    log(`repo added: ${root}`);
+    emit('repo', repoView(r)); emit('state', { reason: 'repo added' });
+    return send(res, 200, repoView(r));
+  }
+  if (p === '/api/repos' && M === 'DELETE') {
+    const root = url.searchParams.get('root');
+    if (!repos.has(root)) throw new HttpError(404, 'not watching that repo');
+    repos.delete(root);
+    log(`repo removed: ${root}`);
+    emit('state', { reason: 'repo removed' });
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/repos/refresh' && M === 'POST') {
+    const body = await readJson(req);
+    await sleep(500);
+    const list = body.root ? [repos.get(body.root)].filter(Boolean) : [...repos.values()];
+    if (body.root && !list.length) throw new HttpError(404, 'not watching that repo');
+    for (const r of list) {
+      r.refreshedAt = now();
+      for (const w of r.worktrees) if (!w.isMain && Math.random() < 0.4) w.dirty = Math.max(0, w.dirty + (Math.random() < 0.5 ? -1 : 1));
+      emit('repo', repoView(r));
+    }
+    log(`repos refreshed: ${list.map((r) => r.name).join(', ')}`);
+    return send(res, 200, list.map(repoView));
+  }
+  if (p === '/api/repos/worktrees' && M === 'POST') {
+    const body = await readJson(req);
+    const r = repos.get(body.root);
+    if (!r) throw new HttpError(404, 'not watching that repo');
+    const branch = String(body.branch || '').trim();
+    if (!branch || !/^[\w./-]+$/.test(branch)) throw new HttpError(400, 'branch name required (letters, digits, / . _ -)');
+    const target = body.path ? String(body.path) : `${r.root}/.worktrees/${branch.replace(/[^\w.-]+/g, '-')}`;
+    if (r.worktrees.some((w) => w.path === target)) throw new HttpError(409, `path exists: ${target}`);
+    if (r.worktrees.some((w) => w.branch === branch)) throw new HttpError(409, `branch ${branch} is already checked out in another worktree`);
+    await sleep(400);
+    r.worktrees.push({ path: target, branch, head: r.worktrees[0]?.head || hex(), isMain: false, dirty: 0, ahead: 0, behind: 0, upstream: false });
+    r.refreshedAt = now();
+    log(`worktree created: ${target} (${branch} from ${body.base || 'HEAD'})`);
+    emit('repo', repoView(r));
+    return send(res, 200, { path: target, branch, created: true });
+  }
+  if (p === '/api/repos/worktrees' && M === 'DELETE') {
+    const body = await readJson(req);
+    const r = [...repos.values()].find((x) => x.worktrees.some((w) => w.path === body.path));
+    if (!r) throw new HttpError(404, 'unknown worktree');
+    const w = r.worktrees.find((x) => x.path === body.path);
+    if (w.isMain) throw new HttpError(400, "the main worktree can't be removed");
+    if (w.dirty && !body.force) throw new HttpError(409, `${w.branch} has ${w.dirty} uncommitted change(s); remove with force to discard them`);
+    r.worktrees = r.worktrees.filter((x) => x !== w);
+    r.refreshedAt = now();
+    log(`worktree removed: ${w.path}${body.force ? ' (forced)' : ''}`);
+    emit('repo', repoView(r));
+    return send(res, 200, { ok: true });
+  }
+
+  // spawn
+  if (p === '/api/spawn' && M === 'POST') {
+    const body = await readJson(req);
+    if (!['claude', 'codex'].includes(body.agent)) throw new HttpError(400, 'agent must be "claude" or "codex"');
+    if (!String(body.prompt || '').trim()) throw new HttpError(400, 'prompt is required');
+    let cwd = String(body.cwd || '').trim();
+    if (body.worktree) {
+      const r = repos.get(body.worktree.root);
+      if (!r) throw new HttpError(404, 'worktree.root: not watching that repo');
+      const branch = String(body.worktree.branch || '').trim();
+      if (!branch || !/^[\w./-]+$/.test(branch)) throw new HttpError(400, 'worktree.branch required (letters, digits, / . _ -)');
+      cwd = `${r.root}/.worktrees/${branch.replace(/[^\w.-]+/g, '-')}`;
+      if (!r.worktrees.some((w) => w.path === cwd)) r.worktrees.push({ path: cwd, branch, head: r.worktrees[0]?.head || hex(), isMain: false, dirty: 0, ahead: 0, behind: 0, upstream: false });
+      emit('repo', repoView(r));
+    }
+    if (!cwd.startsWith('/')) throw new HttpError(400, 'cwd must be an absolute path');
+    const pid = 50000 + Math.floor(Math.random() * 9999);
+    const id = `${body.agent}:${body.agent === 'codex' ? `019a${hex(4)}-${hex(4)}-7${hex(3)}-${hex(4)}-${hex(12)}` : uuid()}`;
+    const inTree = (w) => cwd === w.path || cwd.startsWith(`${w.path}/`);
+    const repo = [...repos.values()].find((r) => r.worktrees.some(inTree));
+    const wt = repo?.worktrees.filter(inTree).sort((a, b) => b.path.length - a.path.length)[0];
+    const command = body.agent === 'codex'
+      ? `codex exec --json${body.model ? ` -m ${body.model}` : ''} --dangerously-bypass-hook-trust ${JSON.stringify(preview(body.prompt, 60))}`
+      : `claude ${body.background ? '--bg' : '-p'}${body.model ? ` --model ${body.model}` : ''} ${JSON.stringify(preview(body.prompt, 60))}`;
+    const logFile = `/Users/dev/.agent-hub/spawned/${body.agent}-${new Date().toISOString().replace(/[:.]/g, '-')}.log`;
+    log(`spawned ${body.agent} (pid ${pid}) in ${cwd}: ${command}`);
+    setTimeout(() => {
+      const s = addSession({ id, status: 'working', statusAt: now(), cwd, project: repo?.name || path.basename(cwd), repoRoot: repo?.root || null, branch: wt?.branch || null, worktree: wt ? { path: wt.path, isMain: !!wt.isMain } : null, model: body.model || undefined, entrypoint: body.agent === 'codex' ? 'codex-exec' : body.background ? 'claude-bg' : 'sdk-cli', pid, startedAt: now(), lastEventAt: now(), lastEvent: 'SessionStart', mailbox: body.agent === 'claude' });
+      if (!s.model) s.model = body.agent === 'codex' ? 'gpt-6.1-sol' : 'claude-opus-5-5';
+      recordMessage(s, 'event', `session start (${body.agent === 'codex' ? 'exec' : 'startup'})`);
+      recordMessage(s, 'user', String(body.prompt));
+      emitSession(s);
+      emit('state', { reason: 'session spawned' });
+      if (repo) emit('repo', repoView(repo));
+    }, 1200);
+    return send(res, 200, { pid, logFile, command, cwd });
+  }
+
+  // llm, digest, alerts
+  if (p === '/api/llm' && M === 'GET') return send(res, 200, { ...llm });
+  if (p === '/api/llm/ask' && M === 'POST') {
+    const body = await readJson(req);
+    const q = String(body.question || '').trim();
+    if (!q) throw new HttpError(400, 'question required');
+    await sleep(900);
+    llm.calls += 1; llm.cost += 0.0009; llm.lastCallAt = now();
+    return send(res, 200, { answer: answerFor(q) });
+  }
+  if (p === '/api/digest/refresh' && M === 'POST') {
+    await sleep(900);
+    digest = makeDigest();
+    llm.calls += 1; llm.cost += 0.0011; llm.lastCallAt = now();
+    emit('digest', digest);
+    log(`digest refreshed (${LLM_MODEL}, 0.9s)`);
+    return send(res, 200, digest);
+  }
+  if ((m = p.match(/^\/api\/alerts\/([^/]+)\/ack$/)) && M === 'POST') {
+    const a = alerts.find((x) => x.id === decodeURIComponent(m[1]));
+    if (!a) throw new HttpError(404, 'unknown alert');
+    a.acked = true;
+    emit('state', { reason: 'alert acked' });
+    return send(res, 200, { ok: true });
+  }
+
+  // hooks and mailbox (used by agents, stubbed here)
+  if ((m = p.match(/^\/hook\/(claude|codex)$/)) && M === 'POST') { await readJson(req).catch(() => ({})); return send(res, 200, {}); }
+  if ((m = p.match(/^\/mailbox\/([^/]+)$/)) && M === 'GET') {
+    const wait = Math.min(Number(url.searchParams.get('wait') || 0), 5000);
+    await sleep(wait);
+    res.writeHead(204); return res.end();
+  }
+
+  throw new HttpError(404, 'not found');
+}
+
+function transcriptFor(s, limit) {
+  const entries = [];
+  const iso = (ts) => new Date(ts).toISOString();
+  const resultFor = (tool, arg) => {
+    if (/test/.test(arg)) return { text: /settlement/.test(arg) ? '  settlement\n    ✓ settles a batch (812 ms)\n    ✗ settles under load (timeout 5000 ms)\n\n  11 passing, 1 failing' : '  limiter\n    ✓ takes a token\n    ✓ returns 429 when empty\n    ✓ refills after window\n    ✓ burst cap\n\n  17 passing (1.2s)', isError: /settlement/.test(arg) };
+    if (tool === 'Read' || /sed -n/.test(arg)) return { text: '1\texport class TokenBucket {\n2\t  constructor(private capacity: number, private ratePerSec: number) {}\n3\t  take(key: string, now = Date.now()) {\n4\t    …', isError: false };
+    if (tool === 'Grep' || /rg /.test(arg)) return { text: 'src/limiter/middleware.ts:41:    res.setHeader("Retry-After", String(retryAfter));\ntest/limiter.test.ts:88:  it("retry-after rounds up to whole seconds", …', isError: false };
+    if (/diff/.test(arg)) return { text: ' src/limiter/bucket.ts     | 64 ++++++++++++++\n src/limiter/middleware.ts | 38 ++++++++\n 2 files changed, 102 insertions(+)', isError: false };
+    if (tool === 'Edit' || tool === 'Write' || tool === 'apply_patch') return { text: `The file ${arg} has been updated.`, isError: false };
+    return { text: 'ok', isError: false };
+  };
+  let lastWasUser = false;
+  for (const m of s.messages) {
+    const ts = iso(m.ts);
+    if (m.kind === 'user' || m.kind === 'hub' || m.kind === 'partner') {
+      entries.push({ ts, role: 'user', kind: 'text', text: m.text });
+      lastWasUser = true;
+    } else if (m.kind === 'tool') {
+      const i = m.text.indexOf(': ');
+      const tool = i > 0 ? m.text.slice(0, i) : m.text;
+      const arg = i > 0 ? m.text.slice(i + 2) : '';
+      if (lastWasUser) { entries.push({ ts, role: 'assistant', kind: 'thinking', text: `The request is about ${preview(arg, 60)}. Start by reading the relevant code, then run the tests to see the current state.` }); entries.push({ ts, role: 'assistant', kind: 'text', text: 'Let me look at the relevant code first.' }); lastWasUser = false; }
+      const input = tool === 'Bash' || tool === 'shell' ? { command: arg } : tool === 'Grep' ? { pattern: arg } : { file_path: arg };
+      entries.push({ ts, role: 'assistant', kind: 'tool_use', tool, text: JSON.stringify(input) });
+      const r = resultFor(tool, arg);
+      entries.push({ ts, role: 'tool', kind: 'tool_result', text: r.text, isError: r.isError });
+    } else if (m.kind === 'assistant') {
+      entries.push({ ts, role: 'assistant', kind: 'thinking', text: 'Summarise what changed, what was tested, and anything the reader must decide.' });
+      entries.push({ ts, role: 'assistant', kind: 'text', text: m.text });
+      lastWasUser = false;
+    } else if (m.kind === 'event') {
+      entries.push({ ts, role: 'system', kind: 'event', text: m.text });
+    }
+  }
+  return { entries: entries.slice(-limit), total: entries.length, file: s.transcriptPath };
+}
+
+function answerFor(q) {
+  const live = [...sessions.values()].filter((s) => s.status !== 'ended');
+  const working = live.filter((s) => s.status === 'working' && !s.attention);
+  const need = live.filter((s) => s.attention);
+  const running = [...runs.values()].filter((r) => r.status === 'running');
+  const lines = [];
+  if (/block|stuck|need|wait/i.test(q)) {
+    lines.push(need.length ? `**${need.length} session${need.length > 1 ? 's need' : ' needs'} you:**` : '**Nothing is blocked on you right now.**');
+    for (const s of need) lines.push(`- *${s.name}* (${agentLabel(s)}): ${s.attention.message}`);
+    const held = live.filter((s) => s.held);
+    if (held.length) lines.push('', `Held for a partner: ${held.map((s) => `*${s.name}*`).join(', ')}. That is expected inside a run.`);
+  } else {
+    lines.push(`**${live.length} live sessions**: ${working.length} working, ${live.filter((s) => s.status === 'waiting').length} waiting for a partner, ${need.length} need you, ${live.filter((s) => s.status === 'idle').length} idle.`, '');
+    for (const s of live) lines.push(`- *${s.name || shortSid(s.id)}* (${agentLabel(s)}, \`${s.branch || s.project}\`): ${s.summary?.headline || s.status}`);
+  }
+  if (running.length) {
+    lines.push('', '### Runs');
+    for (const r of running) lines.push(`- \`${r.id}\` ${flows.get(r.flowId)?.name || r.flowId}: at **${r.step}**, review round ${r.visits.review || 1}.`);
+  }
+  lines.push('', `_Answered from the current summaries and run states (mock, ${LLM_MODEL})._`);
+  return lines.join('\n');
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ------------------------------------------------------------------ server
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const p = url.pathname;
+  try {
+    if (p === '/' || p === '/index.html') return serveStatic(res, 'index.html');
+    if (p.startsWith('/ui/')) return serveStatic(res, p.slice(4));
+    if (p === '/favicon.ico') { res.writeHead(204); return res.end(); }
+    if (PROXY) return proxy(req, res, url);
+    if (p === '/healthz') return send(res, 200, { ok: true, version: VERSION });
+    if (!authorized(req, url)) return send(res, 401, { error: 'unauthorized' });
+    if (p === '/events') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+      res.write(': connected\n\n');
+      clients.add(res);
+      const ka = setInterval(() => { try { res.write(': ping\n\n'); } catch { /* gone */ } }, 15000);
+      res.on('close', () => { clearInterval(ka); clients.delete(res); });
+      return;
+    }
+    if (LATENCY && p.startsWith('/api/')) await sleep(LATENCY);
+    await route(req, res, url);
+  } catch (err) {
+    const status = err instanceof HttpError ? err.status : 500;
+    if (status === 500) console.error(err);
+    send(res, status, { error: err.message });
+  }
+});
+
+if (!PROXY) {
+  seed(); seedRuns(); seedRepos(); seedAlerts(); seedLog();
+  digest = makeDigest();
+  digest.ts = ago(2);
+  if (!STILL) setInterval(simTick, TICK_MS).unref();
+}
+
+server.listen(PORT, HOST, () => {
+  const mode = PROXY ? `proxying the API to ${PROXY}${PROXY_WRITE ? ' (read/write)' : ' (read-only)'}` : `mock data${STILL ? ', no simulated activity' : `, activity every ${TICK_MS} ms`}`;
+  console.log(`agent-hub UI mock on http://${HOST}:${PORT}  (${mode}${TOKEN ? ', token required' : ''})`);
+});
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { for (const c of clients) { try { c.end(); } catch { /* */ } } process.exit(0); });

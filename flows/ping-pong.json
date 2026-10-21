@@ -1,0 +1,87 @@
+{
+  "id": "ping-pong",
+  "name": "Ping-pong (alternate every turn)",
+  "description": "Two sessions take turns on a shared task: every turn-final message goes to the partner as its next instruction, until one side starts its message with DONE or the exchange limit is reached.",
+  "roles": {
+    "a": {
+      "label": "Starts (driver)"
+    },
+    "b": {
+      "label": "Responds (navigator)"
+    }
+  },
+  "params": {
+    "task": {
+      "type": "text",
+      "label": "Shared task (sent to the driver first)",
+      "default": ""
+    },
+    "maxExchanges": {
+      "type": "number",
+      "label": "Max exchanges",
+      "default": 10
+    }
+  },
+  "hold": true,
+  "checks": {},
+  "steps": [
+    {
+      "id": "kickoff",
+      "role": "a",
+      "label": "Kickoff",
+      "prompt": "[agent-hub] You and a {{roles.b.agent}} session share a task in flow run {{run.id}}; you alternate turns.\n\nTask:\n---\n{{params.task}}\n---\nDo the first step, then end your turn with a message for your partner (what you did, what they should do next). Start your final message with DONE when the whole task is complete.",
+      "skipPromptIfEmpty": "params.task",
+      "next": "b-turn"
+    },
+    {
+      "id": "b-turn",
+      "role": "b",
+      "label": "B's turn",
+      "prompt": "[agent-hub] Message from your partner ({{roles.a.agent}}) in flow run {{run.id}}, exchange {{run.exchanges}} (limit {{params.maxExchanges}} turns per side):\n---\n{{message}}\n---\nIt is your turn: do the next step, then end your turn with your message for the partner. Start your final message with DONE when the shared task is complete.",
+      "maxVisits": "{{params.maxExchanges}}",
+      "onExhausted": "limit",
+      "route": {
+        "verdict": [
+          {
+            "pattern": "^\\s*(\\*\\*)?\\s*(DONE|STOP)\\b",
+            "to": "done"
+          }
+        ],
+        "default": "a-turn"
+      }
+    },
+    {
+      "id": "a-turn",
+      "role": "a",
+      "label": "A's turn",
+      "prompt": "[agent-hub] Message from your partner ({{roles.b.agent}}) in flow run {{run.id}}, exchange {{run.exchanges}} (limit {{params.maxExchanges}} turns per side):\n---\n{{message}}\n---\nIt is your turn: do the next step, then end your turn with your message for the partner. Start your final message with DONE when the shared task is complete.",
+      "maxVisits": "{{params.maxExchanges}}",
+      "onExhausted": "limit",
+      "route": {
+        "verdict": [
+          {
+            "pattern": "^\\s*(\\*\\*)?\\s*(DONE|STOP)\\b",
+            "to": "done"
+          }
+        ],
+        "default": "b-turn"
+      }
+    },
+    {
+      "id": "done",
+      "role": "$partner",
+      "label": "Done",
+      "terminal": true,
+      "outcome": "done",
+      "prompt": "[agent-hub] Your partner finished the shared task:\n---\n{{message}}\n---\nNo further exchange will be relayed."
+    },
+    {
+      "id": "limit",
+      "role": "$partner",
+      "label": "Exchange limit",
+      "terminal": true,
+      "outcome": "failed",
+      "prompt": "[agent-hub] The exchange limit was reached. Last message from the partner:\n---\n{{message}}\n---\nSummarise the state for a human and stop."
+    }
+  ]
+}

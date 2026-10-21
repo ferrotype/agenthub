@@ -56,10 +56,6 @@ export function btn(label, { act = null, data = null, ic = null, variant = '', s
   return html`<button type="${type}" class="${cls('btn', variant && variant.split(' ').map((v) => `btn-${v}`), size && `btn-${size}`, iconOnly && 'btn-icon', busy && 'is-busy', extra)}"${attr('data-act', act)}${dataAttrs(data)}${attr('title', title)}${attr('aria-label', iconOnly ? title : null)}${attr('disabled', disabled || busy)}>${ic ? icon(busy ? 'refresh' : ic, 16, busy ? 'spin' : '') : ''}${label ? html`<span>${label}</span>` : ''}</button>`;
 }
 
-export function linkBtn(label, href, { ic = null, variant = 'ghost', size = 'sm', external = false } = {}) {
-  return html`<a class="${cls('btn', `btn-${variant}`, size && `btn-${size}`)}" href="${href}"${external ? raw(' target="_blank" rel="noopener noreferrer"') : ''}>${ic ? icon(ic) : ''}<span>${label}</span></a>`;
-}
-
 export function secHead(title, { count = null, meta = null, actions = null, id = null, level = 2, hot = false } = {}) {
   const h = level === 3 ? raw('h3') : raw('h2');
   return html`<div class="sec-head"><${h} class="sec-title"${attr('id', id)}>${title}${count != null ? html`<span class="${cls('count', hot && count > 0 && 'count-hot')}">${count}</span>` : ''}</${h}>${meta ? html`<span class="sec-meta">${meta}</span>` : ''}${actions ? html`<div class="sec-actions">${actions}</div>` : ''}</div>`;

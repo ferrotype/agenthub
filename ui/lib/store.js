@@ -110,10 +110,6 @@ export function setPath(target, path, value, key) {
   }
 }
 
-export function getPath(target, path) {
-  return path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), target);
-}
-
 // ------------------------------------------------------------------ toasts
 let toastSeq = 0;
 

@@ -3,7 +3,7 @@ import { html, raw, cls } from '../lib/html.js';
 import { icon } from '../lib/icons.js';
 import { md } from '../lib/md.js';
 import * as F from '../lib/format.js';
-import { st, invalidate, sessionById, flowForRun, isBusy } from '../lib/store.js';
+import { st, invalidate, sessionById, flowForRun } from '../lib/store.js';
 import { api, enc } from '../lib/api.js';
 import { attempt, refreshSoon } from '../lib/ops.js';
 import { btn, secHead, empty, sessionCard, timeAgo, lamp, runHref, convHref, agentMark } from './components.js';
@@ -161,4 +161,3 @@ export const overviewActions = {
   'board-filter': (el) => { st.ui.board.filter = el.dataset.k || 'all'; invalidate(); },
 };
 
-export function isDigestBusy() { return isBusy('digest'); }

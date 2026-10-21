@@ -3,7 +3,7 @@
  * inputs bind into st.ui.dialog.form. Confirm / prompt dialogs call a named action
  * (onConfirm) from the app's action registry with the dialog state; it returns true to close.
  */
-import { html, raw, cls, attr } from '../lib/html.js';
+import { html, raw, cls, attr, esc } from '../lib/html.js';
 import { icon } from '../lib/icons.js';
 import * as F from '../lib/format.js';
 import { st, invalidate, sessionById, flowById, toast } from '../lib/store.js';
@@ -202,10 +202,10 @@ async function submitSendTo(d) {
 
 // ------------------------------------------------------------------ start run
 function paramField(key, spec, value) {
-  const id = `rp-${key}`;
+  const id = `rp-${String(key).replace(/[^\w-]/g, '_')}`;
   const label = spec?.label || F.humanize(key);
   const type = spec?.type || 'text';
-  const bind = raw(`data-bind="ui.dialog.form.params" data-bind-key="${key.replace(/"/g, '')}"`);
+  const bind = raw(`data-bind="ui.dialog.form.params" data-bind-key="${esc(key)}"`);
   const options = Array.isArray(spec?.options) ? spec.options : Array.isArray(spec?.enum) ? spec.enum : null;
   if (type === 'boolean') {
     return html`<div class="field field-wide"><label class="check"><input id="${id}" type="checkbox" ${bind} data-rerender${value ? raw(' checked') : ''}><span>${label}</span></label>${spec?.hint ? html`<p class="field-hint">${spec.hint}</p>` : ''}</div>`;
@@ -230,18 +230,22 @@ function runCheck(flow, f) {
   const roles = Object.keys(F.obj(flow.roles));
   const bound = roles.map((r) => f.bindings[r]).filter(Boolean);
   for (const r of roles) if (!f.bindings[r]) errors.push(`Bind the ${roleLabel(flow, r).toLowerCase()} role.`);
-  if (new Set(bound).size !== bound.length) errors.push('Each role needs its own session.');
+  const dupes = [...new Set(bound.filter((id, i) => bound.indexOf(id) !== i))];
+  for (const id of dupes) {
+    const held = roles.filter((r) => f.bindings[r] === id).map((r) => roleLabel(flow, r).toLowerCase());
+    notes.push(`${F.sessionTitle(sessionById(id) || { id })} holds ${held.length} roles (${held.join(' and ')}).`);
+  }
   for (const [k, p] of Object.entries(F.obj(flow.params))) {
     const v = f.params[k];
     if (p?.required && (v === undefined || v === null || String(v).trim() === '')) errors.push(`Fill in “${p.label || F.humanize(k)}”.`);
     if (p?.type === 'number' && v !== '' && v != null && !Number.isFinite(Number(v))) errors.push(`“${p.label || F.humanize(k)}” must be a number.`);
   }
-  const agents = bound.map((id) => sessionById(id)?.agent).filter(Boolean);
+  const agents = [...new Set(bound)].map((id) => sessionById(id)?.agent).filter(Boolean);
   if (agents.length >= 2 && new Set(agents).size === 1) {
     notes.push(`Every role is bound to a ${F.agentLabel(agents[0])} session. A reviewer from the other tool tends to catch different problems; consider a ${F.agentLabel(agents[0] === 'claude' ? 'codex' : 'claude')} session for one role.`);
   }
   const firstRole = F.arr(flow.steps)[0]?.role;
-  for (const id of bound) {
+  for (const id of new Set(bound)) {
     const s = sessionById(id);
     if (!s) continue;
     if (s.run?.id) notes.push(`${F.sessionTitle(s)} is already in run ${s.run.id}.`);

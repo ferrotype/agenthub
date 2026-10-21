@@ -73,14 +73,23 @@ The UI should refetch `/api/state` (debounced) on `session`/`run`/`repo`/`state`
   "roles": { "implementer": { "label": "Implementer", "hint": "the session that writes code" }, "reviewer": { "label": "Reviewer", "hint": "prefer the other tool" } },
   "params": { "task": { "type": "text", "label": "Task", "required": false }, "testCommand": { "type": "text", "label": "Test command (shell check)", "default": "" }, "maxRounds": { "type": "number", "default": 5 }, "postToGithub": { "type": "boolean", "default": false } },
   "steps": [ { "id": "implement", "role": "implementer", "label": "Implement", "prompt": "…{{params.task}}…", "next": "review" },
-             { "id": "review", "role": "reviewer", "label": "Review", "checks": ["tests"], "route": { "verdict": { "^\\s*APPROVED": "finish", "CHANGES REQUESTED": "fix" }, "default": "fix" }, "maxVisits": "{{params.maxRounds}}", "onExhausted": "exhausted" },
+             { "id": "review", "role": "reviewer", "label": "Review", "checks": ["tests"],
+               "route": { "verdict": [ { "pattern": "^\\s*APPROVED", "to": "finish" }, { "pattern": "CHANGES REQUESTED", "to": "fix" } ],
+                          "checks": { "any_fail": "fix", "all_pass": "finish" },
+                          "llm": { "question": "Did the reviewer approve?", "options": { "finish": "approved", "fix": "changes requested" } },
+                          "bySpeaker": { "a": "b-turn" },
+                          "default": "fix" },
+               "maxVisits": "{{params.maxRounds}}", "onExhausted": "exhausted" },
              { "id": "fix", "role": "implementer", "label": "Fix", "next": "review" },
              { "id": "finish", "role": "implementer", "label": "Finish", "terminal": true },
              { "id": "exhausted", "role": "implementer", "label": "Needs a human", "terminal": true, "outcome": "failed" } ],
-  "checks": { "tests": { "type": "shell", "label": "Tests pass", "command": "{{params.testCommand}}", "cwd": "{{roles.implementer.cwd}}", "skipIfEmpty": true },
-              "actionable": { "type": "llm", "label": "Review is actionable", "prompt": "…{{message}}…" } },
+  "checks": { "tests": { "type": "shell", "label": "Tests pass", "command": "{{params.testCommand|auto.testCommand}}", "cwd": "{{roles.implementer.cwd}}", "skipIfEmpty": true, "timeoutSec": 600 },
+              "verdict-present": { "type": "regex", "label": "Starts with a verdict", "pattern": "^(APPROVED|CHANGES REQUESTED)", "flags": "i" },
+              "actionable": { "type": "llm", "label": "Review is actionable", "prompt": "…{{message}}…" },
+              "clean": { "type": "git-clean", "label": "Tree is committed", "cwd": "{{roles.implementer.cwd}}" } },
   "hold": true }
 ```
+Route evaluation order on a turn-final message: `bySpeaker` (role of the speaker → step) → `verdict` (first matching regex, tested on the first 400 chars, case-insensitive by default) → `checks` (`any_fail` / `all_pass`, only when at least one check ran) → `llm` (the hub's model picks one of `options`) → `default` → `next`. If the chosen step is not terminal and the current step's `maxVisits` is reached, the run goes to `onExhausted` instead. A step's `role` may be `$partner` or `$speaker` (resolved against the session that triggered the transition); `listen: [roles…]` makes a step react to any of those roles' turn ends. Templates: `{{a.b}}`, `{{a|b}}` (first non-empty), `{{#if a.b}}…{{/if}}`; context: `params`, `roles.<role>.{agent,name,cwd,project,branch,testCommand}`, `auto.testCommand`, `message`, `checks` (formatted results), `run.{id,round,fromRound,exchanges}`, `step.{id,label}`, `flow.{id,name}`.
 ```json
 { "id": "r1", "flowId": "implement-review", "flow": Flow, "status": "running" | "done" | "failed" | "stopped",
   "bindings": { "implementer": "claude:…", "reviewer": "codex:…" }, "params": { "task": "…", "maxRounds": 5 },

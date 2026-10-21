@@ -456,7 +456,8 @@ function authorized(req, url) {
 
 function serveStatic(res, rel) {
   const file = path.normalize(path.join(ROOT, 'ui', rel));
-  if (!file.startsWith(path.join(ROOT, 'ui')) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { send(res, 404, 'not found'); return; }
+  const uiRoot = path.join(ROOT, 'ui');
+  if (!file.startsWith(uiRoot) || file.startsWith(path.join(uiRoot, 'mock')) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { send(res, 404, 'not found'); return; }
   res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' });
   fs.createReadStream(file).pipe(res);
 }

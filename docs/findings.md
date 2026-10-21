@@ -125,3 +125,20 @@ fresh by the next TUI start did not run the hooks for its first thread (only `Se
 shut down). What worked every time: start the TUI, trust the hooks, quit the TUI, leave the daemon
 running, start the TUI again. In normal use (one long-lived daemon per `~/.codex`) this does not
 occur; it bit the test because the test killed its daemon between phases.
+
+## 9. UI (v2) checks, 2026-10-22 01:1x local
+
+Built by an Opus subagent against `docs/api.md` (vanilla ES modules, no build step; mock server in
+`ui/mock/`), then exercised by me in the desktop app's browser pane against the live hub with a
+simulated implement-review run held at the review step: Overview (digest, needs-you alerts, pipeline
+strips), Sessions, Conversations (timeline, LLM summary, run strip, composer), Flows/Runs (metro-style
+diagram, run detail, Stop with confirmation), Repos (your hudl and js-rag worktrees with agents placed
+in them, PR shown), Activity (ask the hub, log, LLM stats). Actions verified end to end: send from the
+composer (delivered through the held Stop hook — the simulated implementer received the exact text),
+Stop run (hold released, run `stopped`), ack alert, start-run wizard (relay run created), Send-to dialog
+with Cmd+Enter (correct "queued" transport for an idle fake Codex session). No console errors beyond
+the event stream being cut by my own hub restarts. One unexplained glitch: a first click on the
+wizard's "Start run" label did nothing right after filling the role selects through automation; a
+second click on the same spot submitted. Not reproduced afterwards. Backend touch-ups from the UI
+work: `docs/api.md` now shows the real route shapes (`verdict` as an array, `checks`, `llm`,
+`bySpeaker`, `$partner`, `regex` checks, template context), and `/ui/mock/*` is no longer served.

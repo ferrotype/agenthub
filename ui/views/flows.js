@@ -371,4 +371,3 @@ export const flowsActions = {
   'open-start-run': (el) => openStartRun(el?.dataset?.flow || (st.route.view === 'flows' ? st.route.id : null)),
 };
 
-export { RUN_LAMP };

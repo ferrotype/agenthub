@@ -63,7 +63,7 @@ export function openStartRun(flowId = null) {
   openDialog({
     type: 'start-run',
     title: 'Start a run',
-    form: { flowId: flow?.id || '', bindings: {}, params: defaultParams(flow), hold: flow ? flow.hold !== false : true, pickedFlow: !!flow },
+    form: { flowId: flow?.id || '', bindings: {}, params: defaultParams(flow), hold: flow ? flow.hold === true : true, pickedFlow: !!flow },
   });
 }
 
@@ -329,7 +329,7 @@ function flowEditorDialog(d) {
       ${renamed ? html`<p class="ed-note">The id changed: saving creates <span class="mono">${flow.id}</span> and keeps <span class="mono">${d.originalId}</span>.</p>` : ''}
       ${exists ? html`<p class="ed-note">A flow called <span class="mono">${flow.id}</span> exists; saving replaces it.</p>` : ''}
       ${!allErrors.length && flow ? html`<div class="ed-preview"><p class="ed-head">Preview</p>${pipelineStrip(flow)}</div>` : ''}
-      <p class="ed-note">Shape: see <span class="mono">docs/api.md</span> → Flow. Saved to <span class="mono">~/.agent-hub/flows/&lt;id&gt;.json</span>.</p>
+      <p class="ed-note">Shape: see <span class="mono">docs/api.md</span> → Flow. Saved to <span class="mono">~/.agenthub/flows/&lt;id&gt;.json</span>.</p>
     </aside>
   </div>`;
   return frame(d, body, html`<button type="button" class="btn btn-ghost" data-act="flow-format"${flow ? '' : raw(' disabled')}>${icon('code')}<span>Format</span></button><span class="grow"></span>${cancelBtn()}${submitBtn('Save flow', { disabled: allErrors.length > 0, busy: d.busy })}`, { wide: true, extra: 'dlg-editor' });
@@ -378,7 +378,7 @@ async function submitWorktree(d) {
 }
 
 function addRepoDialog(d) {
-  const body = field('Repo folder', html`<input id="repo-root" class="input mono" type="text" data-bind="ui.dialog.form.root" data-rerender data-dialog-focus value="${d.form.root}" placeholder="/Users/you/git/project" autocomplete="off" spellcheck="false">`, { id: 'repo-root', required: true, hint: 'Absolute path to a git checkout. The hub keeps it in ~/.agent-hub/repos.json.' });
+  const body = field('Repo folder', html`<input id="repo-root" class="input mono" type="text" data-bind="ui.dialog.form.root" data-rerender data-dialog-focus value="${d.form.root}" placeholder="/Users/you/git/project" autocomplete="off" spellcheck="false">`, { id: 'repo-root', required: true, hint: 'Absolute path to a git checkout. The hub keeps it in ~/.agenthub/repos.json.' });
   return frame(d, body, html`${cancelBtn()}${submitBtn('Add repo', { disabled: !d.form.root.trim(), busy: d.busy })}`);
 }
 
@@ -432,7 +432,7 @@ export const dialogActions = {
     if (!flow || d.form.flowId === flow.id) return;
     d.form.flowId = flow.id;
     d.form.params = defaultParams(flow);
-    d.form.hold = flow.hold !== false;
+    d.form.hold = flow.hold === true;
     const keep = {};
     for (const r of Object.keys(F.obj(flow.roles))) if (d.form.bindings[r]) keep[r] = d.form.bindings[r];
     d.form.bindings = keep;

@@ -31,13 +31,18 @@ export function render(tpl, ctx) {
 
 function runShell(cmd, cwd, timeoutMs = 300_000) {
   return new Promise((resolve) => {
-    let output = ''; let timedOut = false;
-    const child = spawn('/bin/sh', ['-c', cmd], { cwd, env: { ...process.env, CI: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = ''; let timedOut = false; let done = false;
+    const env = { ...process.env, CI: '1' }; delete env.AGENTHUB_TOKEN; delete env.AGENT_HUB_TOKEN;
+    let child;
+    try { child = spawn('/bin/sh', ['-c', cmd], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true }); }
+    catch (err) { return resolve({ code: -1, output: err.message, timedOut: false }); }
+    const finish = (code) => { if (done) return; done = true; clearTimeout(timer); try { child.stdout.destroy(); child.stderr.destroy(); } catch { /* */ } resolve({ code, output, timedOut }); };
+    const killTree = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } } };
     const take = (c) => { output += c.toString(); if (output.length > 64_000) output = output.slice(-64_000); };
     child.stdout.on('data', take); child.stderr.on('data', take);
-    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeoutMs);
-    child.on('close', (code) => { clearTimeout(timer); resolve({ code: timedOut ? -1 : code, output, timedOut }); });
-    child.on('error', (err) => { clearTimeout(timer); resolve({ code: -1, output: err.message, timedOut }); });
+    const timer = setTimeout(() => { timedOut = true; killTree(); finish(-1); }, timeoutMs);
+    child.on('exit', (code, signal) => { if (!timedOut) killTree(); finish(code ?? (signal ? -1 : 0)); }); // exit, not close: grandchildren may keep pipes open
+    child.on('error', (err) => { output += err.message; finish(-1); });
   });
 }
 
@@ -45,14 +50,19 @@ export function formatChecks(checks) {
   if (!checks?.length) return '';
   return checks.map((c) => {
     const verdict = c.skipped ? 'SKIPPED' : c.pass ? 'PASS' : 'FAIL';
-    const first = (c.detail || '').split('\n').find((l) => l.trim()) || '';
-    return `- ${c.label}: ${verdict}${c.ms ? ` (${(c.ms / 1000).toFixed(1)}s)` : ''}${first && !c.pass && !c.skipped ? ` — ${first.slice(0, 300)}` : ''}`;
+    if (c.pass || c.skipped) return `- ${c.label}: ${verdict}${c.ms ? ` (${(c.ms / 1000).toFixed(1)}s)` : ''}${c.skipped && c.detail ? ` — ${c.detail.split('\n')[0].slice(0, 200)}` : ''}`;
+    const lines = (c.detail || '').split('\n').filter((l) => l.trim());
+    const tail = lines.slice(-20).join('\n').slice(-1500);
+    return `- ${c.label}: ${verdict}${c.ms ? ` (${(c.ms / 1000).toFixed(1)}s)` : ''}\n${tail.split('\n').map((l) => `    ${l}`).join('\n')}`;
   }).join('\n');
 }
 
 // ---------------------------------------------------------------- validation
+const FLOW_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 export function validateFlow(flow) {
   const errors = [];
+  if (!flow || typeof flow !== 'object') return ['flow must be an object'];
+  if (!FLOW_ID_RE.test(String(flow.id || ''))) errors.push('id must be 1-64 letters, digits, dots, dashes or underscores');
   if (!flow || typeof flow !== 'object') return ['flow must be an object'];
   if (!flow.id || !/^[\w-]+$/.test(flow.id)) errors.push('id must be a slug');
   if (!flow.name) errors.push('name required');
@@ -67,11 +77,25 @@ export function validateFlow(flow) {
     for (const r of s.listen || []) if (!flow.roles?.[r]) errors.push(`step ${s.id}: listen names unknown role ${r}`);
   }
   for (const s of flow.steps || []) {
-    const targets = [s.next, s.onExhausted, s.route?.default, s.route?.checks?.all_pass, s.route?.checks?.any_fail, ...(s.route?.verdict || []).map((v) => v.to), ...Object.values(s.route?.bySpeaker || {}), ...Object.keys(s.route?.llm?.options || {})].filter(Boolean);
+    const r = s.route || {};
+    if (r.verdict !== undefined && !Array.isArray(r.verdict)) errors.push(`step ${s.id}: route.verdict must be an array of {pattern, to}`);
+    for (const v of Array.isArray(r.verdict) ? r.verdict : []) {
+      if (!v || typeof v.pattern !== 'string' || typeof v.to !== 'string') { errors.push(`step ${s.id}: each verdict needs a string pattern and to`); continue; }
+      try { new RegExp(v.pattern, v.flags || 'i'); } catch (e) { errors.push(`step ${s.id}: bad verdict regex /${v.pattern}/: ${e.message}`); }
+    }
+    if (r.checks !== undefined && (typeof r.checks !== 'object' || Array.isArray(r.checks))) errors.push(`step ${s.id}: route.checks must be an object`);
+    if (r.bySpeaker !== undefined && (typeof r.bySpeaker !== 'object' || Array.isArray(r.bySpeaker))) errors.push(`step ${s.id}: route.bySpeaker must be an object`);
+    if (r.llm !== undefined && (typeof r.llm !== 'object' || typeof r.llm.options !== 'object')) errors.push(`step ${s.id}: route.llm needs an options object`);
+    if (s.listen !== undefined && !Array.isArray(s.listen)) errors.push(`step ${s.id}: listen must be an array of roles`);
+    if (s.checks !== undefined && !Array.isArray(s.checks)) errors.push(`step ${s.id}: checks must be an array of check ids`);
+    const targets = [s.next, s.onExhausted, r.default, r.checks?.all_pass, r.checks?.any_fail, ...(Array.isArray(r.verdict) ? r.verdict : []).map((v) => v.to), ...Object.values(r.bySpeaker && typeof r.bySpeaker === 'object' ? r.bySpeaker : {}), ...Object.keys(r.llm?.options && typeof r.llm.options === 'object' ? r.llm.options : {})].filter(Boolean);
     for (const t of targets) if (!ids.has(t)) errors.push(`step ${s.id}: route target ${t} does not exist`);
     if (!s.terminal && !targets.length) errors.push(`step ${s.id}: no next/route and not terminal`);
   }
-  for (const [id, c] of Object.entries(flow.checks || {})) if (!CHECK_TYPES.includes(c.type)) errors.push(`check ${id}: type must be one of ${CHECK_TYPES.join(', ')}`);
+  for (const [id, c] of Object.entries(flow.checks || {})) {
+    if (!c || !CHECK_TYPES.includes(c.type)) { errors.push(`check ${id}: type must be one of ${CHECK_TYPES.join(', ')}`); continue; }
+    if (c.type === 'regex') { try { new RegExp(String(c.pattern), c.flags || ''); } catch (e) { errors.push(`check ${id}: bad regex: ${e.message}`); } }
+  }
   return errors;
 }
 
@@ -80,8 +104,14 @@ export class FlowEngine {
   constructor(hub, brain, { userDir }) {
     this.hub = hub; this.brain = brain; this.userDir = userDir;
     this.flows = new Map();
+    this.gen = new Map();      // runId -> generation, bumped by every state transition (stop/advance/swap/enter)
+    this.routing = new Set();  // runs whose turn is being routed right now
+    this.entering = new Set(); // runs whose next step prompt is being delivered right now
     this.loadFlows();
   }
+
+  bump(run) { const g = (this.gen.get(run.id) || 0) + 1; this.gen.set(run.id, g); return g; }
+  genOf(run) { return this.gen.get(run.id) || 0; }
 
   get runs() { return this.hub.runs; }
 
@@ -124,6 +154,8 @@ export class FlowEngine {
     this.loadFlows();
   }
 
+  run(id) { return typeof id === 'string' && Object.hasOwn(this.runs, id) ? this.runs[id] : undefined; }
+
   runOf(sessionId) { return Object.values(this.runs).find((r) => r.status === 'running' && Object.values(r.bindings).includes(sessionId)) || null; }
   roleOf(run, sessionId) { return Object.entries(run.bindings).find(([, sid]) => sid === sessionId)?.[0] || null; }
   stepOf(run, id) { return run.flow.steps.find((s) => s.id === id) || null; }
@@ -133,25 +165,33 @@ export class FlowEngine {
   async start({ flowId, bindings = {}, params = {}, hold }) {
     const flow = this.get(flowId);
     if (!flow) { const e = new Error(`unknown flow ${flowId}`); e.status = 404; throw e; }
+    if (!bindings || typeof bindings !== 'object') throw Object.assign(new Error('bindings must be an object'), { status: 400 });
+    for (const role of Object.keys(bindings)) if (!flow.roles[role]) throw Object.assign(new Error(`unknown role ${role}`), { status: 400 });
+    const clean = {};
     for (const role of Object.keys(flow.roles)) {
       const sid = bindings[role];
       if (!sid) throw Object.assign(new Error(`role ${role} is not bound to a session`), { status: 400 });
+      if (typeof sid !== 'string' || !Object.hasOwn(this.hub.sessions, sid)) throw Object.assign(new Error(`unknown session ${sid}`), { status: 400 });
       const s = this.hub.sessions[sid];
-      if (!s) throw Object.assign(new Error(`unknown session ${sid}`), { status: 400 });
       if (s.status === 'ended') throw Object.assign(new Error(`session ${sid} has ended`), { status: 400 });
       const other = this.runOf(sid);
       if (other) throw Object.assign(new Error(`${sid} is already in run ${other.id}`), { status: 409 });
+      clean[role] = sid;
     }
+    const speakerSensitive = flow.steps.some((st) => st.role === '$partner' || st.role === '$speaker' || st.route?.bySpeaker);
+    if (speakerSensitive && new Set(Object.values(clean)).size < Object.keys(clean).length) throw Object.assign(new Error('this flow needs a different session per role (it routes by speaker)'), { status: 400 });
     const p = {};
     for (const [k, def] of Object.entries(flow.params || {})) {
-      const v = params[k];
-      p[k] = v === undefined || v === null || v === '' ? (def.default ?? '') : (def.type === 'number' ? Number(v) : def.type === 'boolean' ? (v === true || v === 'true') : v);
+      const v = params?.[k];
+      p[k] = v === undefined || v === null || v === '' ? (def.default ?? '') : (def.type === 'number' ? Number(v) : def.type === 'boolean' ? (v === true || v === 'true') : String(v));
+      if (def.type === 'number' && !(Number.isFinite(p[k]) && p[k] >= 0)) throw Object.assign(new Error(`param ${k} must be a non-negative number`), { status: 400 });
       if (def.required && !truthy(p[k])) throw Object.assign(new Error(`param ${k} is required`), { status: 400 });
     }
+    bindings = clean;
     const run = {
       id: crypto.randomBytes(3).toString('hex'), flowId, flow, status: 'running', outcome: null,
       bindings: { ...bindings }, params: p, step: null, expecting: null, visits: {},
-      createdAt: Date.now(), endedAt: null, hold: hold ?? flow.hold !== false, history: [], lastMessage: '', lastChecks: null,
+      createdAt: Date.now(), endedAt: null, hold: hold ?? flow.hold === true, history: [], lastMessage: '', lastChecks: null,
     };
     this.runs[run.id] = run;
     for (const sid of Object.values(bindings)) { const s = this.hub.sessions[sid]; if (s) s.runId = run.id; }
@@ -197,13 +237,18 @@ export class FlowEngine {
     const step = this.stepOf(run, stepId);
     if (!step) return this.fail(run, `step ${stepId} does not exist`);
     run.visits[stepId] = (run.visits[stepId] || 0) + 1;
-    run.step = stepId;
     const role = this.resolveRole(run, step, extra);
     const sid = run.bindings[role];
+    // step and expectation change together, before any await: a save (or a restart) in between stays consistent
+    run.step = stepId;
+    run.expecting = { stepId, sessionId: sid, listen: (step.listen || [role]).map((r) => run.bindings[r]).filter(Boolean), since: Date.now() };
+    this.bump(run);
     const session = this.hub.sessions[sid];
     if (!session || session.status === 'ended') return this.fail(run, `session for role ${role} (${sid}) is gone`);
     const ctx = this.ctxFor(run, step, extra);
     this.history(run, { step: stepId, role, sessionId: sid, event: 'entered', round: run.visits[stepId] });
+    this.entering.add(run.id);
+    try {
     if (step.terminal) {
       if (step.prompt) {
         const transport = await this.hub.deliver(sid, { kind: 'partner', text: render(step.prompt, ctx), meta: { runId: run.id, type: 'final', step: stepId, from: extra.fromSession || null } });
@@ -216,14 +261,14 @@ export class FlowEngine {
     }
     const skip = step.skipPromptIfEmpty && !truthy(resolve(ctx, step.skipPromptIfEmpty));
     if (step.prompt && !skip) {
-      const transport = await this.hub.deliver(sid, { kind: 'partner', text: render(step.prompt, ctx), meta: { runId: run.id, type: 'step', step: stepId, from: extra.fromSession || null } });
+      const transport = await this.hub.deliver(sid, { kind: 'partner', text: render(step.prompt, ctx), meta: { runId: run.id, type: 'step', step: stepId, from: extra.fromSession || null, passive: !!step.passive } });
       this.history(run, { step: stepId, role, sessionId: sid, event: 'delivered', transport });
     } else {
       this.history(run, { step: stepId, role, sessionId: sid, event: 'waiting', note: 'no prompt sent; waiting for this role to end a turn' });
     }
-    run.expecting = { stepId, sessionId: sid, listen: (step.listen || [role]).map((r) => run.bindings[r]).filter(Boolean) };
     this.touch(run);
     return run;
+    } finally { this.entering.delete(run.id); }
   }
 
   fail(run, reason) {
@@ -235,6 +280,8 @@ export class FlowEngine {
   }
 
   finish(run, { release = true } = {}) {
+    this.bump(run);
+    this.hub.dropRunMessages(run.id);
     for (const sid of Object.values(run.bindings)) {
       const s = this.hub.sessions[sid];
       if (s && s.runId === run.id) s.runId = null;
@@ -250,21 +297,34 @@ export class FlowEngine {
     if (!run) return null;
     const message = (text || '').trim();
     if (!message) return null;
+    // The step's prompt is still queued for this session: this turn is an unrelated one, not the answer.
+    if (session.outbox?.some((it) => it.runId === run.id && (it.type === 'step' || it.type === 'kickoff'))) { this.hub.log(`run ${run.id}: ${session.id} ended a turn before its step prompt was delivered; not routed`); return null; }
+    if (this.routing.has(run.id)) { this.hub.log(`run ${run.id}: a turn is already being routed; ignoring a second Stop from ${session.id}`); return null; }
+    if (this.entering.has(run.id)) { this.hub.log(`run ${run.id}: ${session.id} ended a turn while its step prompt was being delivered; not routed`); return null; }
     const step = this.stepOf(run, run.expecting.stepId);
-    run.lastMessage = message;
-    this.history(run, { step: step.id, role: this.roleOf(run, session.id), sessionId: session.id, event: 'message', message: message.slice(0, 20_000) });
-    this.touch(run);
-    const checks = await this.runChecks(run, step, message, session);
-    if (checks.length) this.history(run, { step: step.id, sessionId: session.id, event: 'checks', checks });
-    const route = await this.route(run, step, message, checks, session);
-    if (!route) { run.status = 'done'; run.outcome = 'done'; run.endedAt = Date.now(); run.expecting = null; this.hub.log(`run ${run.id}: no route from "${step.id}"; finished`); this.finish(run); return { hold: false }; }
-    this.history(run, { step: step.id, event: 'routed', route });
-    this.hub.log(`run ${run.id}: "${step.id}" → "${route.to}" by ${route.by}${route.reason ? ` (${route.reason})` : ''}`);
-    await this.enter(run, route.to, { message, checksText: formatChecks(checks), fromSession: session.id, fromStep: step.id });
-    const next = this.stepOf(run, route.to);
-    const nextSid = next ? run.bindings[this.resolveRole(run, next, { fromSession: session.id })] : null;
-    const hold = !!(run.hold && run.status === 'running' && nextSid && nextSid !== session.id);
-    return { hold };
+    const gen = this.genOf(run);
+    this.routing.add(run.id);
+    try {
+      run.lastMessage = message;
+      this.history(run, { step: step.id, role: this.roleOf(run, session.id), sessionId: session.id, event: 'message', message: message.slice(0, 20_000) });
+      this.touch(run);
+      const checks = await this.runChecks(run, step, message, session);
+      if (checks.length) this.history(run, { step: step.id, sessionId: session.id, event: 'checks', checks });
+      if (this.genOf(run) !== gen || run.status !== 'running') { this.hub.log(`run ${run.id}: changed while checks ran; this turn is not routed`); return { hold: false }; }
+      const route = await this.route(run, step, message, checks, session);
+      if (this.genOf(run) !== gen || run.status !== 'running') { this.hub.log(`run ${run.id}: changed while routing; this turn is not routed`); return { hold: false }; }
+      if (!route) {
+        if (run.status !== 'running') return { hold: false }; // route() already failed the run
+        run.status = 'done'; run.outcome = 'done'; run.endedAt = Date.now(); run.expecting = null; this.hub.log(`run ${run.id}: no route from "${step.id}"; finished`); this.finish(run); return { hold: false };
+      }
+      this.history(run, { step: step.id, event: 'routed', route });
+      this.hub.log(`run ${run.id}: "${step.id}" → "${route.to}" by ${route.by}${route.reason ? ` (${route.reason})` : ''}`);
+      await this.enter(run, route.to, { message, checksText: formatChecks(checks), fromSession: session.id, fromStep: step.id });
+      const next = this.stepOf(run, route.to);
+      const nextSid = next ? run.bindings[this.resolveRole(run, next, { fromSession: session.id })] : null;
+      const hold = !!(run.hold && run.status === 'running' && nextSid && nextSid !== session.id);
+      return { hold };
+    } finally { this.routing.delete(run.id); }
   }
 
   async runChecks(run, step, message, session) {
@@ -285,12 +345,19 @@ export class FlowEngine {
         } else if (def.type === 'regex') {
           res.pass = new RegExp(def.pattern, def.flags || '').test(message); res.detail = res.pass ? `matched /${def.pattern}/` : `no match for /${def.pattern}/`;
         } else if (def.type === 'llm') {
-          const r = await this.brain.check(render(def.prompt, ctx));
-          res.pass = r.pass; res.skipped = !!r.skipped; res.detail = r.reason || '';
+          try {
+            const r = await this.brain.check(render(def.prompt, ctx));
+            if (r.skipped || typeof r.pass !== 'boolean') { res.skipped = true; res.pass = null; res.detail = r.reason || 'no boolean verdict from the model'; }
+            else { res.pass = r.pass; res.detail = r.reason || ''; }
+          } catch (err) { res.skipped = true; res.pass = null; res.detail = `llm error: ${err.message}`; }
         } else if (def.type === 'git-clean') {
           const cwd = render(def.cwd || '', ctx) || session.cwd;
-          const r = await runShell('git status --porcelain', cwd, 20_000);
-          res.pass = r.code === 0 && r.output.trim() === ''; res.detail = r.output.trim() ? `uncommitted:\n${r.output.slice(0, 800)}` : 'clean';
+          if (!cwd || !fs.existsSync(cwd)) { res.pass = false; res.detail = `cwd missing: ${cwd}`; }
+          else {
+            const r = await runShell('git status --porcelain', cwd, 20_000);
+            if (r.code !== 0) { res.skipped = true; res.pass = null; res.detail = `git status failed (exit ${r.code}): ${r.output.slice(0, 300)}`; }
+            else { res.pass = r.output.trim() === ''; res.detail = r.output.trim() ? `uncommitted:\n${r.output.slice(0, 800)}` : 'clean'; }
+          }
         } else { res.skipped = true; res.detail = `unsupported type ${def.type}`; }
       } catch (err) { res.pass = false; res.detail = err.message; }
       res.ms = Date.now() - t0;
@@ -337,37 +404,40 @@ export class FlowEngine {
   }
 
   stop(id, reason = 'stopped by user') {
-    const run = this.runs[id]; if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
+    const run = this.run(id); if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
     if (run.status !== 'running') return run;
     run.status = 'stopped'; run.outcome = 'stopped'; run.endedAt = Date.now(); run.expecting = null;
+    this.bump(run);
     this.history(run, { event: 'stopped', note: reason });
     this.hub.log(`run ${run.id}: ${reason}`);
     return this.finish(run);
   }
 
   async advance(id, stepId) {
-    const run = this.runs[id]; if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
+    const run = this.run(id); if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
     if (run.status !== 'running') throw Object.assign(new Error('run is not running'), { status: 409 });
     const step = this.stepOf(run, stepId); if (!step) throw Object.assign(new Error('unknown step'), { status: 400 });
     const target = run.bindings[this.resolveRole(run, step, { fromSession: run.expecting?.sessionId })];
     for (const sid of Object.values(run.bindings)) if (sid !== target) this.hub.releaseHold(sid, null);
-    this.history(run, { event: 'advanced', note: `forced to ${stepId}` });
-    await this.enter(run, stepId, { message: run.lastMessage || '', checksText: formatChecks(run.lastChecks || []) });
+    this.bump(run);
+    this.history(run, { step: run.step, event: 'routed', route: { to: stepId, by: 'manual', reason: 'advanced by user' } });
+    await this.enter(run, stepId, { message: run.lastMessage || '', checksText: formatChecks(run.lastChecks || []), fromSession: run.expecting?.sessionId || null, fromStep: run.step });
     return run;
   }
 
   swap(id, a, b) {
-    const run = this.runs[id]; if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
+    const run = this.run(id); if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
     if (!(a in run.bindings) || !(b in run.bindings)) throw Object.assign(new Error('unknown role'), { status: 400 });
     [run.bindings[a], run.bindings[b]] = [run.bindings[b], run.bindings[a]];
-    if (run.expecting) { const step = this.stepOf(run, run.expecting.stepId); const role = this.roleOf(run, run.expecting.sessionId) === a ? b : this.roleOf(run, run.expecting.sessionId) === b ? a : step.role; run.expecting = { stepId: step.id, sessionId: run.bindings[role] || run.expecting.sessionId, listen: (step.listen || [role]).map((r) => run.bindings[r]).filter(Boolean) }; }
+    this.bump(run);
+    if (run.expecting) { const step = this.stepOf(run, run.expecting.stepId); const role = this.roleOf(run, run.expecting.sessionId) === a ? b : this.roleOf(run, run.expecting.sessionId) === b ? a : step.role; run.expecting = { stepId: step.id, sessionId: run.bindings[role] || run.expecting.sessionId, listen: (step.listen || [role]).map((r) => run.bindings[r]).filter(Boolean), since: run.expecting.since || Date.now() }; }
     this.history(run, { event: 'swapped', note: `${a} ⇄ ${b}` });
     this.touch(run);
     return run;
   }
 
   async message(id, role, text) {
-    const run = this.runs[id]; if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
+    const run = this.run(id); if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
     const sid = run.bindings[role]; if (!sid) throw Object.assign(new Error('unknown role'), { status: 400 });
     const transport = await this.hub.deliver(sid, { kind: 'hub', text, meta: { runId: run.id, type: 'manual' } });
     this.history(run, { event: 'manual-message', role, sessionId: sid, transport, message: text.slice(0, 2000) });
@@ -376,7 +446,7 @@ export class FlowEngine {
   }
 
   async retryChecks(id) {
-    const run = this.runs[id]; if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
+    const run = this.run(id); if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
     const step = this.stepOf(run, run.step); if (!step) throw new Error('no current step');
     const session = this.hub.sessions[run.expecting?.sessionId || run.bindings[step.role]];
     const checks = await this.runChecks(run, step, run.lastMessage || '', session);

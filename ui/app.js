@@ -1,5 +1,5 @@
 /**
- * agent-hub web UI entry point: shell (rail + top bar), hash routing, event delegation,
+ * agenthub web UI entry point: shell (rail + top bar), hash routing, event delegation,
  * keyboard shortcuts, theme, and the render loop (morphing the DOM from state).
  */
 import { html, raw, cls } from './lib/html.js';

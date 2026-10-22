@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * agent-hub hook client — shared by Claude Code and Codex CLI.
+ * agenthub hook client — shared by Claude Code and Codex CLI.
  *
  * Both tools run this as a `command` hook: they pipe the hook's JSON input on
  * stdin and read an optional JSON decision from stdout. This script forwards
@@ -25,8 +25,8 @@ if (agent !== 'claude' && agent !== 'codex') {
   process.exit(0);
 }
 
-const hubUrl = new URL(process.env.AGENT_HUB_URL || 'http://127.0.0.1:4777');
-const token = process.env.AGENT_HUB_TOKEN || '';
+const hubUrl = new URL(process.env.AGENTHUB_URL || process.env.AGENT_HUB_URL || 'http://127.0.0.1:4777');
+const token = process.env.AGENTHUB_TOKEN || process.env.AGENT_HUB_TOKEN || '';
 
 let raw = '';
 try { raw = fs.readFileSync(0, 'utf8'); } catch { raw = ''; }
@@ -42,6 +42,8 @@ if (process.ppid) env.PPID = String(process.ppid);
 
 const payload = JSON.stringify({ ...input, hub_agent: agent, hub_env: env, hub_client_version: 1 });
 
+let attempt = 0;
+function post() {
 const req = http.request({
   host: hubUrl.hostname,
   port: hubUrl.port || 80,
@@ -60,11 +62,18 @@ const req = http.request({
   res.on('end', () => {
     const text = body.trim();
     if (res.statusCode >= 200 && res.statusCode < 300 && text && text !== '{}') {
-      // Only ever print the JSON decision object — both tools parse stdout.
-      process.stdout.write(text + '\n');
+      // Only ever print the JSON decision object — both tools parse stdout. Exit once it is flushed (pipes above 64 KiB).
+      process.stdout.write(text + '\n', () => process.exit(0));
+      return;
     }
     process.exit(0);
   });
 });
-req.on('error', () => process.exit(0)); // hub not running: stay silent, never block the agent
+req.on('error', (err) => {
+  // A hub restart lasts a second or two: retry a Stop briefly (losing one drops a turn from a run); other events stay silent and fast.
+  if (err.code === 'ECONNREFUSED' && input.hook_event_name === 'Stop' && attempt < 3) { attempt += 1; setTimeout(post, 100 + 200 * attempt); return; }
+  process.exit(0);
+});
 req.end(payload);
+}
+try { post(); } catch { process.exit(0); }

@@ -1,7 +1,7 @@
 {
   "id": "relay",
   "name": "Relay (forward final messages, no waiting)",
-  "description": "Every turn-final message of either session is forwarded to the other as context. Nobody is held; useful for two sessions working on related things that should hear about each other.",
+  "description": "Every turn-final message of either session is handed to the other as context at its next turn. Passive: nobody is woken and nobody is held; useful for two sessions working on related things that should hear about each other.",
   "roles": {
     "a": {
       "label": "Session A"
@@ -13,7 +13,7 @@
   "params": {
     "maxMessages": {
       "type": "number",
-      "label": "Stop after this many forwarded messages",
+      "label": "Stop after this many forwarded messages per side",
       "default": 50
     }
   },
@@ -37,7 +37,8 @@
           "a": "b",
           "b": "a"
         }
-      }
+      },
+      "passive": true
     },
     {
       "id": "b",
@@ -55,7 +56,8 @@
           "a": "b",
           "b": "a"
         }
-      }
+      },
+      "passive": true
     },
     {
       "id": "end",

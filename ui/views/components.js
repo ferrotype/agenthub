@@ -114,7 +114,7 @@ export function sessionCard(s) {
     ${s.attention ? html`<p class="scard-attn">${icon('alert', 14)}<span>${s.attention.message || F.humanize(s.attention.type)}</span></p>` : ''}
     ${sum?.headline ? html`<div class="scard-sum"><p class="scard-headline">${sum.headline}</p>${sum.state ? chip(sum.state, sum.needsHuman ? 'attn' : 'state', sum.needsHuman ? 'The summary says a human is needed' : 'State from the LLM summary') : ''}</div>` : ''}
     ${lm?.preview ? html`<p class="scard-last"><span class="scard-kind">${F.KIND_LABEL[lm.kind] || lm.kind}</span>${F.plain(lm.preview)}</p>` : html`<p class="scard-last scard-last-none">No messages yet</p>`}
-    <footer class="scard-foot">${runBadge(s, { link: false })}<span class="grow"></span>${s.held ? html`<span class="tag" title="Stop hook held by the hub">${icon('pause', 12)}held</span>` : ''}${s.pendingCount ? html`<span class="tag tag-queued">${s.pendingCount} queued</span>` : ''}<span class="scard-ago">${timeAgo(s.lastEventAt)}</span></footer>
+    <footer class="scard-foot">${runBadge(s, { link: false })}<span class="grow"></span>${s.muted ? html`<span class="tag tag-muted" title="Muted: its turns are not relayed and deliveries wait">${icon('pause', 12)}muted</span>` : ''}${s.held ? html`<span class="tag" title="Stop hook held by the hub">${icon('pause', 12)}held</span>` : ''}${s.pendingCount ? html`<span class="tag tag-queued">${s.pendingCount} queued</span>` : ''}<span class="scard-ago">${timeAgo(s.lastEventAt)}</span></footer>
   </article>`;
 }
 

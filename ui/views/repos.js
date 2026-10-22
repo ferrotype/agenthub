@@ -143,7 +143,7 @@ export const reposActions = {
   },
   'worktree-remove-confirm': async (dlg) => {
     const force = !!dlg.form.check;
-    const r = await attempt('Remove worktree', () => api('/api/repos/worktrees', { method: 'DELETE', body: { path: dlg.data.path, force } }), { ok: 'Worktree removed' });
+    const r = await attempt('Remove worktree', () => api('/api/repos/worktrees', { method: 'DELETE', body: { root: dlg.data.root, path: dlg.data.path, force } }), { ok: 'Worktree removed' });
     if (r.ok) refreshSoon();
     return r.ok;
   },

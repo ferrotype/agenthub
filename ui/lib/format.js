@@ -147,7 +147,7 @@ export const STATUS = {
 export function statusTitle(s) {
   const k = statusKey(s);
   if (k === 'attention') return `Needs you: ${s.attention?.message || humanize(s.attention?.type || '')}`;
-  if (k === 'waiting') return 'Its Stop hook is held until the partner session answers';
+  if (k === 'waiting') return s.held ? 'Its Stop hook is held until the partner session answers' : `Idle until the partner session answers; the hub delivers the reply by mailbox, Codex queue or at its next prompt${s.muted ? ' (muted: deliveries wait)' : ''}`;
   return STATUS[k].label;
 }
 
@@ -161,11 +161,14 @@ const TRANSPORTS = {
   'codex-queue': 'Codex queue',
   'outbox-at-stop': 'queued for its next Stop',
   'outbox-next-prompt': 'queued for its next prompt',
+  'outbox-muted': 'held while muted',
+  muted: 'held while muted',
+  cancelled: 'cancelled (run ended)',
   outbox: 'outbox',
   superseded: 'superseded',
 };
 export const transportLabel = (t) => TRANSPORTS[t] || humanize(t || '');
-export const isQueuedTransport = (t) => /^outbox/.test(t || '');
+export const isQueuedTransport = (t) => /^outbox/.test(t || '') || t === 'muted';
 /** "delivered via the held Stop hook" / "queued for its next Stop" / "sent". */
 export function deliveryPhrase(t) {
   if (!t) return 'sent';

@@ -22,7 +22,7 @@
       "default": 10
     }
   },
-  "hold": true,
+  "hold": false,
   "checks": {},
   "steps": [
     {

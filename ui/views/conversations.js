@@ -220,6 +220,7 @@ function pane(s) {
       <div class="conv-id">${agentBadge(s.agent)}<h2 id="conv-title" class="conv-title" title="${F.sessionTitle(s)}">${F.sessionTitle(s)}</h2>${statusPill(s)}${s.run?.id || det?.runFull ? '' : runBadge(s)}</div>
       <div class="conv-actions">
         ${s.held ? btn('Release hold', { act: 'release', data: { id: s.id }, ic: 'unlock', size: 'sm', title: 'Answer the held Stop hook so the session goes idle', busyKey: `release:${s.id}` }) : ''}
+        ${btn(s.muted ? 'Unmute' : 'Mute', { act: 'mute', data: { id: s.id, muted: s.muted ? '0' : '1' }, ic: s.muted ? 'play' : 'pause', size: 'sm', variant: s.muted ? '' : 'ghost', title: s.muted ? 'Relay its turns again and deliver what was queued' : 'Stop relaying its turns into flows; hub deliveries wait until unmuted', busyKey: `mute:${s.id}` })}
         ${btn('Summarize now', { act: 'summarize', data: { id: s.id }, ic: 'sum', size: 'sm', variant: 'ghost', busyKey: `summarize:${s.id}` })}
         ${btn('Rename', { act: 'rename', data: { id: s.id }, ic: 'edit', size: 'sm', variant: 'ghost' })}
         ${btn('Transcript', { act: 'open-transcript', data: { id: s.id }, ic: 'file', size: 'sm', variant: 'ghost', title: 'Read the full on-disk transcript' })}
@@ -238,6 +239,7 @@ function pane(s) {
       </div>
     </header>
     ${s.attention ? html`<div class="banner banner-attn" role="status">${icon('alert')}<div><strong>${F.humanize(s.attention.type || 'needs you')}</strong><p>${s.attention.message || ''}</p></div><span class="grow"></span><span class="dim">${timeAgo(s.attention.ts)}</span></div>` : ''}
+    ${s.muted ? html`<div class="banner banner-muted" role="status">${icon('pause')}<div><strong>Muted</strong><p>Its turn-final messages are not relayed into flows and hub deliveries wait in its outbox${s.pendingCount ? ` (${F.plural(s.pendingCount, 'message')} waiting)` : ''} until you unmute.</p></div></div>` : ''}
     ${summaryBox(s.summary)}
     ${runContext(s, det)}
     <div class="tl-bar">
@@ -370,6 +372,16 @@ export const conversationsActions = {
     const id = el.dataset.id;
     const r = await attempt('Release hold', () => api(`/api/sessions/${enc(id)}/release`, { method: 'POST' }), { busy: `release:${id}`, ok: 'Hold released; the session can go idle' });
     if (r.ok) { const s = sessionById(id); if (s) s.held = false; refreshSoon(); invalidate(); }
+  },
+  mute: async (el) => {
+    const id = el.dataset.id;
+    const muted = el.dataset.muted === '1';
+    const r = await attempt(muted ? 'Mute' : 'Unmute', () => api(`/api/sessions/${enc(id)}/mute`, { method: 'POST', body: { muted } }), { busy: `mute:${id}`, ok: muted ? 'Muted: turns are not relayed and deliveries wait' : (undefined) });
+    if (r.ok) {
+      const s = sessionById(id); if (s) s.muted = muted;
+      if (!muted) toast(r.value?.flushed ? `Unmuted; queued messages delivered via ${F.transportLabel(r.value.flushed)}` : 'Unmuted', { kind: 'ok' });
+      refreshSoon(); refreshSessionSoon(id, 250); invalidate();
+    }
   },
   summarize: async (el) => {
     const id = el.dataset.id;

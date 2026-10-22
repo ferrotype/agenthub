@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * agent-hub mailbox — lets the hub wake an IDLE Claude Code session.
+ * agenthub mailbox — lets the hub wake an IDLE Claude Code session.
  *
  * Installed as an async + asyncRewake command hook on SessionStart and Stop (Claude Code only).
  * Claude Code starts it in the background and keeps the session idle; this process long-polls
@@ -14,10 +14,14 @@ import http from 'node:http';
 import fs from 'node:fs';
 
 const agent = process.argv[2] || 'claude';
-const hubUrl = new URL(process.env.AGENT_HUB_URL || 'http://127.0.0.1:4777');
-const token = process.env.AGENT_HUB_TOKEN || '';
-const DEADLINE_MS = Number(process.env.AGENT_HUB_MAILBOX_TOTAL_SECONDS || 20 * 3600) * 1000; // stay well under the hook timeout
+const hubUrl = new URL(process.env.AGENTHUB_URL || process.env.AGENT_HUB_URL || 'http://127.0.0.1:4777');
+const token = process.env.AGENTHUB_TOKEN || process.env.AGENT_HUB_TOKEN || '';
+const totalSecs = Number(process.env.AGENTHUB_MAILBOX_TOTAL_SECONDS || process.env.AGENT_HUB_MAILBOX_TOTAL_SECONDS);
+const DEADLINE_MS = (Number.isFinite(totalSecs) && totalSecs > 0 ? totalSecs : 20 * 3600) * 1000; // stay well under the hook timeout
 const POLL_MS = 20 * 60 * 1000;
+const retrySecs = Number(process.env.AGENTHUB_MAILBOX_RETRY_SECONDS);
+const RETRY_MS = (Number.isFinite(retrySecs) && retrySecs >= 0 ? retrySecs : 90) * 1000; // how long to wait for a restarting hub
+const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 
 let input = {};
 try { const raw = fs.readFileSync(0, 'utf8'); input = raw.trim() ? JSON.parse(raw) : {}; } catch { /* ignore */ }
@@ -46,14 +50,25 @@ function poll(waitMs) {
   });
 }
 
+let downSince = null;
+let notFound = 0;
 for (;;) {
   const left = DEADLINE_MS - (Date.now() - started);
   if (left < 5000) process.exit(0);
   const r = await poll(Math.min(POLL_MS, left - 2000));
-  if (!r.ok) process.exit(0);            // hub down / session unknown: give up silently
+  if (!r.ok) {
+    if (r.status === 409 || r.status === 410) process.exit(0);                          // replaced by a newer poller / session ended
+    if (r.status === 404) { notFound += 1; if (notFound > 5) process.exit(0); await sleep(1000); continue; } // our SessionStart may not have landed yet
+    if (r.status) process.exit(0);                                                      // any other answer: give up quietly
+    downSince ??= Date.now();                                                           // unreachable: the hub may be restarting
+    if (Date.now() - downSince >= RETRY_MS) process.exit(0);
+    await sleep(Math.min(5000, 1000 + (Date.now() - downSince) / 10));
+    continue;
+  }
+  downSince = null; notFound = 0;
   if (r.data && r.data.text) {
-    process.stderr.write(r.data.text);   // exit 2 + stderr = wake the session with this text
-    process.exit(2);
+    process.stderr.write(r.data.text, () => process.exit(2));            // exit 2 + stderr = wake the session with this text
+    await new Promise(() => {});                                         // wait for the flush callback
   }
   // 204: nothing yet, poll again
 }

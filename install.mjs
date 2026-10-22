@@ -20,11 +20,11 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 // Hook scripts are copied to a stable location so the global config never points into a
 // project checkout that may move or be deleted. The hub server can run from anywhere.
-const HUB_HOME = process.env.AGENT_HUB_HOME || path.join(os.homedir(), '.agent-hub');
+const HUB_HOME = process.env.AGENTHUB_HOME || process.env.AGENT_HUB_HOME || path.join(os.homedir(), '.agenthub');
 const HOOK_DIR = path.join(HUB_HOME, 'hooks');
 const CLIENT = path.join(HOOK_DIR, 'hook-client.mjs');
 const NODE = process.execPath;
-const MARKER = 'agent-hub'; // every command we install contains this path segment
+const MARKER = /agent-?hub[\\/]+hooks[\\/]+(hook-client|mailbox)\.mjs/; // every command we install contains this
 const args = new Set(process.argv.slice(2));
 const uninstall = args.has('--uninstall');
 const dry = args.has('--dry-run');
@@ -66,7 +66,7 @@ function readJson(file) {
 function stripOurs(hooks) {
   const out = {};
   for (const [event, groups] of Object.entries(hooks || {})) {
-    const kept = (groups || []).map((g) => ({ ...g, hooks: (g.hooks || []).filter((h) => !(typeof h.command === 'string' && h.command.includes(MARKER))) })).filter((g) => g.hooks.length > 0);
+    const kept = (groups || []).map((g) => ({ ...g, hooks: (g.hooks || []).filter((h) => !(typeof h.command === 'string' && MARKER.test(h.command))) })).filter((g) => g.hooks.length > 0);
     if (kept.length) out[event] = kept;
   }
   return out;

@@ -1,7 +1,7 @@
 /**
  * LLM access for the hub, through pi-ai (@earendil-works/pi-ai).
  *
- * Model selection:  AGENT_HUB_MODEL=<provider>/<model>[,<provider>/<model>…]  (first that resolves wins)
+ * Model selection:  AGENTHUB_MODEL=<provider>/<model>[,<provider>/<model>…]  (first that resolves wins)
  *                   default: openai-codex/gpt-5.6-luna, then gpt-5.6-terra (ChatGPT plan), then API-key models
  * Credentials:      API-key providers read their env var (OPENAI_API_KEY, ANTHROPIC_API_KEY, …);
  *                   OAuth providers (openai-codex = ChatGPT plan, anthropic = Claude plan) read and
@@ -28,7 +28,7 @@ function expandHome(p) {
 class JsonCredentialStore {
   constructor(filePath) { this.filePath = filePath; this.chains = new Map(); }
   async readAll() { try { return JSON.parse(await readFile(this.filePath, 'utf8')); } catch { return {}; } }
-  async writeAll(c) { await writeFile(this.filePath, `${JSON.stringify(c, null, 2)}\n`, { mode: 0o600 }); }
+  async writeAll(c) { const tmp = `${this.filePath}.${process.pid}.tmp`; await writeFile(tmp, `${JSON.stringify(c, null, 2)}\n`, { mode: 0o600 }); const { rename } = await import('node:fs/promises'); await rename(tmp, this.filePath); }
   async read(id) { return (await this.readAll())[id]; }
   async list() { return Object.entries(await this.readAll()).map(([providerId, c]) => ({ providerId, type: c?.type })); }
   async modify(id, fn) {
@@ -43,11 +43,16 @@ class JsonCredentialStore {
     this.chains.set(id, op);
     try { await op; return result; } finally { if (this.chains.get(id) === op) this.chains.delete(id); }
   }
-  async delete(id) { await this.modify(id, () => undefined); }
+  async delete(id) {
+    const prev = this.chains.get(id) ?? Promise.resolve();
+    const op = prev.catch(() => {}).then(async () => { const all = await this.readAll(); if (id in all) { delete all[id]; await this.writeAll(all); } });
+    this.chains.set(id, op);
+    try { await op; } finally { if (this.chains.get(id) === op) this.chains.delete(id); }
+  }
 }
 
 export class LLM {
-  constructor({ modelSpec = process.env.AGENT_HUB_MODEL || DEFAULT_MODEL, authFile = process.env.AGENT_HUB_AUTH_FILE || '~/.pi-ai/auth.json', log = () => {} } = {}) {
+  constructor({ modelSpec = process.env.AGENTHUB_MODEL || process.env.AGENT_HUB_MODEL || DEFAULT_MODEL, authFile = process.env.AGENTHUB_AUTH_FILE || process.env.AGENT_HUB_AUTH_FILE || '~/.pi-ai/auth.json', log = () => {} } = {}) {
     this.modelSpec = modelSpec; this.authFile = expandHome(authFile); this.log = log;
     this.enabled = false; this.reason = 'not initialised'; this.model = null; this.models = null;
     this.stats = { calls: 0, errors: 0, inputTokens: 0, outputTokens: 0, cost: 0, lastError: null, lastCallAt: null };
@@ -84,7 +89,7 @@ export class LLM {
   }
 
   /** Plain text answer. */
-  async ask(prompt, { system = 'You are the agent-hub assistant. Be precise and brief.', reasoning = 'low', signal } = {}) {
+  async ask(prompt, { system = 'You are the agenthub assistant. Be precise and brief.', reasoning = 'low', signal } = {}) {
     if (!this.enabled) throw new Error(`llm disabled: ${this.reason}`);
     await this.acquire();
     const controller = new AbortController();
@@ -99,6 +104,7 @@ export class LLM {
       const u = res.usage || {};
       this.stats.inputTokens += u.input || 0; this.stats.outputTokens += u.output || 0; this.stats.cost += u.cost?.total || 0;
       if (res.stopReason === 'error') throw new Error(res.errorMessage || 'model error');
+      if (res.stopReason === 'aborted') throw new Error('model call aborted (timeout)');
       return res.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
     } catch (err) {
       this.stats.errors += 1; this.stats.lastError = `${new Date().toISOString()} ${err.message}`;

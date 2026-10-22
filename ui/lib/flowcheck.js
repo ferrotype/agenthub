@@ -136,10 +136,10 @@ export const NEW_FLOW_TEMPLATE = {
   },
   steps: [
     { id: 'work', role: 'worker', label: 'Work', prompt: '{{params.task}}', next: 'check' },
-    { id: 'check', role: 'checker', label: 'Check', prompt: 'Check this work. Start with APPROVED or CHANGES REQUESTED.\n\n{{message}}', route: { verdict: { '^\\s*APPROVED': 'done' }, default: 'work' }, maxVisits: '{{params.maxRounds}}', onExhausted: 'stuck' },
+    { id: 'check', role: 'checker', label: 'Check', prompt: 'Check this work. Start with APPROVED or CHANGES REQUESTED.\n\n{{message}}', route: { verdict: [{ pattern: '^\\s*APPROVED', to: 'done' }], default: 'work' }, maxVisits: '{{params.maxRounds}}', onExhausted: 'stuck' },
     { id: 'done', role: 'worker', label: 'Done', terminal: true },
     { id: 'stuck', role: 'worker', label: 'Needs a human', terminal: true, outcome: 'failed' },
   ],
   checks: {},
-  hold: true,
+  hold: false,
 };

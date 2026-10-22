@@ -24,7 +24,7 @@ implementer / reviewer loops between two sessions across the two tools.
   the tool raised a permission prompt. Claude Code's own live-session registry is read too, so
   desktop sessions started before the hooks existed still appear with name and busy/idle state.
 * **Runs predefined multi-agent flows** (runbooks in `flows/*.json`, user flows in
-  `~/.agent-hub/flows/`): steps bound to roles, prompts as templates, **checks** after each step
+  `~/.agenthub/flows/`): steps bound to roles, prompts as templates, **checks** after each step
   (shell command such as the test suite, regex on the message, an LLM judgement, git-clean) and
   **routing** by speaker, verdict regex, check results, an LLM router, or a default — with bounded
   loops. Built in: `implement-review` (implementer / reviewer until `APPROVED`, optional
@@ -39,12 +39,19 @@ implementer / reviewer loops between two sessions across the two tools.
   recent commits, open PR via `gh`; creates/removes worktrees and spawns agents into them.
 * **Alerts**: permission prompts, failed checks, sessions that look blocked, runs that end.
 * **Delivers** a message into a session through the best available path, in this order:
-  1. *held Stop hook* — the session's Stop hook is kept open; the hub answers it with
-     `{"decision":"block","reason":<message>}`, which both tools treat as the next instruction;
+  1. *held Stop hook* — only when a run was started with *hold*: the session's Stop hook is kept
+     open and answered with `{"decision":"block","reason":<message>}`, which both tools treat as
+     the next instruction;
   2. *mailbox* — an idle Claude session is woken by its background `asyncRewake` hook;
   3. *codex queue* — `codex queue --thread <id> --message …` for an idle Codex session;
   4. *outbox* — injected as `additionalContext` at the session's next prompt (or as a `block` at
-     its next Stop if it is working right now).
+     its next Stop if it is working right now). When a run message ends up here the hub raises an
+     alert, because the flow is now waiting for a human to type.
+  By default runs do **not** hold: sessions go idle between turns (you can keep typing in them)
+  and show as *waiting for partner* in the UI while their run expects the other session.
+* **Mute** a session (conversation header or `POST /api/sessions/:id/mute`): its turn-final
+  messages are not relayed into flows and hub deliveries wait in its outbox; unmuting flushes
+  them through the mailbox or Codex queue.
 * **Spawns** new sessions on request (`codex exec --json`, `claude -p`, `claude --bg`).
 
 Nothing here uses undocumented APIs. Everything goes through hooks, public CLI commands and git.
@@ -69,7 +76,7 @@ or project-local (only sessions started in that folder):
 node install.mjs --project /path/to/repo
 ```
 
-The installer copies `hooks/hook-client.mjs` and `hooks/mailbox.mjs` to `~/.agent-hub/hooks/`
+The installer copies `hooks/hook-client.mjs` and `hooks/mailbox.mjs` to `~/.agenthub/hooks/`
 and points the hook commands there, so the global config never depends on where this checkout
 lives. `node install.mjs --uninstall` removes exactly the entries it added.
 
@@ -77,6 +84,7 @@ lives. `node install.mjs --uninstall` removes exactly the entries it added.
 * **Codex**: the next interactive start shows *"Hooks need review"* once — choose *Trust all and
   continue*. Non-interactive runs use `codex exec --dangerously-bypass-hook-trust …`.
 * If the hub is not running, the hooks exit silently and nothing changes for the agents.
+* Hooks installed both user-level and project-level fire twice; the hub ignores the duplicate.
 
 ## Using it
 
@@ -94,15 +102,20 @@ lives. `node install.mjs --uninstall` removes exactly the entries it added.
 
 ## Configuration
 
+The old `AGENT_HUB_*` spellings are still honoured; the first start after the rename moves
+`~/.agenthub` to `~/.agenthub` and leaves a symlink behind.
+
 | Env var | Default | Meaning |
 | --- | --- | --- |
-| `AGENT_HUB_PORT` | `4777` | HTTP port (loopback only) |
-| `AGENT_HUB_HOME` | `~/.agent-hub` | state file, hook scripts, spawned-session logs |
-| `AGENT_HUB_TOKEN` | *(none)* | if set, hooks/UI must send `Authorization: Bearer` (`AGENT_HUB_TOKEN` env for the hooks, `?token=` for the UI) |
-| `AGENT_HUB_HOLD_SECONDS` | `3300` | max time a paired session's Stop hook is held (hook `timeout` is 3600) |
-| `AGENT_HUB_URL` | `http://127.0.0.1:4777` | where the hook scripts post |
-| `AGENT_HUB_MODEL` | `openai-codex/gpt-5.6-luna,openai-codex/gpt-5.6-terra,…` | comma-separated candidates; first with credentials wins; unset providers disable LLM features |
-| `AGENT_HUB_AUTH_FILE` | `~/.pi-ai/auth.json` | pi-ai OAuth credentials (ChatGPT plan / Claude plan); API-key providers read `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, … |
+| `AGENTHUB_PORT` | `4777` | HTTP port (loopback only) |
+| `AGENTHUB_HOME` | `~/.agenthub` | state file, hook scripts, spawned-session logs, user flows |
+| `AGENTHUB_TOKEN` | *(none)* | if set, hooks/UI must send `Authorization: Bearer` (`AGENTHUB_TOKEN` env for the hooks, `?token=` for the UI) |
+| `AGENTHUB_HOLD_SECONDS` | `3300` | max time a held Stop hook is kept open (hook `timeout` is 3600) |
+| `AGENTHUB_HOLD_ALERT_MINUTES` | `20` | alert when a run has waited this long for one session |
+| `AGENTHUB_STALE_MINUTES` | `180` | Codex/simulated sessions with no events for this long are marked ended (never while in a run) |
+| `AGENTHUB_URL` | `http://127.0.0.1:4777` | where the hook scripts post |
+| `AGENTHUB_MODEL` | `openai-codex/gpt-5.6-luna,openai-codex/gpt-5.6-terra,…` | comma-separated candidates; first with credentials wins; unset providers disable LLM features |
+| `AGENTHUB_AUTH_FILE` | `~/.pi-ai/auth.json` | pi-ai OAuth credentials (ChatGPT plan / Claude plan); API-key providers read `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, … |
 
 ## HTTP API
 
@@ -140,9 +153,12 @@ docs/findings.md      what was researched, what works, what does not
 ## Tests
 
 ```bash
-npm test                                   # 21 tests: boots isolated hubs, exercises hooks, delivery, holds,
-                                           # flows, repos/worktrees, transcripts, registry, SSE, auth, restart,
-                                           # the hook client, the mailbox poller and the installer
+npm test                                   # backend + UI: isolated hubs exercised through the hook endpoints
+                                           # (lifecycle, every delivery path, holds, flows, repos, transcripts,
+                                           # registry, SSE, auth, restart, migration, mute, dedup, hook client,
+                                           # mailbox poller, installer) and Chromium-driven UI checks on the mock
+npm run test:backend                       # without the browser
+npm run test:ui                            # browser only (needs playwright-core's cached Chromium; skipped otherwise)
 node server/hub.mjs &                      # then, against a running hub:
 SIM_CWD=/path/to/a/git/repo node test/sim-run.mjs      # simulated implement→review run (real shell check)
 SIM_CWD=/path/to/a/git/repo node test/sim-smart.mjs    # LLM check + LLM routing (needs the LLM enabled)

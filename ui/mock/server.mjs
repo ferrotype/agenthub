@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * agent-hub mock API: every endpoint of docs/api.md (v2) over in-memory fake data, plus the
+ * agenthub mock API: every endpoint of docs/api.md (v2) over in-memory fake data, plus the
  * static UI, so the web UI can be built and checked without a real hub or real agents.
  *
  *   node ui/mock/server.mjs                         http://127.0.0.1:4780, simulated activity
@@ -87,7 +87,7 @@ addFlow({
   },
   steps: [
     { id: 'implement', role: 'implementer', label: 'Implement', prompt: '{{params.task}}\n\nWhen you are done, end your turn with a short summary of what changed and how you tested it.', next: 'review' },
-    { id: 'review', role: 'reviewer', label: 'Review', prompt: 'Review the change. Start your answer with APPROVED or CHANGES REQUESTED, then list concrete issues.\n\n{{message}}', checks: ['tests'], route: { verdict: { '^\\s*APPROVED': 'finish', 'CHANGES REQUESTED': 'fix' }, default: 'fix' }, maxVisits: '{{params.maxRounds}}', onExhausted: 'exhausted' },
+    { id: 'review', role: 'reviewer', label: 'Review', prompt: 'Review the change. Start your answer with APPROVED or CHANGES REQUESTED, then list concrete issues.\n\n{{message}}', checks: ['tests'], route: { verdict: [{ pattern: '^\\s*APPROVED', to: 'finish' }, { pattern: 'CHANGES REQUESTED', to: 'fix' }], default: 'fix' }, maxVisits: '{{params.maxRounds}}', onExhausted: 'exhausted' },
     { id: 'fix', role: 'implementer', label: 'Fix', prompt: 'The reviewer asked for changes:\n\n{{message}}', next: 'review' },
     { id: 'finish', role: 'implementer', label: 'Finish', terminal: true },
     { id: 'exhausted', role: 'implementer', label: 'Needs a human', terminal: true, outcome: 'failed' },
@@ -108,7 +108,7 @@ addFlow({
   },
   steps: [
     { id: 'a', role: 'a', label: 'A speaks', prompt: '{{params.topic}}', next: 'b', maxVisits: '{{params.rounds}}', onExhausted: 'done' },
-    { id: 'b', role: 'b', label: 'B answers', prompt: '{{message}}', route: { verdict: { '^\\s*DONE': 'done' }, default: 'a' } },
+    { id: 'b', role: 'b', label: 'B answers', prompt: '{{message}}', route: { verdict: [{ pattern: '^\\s*DONE', to: 'done' }], default: 'a' } },
     { id: 'done', role: 'a', label: 'Done', terminal: true },
   ],
   checks: {},
@@ -144,7 +144,7 @@ addFlow({
     { id: 'spec', role: 'architect', label: 'Write spec', prompt: 'Write a one-page spec for: {{params.feature}}', next: 'build' },
     { id: 'build', role: 'builder', label: 'Build', prompt: 'Implement this spec:\n\n{{message}}', checks: ['build', 'tests'], route: { checks: { fail: 'repair' }, default: 'verify' } },
     { id: 'repair', role: 'builder', label: 'Repair', prompt: 'Checks failed:\n\n{{checks}}', next: 'build' },
-    { id: 'verify', role: 'architect', label: 'Verify', prompt: 'Verify the build against your spec. Answer APPROVED or REJECTED with reasons.', route: { verdict: { '^\\s*APPROVED': 'ship', '^\\s*REJECTED': 'spec' }, default: 'repair' }, maxVisits: '{{params.maxRounds}}', onExhausted: 'stuck' },
+    { id: 'verify', role: 'architect', label: 'Verify', prompt: 'Verify the build against your spec. Answer APPROVED or REJECTED with reasons.', route: { verdict: [{ pattern: '^\\s*APPROVED', to: 'ship' }, { pattern: '^\\s*REJECTED', to: 'spec' }], default: 'repair' }, maxVisits: '{{params.maxRounds}}', onExhausted: 'stuck' },
     { id: 'ship', role: 'builder', label: 'Ship', terminal: true },
     { id: 'stuck', role: 'architect', label: 'Stuck', terminal: true, outcome: 'failed' },
   ],
@@ -164,7 +164,7 @@ addFlow({
   },
   steps: [
     { id: 'draft', role: 'writer', label: 'Draft', prompt: 'Update the docs in {{params.paths}}. Tone: {{params.tone}}.', next: 'edit' },
-    { id: 'edit', role: 'editor', label: 'Edit', checks: ['actionable'], route: { verdict: { '^\\s*LGTM': 'publish' }, default: 'revise' } },
+    { id: 'edit', role: 'editor', label: 'Edit', checks: ['actionable'], route: { verdict: [{ pattern: '^\\s*LGTM', to: 'publish' }], default: 'revise' } },
     { id: 'revise', role: 'writer', label: 'Revise', next: 'edit' },
     { id: 'publish', role: 'writer', label: 'Publish', terminal: true },
   ],
@@ -195,7 +195,7 @@ function addSession(s) {
   const full = {
     agent, sessionId, name: null, status: 'idle', statusAt: s.startedAt, attention: null,
     model: agent === 'codex' ? 'gpt-6.1-sol' : 'claude-opus-5-5', permissionMode: 'default', entrypoint: null, pid: null,
-    endedAt: null, lastEvent: 'Stop', turns: 0, toolCalls: 0, held: false, mailbox: false, summary: null,
+    endedAt: null, lastEvent: 'Stop', turns: 0, toolCalls: 0, held: false, mailbox: false, muted: false, waitingFor: null, summary: null,
     transcriptPath: agent === 'claude'
       ? `/Users/dev/.claude/projects/${(s.cwd || '').replace(/[/.]/g, '-')}/${sessionId}.jsonl`
       : `/Users/dev/.codex/sessions/2026/10/22/rollout-2026-10-22T09-12-44-${sessionId}.jsonl`,
@@ -436,7 +436,7 @@ function makeDigest() {
 
 function seedLog() {
   const add = (m, text) => logs.push({ ts: ago(m), text });
-  add(200, `agent-hub ${VERSION} listening on http://127.0.0.1:4777 (state in ~/.agent-hub)`);
+  add(200, `agent-hub ${VERSION} listening on http://127.0.0.1:4777 (state in ~/.agenthub)`);
   add(200, `llm: ${LLM_MODEL} ready (via oauth)`);
   add(195, `session ${shortSid(S4)} started (codex exec) in ${WT_CHECKOUT}`);
   add(190, `run r2 started: implement-review (implementer ${shortSid(S4)}, reviewer ${shortSid(S5)})`);
@@ -494,7 +494,7 @@ function repoView(r) {
 }
 function hubInfo() {
   return {
-    version: VERSION, startedAt: ago(200), home: '/Users/dev/.agent-hub',
+    version: VERSION, startedAt: ago(200), home: '/Users/dev/.agenthub',
     holds: [...sessions.values()].filter((s) => s.held).map((s) => s.id),
     mailboxes: [...sessions.values()].filter((s) => s.mailbox && s.status !== 'ended').map((s) => s.id),
     llm: { ...llm },
@@ -845,6 +845,14 @@ async function route(req, res, url) {
     const transport = deliver(s, String(body.text), { kind: body.kind || 'hub', meta: { from: 'ui' } });
     return send(res, 200, { ok: true, transport });
   }
+  if ((m = p.match(/^\/api\/sessions\/([^/]+)\/mute$/)) && M === 'POST') {
+    const s = getSession(m[1]);
+    const body = await readJson(req);
+    s.muted = body.muted !== false;
+    log(`${shortSid(s.id)} ${s.muted ? 'muted' : 'unmuted'}`);
+    emitSession(s);
+    return send(res, 200, { ok: true, muted: s.muted, flushed: s.muted ? null : (s.mailbox ? 'mailbox' : null) });
+  }
   if ((m = p.match(/^\/api\/sessions\/([^/]+)\/release$/)) && M === 'POST') {
     const s = getSession(m[1]);
     if (s.held) { s.held = false; setStatus(s, 'idle'); touch(s, 'Stop'); }
@@ -1071,7 +1079,7 @@ async function route(req, res, url) {
     const command = body.agent === 'codex'
       ? `codex exec --json${body.model ? ` -m ${body.model}` : ''} --dangerously-bypass-hook-trust ${JSON.stringify(preview(body.prompt, 60))}`
       : `claude ${body.background ? '--bg' : '-p'}${body.model ? ` --model ${body.model}` : ''} ${JSON.stringify(preview(body.prompt, 60))}`;
-    const logFile = `/Users/dev/.agent-hub/spawned/${body.agent}-${new Date().toISOString().replace(/[:.]/g, '-')}.log`;
+    const logFile = `/Users/dev/.agenthub/spawned/${body.agent}-${new Date().toISOString().replace(/[:.]/g, '-')}.log`;
     log(`spawned ${body.agent} (pid ${pid}) in ${cwd}: ${command}`);
     setTimeout(() => {
       const s = addSession({ id, status: 'working', statusAt: now(), cwd, project: repo?.name || path.basename(cwd), repoRoot: repo?.root || null, branch: wt?.branch || null, worktree: wt ? { path: wt.path, isMain: !!wt.isMain } : null, model: body.model || undefined, entrypoint: body.agent === 'codex' ? 'codex-exec' : body.background ? 'claude-bg' : 'sdk-cli', pid, startedAt: now(), lastEventAt: now(), lastEvent: 'SessionStart', mailbox: body.agent === 'claude' });
@@ -1221,6 +1229,6 @@ if (!PROXY) {
 
 server.listen(PORT, HOST, () => {
   const mode = PROXY ? `proxying the API to ${PROXY}${PROXY_WRITE ? ' (read/write)' : ' (read-only)'}` : `mock data${STILL ? ', no simulated activity' : `, activity every ${TICK_MS} ms`}`;
-  console.log(`agent-hub UI mock on http://${HOST}:${PORT}  (${mode}${TOKEN ? ', token required' : ''})`);
+  console.log(`agenthub UI mock on http://${HOST}:${PORT}  (${mode}${TOKEN ? ', token required' : ''})`);
 });
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { for (const c of clients) { try { c.end(); } catch { /* */ } } process.exit(0); });

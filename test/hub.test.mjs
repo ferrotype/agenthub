@@ -5,7 +5,7 @@ import path from 'node:path';
 import { startHub, makeRepo, sleep } from './helpers.mjs';
 
 let H;
-before(async () => { H = await startHub({ env: { AGENT_HUB_HOLD_SECONDS: '2', AGENT_HUB_STALE_MINUTES: '0.25' } }); });
+before(async () => { H = await startHub({ env: { AGENTHUB_HOLD_SECONDS: '2', AGENTHUB_STALE_MINUTES: '0.25' } }); });
 after(async () => { await H.stop(); });
 
 test('health, static UI, traversal, unknown route', async () => {
@@ -17,11 +17,14 @@ test('health, static UI, traversal, unknown route', async () => {
 });
 
 test('malformed hook body does not crash the hub', async () => {
-  const r = await fetch(`${H.base}/hook/claude`, { method: 'POST', body: '{not json' });
-  assert.equal(r.status, 500);
+  const r = await fetch(`${H.base}/hook/claude`, { method: 'POST', body: '{not json' }); // no JSON content-type either
+  assert.ok(r.status === 400 || r.status === 415, `refused as a client error (${r.status})`);
+  const bad = await fetch(`${H.base}/hook/claude`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{not json' });
+  assert.equal(bad.status, 400);
   assert.equal((await H.api('/healthz')).status, 200);
-  assert.deepEqual((await H.hook('claude', '', 'Stop')).body, {});
-  assert.deepEqual((await H.api('/hook/codex', { session_id: 'x' })).body, {});
+  assert.equal((await H.hook('claude', '', 'Stop')).status, 400, 'no session id');
+  assert.equal((await H.api('/hook/codex', { session_id: 'x' })).status, 400, 'no event name');
+  assert.equal((await H.api('/healthz')).status, 200);
 });
 
 test('session lifecycle through hooks', async () => {
@@ -133,7 +136,7 @@ test('run start validation', async () => {
 test('implement-review: exhausted path, hold timeout, stop releases hold, forget stops run', async () => {
   const I = 'ir-i', R = 'ir-r';
   await H.hook('claude', I, 'SessionStart', { source: 'startup' }); await H.hook('codex', R, 'SessionStart', { source: 'startup' });
-  const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { maxRounds: 1 } })).body;
+  const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { maxRounds: 1 }, hold: true })).body;
   assert.equal(run.step, 'implement'); assert.equal(run.history.at(-1).event, 'waiting'); // no task → no prompt
   // implementer ends a turn → held (hold max 2s in this hub) → times out → {}
   const t0 = Date.now();
@@ -160,19 +163,30 @@ test('implement-review: exhausted path, hold timeout, stop releases hold, forget
   await H.hook('codex', R, 'SessionEnd', { reason: 'other' });
 });
 
-test('relay flow: bySpeaker routing, no holds, $partner terminal', async () => {
+test('relay flow: bySpeaker routing, passive delivery, a turn that ended before its prompt arrived is not relayed', async () => {
   const A = 'rl-a', B = 'rl-b';
   await H.hook('claude', A, 'SessionStart', { source: 'startup' }); await H.hook('claude', B, 'SessionStart', { source: 'startup' });
   const run = (await H.api('/api/runs', { flowId: 'relay', bindings: { a: `claude:${A}`, b: `claude:${B}` }, params: { maxMessages: 2 } })).body;
+  const pend = (id, n = 1) => H.until((s) => s.sessions.find((x) => x.id === `claude:${id}`)?.pendingCount >= n);
   let r = await H.hook('claude', A, 'Stop', { last_assistant_message: 'from A' });
   assert.deepEqual(r.body, {}, 'relay never holds');
-  assert.match((await H.api(`/api/sessions/claude:${B}`)).body.outbox[0].text, /from A/);
-  r = await H.hook('claude', B, 'Stop', { last_assistant_message: 'from B' });
-  assert.equal(r.body.decision, 'block', 'B had a pending message (A\'s) queued at its stop');
+  await pend(B);
+  const bOut = (await H.api(`/api/sessions/claude:${B}`)).body.outbox;
+  assert.match(bOut[0].text, /from A/); assert.equal(bOut[0].transport, 'outbox-next-prompt', 'passive: queued for the next prompt, no wake');
+  // B ends a turn it had started before A's message reached it: that turn is not an answer, so it is not relayed
+  r = await H.hook('claude', B, 'Stop', { last_assistant_message: 'from B, about something else' });
+  assert.equal(r.body.decision, 'block', 'B had A\'s message queued at its stop'); assert.match(r.body.reason, /from A/);
+  await sleep(150);
+  assert.equal((await H.api(`/api/sessions/claude:${A}`)).body.outbox.length, 0, 'the unrelated turn is not relayed');
+  // B's next turn, the one that got A's message, is relayed to A
+  r = await H.hook('claude', B, 'Stop', { last_assistant_message: 'from B', stop_hook_active: true });
+  assert.deepEqual(r.body, {});
+  await pend(A);
   assert.match((await H.api(`/api/sessions/claude:${A}`)).body.outbox[0].text, /from B/);
   const R2 = (await H.api(`/api/runs/${run.id}`)).body;
   assert.deepEqual(R2.history.filter((h) => h.event === 'routed').map((h) => h.route.by), ['speaker', 'speaker']);
   await H.api(`/api/runs/${run.id}/stop`, {});
+  assert.equal((await H.api(`/api/sessions/claude:${A}`)).body.outbox.length, 0, 'stopping the run drops its queued step prompt');
   for (const id of [A, B]) await H.hook('claude', id, 'SessionEnd', { reason: 'other' });
 });
 
@@ -301,7 +315,7 @@ test('Claude live registry: discovery, naming, process gone; codex stale rule', 
   fs.unlinkSync(path.join(dir, `${process.pid}.json`));
   st = await H.until((x) => x.sessions.find((y) => y.id === 'claude:reg-1')?.status === 'ended', 8000);
   assert.equal(st.sessions.find((y) => y.id === 'claude:reg-1').endReason, 'process gone');
-  // codex stale after 15s (AGENT_HUB_STALE_MINUTES=0.25); a session inside a running run is never stale
+  // codex stale after 15s (AGENTHUB_STALE_MINUTES=0.25); a session inside a running run is never stale
   await H.hook('codex', 'stale-1', 'SessionStart', { source: 'startup' });
   await H.hook('codex', 'stale-2', 'SessionStart', { source: 'startup' });
   const keep = (await H.api('/api/runs', { flowId: 'review-only', bindings: { reviewer: 'codex:stale-2' } })).body;
@@ -341,4 +355,65 @@ test('SSE stream delivers session and message events', async () => {
   assert.ok(await readUntil(/event: message[\s\S]*ping-sse/), 'message event');
   ctrl.abort();
   await H.hook('claude', 'sse-1', 'SessionEnd', { reason: 'other' });
+});
+
+test('unhold default: implementer goes idle→waiting (derived), partner reached by outbox + alert', async () => {
+  const A = 'uh-a', B = 'uh-b';
+  await H.hook('claude', A, 'SessionStart', { source: 'startup' }); await H.hook('codex', B, 'SessionStart', { source: 'startup' });
+  const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${A}`, reviewer: `codex:${B}` }, params: { task: 'T', maxRounds: 2 } })).body;
+  assert.equal(run.hold, false, 'flows no longer hold by default');
+  await H.hook('claude', A, 'UserPromptSubmit', { prompt: 'go' });
+  const t0 = Date.now();
+  const r = await H.hook('claude', A, 'Stop', { last_assistant_message: 'done with the increment' });
+  assert.deepEqual(r.body, {}); assert.ok(Date.now() - t0 < 1500, 'not held');
+  let st = await H.until((s) => s.sessions.find((x) => x.id === `codex:${B}`)?.pendingCount === 1); // routed and delivered after the hook was answered
+  const a = st.sessions.find((x) => x.id === `claude:${A}`);
+  assert.equal(a.status, 'waiting'); assert.equal(a.waitingFor, `codex:${B}`); assert.equal(a.held, false);
+  const b = st.sessions.find((x) => x.id === `codex:${B}`);
+  assert.equal(b.status, 'idle'); assert.equal(b.pendingCount, 1);
+  assert.ok(st.alerts.some((al) => al.sessionId === `codex:${B}` && /cannot be reached/.test(al.title)), 'unreachable alert for the reviewer');
+  const detail = (await H.api(`/api/sessions/claude:${A}`)).body;
+  assert.equal(detail.status, 'waiting', 'detail view agrees');
+  // explicit hold still available per run
+  await H.api(`/api/runs/${run.id}/stop`, {});
+  const held = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${A}`, reviewer: `codex:${B}` }, params: { maxRounds: 2 }, hold: true })).body;
+  assert.equal(held.hold, true);
+  await H.api(`/api/runs/${held.id}/stop`, {});
+  for (const [ag, id] of [['claude', A], ['codex', B]]) await H.hook(ag, id, 'SessionEnd', { reason: 'other' });
+});
+
+test('mute: no relay out, deliveries wait, unmute flushes through a waiting mailbox', async () => {
+  const M = 'mu-m', P = 'mu-p';
+  await H.hook('claude', M, 'SessionStart', { source: 'startup' }); await H.hook('claude', P, 'SessionStart', { source: 'startup' });
+  let r = await H.api(`/api/sessions/claude:${M}/mute`, { muted: true });
+  assert.equal(r.status, 200); assert.equal(r.body.muted, true);
+  assert.equal((await H.api('/api/state')).body.sessions.find((x) => x.id === `claude:${M}`).muted, true);
+  r = await H.api(`/api/sessions/claude:${M}/send`, { text: 'while muted' });
+  assert.equal(r.body.transport, 'muted');
+  assert.equal((await H.api(`/api/sessions/claude:${M}`)).body.outbox.length, 1);
+  const run = (await H.api('/api/runs', { flowId: 'relay', bindings: { a: `claude:${M}`, b: `claude:${P}` } })).body;
+  await H.hook('claude', M, 'Stop', { last_assistant_message: 'this must not be relayed' });
+  assert.equal((await H.api(`/api/sessions/claude:${P}`)).body.outbox.length, 0, 'muted turn not relayed');
+  assert.match(H.log(), /is muted; its turn is not relayed/);
+  // unmute while a mailbox poller waits → flushed through it
+  const poll = fetch(`${H.base}/mailbox/claude:${M}?wait=5000`).then(async (x) => ({ status: x.status, body: await x.text() }));
+  await sleep(150);
+  r = await H.api(`/api/sessions/claude:${M}/mute`, { muted: false });
+  assert.equal(r.body.muted, false); assert.equal(r.body.flushed, 'mailbox');
+  const got = await poll; assert.equal(got.status, 200); assert.match(got.body, /while muted/);
+  await H.api(`/api/runs/${run.id}/stop`, {});
+  for (const id of [M, P]) await H.hook('claude', id, 'SessionEnd', { reason: 'other' });
+});
+
+test('duplicate hook events within 3s are ignored (hooks installed twice)', async () => {
+  const D = 'dup-1';
+  await H.hook('claude', D, 'SessionStart', { source: 'startup' });
+  await H.hook('claude', D, 'UserPromptSubmit', { prompt: 'p' });
+  await H.hook('claude', D, 'Stop', { last_assistant_message: 'same answer', turn_id: 't1' });
+  await H.hook('claude', D, 'Stop', { last_assistant_message: 'same answer', turn_id: 't1' });
+  await H.hook('claude', D, 'Stop', { last_assistant_message: 'different answer', turn_id: 't2' });
+  const s = (await H.api(`/api/sessions/claude:${D}`)).body;
+  assert.equal(s.messages.filter((m) => m.kind === 'assistant').length, 2);
+  assert.match(H.log(), /duplicate Stop ignored/);
+  await H.hook('claude', D, 'SessionEnd', { reason: 'other' });
 });

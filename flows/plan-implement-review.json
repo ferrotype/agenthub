@@ -32,7 +32,7 @@
       "default": 4
     }
   },
-  "hold": true,
+  "hold": false,
   "checks": {
     "tests": {
       "type": "shell",

@@ -32,14 +32,14 @@ export async function gitInfo(cwd) {
     let branch = null;
     try {
       const { stdout } = await execFileP('git', ['-C', cwd, 'rev-parse', '--abbrev-ref', 'HEAD'], { timeout: 3000 });
-      branch = stdout.trim() || null;
+      branch = stdout.trim() && stdout.trim() !== 'HEAD' ? stdout.trim() : null; // detached HEAD → no branch
     } catch { /* detached / empty repo */ }
     // Worktrees share one .git; the main checkout is the parent of the common git dir.
     let mainRoot = repoRoot;
     try {
       const { stdout } = await execFileP('git', ['-C', cwd, 'rev-parse', '--git-common-dir'], { timeout: 3000 });
       const common = stdout.trim();
-      const abs = path.isAbsolute(common) ? common : path.resolve(repoRoot, common);
+      const abs = path.isAbsolute(common) ? common : path.resolve(cwd, common); // relative to the cwd git ran in
       if (path.basename(abs) === '.git') mainRoot = path.dirname(abs);
     } catch { /* keep repoRoot */ }
     value = { project: path.basename(mainRoot), repoRoot, mainRoot, branch, worktree: { path: repoRoot, isMain: mainRoot === repoRoot } };
@@ -102,7 +102,7 @@ export function readCodexSessionNames() {
 /** `codex queue --thread <id> --message <text>`: queues a user message on a live Codex session. */
 export async function codexQueue(threadId, text) {
   try {
-    const { stdout, stderr } = await execFileP('codex', ['queue', '--thread', threadId, '--message', text], { timeout: 20_000, maxBuffer: 1 << 20 });
+    const { stdout, stderr } = await execFileP('codex', ['queue', `--thread=${threadId}`, `--message=${text}`], { timeout: 20_000, maxBuffer: 1 << 20 });
     return { ok: true, stdout: stdout.trim(), stderr: stderr.trim() };
   } catch (err) {
     return { ok: false, error: (err.stderr || err.stdout || err.message || '').toString().trim() };
@@ -140,33 +140,45 @@ export function claudeUdsSend(sock, frame) {
  * are installed globally. `hookClient` is the absolute path of hooks/hook-client.mjs; `hubUrl` is
  * where it should post (the hook reads AGENT_HUB_URL, which we also set in the environment).
  */
-export function inlineHooks(agent, hookClient) {
+export function inlineHooks(agent, hookClient, mailboxScript = null) {
   const cmd = `"${process.execPath}" "${hookClient}" ${agent}`;
   const h = (extra = {}) => ({ type: 'command', command: cmd, ...extra });
   const events = agent === 'claude'
     ? { SessionStart: h({ timeout: 10 }), UserPromptSubmit: h({ timeout: 10 }), PostToolUse: h({ timeout: 10, async: true }), Stop: h({ timeout: 3600 }), SessionEnd: h({ timeout: 5 }) }
     : { SessionStart: h({ timeout: 10 }), UserPromptSubmit: h({ timeout: 10 }), PostToolUse: h({ timeout: 10, async: true }), Stop: h({ timeout: 3600 }), Interrupt: h({ timeout: 3 }), SessionEnd: h({ timeout: 3 }) };
-  return Object.fromEntries(Object.entries(events).map(([ev, hook]) => [ev, [{ hooks: [hook] }]]));
+  const out = Object.fromEntries(Object.entries(events).map(([ev, hook]) => [ev, [{ hooks: [hook] }]]));
+  if (agent === 'claude' && mailboxScript) {
+    const mb = { type: 'command', command: `"${process.execPath}" "${mailboxScript}" claude`, async: true, asyncRewake: true, timeout: 86400 };
+    out.SessionStart[0].hooks.push(mb); out.Stop[0].hooks.push(mb);
+  }
+  return out;
 }
 
 function tomlString(s) { return JSON.stringify(String(s)); } // JSON string escaping is valid TOML basic-string escaping for our paths
 
-export function spawnSession({ agent, cwd, prompt, model, background = false, logDir, hookClient = null, hubUrl = null }) {
-  const dir = logDir || path.join(HOME, '.agent-hub', 'spawned');
+/**
+ * Start a session. Claude defaults to `claude --bg` (a persistent, attachable session that can take
+ * part in flows); `background: false` gives a one-shot `claude -p`. Codex `exec` is one-shot by
+ * nature. Resolves once the process has actually started; rejects on ENOENT etc.
+ */
+export async function spawnSession({ agent, cwd, prompt, model, background, logDir, hookClient = null, mailboxScript = null, hubUrl = null }) {
+  if (agent !== 'claude' && agent !== 'codex') throw Object.assign(new Error(`unknown agent ${agent}`), { status: 400 });
+  const dir = logDir || path.join(HOME, '.agenthub', 'spawned');
   fs.mkdirSync(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const logFile = path.join(dir, `${agent}-${stamp}.log`);
   const out = fs.openSync(logFile, 'a');
-  let cmd; let args;
+  let cmd; let args; let oneShot;
   if (agent === 'claude') {
     cmd = 'claude';
-    args = background
-      ? ['--bg', prompt]
-      : ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits'];
-    if (model) args.push('--model', model);
-    if (hookClient) args.push('--settings', JSON.stringify({ hooks: inlineHooks('claude', hookClient) }));
-  } else if (agent === 'codex') {
+    const bg = background !== false;
+    oneShot = !bg;
+    args = bg ? ['--bg', '--', prompt] : ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--', prompt];
+    if (model) args.unshift('--model', model);
+    if (hookClient) args.unshift('--settings', JSON.stringify({ hooks: inlineHooks('claude', hookClient, mailboxScript) }));
+  } else {
     cmd = 'codex';
+    oneShot = true;
     args = ['exec', '--json', '--skip-git-repo-check', '--dangerously-bypass-hook-trust', '-C', cwd];
     if (model) args.push('-m', model);
     if (hookClient) {
@@ -176,14 +188,18 @@ export function spawnSession({ agent, cwd, prompt, model, background = false, lo
         args.push('-c', `hooks.${ev}=[{hooks=[${inner}]}]`);
       }
     }
-    args.push(prompt);
-  } else {
-    throw new Error(`unknown agent ${agent}`);
+    args.push('--', prompt);
   }
   const env = { ...process.env };
   delete env.CLAUDECODE; // allow starting claude from inside a claude session
-  if (hubUrl) env.AGENT_HUB_URL = hubUrl;
-  const child = spawn(cmd, args, { cwd, env, detached: true, stdio: ['ignore', out, out] });
-  child.unref();
-  return { pid: child.pid, logFile, command: [cmd, ...args].join(' '), hooksInline: !!hookClient };
+  if (hubUrl) { env.AGENTHUB_URL = hubUrl; env.AGENT_HUB_URL = hubUrl; }
+  try {
+    const child = spawn(cmd, args, { cwd, env, detached: true, stdio: ['ignore', out, out] });
+    const started = await new Promise((resolve, reject) => {
+      child.once('spawn', () => resolve(true));
+      child.once('error', (err) => reject(Object.assign(new Error(`could not start ${cmd}: ${err.message}`), { status: 502 })));
+    });
+    child.unref();
+    return { pid: child.pid, logFile, command: [cmd, ...args].join(' '), hooksInline: !!hookClient, oneShot, started };
+  } finally { try { fs.closeSync(out); } catch { /* */ } }
 }

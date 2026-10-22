@@ -110,3 +110,27 @@ test('sub-agent threads (Guardian reviews, spawned sub-threads) are helpers: dis
     void g; void sp;
   } finally { await H.stop(); }
 });
+
+test('a persisted session whose rollout header turns out to be a sub-agent is hidden at the next start', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-loadpass-'));
+  const fakeHome = path.join(home, 'HOME');
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-loadpass-cwd-'));
+  const PERSISTED = '01a1ffff-0000-7000-8000-000000000006';
+  const file = writeRollout(fakeHome, PERSISTED, { cwd, originator: 'Codex Desktop', ageMs: 60_000, text: 'x' }); // looks like a user thread
+  let H = await startHub({ home, env: { AGENTHUB_CODEX_DISCOVER_DAYS: '0' } });
+  try {
+    await H.hook('codex', PERSISTED, 'SessionStart', { source: 'startup', cwd, transcript_path: file });
+    assert.ok((await H.api('/api/state')).body.sessions.some((x) => x.id === `codex:${PERSISTED}`), 'listed while the header says user thread');
+    await sleep(400); // store debounce
+  } finally { await H.stop(); }
+  // the header is re-read at load: now it says sub-agent
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  const meta = JSON.parse(lines[0]); meta.payload.source = { subagent: { other: 'guardian' } }; meta.payload.parent_thread_id = RECENT; lines[0] = JSON.stringify(meta);
+  fs.writeFileSync(file, lines.join('\n'));
+  H = await startHub({ home, env: { AGENTHUB_CODEX_DISCOVER_DAYS: '0' } });
+  try {
+    assert.ok(!(await H.api('/api/state')).body.sessions.some((x) => x.id === `codex:${PERSISTED}`), 'hidden after restart');
+    assert.equal((await H.api(`/api/sessions/codex:${PERSISTED}`)).body.helperKind, 'guardian sub-agent');
+    assert.match(H.log(), /guardian sub-agent thread; hidden/);
+  } finally { await H.stop(); }
+});

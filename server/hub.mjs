@@ -101,9 +101,6 @@ class Hub {
     const d = this.store.data;
     d.runs ||= {}; d.alerts ||= []; d.repos ||= []; d.digest ||= null;
     this.sessions = d.sessions;
-    // Sessions recorded before helper detection existed: mark them from their first prompt.
-    for (const s of Object.values(this.sessions)) if (!s.helper && (s.messages || []).some((x) => x.kind === 'user' && HELPER_PROMPT.test(x.text || ''))) { s.helper = true; s.helperKind = 'app helper'; if (!s.name) s.name = 'app helper (suggested next message)'; }
-    for (const s of Object.values(this.sessions)) if (s.agent === 'codex' && s.transcriptPath) { try { this.applyRolloutMeta(s); } catch { /* header unreadable */ } }
     this.runs = d.runs;
     this.alerts = d.alerts;
     this.extraRepos = d.repos;
@@ -115,6 +112,9 @@ class Hub {
     this.stopping = new Set(); // sessions whose Stop hook is being answered right now (a mailbox poll must not drain them)
     this.sse = new Set();
     this.logs = [];
+    // Sessions recorded before helper detection existed: mark them from their first prompt or their rollout header.
+    for (const x of Object.values(this.sessions)) if (!x.helper && (x.messages || []).some((m) => m.kind === 'user' && HELPER_PROMPT.test(m.text || ''))) { x.helper = true; x.helperKind = 'app helper'; if (!x.name) x.name = 'app helper (suggested next message)'; }
+    for (const x of Object.values(this.sessions)) if (x.agent === 'codex' && x.transcriptPath) { try { this.applyRolloutMeta(x); } catch { /* header unreadable */ } }
     this.msgSeq = d.msgSeq || 0;
     this.startedAt = now();
     this.llm = new LLM({ log: (t) => this.log(t) });

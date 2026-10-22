@@ -7,7 +7,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execFileP = promisify(execFile);
-const git = (args, cwd, timeout = 8000) => execFileP('git', args, { cwd, timeout, maxBuffer: 4 << 20 }).then((r) => r.stdout);
+// GIT_OPTIONAL_LOCKS=0: status/log must never take index.lock from under an agent's own git commands.
+const git = (args, cwd, timeout = 8000) => execFileP('git', args, { cwd, timeout, maxBuffer: 4 << 20, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }).then((r) => r.stdout);
 
 let ghAvailable = null;
 async function hasGh() {
@@ -38,7 +39,7 @@ export async function worktreeStatus(cwd) {
     const head = lines.shift() || '';
     const m = head.match(/\[ahead (\d+)(?:, behind (\d+))?\]|\[behind (\d+)\]/);
     return { dirty: lines.length, ahead: m ? Number(m[1] || 0) : 0, behind: m ? Number(m[2] || m[3] || 0) : 0, upstream: /\.\.\./.test(head) };
-  } catch { return { dirty: 0, ahead: 0, behind: 0, upstream: false }; }
+  } catch { return { dirty: null, ahead: 0, behind: 0, upstream: false }; } // null = unknown (git failed), never "clean"
 }
 
 export async function recentCommits(cwd, n = 8) {
@@ -78,7 +79,7 @@ export function detectTestCommand(cwd) {
     if (has('package.json')) {
       const pkg = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8'));
       const t = pkg.scripts?.test;
-      if (t && !/no test specified/.test(t)) return has('pnpm-lock.yaml') ? 'pnpm test' : has('yarn.lock') ? 'yarn test' : has('bun.lockb') || has('bun.lock') ? 'bun test' : 'npm test';
+      if (t && !/no test specified/.test(t)) return has('pnpm-lock.yaml') ? 'pnpm test' : has('yarn.lock') ? 'yarn test' : has('bun.lockb') || has('bun.lock') ? 'bun run test' : 'npm test';
     }
     if (has('Cargo.toml')) return 'cargo test';
     if (has('go.mod')) return 'go test ./...';

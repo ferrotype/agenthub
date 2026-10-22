@@ -63,7 +63,7 @@ export function openStartRun(flowId = null) {
   openDialog({
     type: 'start-run',
     title: 'Start a run',
-    form: { flowId: flow?.id || '', bindings: {}, params: defaultParams(flow), hold: flow ? flow.hold !== false : true, pickedFlow: !!flow },
+    form: { flowId: flow?.id || '', bindings: {}, params: defaultParams(flow), hold: flow ? flow.hold === true : true, pickedFlow: !!flow },
   });
 }
 
@@ -432,7 +432,7 @@ export const dialogActions = {
     if (!flow || d.form.flowId === flow.id) return;
     d.form.flowId = flow.id;
     d.form.params = defaultParams(flow);
-    d.form.hold = flow.hold !== false;
+    d.form.hold = flow.hold === true;
     const keep = {};
     for (const r of Object.keys(F.obj(flow.roles))) if (d.form.bindings[r]) keep[r] = d.form.bindings[r];
     d.form.bindings = keep;

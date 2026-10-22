@@ -13,6 +13,7 @@ test('state survives restart; running runs keep going; token auth', async () => 
   const run = (await H.api('/api/runs', { flowId: 'ping-pong', bindings: { a: 'claude:p1', b: 'codex:p2' }, params: { task: 'T' } })).body;
   await H.hook('claude', 'p1', 'UserPromptSubmit', { prompt: 'go' });
   await H.hook('claude', 'p1', 'Stop', { last_assistant_message: 'line 1' }); // no hold by default
+  await H.until((s) => s.runs.find((r) => r.id === run.id)?.step === 'b-turn'); // routing finishes after the hook was answered
   await H.stop();
   H = await startHub({ home, env: { AGENTHUB_HOLD_SECONDS: '1' } });
   const st = (await H.api('/api/state')).body;

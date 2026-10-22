@@ -56,8 +56,8 @@ test('mailbox: exits 2 with the message when woken, 0 when replaced or on hub lo
   const r2 = await p2; assert.equal(r2.code, 2); assert.equal(r2.err, 'wake up now');
   // no session id → exit 0 immediately; hub down → exit 0
   assert.equal((await run('mailbox.mjs', ['claude'], { input: '{}', env: { AGENTHUB_URL: H.base } })).code, 0);
-  assert.equal((await run('mailbox.mjs', ['claude'], { input, env: { AGENTHUB_URL: 'http://127.0.0.1:1' } })).code, 0);
-  const p3 = run('mailbox.mjs', ['claude'], { input, env: { AGENTHUB_URL: H.base } });
+  assert.equal((await run('mailbox.mjs', ['claude'], { input, env: { AGENTHUB_URL: 'http://127.0.0.1:1', AGENTHUB_MAILBOX_RETRY_SECONDS: '0' } })).code, 0);
+  const p3 = run('mailbox.mjs', ['claude'], { input, env: { AGENTHUB_URL: H.base, AGENTHUB_MAILBOX_RETRY_SECONDS: '0' } });
   await H.until((s) => s.sessions.find((x) => x.id === 'claude:mb-1')?.mailbox, 5000);
   await H.stop();
   assert.equal((await p3).code, 0, 'hub shutdown releases the poller cleanly');

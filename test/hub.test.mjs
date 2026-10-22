@@ -17,11 +17,14 @@ test('health, static UI, traversal, unknown route', async () => {
 });
 
 test('malformed hook body does not crash the hub', async () => {
-  const r = await fetch(`${H.base}/hook/claude`, { method: 'POST', body: '{not json' });
-  assert.equal(r.status, 500);
+  const r = await fetch(`${H.base}/hook/claude`, { method: 'POST', body: '{not json' }); // no JSON content-type either
+  assert.ok(r.status === 400 || r.status === 415, `refused as a client error (${r.status})`);
+  const bad = await fetch(`${H.base}/hook/claude`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{not json' });
+  assert.equal(bad.status, 400);
   assert.equal((await H.api('/healthz')).status, 200);
-  assert.deepEqual((await H.hook('claude', '', 'Stop')).body, {});
-  assert.deepEqual((await H.api('/hook/codex', { session_id: 'x' })).body, {});
+  assert.equal((await H.hook('claude', '', 'Stop')).status, 400, 'no session id');
+  assert.equal((await H.api('/hook/codex', { session_id: 'x' })).status, 400, 'no event name');
+  assert.equal((await H.api('/healthz')).status, 200);
 });
 
 test('session lifecycle through hooks', async () => {
@@ -160,19 +163,30 @@ test('implement-review: exhausted path, hold timeout, stop releases hold, forget
   await H.hook('codex', R, 'SessionEnd', { reason: 'other' });
 });
 
-test('relay flow: bySpeaker routing, no holds, $partner terminal', async () => {
+test('relay flow: bySpeaker routing, passive delivery, a turn that ended before its prompt arrived is not relayed', async () => {
   const A = 'rl-a', B = 'rl-b';
   await H.hook('claude', A, 'SessionStart', { source: 'startup' }); await H.hook('claude', B, 'SessionStart', { source: 'startup' });
   const run = (await H.api('/api/runs', { flowId: 'relay', bindings: { a: `claude:${A}`, b: `claude:${B}` }, params: { maxMessages: 2 } })).body;
+  const pend = (id, n = 1) => H.until((s) => s.sessions.find((x) => x.id === `claude:${id}`)?.pendingCount >= n);
   let r = await H.hook('claude', A, 'Stop', { last_assistant_message: 'from A' });
   assert.deepEqual(r.body, {}, 'relay never holds');
-  assert.match((await H.api(`/api/sessions/claude:${B}`)).body.outbox[0].text, /from A/);
-  r = await H.hook('claude', B, 'Stop', { last_assistant_message: 'from B' });
-  assert.equal(r.body.decision, 'block', 'B had a pending message (A\'s) queued at its stop');
+  await pend(B);
+  const bOut = (await H.api(`/api/sessions/claude:${B}`)).body.outbox;
+  assert.match(bOut[0].text, /from A/); assert.equal(bOut[0].transport, 'outbox-next-prompt', 'passive: queued for the next prompt, no wake');
+  // B ends a turn it had started before A's message reached it: that turn is not an answer, so it is not relayed
+  r = await H.hook('claude', B, 'Stop', { last_assistant_message: 'from B, about something else' });
+  assert.equal(r.body.decision, 'block', 'B had A\'s message queued at its stop'); assert.match(r.body.reason, /from A/);
+  await sleep(150);
+  assert.equal((await H.api(`/api/sessions/claude:${A}`)).body.outbox.length, 0, 'the unrelated turn is not relayed');
+  // B's next turn, the one that got A's message, is relayed to A
+  r = await H.hook('claude', B, 'Stop', { last_assistant_message: 'from B', stop_hook_active: true });
+  assert.deepEqual(r.body, {});
+  await pend(A);
   assert.match((await H.api(`/api/sessions/claude:${A}`)).body.outbox[0].text, /from B/);
   const R2 = (await H.api(`/api/runs/${run.id}`)).body;
   assert.deepEqual(R2.history.filter((h) => h.event === 'routed').map((h) => h.route.by), ['speaker', 'speaker']);
   await H.api(`/api/runs/${run.id}/stop`, {});
+  assert.equal((await H.api(`/api/sessions/claude:${A}`)).body.outbox.length, 0, 'stopping the run drops its queued step prompt');
   for (const id of [A, B]) await H.hook('claude', id, 'SessionEnd', { reason: 'other' });
 });
 
@@ -352,7 +366,7 @@ test('unhold default: implementer goes idle→waiting (derived), partner reached
   const t0 = Date.now();
   const r = await H.hook('claude', A, 'Stop', { last_assistant_message: 'done with the increment' });
   assert.deepEqual(r.body, {}); assert.ok(Date.now() - t0 < 1500, 'not held');
-  let st = (await H.api('/api/state')).body;
+  let st = await H.until((s) => s.sessions.find((x) => x.id === `codex:${B}`)?.pendingCount === 1); // routed and delivered after the hook was answered
   const a = st.sessions.find((x) => x.id === `claude:${A}`);
   assert.equal(a.status, 'waiting'); assert.equal(a.waitingFor, `codex:${B}`); assert.equal(a.held, false);
   const b = st.sessions.find((x) => x.id === `codex:${B}`);

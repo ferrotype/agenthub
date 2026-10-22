@@ -163,3 +163,43 @@ work: `docs/api.md` now shows the real route shapes (`verdict` as an array, `che
   the start-run wizard, Send-to and composer deliveries, mute/unmute, theme toggle, palette.
 * **User-level hooks installed** on this machine (`node install.mjs`); the live hub migrated its
   state to `~/.agenthub` on restart (symlink `~/.agent-hub` kept).
+
+## 11. Review-fix round (2026-10-22, branch feat/unhold-mute-ui-tests)
+
+Triage of the Opus review in `docs/review-triage-2026-10-22.md`: 20 items (8 P1, 12 P2), each
+re-verified against the code and, where cheap, reproduced before the fix. What changed:
+
+* **Request boundary:** Host allowlist (loopback or the configured host; any Host when bound to a
+  LAN address), foreign Origin and `Sec-Fetch-Site: cross-site` refused (403), JSON content type
+  required on request bodies (415), bad request lines and bodies are 400s. Process-level
+  `unhandledRejection`/`uncaughtException` handlers log and flush instead of exiting; a spawn whose
+  binary is missing is a 502. Path ids and hook session ids are validated (`__proto__` & co never
+  resolve).
+* **Holds:** a held Stop hook is watched through its response socket (`req` never emits `close`
+  after its body was read); a dead hold is never handed a message; a new prompt, start, interrupt
+  or session end releases a stale hold.
+* **Routing:** a session's Stop is not routed while its step prompt is still queued for it, nor
+  while that prompt is being delivered; a generation counter and a per-run lock make stop, advance
+  and swap during checks safe; runs without hold answer the Stop hook at once and route in the
+  background; `run.step` and `run.expecting` change together before any await, so a restart in the
+  middle of a hand-off stays consistent.
+* **Delivery:** passive steps (the relay flow) never wake a session; a run's end drops its queued
+  step prompts (`cancelled`); only step prompts supersede step prompts; one delivery is capped at
+  40 KB (the hook client's stdout pipe is 64 KiB); a mailbox poll drains only an idle session that
+  is not mid-Stop; ended sessions answer 410 so pollers stop; Interrupt flushes the outbox.
+* **Checks:** shell checks run in their own process group, resolve on exit and kill the whole tree
+  on timeout; failed checks report their last lines; `git-clean` failures and model errors are
+  skipped checks, not verdicts; the hub token is not passed to check commands.
+* **Flows:** typed validation of routes, regexes and ids (400 with a reason); the UI template uses
+  the array verdict form; flows that route by speaker need distinct sessions per role.
+* **Misc:** `GIT_OPTIONAL_LOCKS=0` on hub git calls; `bun run test`; sessions started in a repo
+  subdirectory resolve the common dir relative to their cwd; `idle_prompt` is no longer an alert;
+  worktree removal needs only the path; `claude` spawns default to `--bg` with the mailbox hook
+  inline; the hook client exits after its stdout is flushed and retries a Stop for 1.5 s across a
+  hub restart; the mailbox poller waits up to 90 s for a restarting hub (`AGENTHUB_MAILBOX_RETRY_SECONDS`).
+* **Tests:** `test/review-fixes.test.mjs` (11 tests: boundary, bad request line, prototype ids,
+  dead/stale holds, non-blocking Stop, stop during checks, template flow, worktree removal,
+  idle_prompt, delivery cap, spawn failure); the relay, restart and malformed-body tests follow
+  the new semantics. 43 tests in `npm test`.
+* **Not verified by hand:** a spawned `claude --bg` session taking inline `--settings` hooks (the
+  terminal `claude` on this machine is not logged in).

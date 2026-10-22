@@ -21,7 +21,7 @@ import { Brain } from './brain.mjs';
 import { LLM } from './llm.mjs';
 import { readTranscript } from './transcript.mjs';
 import { gitInfo, readClaudeRegistry, readCodexSessionNames, codexQueue, spawnSession } from './adapters.mjs';
-import { repoInfo, createWorktree, removeWorktree, repoRootOf } from './git.mjs';
+import { repoInfo, createWorktree, removeWorktree, repoRootOf, mainRootOf } from './git.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -66,8 +66,20 @@ const VERSION = '0.2.0';
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.map': 'application/json' };
 
 const now = () => Date.now();
-const clip = (s, n = MAX_TEXT) => (typeof s === 'string' && s.length > n ? `${s.slice(0, n)}… [truncated ${s.length - n} chars]` : s);
-const preview = (s, n = 140) => (s || '').replace(/\s+/g, ' ').trim().slice(0, n);
+const asText = (v) => (typeof v === 'string' ? v : v == null ? '' : (() => { try { return JSON.stringify(v); } catch { return String(v); } })());
+const clip = (s, n = MAX_TEXT) => { const t = asText(s); return t.length > n ? `${t.slice(0, n)}… [truncated ${t.length - n} chars]` : t; };
+const preview = (s, n = 140) => asText(s).replace(/\s+/g, ' ').trim().slice(0, n);
+const MAX_DELIVERY_TEXT = 40_000; // one hook answer or mailbox wake: pipes and prompts have limits
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
+const safeId = (v) => typeof v === 'string' && ID_RE.test(v) && !/(^|:)(__proto__|constructor|prototype)$/.test(v);
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+const hostOf = (h) => String(h || '').replace(/:\d+$/, '').toLowerCase();
+const exposed = () => !LOOPBACK.has(HOST.toLowerCase()); // bound to a LAN address on purpose: other hostnames are expected
+function hostAllowed(hostHeader) {
+  if (exposed()) return !!hostHeader;
+  const h = hostOf(hostHeader);
+  return LOOPBACK.has(h) || h === HOST.toLowerCase();
+}
 
 function summarizeToolInput(name, input) {
   if (!input || typeof input !== 'object') return '';
@@ -95,6 +107,7 @@ class Hub {
     this.holds = new Map();    // sessionId -> { resolve, timer }
     this.mailboxes = new Map();
     this.recent = new Map();   // sessionId -> { key, at } for the duplicate-hook guard
+    this.stopping = new Set(); // sessions whose Stop hook is being answered right now (a mailbox poll must not drain them)
     this.sse = new Set();
     this.logs = [];
     this.msgSeq = d.msgSeq || 0;
@@ -164,17 +177,17 @@ class Hub {
     let s = this.sessions[id];
     if (!s) {
       s = {
-        id, agent, sessionId: input.session_id, cwd: input.cwd || null,
+        id, agent, sessionId: input.session_id, cwd: typeof input.cwd === 'string' ? input.cwd : null,
         createdAt: now(), startedAt: now(), endedAt: null, lastEventAt: now(),
         status: 'idle', statusSource: fromRegistry ? 'registry' : 'hook', hookSeen: !fromRegistry,
         name: null, project: null, branch: null, repoRoot: null, mainRoot: null, worktree: null,
-        messages: [], outbox: [], turns: 0, toolCalls: 0, runId: null, attention: null, summary: null,
+        messages: [], outbox: [], turns: 0, toolCalls: 0, runId: null, attention: null, summary: null, muted: false,
       };
       this.sessions[id] = s;
       this.log(`new ${agent} session ${input.session_id}${input.cwd ? ` in ${input.cwd}` : ''}`);
       this.enrich(s);
     }
-    if (input.cwd && input.cwd !== s.cwd) { s.cwd = input.cwd; this.enrich(s); }
+    if (typeof input.cwd === 'string' && input.cwd && input.cwd !== s.cwd) { s.cwd = input.cwd; this.enrich(s); }
     if (input.transcript_path) s.transcriptPath = input.transcript_path;
     if (input.model) s.model = input.model;
     if (input.permission_mode) s.permissionMode = input.permission_mode;
@@ -190,11 +203,13 @@ class Hub {
   }
 
   async enrich(s) {
-    if (!s.cwd) return;
-    const g = await gitInfo(s.cwd);
-    Object.assign(s, g);
-    this.save(); this.emit('session', s);
-    if (g.mainRoot) this.scheduleRepoRefresh(g.mainRoot);
+    if (!s.cwd || typeof s.cwd !== 'string') return;
+    try {
+      const g = await gitInfo(s.cwd);
+      Object.assign(s, g);
+      this.save(); this.emit('session', s);
+      if (g.mainRoot) this.scheduleRepoRefresh(g.mainRoot);
+    } catch (err) { this.log(`enrich ${s.id}: ${err.message}`); }
   }
 
   addMessage(s, m) {
@@ -221,7 +236,23 @@ class Hub {
     const t = now();
     for (const it of items) { const m = s.messages.find((x) => x.id === it.id); if (m) { m.deliveredAt = t; m.transport = transport || it.transport || 'outbox'; } }
     this.save();
-    return items.map((it) => it.text).join('\n\n');
+    const joined = items.map((it) => it.text).join('\n\n');
+    return joined.length > MAX_DELIVERY_TEXT ? `${joined.slice(0, MAX_DELIVERY_TEXT)}\n\n[agenthub: ${joined.length - MAX_DELIVERY_TEXT} more characters were cut; open the hub for the full text]` : joined;
+  }
+
+  /** A run ended: its queued step prompts must not be injected later (a terminal note may stay). */
+  dropRunMessages(runId) {
+    let n = 0;
+    for (const s of Object.values(this.sessions)) {
+      if (!s.outbox?.length) continue;
+      const keep = [];
+      for (const it of s.outbox) {
+        if (it.runId === runId && it.type !== 'final') { const m = s.messages.find((x) => x.id === it.id); if (m) m.transport = 'cancelled'; n += 1; } else keep.push(it);
+      }
+      if (keep.length !== s.outbox.length) { s.outbox = keep; this.emit('session', s); }
+    }
+    if (n) { this.save(); this.log(`run ${runId}: dropped ${n} queued message(s)`); }
+    return n;
   }
 
   /** After an unmute (or when a push path appears): push what is queued to an idle session now. */
@@ -241,70 +272,87 @@ class Hub {
   async deliver(sessionId, { kind = 'partner', text, meta = {} }) {
     const s = this.sessions[sessionId];
     if (!s) throw new Error(`unknown session ${sessionId}`);
-    if (meta.runId && s.outbox.length) {
-      const dropped = s.outbox.filter((it) => it.runId === meta.runId);
-      s.outbox = s.outbox.filter((it) => it.runId !== meta.runId);
+    const stepLike = (t) => t === 'step' || t === 'final' || t === 'kickoff';
+    if (meta.runId && stepLike(meta.type) && s.outbox.length) {
+      // A newer step instruction from the run supersedes an older queued one (never a manual note).
+      const dropped = s.outbox.filter((it) => it.runId === meta.runId && stepLike(it.type));
+      s.outbox = s.outbox.filter((it) => !(it.runId === meta.runId && stepLike(it.type)));
       for (const it of dropped) { const old = s.messages.find((x) => x.id === it.id); if (old) old.transport = 'superseded'; }
       if (dropped.length) this.log(`${sessionId}: dropped ${dropped.length} superseded run message(s)`);
     }
     const m = this.addMessage(s, { kind, text, meta, direction: 'in' });
     const done = (transport) => { m.transport = transport; m.deliveredAt = now(); this.save(); this.emit('session', s); this.log(`→ ${sessionId} via ${transport}: ${preview(text, 80)}`); return transport; };
 
+    const item = { id: m.id, text, runId: meta.runId, type: meta.type || kind };
     if (s.muted) {
-      s.outbox.push({ id: m.id, text, transport: 'outbox-muted', runId: meta.runId });
+      s.outbox.push({ ...item, transport: 'outbox-muted' });
       this.save(); this.emit('session', s);
       this.log(`→ ${sessionId} queued (muted); delivered when unmuted`);
       return 'muted';
     }
 
     const hold = this.holds.get(sessionId);
-    if (hold) { hold.resolve({ decision: 'block', reason: text }); return done('stop-hook'); }
+    if (hold) {
+      if (hold.dead()) { this.log(`${sessionId}: its held Stop hook is gone (client left); not using it`); hold.resolve(undefined); }
+      else { hold.resolve({ decision: 'block', reason: clip(text, MAX_DELIVERY_TEXT) }); return done('stop-hook'); }
+    }
 
-    const mb = this.mailboxes.get(sessionId);
-    if (mb && s.status === 'idle') { mb.resolve({ id: m.id, text }); this.setStatus(s, 'working'); return done('mailbox'); }
+    if (!meta.passive) {
+      const mb = this.mailboxes.get(sessionId);
+      if (mb && s.status === 'idle' && !this.stopping.has(sessionId)) { mb.resolve({ id: m.id, text: clip(text, MAX_DELIVERY_TEXT) }); this.setStatus(s, 'working'); return done('mailbox'); }
+    }
 
-    if (s.status === 'working' || s.status === 'waiting') {
-      s.outbox.push({ id: m.id, text, transport: 'outbox-at-stop', runId: meta.runId });
+    if (s.status === 'working' || s.status === 'waiting' || this.stopping.has(sessionId)) {
+      s.outbox.push({ ...item, transport: 'outbox-at-stop' });
       this.save(); this.emit('session', s);
       this.log(`→ ${sessionId} queued (session is ${s.status}); injected when its turn ends`);
       return 'outbox-at-stop';
     }
 
-    if (s.status !== 'ended' && s.agent === 'codex') {
-      const r = await codexQueue(s.sessionId, text);
+    if (!meta.passive && s.status !== 'ended' && s.agent === 'codex') {
+      const r = await codexQueue(s.sessionId, clip(text, MAX_DELIVERY_TEXT));
       if (r.ok) return done('codex-queue');
       this.log(`codex queue failed for ${sessionId}: ${r.error}`);
     }
 
-    s.outbox.push({ id: m.id, text, transport: 'outbox-next-prompt', runId: meta.runId });
+    s.outbox.push({ ...item, transport: 'outbox-next-prompt' });
     this.save(); this.emit('session', s);
-    this.log(`→ ${sessionId} queued; injected at its next prompt (or picked up by a mailbox poll)`);
-    if (meta.runId && s.status !== 'ended') {
+    this.log(`→ ${sessionId} queued; injected at its next prompt${meta.passive ? '' : ' (or picked up by a mailbox poll)'}`);
+    if (meta.runId && !meta.passive && s.status !== 'ended') {
       this.alert({ level: 'warn', sessionId, runId: meta.runId, title: `${s.agent} "${s.name || s.project || s.sessionId.slice(0, 8)}" cannot be reached — run ${meta.runId} waits for its next prompt`, detail: 'No mailbox poller (Claude) or queue path (Codex) answered. Type anything in that session, or install the hooks user-level so idle sessions can be woken.', key: `unreachable:${sessionId}:${m.id}` });
     }
     return 'outbox-next-prompt';
   }
 
-  waitForHold(sessionId, req) {
+  waitForHold(sessionId, req, res) {
     return new Promise((resolve) => {
-      const entry = { resolve: (v) => { clearTimeout(entry.timer); if (this.holds.get(sessionId) === entry) this.holds.delete(sessionId); resolve(v); } };
+      const entry = {
+        resolve: (v) => { clearTimeout(entry.timer); if (this.holds.get(sessionId) === entry) this.holds.delete(sessionId); resolve(v); },
+        dead: () => !!(res.destroyed || res.writableEnded || req.socket?.destroyed),
+      };
       entry.timer = setTimeout(() => entry.resolve(null), HOLD_MAX_MS);
       entry.since = now();
-      req.on('close', () => { if (this.holds.get(sessionId) === entry) entry.resolve(undefined); });
+      // Once the body is consumed `req` never emits 'close' again; the response (socket) tells us the client left.
+      res.on('close', () => { if (this.holds.get(sessionId) === entry && !res.writableEnded) entry.resolve(undefined); });
+      const previous = this.holds.get(sessionId); if (previous) previous.resolve(undefined);
       this.holds.set(sessionId, entry);
+      if (entry.dead()) entry.resolve(undefined);
     });
   }
 
-  releaseHold(sessionId, decision = null) {
+  releaseHold(sessionId, decision = null, { gone = false } = {}) {
     const h = this.holds.get(sessionId); if (h) h.resolve(decision);
-    const mb = this.mailboxes.get(sessionId); if (mb) mb.resolve(null);
+    const mb = this.mailboxes.get(sessionId); if (mb) mb.resolve(gone ? { gone: true } : null);
   }
 
   // ------------------------------------------------------------------ hooks
-  async handleHook(agent, input, req) {
+  async handleHook(agent, input, req, res) {
     const ev = input.hook_event_name;
-    if (!input.session_id || !ev) return {};
+    if (!safeId(input.session_id) || typeof ev !== 'string' || ev.length > 64) return { error: 'invalid hook input' };
+    for (const k of ['prompt', 'last_assistant_message', 'message']) if (input[k] != null && typeof input[k] !== 'string') input[k] = asText(input[k]);
     const s = this.upsert(agent, input);
+    // A new prompt, a (re)start, an interrupt or the session's end proves that an older held Stop hook is gone.
+    if (this.holds.has(s.id) && ['UserPromptSubmit', 'SessionStart', 'Interrupt', 'SessionEnd'].includes(ev)) { this.log(`${s.id}: ${ev} arrived while a Stop hook was held; releasing the stale hold`); this.releaseHold(s.id, null); }
     // Hooks installed both user- and project-level fire twice for the same event: keep the first.
     const dedupKey = `${ev}|${input.turn_id || ''}|${input.prompt_id || ''}|${input.tool_use_id || ''}|${input.stop_hook_active ? 1 : 0}|${String(input.prompt ?? input.last_assistant_message ?? '').slice(0, 2000)}`;
     const prev = this.recent.get(s.id);
@@ -355,33 +403,44 @@ class Hub {
         this.setStatus(s, 'idle');
         this.brain.onTurn(s);
         if (s.mainRoot) this.scheduleRepoRefresh(s.mainRoot);
-        let decision = null;
-        let relay = null;
-        if (s.muted) this.log(`${s.id} is muted; its turn is not relayed`);
-        else { try { relay = await this.flows.onStop(s, text); } catch (err) { this.log(`flow error on ${s.id}: ${err.message}`); } }
-        const pending = this.takeOutbox(s);
-        if (pending) decision = { decision: 'block', reason: pending };
-        else if (relay?.hold) {
-          this.setStatus(s, 'waiting');
-          this.log(`holding ${s.id} until its partner answers`);
-          const got = await this.waitForHold(s.id, req);
-          if (got === undefined) { this.log(`${s.id} dropped its held Stop hook (agent-side timeout?)`); this.setStatus(s, 'idle'); return null; }
-          if (got) decision = got; else { this.log(`hold on ${s.id} expired without a message`); this.setStatus(s, 'idle'); }
-        }
-        if (decision) this.setStatus(s, 'working');
-        this.save();
-        return decision || {};
+        this.stopping.add(s.id);
+        try {
+          let decision = null;
+          let relay = null;
+          const run = this.flows.runOf(s.id);
+          if (s.muted) this.log(`${s.id} is muted; its turn is not relayed`);
+          else if (run && !run.hold) {
+            // No hold: answer the hook now; checks and routing go on in the background so the agent is not frozen.
+            const routed = this.flows.onStop(s, text).catch((err) => { this.log(`flow error on ${s.id}: ${err.message}`); return null; });
+            await Promise.race([routed, new Promise((r) => setTimeout(r, 50))]); // the synchronous part (busy-target guard) has run by then
+          } else if (run) {
+            try { relay = await this.flows.onStop(s, text); } catch (err) { this.log(`flow error on ${s.id}: ${err.message}`); }
+          }
+          const pending = this.takeOutbox(s);
+          if (pending) decision = { decision: 'block', reason: pending };
+          else if (relay?.hold) {
+            this.setStatus(s, 'waiting');
+            this.log(`holding ${s.id} until its partner answers`);
+            const got = await this.waitForHold(s.id, req, res);
+            if (got === undefined) { this.log(`${s.id} dropped its held Stop hook (Esc, hook timeout or a new turn)`); if (s.status === 'waiting') this.setStatus(s, 'idle'); return null; }
+            if (got) decision = got; else { this.log(`hold on ${s.id} expired without a message`); if (s.status === 'waiting') this.setStatus(s, 'idle'); }
+          }
+          if (decision && s.status !== 'ended') this.setStatus(s, 'working');
+          this.save();
+          return decision || {};
+        } finally { this.stopping.delete(s.id); }
       }
       case 'Interrupt': {
         this.addMessage(s, { kind: 'event', text: 'turn interrupted' });
         this.setStatus(s, 'idle');
+        this.flushOutbox(s).catch((err) => this.log(`flush ${s.id}: ${err.message}`));
         return {};
       }
       case 'SessionEnd': {
         s.endedAt = now(); s.endReason = input.reason || 'other';
         this.addMessage(s, { kind: 'event', text: `session end (${s.endReason})` });
         this.setStatus(s, 'ended');
-        this.releaseHold(s.id, null);
+        this.releaseHold(s.id, null, { gone: true });
         const run = this.flows.runOf(s.id);
         if (run && s.endReason !== 'clear' && s.endReason !== 'resume') this.alert({ level: 'warn', sessionId: s.id, runId: run.id, title: `${s.agent} session in run ${run.id} ended`, detail: `role ${this.flows.roleOf(run, s.id)}; the run cannot continue until it is resumed or rebound`, key: `ended:${s.id}:${run.id}` });
         this.save();
@@ -390,7 +449,7 @@ class Hub {
       case 'Notification': {
         const t = input.notification_type || 'notification';
         this.addMessage(s, { kind: 'event', text: `${t}: ${input.message || ''}` });
-        if (['permission_prompt', 'idle_prompt', 'elicitation_dialog'].includes(t)) {
+        if (['permission_prompt', 'elicitation_dialog'].includes(t)) { // idle_prompt only means "idle for a minute": not an alert
           s.attention = { type: t, message: input.message || '', ts: now() };
           this.emit('session', s);
           if (t === 'permission_prompt') this.alert({ level: 'warn', sessionId: s.id, title: `${s.agent} "${s.name || s.project || s.sessionId.slice(0, 8)}" needs a permission`, detail: input.message || '', key: `perm:${s.id}:${s.toolCalls}` });
@@ -433,7 +492,7 @@ class Hub {
       // (a) drives sessions without hooks and (b) rescues a session stuck in "working" (e.g. Esc, no Stop).
       // The registry reports "busy" while async hooks (the mailbox poller) run, so it must never flip idle→working.
       if (!s.hookSeen) s.status = r.status === 'busy' ? 'working' : 'idle';
-      else if (s.status === 'working' && r.status === 'idle' && now() - s.lastEventAt > 15000 && !this.holds.has(id)) s.status = 'idle';
+      else if (s.status === 'working' && r.status === 'idle' && now() - s.lastEventAt > 15000 && !this.holds.has(id) && !this.stopping.has(id)) { s.status = 'idle'; this.flushOutbox(s).catch(() => {}); }
       if (before !== JSON.stringify([s.status, s.name, s.pid, s.registryStatus])) changed = true;
     }
     for (const s of Object.values(this.sessions)) {
@@ -524,35 +583,61 @@ function serveStatic(res, rel) {
   const file = path.normalize(path.join(ROOT, 'ui', rel));
   const uiRoot = path.join(ROOT, 'ui');
   if (!file.startsWith(uiRoot) || file.startsWith(path.join(uiRoot, 'mock')) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { send(res, 404, 'not found'); return; }
-  res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' });
-  fs.createReadStream(file).pipe(res);
+  res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store', 'content-security-policy': "frame-ancestors 'none'" });
+  const stream = fs.createReadStream(file);
+  stream.on('error', (err) => { hub.log(`static ${rel}: ${err.message}`); res.destroy(); });
+  stream.pipe(res);
 }
 
-const sessionById = (res, id) => { const s = hub.sessions[decodeURIComponent(id)]; if (!s) send(res, 404, { error: 'unknown session' }); return s; };
+/** A browser request must come from this hub's own page (or another loopback page); other local tools send no Origin. */
+function crossSite(req) {
+  const origin = req.headers.origin;
+  if (origin === 'null') return 'opaque origin';
+  if (origin) {
+    let o; try { o = new URL(origin); } catch { return `origin ${origin}`; }
+    const same = o.host.toLowerCase() === String(req.headers.host || '').toLowerCase();
+    if (!same && !(LOOPBACK.has(hostOf(o.host)) && hostAllowed(req.headers.host))) return `origin ${origin}`;
+  }
+  if (req.headers['sec-fetch-site'] === 'cross-site') return 'sec-fetch-site cross-site';
+  return null;
+}
+
+const sessionById = (res, id) => { const sid = decodeURIComponent(id); const s = safeId(sid) ? hub.sessions[sid] : null; if (!s) send(res, 404, { error: 'unknown session' }); return s; };
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  const p = url.pathname;
+  let p = '';
   let m;
   try {
+    const url = new URL(req.url, 'http://localhost'); // the base only serves relative parsing; a bad request line is a 400, not a crash
+    p = url.pathname;
+    if (!hostAllowed(req.headers.host)) return send(res, 400, { error: 'unexpected Host header' }); // DNS-rebinding guard
+    const xs = crossSite(req);
+    if (xs) return send(res, 403, { error: `cross-site request refused (${xs})` });
     if (p === '/' || p === '/index.html') return serveStatic(res, 'index.html');
     if (p.startsWith('/ui/')) return serveStatic(res, p.slice(4));
     if (p === '/healthz') return send(res, 200, { ok: true, version: VERSION });
     if (!authorized(req, url)) return send(res, 401, { error: 'unauthorized' });
+    const hasBody = Number(req.headers['content-length'] || 0) > 0 || !!req.headers['transfer-encoding'];
+    if (req.method !== 'GET' && hasBody && !/^application\/json\b/i.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'send JSON with Content-Type: application/json' });
 
     // ---- hooks
     if ((m = p.match(/^\/hook\/(claude|codex)$/)) && req.method === 'POST') {
-      const out = await hub.handleHook(m[1], await json(req), req);
+      const input = await json(req);
+      if (!input || typeof input !== 'object' || Array.isArray(input)) return send(res, 400, { error: 'hook input must be a JSON object' });
+      const out = await hub.handleHook(m[1], input, req, res);
       if (out === null) return;
+      if (out?.error) return send(res, 400, out);
       return send(res, 200, out);
     }
 
     // ---- mailbox long-poll
     if ((m = p.match(/^\/mailbox\/([^/]+)$/)) && req.method === 'GET') {
-      const sid = decodeURIComponent(m[1]); const s = hub.sessions[sid];
+      const sid = decodeURIComponent(m[1]); const s = safeId(sid) ? hub.sessions[sid] : null;
       if (!s) return send(res, 404, { error: 'unknown session' });
-      const pending = hub.takeOutbox(s);
-      if (pending) return send(res, 200, { text: pending });
+      if (s.status === 'ended') return send(res, 410, { error: 'session ended' });
+      // Only an idle session that is not mid-Stop may be woken by a poll; otherwise the outbox waits for its turn end.
+      const pending = s.status === 'idle' && !hub.stopping.has(sid) && !s.muted ? hub.takeOutbox(s, 'mailbox') : null;
+      if (pending) { hub.setStatus(s, 'working'); hub.log(`→ ${sid} via mailbox (a poll picked up the outbox)`); return send(res, 200, { text: pending }); }
       const wait = Math.min(Number(url.searchParams.get('wait') || 25000), MAILBOX_MAX_MS);
       const got = await new Promise((resolve) => {
         const entry = { resolve: (v) => { clearTimeout(entry.timer); if (hub.mailboxes.get(sid) === entry) hub.mailboxes.delete(sid); resolve(v); } };
@@ -564,6 +649,7 @@ const server = http.createServer(async (req, res) => {
       hub.emit('session', s);
       if (got === undefined) return;
       if (got?.replaced) return send(res, 409, { error: 'replaced by a newer poller' }); // the old poller exits
+      if (got?.gone) return send(res, 410, { error: 'session ended' });
       if (!got) { res.writeHead(204); return res.end(); }
       return send(res, 200, got);
     }
@@ -676,8 +762,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/repos/worktrees' && req.method === 'DELETE') {
       const body = await json(req);
-      const root = await knownRoot(body.root);
-      if (!root || !body.path) return send(res, 400, { error: 'known root and path required' });
+      if (!body.path || typeof body.path !== 'string') return send(res, 400, { error: 'path required' });
+      const wanted = path.resolve(body.path);
+      const owner = Object.entries(hub.repos || {}).find(([, r]) => (r?.worktrees || []).some((w) => path.resolve(w?.path || '') === wanted));
+      const viaGit = async () => { try { const mr = await mainRootOf(wanted); return mr ? knownRoot(mr) : null; } catch { return null; } };
+      const root = (await knownRoot(body.root)) || (owner ? await knownRoot(owner[1].root || owner[0]) : null) || (await viaGit());
+      if (!root) return send(res, 400, { error: 'no watched repo owns that worktree path (pass root)' });
       await removeWorktree(root, body.path, !!body.force);
       hub.log(`worktree removed: ${body.path}`);
       await hub.refreshRepo(root);
@@ -686,11 +776,17 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/spawn' && req.method === 'POST') {
       const body = await json(req);
       if (!body.agent || !body.prompt) return send(res, 400, { error: 'agent and prompt are required' });
-      let cwd = body.cwd;
-      if (body.worktree?.root) { const r = await createWorktree(body.worktree.root, { branch: body.worktree.branch, base: body.worktree.base }); cwd = r.path; hub.log(`worktree ${r.created ? 'created' : 'added'} for spawn: ${r.path}`); hub.refreshRepo(body.worktree.root).catch(() => {}); }
-      if (!cwd || !fs.existsSync(cwd)) return send(res, 400, { error: `cwd does not exist: ${cwd}` });
+      let cwd = typeof body.cwd === 'string' ? body.cwd.replace(/^~(?=\/|$)/, os.homedir()) : '';
+      if (body.worktree?.root) {
+        const root = await knownRoot(body.worktree.root);
+        if (!root) return send(res, 400, { error: 'worktree.root must be a repo the hub already watches' });
+        const r = await createWorktree(root, { branch: body.worktree.branch, base: body.worktree.base }); cwd = r.path; hub.log(`worktree ${r.created ? 'created' : 'added'} for spawn: ${r.path}`); hub.refreshRepo(root).catch(() => {});
+      }
+      if (!cwd || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) return send(res, 400, { error: `cwd is not a directory: ${cwd}` });
+      if (path.resolve(cwd) === os.homedir() || path.resolve(cwd) === '/') return send(res, 400, { error: 'refusing to start an agent in the home or root directory' });
       const hookClient = [path.join(HOME, 'hooks', 'hook-client.mjs'), path.join(ROOT, 'hooks', 'hook-client.mjs')].find((f) => fs.existsSync(f)) || null;
-      const r = spawnSession({ agent: body.agent, cwd, prompt: body.prompt, model: body.model, background: !!body.background, logDir: path.join(HOME, 'spawned'), hookClient, hubUrl: `http://${HOST}:${PORT}` });
+      const mailboxScript = hookClient ? path.join(path.dirname(hookClient), 'mailbox.mjs') : null;
+      const r = await spawnSession({ agent: body.agent, cwd, prompt: String(body.prompt), model: body.model, background: body.background, logDir: path.join(HOME, 'spawned'), hookClient, mailboxScript: mailboxScript && fs.existsSync(mailboxScript) ? mailboxScript : null, hubUrl: `http://${HOST}:${PORT}` });
       hub.log(`spawn uses inline hooks: ${r.hooksInline}`);
       hub.log(`spawned ${body.agent} (pid ${r.pid}) in ${cwd}: ${r.command.slice(0, 160)}`);
       return send(res, 200, { ...r, cwd });
@@ -706,10 +802,16 @@ const server = http.createServer(async (req, res) => {
 
     send(res, 404, { error: 'not found' });
   } catch (err) {
-    hub.log(`error ${req.method} ${p}: ${err.message}`);
-    if (!res.headersSent) send(res, err.status || 500, { error: err.message });
+    const status = err.status || (err instanceof SyntaxError || err.code === 'ERR_INVALID_URL' ? 400 : 500);
+    hub.log(`error ${req.method} ${p || req.url}: ${err.message}`);
+    if (!res.headersSent) send(res, status, { error: status === 400 ? `bad request: ${err.message}` : err.message });
+    else res.destroy();
   }
 });
+
+// A bad request or a lost child process must never take the hub down with every session's state in flight.
+process.on('unhandledRejection', (err) => { hub.log(`unhandled rejection: ${err?.stack || err}`); try { hub.store.flush(); } catch { /* best effort */ } });
+process.on('uncaughtException', (err) => { hub.log(`uncaught exception: ${err?.stack || err}`); try { hub.store.flush(); } catch { /* best effort */ } });
 
 server.listen(PORT, HOST, async () => {
   hub.log(`agenthub ${VERSION} listening on http://${HOST}:${PORT} (state in ${HOME})`);

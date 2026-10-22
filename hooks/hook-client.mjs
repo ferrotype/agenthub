@@ -42,6 +42,8 @@ if (process.ppid) env.PPID = String(process.ppid);
 
 const payload = JSON.stringify({ ...input, hub_agent: agent, hub_env: env, hub_client_version: 1 });
 
+let attempt = 0;
+function post() {
 const req = http.request({
   host: hubUrl.hostname,
   port: hubUrl.port || 80,
@@ -60,11 +62,18 @@ const req = http.request({
   res.on('end', () => {
     const text = body.trim();
     if (res.statusCode >= 200 && res.statusCode < 300 && text && text !== '{}') {
-      // Only ever print the JSON decision object — both tools parse stdout.
-      process.stdout.write(text + '\n');
+      // Only ever print the JSON decision object — both tools parse stdout. Exit once it is flushed (pipes above 64 KiB).
+      process.stdout.write(text + '\n', () => process.exit(0));
+      return;
     }
     process.exit(0);
   });
 });
-req.on('error', () => process.exit(0)); // hub not running: stay silent, never block the agent
+req.on('error', (err) => {
+  // A hub restart lasts a second or two: retry a Stop briefly (losing one drops a turn from a run); other events stay silent and fast.
+  if (err.code === 'ECONNREFUSED' && input.hook_event_name === 'Stop' && attempt < 3) { attempt += 1; setTimeout(post, 100 + 200 * attempt); return; }
+  process.exit(0);
+});
 req.end(payload);
+}
+try { post(); } catch { process.exit(0); }

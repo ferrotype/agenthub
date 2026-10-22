@@ -161,11 +161,14 @@ const TRANSPORTS = {
   'codex-queue': 'Codex queue',
   'outbox-at-stop': 'queued for its next Stop',
   'outbox-next-prompt': 'queued for its next prompt',
+  'outbox-muted': 'held while muted',
+  muted: 'held while muted',
+  cancelled: 'cancelled (run ended)',
   outbox: 'outbox',
   superseded: 'superseded',
 };
 export const transportLabel = (t) => TRANSPORTS[t] || humanize(t || '');
-export const isQueuedTransport = (t) => /^outbox/.test(t || '');
+export const isQueuedTransport = (t) => /^outbox/.test(t || '') || t === 'muted';
 /** "delivered via the held Stop hook" / "queued for its next Stop" / "sent". */
 export function deliveryPhrase(t) {
   if (!t) return 'sent';

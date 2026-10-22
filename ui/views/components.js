@@ -75,6 +75,8 @@ export function whereLine(s, { showCwd = false } = {}) {
     <span class="where-project">${s.project || F.basename(s.cwd) || 'no folder'}</span>
     ${s.branch ? html`<span class="where-branch" title="Branch">${icon('branch', 13)}<span class="mono">${s.branch}</span></span>` : ''}
     ${wt ? html`<span class="tag tag-wt" title="${`Git worktree: ${s.worktree.path}`}">${icon('worktree', 13)}worktree</span>` : ''}
+    ${s.originator ? html`<span class="tag" title="${`Runs in: ${s.originator}`}">${F.originLabel(s.originator)}</span>` : ''}
+    ${s.discovered && !s.hookSeen ? html`<span class="tag" title="Found in ~/.codex; no hook event from it yet, so its state is inferred from file activity">discovered</span>` : ''}
     ${showCwd && s.cwd ? html`<span class="where-cwd mono" title="${s.cwd}">${F.shortPath(s.cwd)}</span>` : ''}
   </span>`;
 }

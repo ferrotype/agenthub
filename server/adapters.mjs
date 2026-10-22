@@ -84,18 +84,85 @@ export function readClaudeRegistry() {
 
 // ---------------------------------------------------------------- Codex names
 let codexNamesCache = { at: 0, map: new Map() };
-export function readCodexSessionNames() {
-  if (Date.now() - codexNamesCache.at < 15_000) return codexNamesCache.map;
+/** ~/.codex/session_index.jsonl: one line per thread update → Map id -> { name, updatedAt } (last line wins). */
+export function readCodexIndex(home = HOME) {
+  if (codexNamesCache.home === home && Date.now() - codexNamesCache.at < 15_000) return codexNamesCache.map;
   const map = new Map();
   try {
-    const text = fs.readFileSync(path.join(HOME, '.codex', 'session_index.jsonl'), 'utf8');
+    const text = fs.readFileSync(path.join(home, '.codex', 'session_index.jsonl'), 'utf8');
     for (const line of text.split('\n')) {
       if (!line.trim()) continue;
-      try { const r = JSON.parse(line); if (r.id && r.thread_name) map.set(r.id, r.thread_name); } catch { /* skip */ }
+      try {
+        const r = JSON.parse(line);
+        if (!r.id) continue;
+        const prev = map.get(r.id) || {};
+        map.set(r.id, { name: r.thread_name || prev.name || null, updatedAt: Date.parse(r.updated_at || '') || prev.updatedAt || 0 });
+      } catch { /* skip */ }
     }
   } catch { /* no index */ }
-  codexNamesCache = { at: Date.now(), map };
+  codexNamesCache = { at: Date.now(), map, home };
   return map;
+}
+
+export function readCodexSessionNames() {
+  const map = new Map();
+  for (const [id, v] of readCodexIndex()) if (v.name) map.set(id, v.name);
+  return map;
+}
+
+// ---------------------------------------------------------------- Codex thread discovery
+const rolloutMetaCache = new Map(); // file -> meta; a rollout's first line (session_meta) never changes
+
+/** First line of a rollout: { id, cwd, originator, cliVersion, startedAt } or null. */
+export function readRolloutMeta(file) {
+  const hit = rolloutMetaCache.get(file); if (hit) return hit;
+  let meta = null;
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(64 * 1024);
+      const n = fs.readSync(fd, buf, 0, buf.length, 0);
+      const line = buf.toString('utf8', 0, n).split('\n')[0];
+      if (line) {
+        const j = JSON.parse(line); const p = j.payload || j;
+        if (p && (j.type === 'session_meta' || p.id)) meta = { id: p.id || null, cwd: p.cwd || null, originator: p.originator || null, cliVersion: p.cli_version || null, startedAt: Date.parse(p.timestamp || j.timestamp || '') || null };
+      }
+    } finally { fs.closeSync(fd); }
+  } catch { /* unreadable, partial, or not a rollout */ }
+  if (meta) { if (rolloutMetaCache.size > 5000) rolloutMetaCache.clear(); rolloutMetaCache.set(file, meta); }
+  return meta;
+}
+
+/**
+ * Codex threads active in the last `days` days, from the rollout files under ~/.codex/sessions/YYYY/MM/DD
+ * (local dates) joined with the index for names. Codex keeps no live registry, so this is the best
+ * "what threads exist" source; liveness comes from hooks once they fire.
+ */
+export function readCodexThreads({ days = 3, home = HOME } = {}) {
+  const sessionsDir = path.join(home, '.codex', 'sessions');
+  const since = Date.now() - days * 86_400_000;
+  const index = readCodexIndex(home);
+  const two = (n) => String(n).padStart(2, '0');
+  const out = new Map();
+  for (let t = since - 86_400_000; t <= Date.now() + 86_400_000; t += 86_400_000) {
+    const d = new Date(t);
+    const dir = path.join(sessionsDir, String(d.getFullYear()), two(d.getMonth() + 1), two(d.getDate()));
+    let files; try { files = fs.readdirSync(dir); } catch { continue; }
+    for (const f of files) {
+      const m = f.match(/^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i);
+      if (!m) continue;
+      const file = path.join(dir, f);
+      let st; try { st = fs.statSync(file); } catch { continue; }
+      if (st.mtimeMs < since) continue;
+      const meta = readRolloutMeta(file) || {};
+      const id = meta.id || m[1];
+      const idx = index.get(id);
+      const entry = { id, file, cwd: meta.cwd || null, originator: meta.originator || null, cliVersion: meta.cliVersion || null, startedAt: meta.startedAt || st.birthtimeMs || st.mtimeMs, lastActivityAt: Math.max(st.mtimeMs, idx?.updatedAt || 0), name: idx?.name || null };
+      const prev = out.get(id);
+      if (!prev || entry.lastActivityAt > prev.lastActivityAt) out.set(id, entry);
+    }
+  }
+  return [...out.values()].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
 }
 
 // ---------------------------------------------------------------- Codex push

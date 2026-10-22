@@ -115,6 +115,9 @@ export const AGENTS = {
 export const agentKey = (a) => (a === 'claude' || a === 'codex' ? a : 'other');
 export const agentLabel = (a) => AGENTS[a]?.label || (a ? humanize(a) : 'Agent');
 
+const ORIGINS = { 'Codex Desktop': 'ChatGPT app', codex_exec: 'codex exec', codex_cli_rs: 'Codex TUI', codex_vscode: 'VS Code', 'claude-desktop': 'desktop app', cli: 'terminal' };
+export const originLabel = (o) => (o ? ORIGINS[o] || humanize(o) : '');
+
 export const shortId = (s) => String(s?.sessionId || s?.id || '').replace(/^\w+:/, '').slice(0, 8);
 
 export function sessionTitle(s) {

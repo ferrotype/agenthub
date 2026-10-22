@@ -201,5 +201,11 @@ re-verified against the code and, where cheap, reproduced before the fix. What c
   dead/stale holds, non-blocking Stop, stop during checks, template flow, worktree removal,
   idle_prompt, delivery cap, spawn failure); the relay, restart and malformed-body tests follow
   the new semantics. 43 tests in `npm test`.
-* **Not verified by hand:** a spawned `claude --bg` session taking inline `--settings` hooks (the
-  terminal `claude` on this machine is not logged in).
+* **Spawned Claude sessions, verified by hand (04:42 local):** `POST /api/spawn` with `agent: claude`
+  into the trusted repo folder started `claude --bg` with the inline `--settings` hooks; the session
+  registered in 2 s, its first Stop (the reply) arrived at 8 s, a message sent from the hub went out
+  via `mailbox` and the session woke and answered 11 s later; `claude stop <id>` ended it and the
+  hub recorded the SessionEnd. Found on the way: Claude Code refuses to start a background session in
+  a folder whose trust prompt was never accepted ("Workspace not trusted", instant exit), so the hub
+  now refuses such a spawn with a 400 that says what to do, and any spawned process that exits early
+  or with an error raises an alert carrying the last lines of its log.

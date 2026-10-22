@@ -20,7 +20,7 @@ import { FlowEngine } from './flows.mjs';
 import { Brain } from './brain.mjs';
 import { LLM } from './llm.mjs';
 import { readTranscript } from './transcript.mjs';
-import { gitInfo, readClaudeRegistry, readCodexSessionNames, codexQueue, spawnSession } from './adapters.mjs';
+import { gitInfo, readClaudeRegistry, readCodexSessionNames, codexQueue, spawnSession, claudeTrusts } from './adapters.mjs';
 import { repoInfo, createWorktree, removeWorktree, repoRootOf, mainRootOf } from './git.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -786,7 +786,16 @@ const server = http.createServer(async (req, res) => {
       if (path.resolve(cwd) === os.homedir() || path.resolve(cwd) === '/') return send(res, 400, { error: 'refusing to start an agent in the home or root directory' });
       const hookClient = [path.join(HOME, 'hooks', 'hook-client.mjs'), path.join(ROOT, 'hooks', 'hook-client.mjs')].find((f) => fs.existsSync(f)) || null;
       const mailboxScript = hookClient ? path.join(path.dirname(hookClient), 'mailbox.mjs') : null;
-      const r = await spawnSession({ agent: body.agent, cwd, prompt: String(body.prompt), model: body.model, background: body.background, logDir: path.join(HOME, 'spawned'), hookClient, mailboxScript: mailboxScript && fs.existsSync(mailboxScript) ? mailboxScript : null, hubUrl: `http://${HOST}:${PORT}` });
+      if (body.agent === 'claude' && body.background !== false && !claudeTrusts(cwd)) return send(res, 400, { error: `Claude Code will not start a background session in ${cwd}: that folder's trust prompt was never accepted. Run claude there once and accept it, or pass background:false for a one-shot session.` });
+      let info = null;
+      const onExit = ({ code, signal, ms, logFile }) => {
+        if (code === 0 && (info?.oneShot || ms > 20_000)) return; // a one-shot that finished, or a long-lived session that ended normally
+        let tail = ''; try { tail = fs.readFileSync(logFile, 'utf8').trim().split('\n').slice(-3).join('\n').slice(0, 600); } catch { /* no log */ }
+        hub.log(`spawned ${body.agent} (pid ${info?.pid}) exited with ${code ?? signal} after ${(ms / 1000).toFixed(1)} s: ${tail.split('\n')[0] || 'no output'}`);
+        hub.alert({ level: 'warn', title: `Spawned ${body.agent} session exited after ${(ms / 1000).toFixed(0)} s (${code ?? signal})`, detail: tail || `no output; see ${logFile}`, key: `spawn-exit:${info?.pid}` });
+      };
+      info = await spawnSession({ agent: body.agent, cwd, prompt: String(body.prompt), model: body.model, background: body.background, logDir: path.join(HOME, 'spawned'), hookClient, mailboxScript: mailboxScript && fs.existsSync(mailboxScript) ? mailboxScript : null, hubUrl: `http://${HOST}:${PORT}`, onExit });
+      const r = info;
       hub.log(`spawn uses inline hooks: ${r.hooksInline}`);
       hub.log(`spawned ${body.agent} (pid ${r.pid}) in ${cwd}: ${r.command.slice(0, 160)}`);
       return send(res, 200, { ...r, cwd });

@@ -100,6 +100,8 @@ class Hub {
     const d = this.store.data;
     d.runs ||= {}; d.alerts ||= []; d.repos ||= []; d.digest ||= null;
     this.sessions = d.sessions;
+    // Sessions recorded before helper detection existed: mark them from their first prompt.
+    for (const s of Object.values(this.sessions)) if (!s.helper && (s.messages || []).some((x) => x.kind === 'user' && HELPER_PROMPT.test(x.text || ''))) { s.helper = true; if (!s.name) s.name = 'app helper (suggested next message)'; }
     this.runs = d.runs;
     this.alerts = d.alerts;
     this.extraRepos = d.repos;

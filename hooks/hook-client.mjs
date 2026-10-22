@@ -18,6 +18,8 @@
  */
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const agent = process.argv[2];
 if (agent !== 'claude' && agent !== 'codex') {
@@ -42,6 +44,15 @@ if (process.ppid) env.PPID = String(process.ppid);
 
 const payload = JSON.stringify({ ...input, hub_agent: agent, hub_env: env, hub_client_version: 1 });
 
+// Opt-in trace for "are my hooks even firing?": touch ~/.agenthub/hooks.debug (or set AGENTHUB_HOOK_DEBUG=1)
+// and every invocation appends one line to ~/.agenthub/hooks.log.
+const HUB_HOME = process.env.AGENTHUB_HOME || process.env.AGENT_HUB_HOME || path.join(os.homedir(), '.agenthub');
+const DEBUG = process.env.AGENTHUB_HOOK_DEBUG === '1' || fs.existsSync(path.join(HUB_HOME, 'hooks.debug'));
+function trace(msg) {
+  if (!DEBUG) return;
+  try { fs.appendFileSync(path.join(HUB_HOME, 'hooks.log'), `${new Date().toISOString()} ${agent} ${input.hook_event_name || '?'} ${String(input.session_id || '-').slice(0, 8)} ${msg}\n`); } catch { /* tracing only */ }
+}
+
 let attempt = 0;
 function post() {
 const req = http.request({
@@ -61,6 +72,7 @@ const req = http.request({
   res.on('data', (c) => { body += c; });
   res.on('end', () => {
     const text = body.trim();
+    trace(`hub answered ${res.statusCode}${text && text !== '{}' ? ` with ${text.length} chars` : ''}${res.statusCode >= 400 ? `: ${text.slice(0, 120)}` : ''}`);
     if (res.statusCode >= 200 && res.statusCode < 300 && text && text !== '{}') {
       // Only ever print the JSON decision object — both tools parse stdout. Exit once it is flushed (pipes above 64 KiB).
       process.stdout.write(text + '\n', () => process.exit(0));
@@ -70,6 +82,7 @@ const req = http.request({
   });
 });
 req.on('error', (err) => {
+  trace(`hub unreachable: ${err.code || err.message}`);
   // A hub restart lasts a second or two: retry a Stop briefly (losing one drops a turn from a run); other events stay silent and fast.
   if (err.code === 'ECONNREFUSED' && input.hook_event_name === 'Stop' && attempt < 3) { attempt += 1; setTimeout(post, 100 + 200 * attempt); return; }
   process.exit(0);

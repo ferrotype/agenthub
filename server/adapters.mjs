@@ -125,7 +125,20 @@ export function readRolloutMeta(file) {
       const line = buf.toString('utf8', 0, n).split('\n')[0];
       if (line) {
         const j = JSON.parse(line); const p = j.payload || j;
-        if (p && (j.type === 'session_meta' || p.id)) meta = { id: p.id || null, cwd: p.cwd || null, originator: p.originator || null, cliVersion: p.cli_version || null, startedAt: Date.parse(p.timestamp || j.timestamp || '') || null };
+        if (p && (j.type === 'session_meta' || p.id)) {
+          // Sub-agent threads (Guardian reviews, spawned sub-threads, compaction) carry a `subagent` source and a parent thread.
+          const src = p.source;
+          const sub = src && typeof src === 'object' && 'subagent' in src ? src.subagent : null;
+          const subagentKind = sub == null ? null : typeof sub === 'string' ? sub : typeof sub === 'object' ? (Object.values(sub).find((v) => typeof v === 'string') || Object.keys(sub)[0] || 'subagent') : 'subagent';
+          meta = {
+            id: p.id || null, cwd: p.cwd || null, originator: p.originator || null, cliVersion: p.cli_version || null,
+            startedAt: Date.parse(p.timestamp || j.timestamp || '') || null,
+            source: typeof src === 'string' ? src : src ? JSON.stringify(src) : null,
+            parentThreadId: p.parent_thread_id || null,
+            subagent: sub != null || !!p.parent_thread_id,
+            subagentKind,
+          };
+        }
       }
     } finally { fs.closeSync(fd); }
   } catch { /* unreadable, partial, or not a rollout */ }
@@ -157,7 +170,7 @@ export function readCodexThreads({ days = 3, home = HOME } = {}) {
       const meta = readRolloutMeta(file) || {};
       const id = meta.id || m[1];
       const idx = index.get(id);
-      const entry = { id, file, cwd: meta.cwd || null, originator: meta.originator || null, cliVersion: meta.cliVersion || null, startedAt: meta.startedAt || st.birthtimeMs || st.mtimeMs, lastActivityAt: Math.max(st.mtimeMs, idx?.updatedAt || 0), name: idx?.name || null };
+      const entry = { id, file, cwd: meta.cwd || null, originator: meta.originator || null, cliVersion: meta.cliVersion || null, startedAt: meta.startedAt || st.birthtimeMs || st.mtimeMs, lastActivityAt: Math.max(st.mtimeMs, idx?.updatedAt || 0), name: idx?.name || null, subagent: !!meta.subagent, subagentKind: meta.subagentKind || null, parentThreadId: meta.parentThreadId || null };
       const prev = out.get(id);
       if (!prev || entry.lastActivityAt > prev.lastActivityAt) out.set(id, entry);
     }

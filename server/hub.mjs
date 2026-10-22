@@ -102,7 +102,8 @@ class Hub {
     d.runs ||= {}; d.alerts ||= []; d.repos ||= []; d.digest ||= null;
     this.sessions = d.sessions;
     // Sessions recorded before helper detection existed: mark them from their first prompt.
-    for (const s of Object.values(this.sessions)) if (!s.helper && (s.messages || []).some((x) => x.kind === 'user' && HELPER_PROMPT.test(x.text || ''))) { s.helper = true; if (!s.name) s.name = 'app helper (suggested next message)'; }
+    for (const s of Object.values(this.sessions)) if (!s.helper && (s.messages || []).some((x) => x.kind === 'user' && HELPER_PROMPT.test(x.text || ''))) { s.helper = true; s.helperKind = 'app helper'; if (!s.name) s.name = 'app helper (suggested next message)'; }
+    for (const s of Object.values(this.sessions)) if (s.agent === 'codex' && s.transcriptPath) { try { this.applyRolloutMeta(s); } catch { /* header unreadable */ } }
     this.runs = d.runs;
     this.alerts = d.alerts;
     this.extraRepos = d.repos;
@@ -196,7 +197,7 @@ class Hub {
     }
     if (typeof input.cwd === 'string' && input.cwd && input.cwd !== s.cwd) { s.cwd = input.cwd; this.enrich(s); }
     if (input.transcript_path) s.transcriptPath = input.transcript_path;
-    if (agent === 'codex' && s.transcriptPath && !s.originator) { const meta = readRolloutMeta(s.transcriptPath); if (meta) { s.originator = meta.originator; s.cliVersion = meta.cliVersion; } }
+    if (agent === 'codex' && s.transcriptPath && (!s.originator || !s.helper)) this.applyRolloutMeta(s);
     if (input.model) s.model = input.model;
     if (input.permission_mode) s.permissionMode = input.permission_mode;
     if (input.hub_env) {
@@ -246,6 +247,25 @@ class Hub {
     this.save();
     const joined = items.map((it) => it.text).join('\n\n');
     return joined.length > MAX_DELIVERY_TEXT ? `${joined.slice(0, MAX_DELIVERY_TEXT)}\n\n[agenthub: ${joined.length - MAX_DELIVERY_TEXT} more characters were cut; open the hub for the full text]` : joined;
+  }
+
+  /** Hide a session that is not a conversation of its own: an app helper fork or a sub-agent thread (Guardian review, spawned sub-thread, compaction). */
+  markHelper(s, kind, { name = null, parent = null } = {}) {
+    if (s.helper) return false;
+    s.helper = true; s.helperKind = kind; if (parent) s.parentThreadId = parent;
+    if (!s.name && name) s.name = name;
+    this.log(`${s.id} is a ${kind} thread; hidden from the session lists`);
+    return true;
+  }
+
+  /** Codex rollout header → origin, and sub-agent threads become helpers. */
+  applyRolloutMeta(s) {
+    if (s.agent !== 'codex' || !s.transcriptPath) return false;
+    const meta = readRolloutMeta(s.transcriptPath); if (!meta) return false;
+    let changed = false;
+    if (meta.originator && !s.originator) { s.originator = meta.originator; s.cliVersion = meta.cliVersion; changed = true; }
+    if (meta.subagent && this.markHelper(s, meta.subagentKind ? `${meta.subagentKind} sub-agent` : 'sub-agent', { parent: meta.parentThreadId })) changed = true;
+    return changed;
   }
 
   /** A run ended: its queued step prompts must not be injected later (a terminal note may stay). */
@@ -393,8 +413,7 @@ class Hub {
         this.addMessage(s, { kind: 'user', text: input.prompt || '' });
         if (!s.helper && HELPER_PROMPT.test(input.prompt || '')) {
           // The ChatGPT app forks a short helper thread per turn ("suggest a next message"); it is not a conversation.
-          s.helper = true; if (!s.name) s.name = 'app helper (suggested next message)';
-          this.log(`${s.id} is an app helper thread; hidden from the session lists`);
+          this.markHelper(s, 'app helper', { name: 'app helper (suggested next message)' });
           this.emit('state', {}); // the UI already saw its SessionStart: make it reload the filtered list
         }
         const pending = this.takeOutbox(s);
@@ -515,6 +534,7 @@ class Hub {
       }
       if (t.originator && !s.originator) { s.originator = t.originator; s.cliVersion = t.cliVersion; changed = true; }
       if (!s.transcriptPath) { s.transcriptPath = t.file; changed = true; }
+      if (t.subagent && this.markHelper(s, t.subagentKind ? `${t.subagentKind} sub-agent` : 'sub-agent', { parent: t.parentThreadId })) changed = true;
       if (t.name && !s.name) { s.name = t.name; s.nameSource = 'index'; changed = true; }
       // Activity without hooks (hooks not trusted yet, or an older thread resumed): keep it from going stale.
       if (!s.hookSeen && t.lastActivityAt > (s.lastEventAt || 0)) {
@@ -558,7 +578,7 @@ class Hub {
       // Sessions we cannot see a process for (Codex, simulations) go stale after STALE_MS without any hook event.
       if (s.status !== 'ended' && s.agent !== 'claude' && !this.holds.has(s.id) && !this.flows.runOf(s.id) && now() - (s.lastEventAt || 0) > STALE_MS) {
         s.status = 'ended'; s.endedAt = now(); s.endReason = 'stale (no events for a long time)'; this.releaseHold(s.id, null); changed = true;
-        this.log(`${s.id} marked ended: no events for ${Math.round(STALE_MS / 60000)} min`);
+        if (!s.helper) this.log(`${s.id} marked ended: no events for ${Math.round(STALE_MS / 60000)} min`);
       }
     }
     if (changed) { this.save(); this.emit('state', { reason: 'registry' }); }

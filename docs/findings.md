@@ -251,3 +251,8 @@ re-verified against the code and, where cheap, reproduced before the fix. What c
   again. Only a thread Codex does not know at all falls back to the hub's outbox (next prompt) with
   an alert that names `codex resume <id>`.
 * Originator values seen: `Codex Desktop` (ChatGPT app), `codex_exec`; the UI shows them as a tag.
+* Sub-agent threads: the rollout header's `source` is a string for user threads (`"vscode"` for the
+  ChatGPT app, `"exec"`, `"cli"`) and an object for threads Codex starts for itself, e.g.
+  `{"subagent":{"other":"guardian"}}` for a Guardian auto-review, with a `parent_thread_id`. The
+  hub treats any `subagent` source or parent thread as a helper (hidden), at discovery, at the first
+  hook (the hook input carries `transcript_path`), and for persisted sessions at load.

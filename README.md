@@ -97,6 +97,11 @@ lives. `node install.mjs --uninstall` removes exactly the entries it added.
   idle while recently active, ended otherwise, transcript readable. They become live the moment one
   of their hooks fires. A message sent to one goes into Codex's own per-thread queue, which a running
   process (ChatGPT app, TUI) takes at once and a dormant thread takes when it runs again.
+* **Sub-agent threads are hidden.** Codex records a `subagent` source (and the parent thread) in the
+  header of every thread it starts for itself — Guardian auto-reviews, spawned sub-threads,
+  compaction — and the ChatGPT app's "suggest a next message" forks announce themselves in their
+  prompt. The hub marks all of these as helpers: they never appear in the session lists or the
+  event stream, only under their own `/api/sessions/:id`.
 * **Is a hook even firing?** `touch ~/.agenthub/hooks.debug` and every hook invocation appends a
   line to `~/.agenthub/hooks.log` (event, session, hub answer); remove the file to stop.
 * If the hub is not running, the hooks exit silently and nothing changes for the agents.

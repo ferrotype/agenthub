@@ -161,7 +161,17 @@ function tomlString(s) { return JSON.stringify(String(s)); } // JSON string esca
  * part in flows); `background: false` gives a one-shot `claude -p`. Codex `exec` is one-shot by
  * nature. Resolves once the process has actually started; rejects on ENOENT etc.
  */
-export async function spawnSession({ agent, cwd, prompt, model, background, logDir, hookClient = null, mailboxScript = null, hubUrl = null }) {
+/** Claude Code refuses to start a background session in a folder whose trust prompt was never accepted (one-shot `-p` runs do not need it). */
+export function claudeTrusts(cwd, home = HOME) {
+  try {
+    const projects = JSON.parse(fs.readFileSync(path.join(home, '.claude.json'), 'utf8')).projects || {};
+    const candidates = [cwd, path.resolve(cwd)];
+    try { candidates.push(fs.realpathSync(cwd)); } catch { /* keep the others */ }
+    return candidates.some((c) => projects[c]?.hasTrustDialogAccepted === true);
+  } catch { return false; }
+}
+
+export async function spawnSession({ agent, cwd, prompt, model, background, logDir, hookClient = null, mailboxScript = null, hubUrl = null, onExit = null }) {
   if (agent !== 'claude' && agent !== 'codex') throw Object.assign(new Error(`unknown agent ${agent}`), { status: 400 });
   const dir = logDir || path.join(HOME, '.agenthub', 'spawned');
   fs.mkdirSync(dir, { recursive: true });
@@ -195,10 +205,12 @@ export async function spawnSession({ agent, cwd, prompt, model, background, logD
   if (hubUrl) { env.AGENTHUB_URL = hubUrl; env.AGENT_HUB_URL = hubUrl; }
   try {
     const child = spawn(cmd, args, { cwd, env, detached: true, stdio: ['ignore', out, out] });
+    const startedAt = Date.now();
     const started = await new Promise((resolve, reject) => {
       child.once('spawn', () => resolve(true));
       child.once('error', (err) => reject(Object.assign(new Error(`could not start ${cmd}: ${err.message}`), { status: 502 })));
     });
+    if (onExit) child.once('exit', (code, signal) => { try { onExit({ code, signal, ms: Date.now() - startedAt, logFile }); } catch { /* reporting only */ } });
     child.unref();
     return { pid: child.pid, logFile, command: [cmd, ...args].join(' '), hooksInline: !!hookClient, oneShot, started };
   } finally { try { fs.closeSync(out); } catch { /* */ } }

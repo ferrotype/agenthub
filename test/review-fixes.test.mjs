@@ -175,6 +175,8 @@ test('spawn: a missing binary is a 502, not a crash; a bad cwd is a 400', async 
   try {
     assert.equal((await P.api('/api/spawn', { agent: 'codex', prompt: 'hi', cwd: '/nonexistent/dir' })).status, 400);
     assert.equal((await P.api('/api/spawn', { agent: 'codex', prompt: 'hi', cwd: P.fakeHome })).status, 400, 'the hub\'s own home directory');
+    const untrusted = await P.api('/api/spawn', { agent: 'claude', prompt: 'hi', cwd: P.tmp });
+    assert.equal(untrusted.status, 400); assert.match(untrusted.body.error, /trust/, 'background claude needs a trusted folder');
     const r = await P.api('/api/spawn', { agent: 'codex', prompt: 'hi', cwd: P.tmp });
     assert.equal(r.status, 502, JSON.stringify(r.body)); assert.match(r.body.error, /could not start codex/);
     assert.equal((await fetch(`${P.base}/healthz`)).status, 200, 'hub alive');

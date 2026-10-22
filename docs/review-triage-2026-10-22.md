@@ -224,4 +224,4 @@ and reports through the hooks.
 - Everything above is applied on `feat/unhold-mute-ui-tests`; `docs/findings.md` section 11 summarises the changes.
 - Regression tests: `test/review-fixes.test.mjs` (11 tests), plus the relay, restart and malformed-body tests rewritten for the new semantics.
 - Found on the way: `enter()` set `run.step` before its delivery `await` and `run.expecting` after it, so a save or restart in between persisted an inconsistent run; both now change together before any await.
-- Still unverified by hand: item 20's `claude --bg` with inline `--settings` hooks (the terminal `claude` here is not logged in).
+- Item 20 verified by hand after the terminal login: a hub-spawned `claude --bg` session with inline hooks registered, reported its Stop and was woken through the mailbox (findings §11). Background sessions need a folder whose trust prompt was accepted; the hub now refuses the others with a 400 and alerts when a spawned process exits early.

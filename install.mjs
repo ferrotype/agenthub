@@ -39,24 +39,24 @@ const MAILBOX = path.join(HOOK_DIR, 'mailbox.mjs');
 const cmd = (agent) => `"${NODE}" "${CLIENT}" ${agent}`;
 const hook = (agent, extra = {}) => ({ type: 'command', command: cmd(agent), ...extra });
 // Claude only: background mailbox poller that can wake an idle session (asyncRewake, exit 2).
-const mailboxHook = { type: 'command', command: `"${NODE}" "${MAILBOX}" claude`, async: true, asyncRewake: true, timeout: 86400 };
+const mailboxHook = { type: 'command', command: `"${NODE}" "${MAILBOX}" claude`, async: true, asyncRewake: true, timeout: 86400, statusMessage: 'agenthub: mailbox (waits in the background for messages from the hub)' };
 
 // Event → handler options. Stop is the long one: it is held while a paired partner works.
 const CLAUDE_EVENTS = {
-  SessionStart: { timeout: 10 },
-  UserPromptSubmit: { timeout: 10 },
-  PostToolUse: { timeout: 10, async: true },
-  Notification: { timeout: 5, async: true },
-  Stop: { timeout: 3600, statusMessage: 'agent-hub: syncing turn (waits here while a paired partner works)' },
-  SessionEnd: { timeout: 5 },
+  SessionStart: { timeout: 10, statusMessage: 'agenthub: registers this session with the local hub' },
+  UserPromptSubmit: { timeout: 10, statusMessage: 'agenthub: records the prompt and injects queued partner messages' },
+  PostToolUse: { timeout: 10, async: true, statusMessage: 'agenthub: reports tool use to the local hub' },
+  Notification: { timeout: 5, async: true, statusMessage: 'agenthub: reports permission prompts to the local hub' },
+  Stop: { timeout: 3600, statusMessage: 'agenthub: syncing turn (waits here while a paired partner works)' },
+  SessionEnd: { timeout: 5, statusMessage: 'agenthub: tells the hub this session ended' },
 };
 const CODEX_EVENTS = {
-  SessionStart: { timeout: 10 },
-  UserPromptSubmit: { timeout: 10 },
-  PostToolUse: { timeout: 10, async: true },
-  Stop: { timeout: 3600, statusMessage: 'agent-hub: syncing turn (waits here while a paired partner works)' },
-  Interrupt: { timeout: 3 },
-  SessionEnd: { timeout: 3 },
+  SessionStart: { timeout: 10, statusMessage: 'agenthub: registers this session with the local hub' },
+  UserPromptSubmit: { timeout: 10, statusMessage: 'agenthub: records the prompt and injects queued partner messages' },
+  PostToolUse: { timeout: 10, async: true, statusMessage: 'agenthub: reports tool use to the local hub' },
+  Stop: { timeout: 3600, statusMessage: 'agenthub: syncing turn (waits here while a paired partner works)' },
+  Interrupt: { timeout: 3, statusMessage: 'agenthub: notes the interrupted turn' },
+  SessionEnd: { timeout: 3, statusMessage: 'agenthub: tells the hub this session ended' },
 };
 
 function readJson(file) {

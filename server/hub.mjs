@@ -20,7 +20,7 @@ import { FlowEngine } from './flows.mjs';
 import { Brain } from './brain.mjs';
 import { LLM } from './llm.mjs';
 import { readTranscript } from './transcript.mjs';
-import { gitInfo, readClaudeRegistry, readCodexSessionNames, codexQueue, spawnSession, claudeTrusts } from './adapters.mjs';
+import { gitInfo, readClaudeRegistry, readCodexSessionNames, codexQueue, spawnSession, claudeTrusts, readCodexThreads, readRolloutMeta } from './adapters.mjs';
 import { repoInfo, createWorktree, removeWorktree, repoRootOf, mainRootOf } from './git.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -36,6 +36,7 @@ const HOLD_MAX_MS = Number(env('HOLD_SECONDS', 3300)) * 1000;
 const MAILBOX_MAX_MS = Number(env('MAILBOX_SECONDS', 1500)) * 1000;
 const REPO_REFRESH_MS = Number(env('REPO_REFRESH_SECONDS', 30)) * 1000;
 const STALE_MS = Number(env('STALE_MINUTES', 180)) * 60_000;
+const CODEX_DISCOVER_DAYS = Number(env('CODEX_DISCOVER_DAYS', 3)); // scan ~/.codex for threads active this many days back (0 = off)
 const HOLD_ALERT_MS = Number(env('HOLD_ALERT_MINUTES', 20)) * 60_000;
 const DEDUP_MS = 3000;
 
@@ -178,7 +179,7 @@ class Hub {
   }
 
   // ------------------------------------------------------------------ sessions
-  upsert(agent, input, { fromRegistry = false } = {}) {
+  upsert(agent, input, { fromRegistry = false, quiet = false } = {}) {
     const id = `${agent}:${input.session_id}`;
     let s = this.sessions[id];
     if (!s) {
@@ -190,11 +191,12 @@ class Hub {
         messages: [], outbox: [], turns: 0, toolCalls: 0, runId: null, attention: null, summary: null, muted: false,
       };
       this.sessions[id] = s;
-      this.log(`new ${agent} session ${input.session_id}${input.cwd ? ` in ${input.cwd}` : ''}`);
+      if (!quiet) this.log(`new ${agent} session ${input.session_id}${input.cwd ? ` in ${input.cwd}` : ''}`);
       this.enrich(s);
     }
     if (typeof input.cwd === 'string' && input.cwd && input.cwd !== s.cwd) { s.cwd = input.cwd; this.enrich(s); }
     if (input.transcript_path) s.transcriptPath = input.transcript_path;
+    if (agent === 'codex' && s.transcriptPath && !s.originator) { const meta = readRolloutMeta(s.transcriptPath); if (meta) { s.originator = meta.originator; s.cliVersion = meta.cliVersion; } }
     if (input.model) s.model = input.model;
     if (input.permission_mode) s.permissionMode = input.permission_mode;
     if (input.hub_env) {
@@ -325,7 +327,7 @@ class Hub {
     this.save(); this.emit('session', s);
     this.log(`→ ${sessionId} queued; injected at its next prompt${meta.passive ? '' : ' (or picked up by a mailbox poll)'}`);
     if (meta.runId && !meta.passive && s.status !== 'ended') {
-      this.alert({ level: 'warn', sessionId, runId: meta.runId, title: `${s.agent} "${s.name || s.project || s.sessionId.slice(0, 8)}" cannot be reached — run ${meta.runId} waits for its next prompt`, detail: 'No mailbox poller (Claude) or queue path (Codex) answered. Type anything in that session, or install the hooks user-level so idle sessions can be woken.', key: `unreachable:${sessionId}:${m.id}` });
+      this.alert({ level: 'warn', sessionId, runId: meta.runId, title: `${s.agent} "${s.name || s.project || s.sessionId.slice(0, 8)}" cannot be reached — run ${meta.runId} waits for its next prompt`, detail: s.agent === 'codex' ? `No Codex process has this thread loaded (codex queue found nothing). Open it in the ChatGPT app or with \`codex resume ${s.sessionId}\` and the message is injected at its next prompt.` : 'No mailbox poller answered. Type anything in that session, or install the hooks user-level so idle sessions can be woken.', key: `unreachable:${sessionId}:${m.id}` });
     }
     return 'outbox-next-prompt';
   }
@@ -488,6 +490,43 @@ class Hub {
   }
 
   // ------------------------------------------------------------------ registry sync (Claude live sessions)
+  /**
+   * Codex keeps no live registry, so recent threads are discovered from ~/.codex (rollouts + index):
+   * they appear like Claude's registry sessions (idle while recently active, ended when not) and
+   * become live the moment one of their hooks fires. Pushing into one works whenever a Codex
+   * process still has the thread loaded (ChatGPT app, TUI); otherwise the message waits for its
+   * next prompt.
+   */
+  syncCodexThreads() {
+    if (!(CODEX_DISCOVER_DAYS > 0)) return;
+    let changed = false; let found = 0;
+    let threads = [];
+    try { threads = readCodexThreads({ days: CODEX_DISCOVER_DAYS }); } catch (err) { this.log(`codex discovery: ${err.message}`); return; }
+    for (const t of threads) {
+      const id = `codex:${t.id}`;
+      let s = this.sessions[id];
+      if (!s) {
+        s = this.upsert('codex', { session_id: t.id, cwd: t.cwd, transcript_path: t.file }, { fromRegistry: true, quiet: true });
+        s.discovered = true; s.createdAt = t.startedAt; s.startedAt = t.startedAt; s.lastEventAt = t.lastActivityAt;
+        if (t.name) { s.name = t.name; s.nameSource = 'index'; }
+        if (now() - t.lastActivityAt > STALE_MS) { s.status = 'ended'; s.endedAt = t.lastActivityAt; s.endReason = 'inactive'; }
+        this.addMessage(s, { kind: 'event', text: `discovered in ~/.codex (${t.originator || 'unknown origin'}); transcript available, no hook event yet` });
+        found += 1; changed = true;
+      }
+      if (t.originator && !s.originator) { s.originator = t.originator; s.cliVersion = t.cliVersion; changed = true; }
+      if (!s.transcriptPath) { s.transcriptPath = t.file; changed = true; }
+      if (t.name && !s.name) { s.name = t.name; s.nameSource = 'index'; changed = true; }
+      // Activity without hooks (hooks not trusted yet, or an older thread resumed): keep it from going stale.
+      if (!s.hookSeen && t.lastActivityAt > (s.lastEventAt || 0)) {
+        s.lastEventAt = t.lastActivityAt;
+        if (s.status === 'ended' && (s.endReason === 'inactive' || /^stale/.test(s.endReason || '')) && now() - t.lastActivityAt <= STALE_MS) { s.status = 'idle'; s.endedAt = null; s.endReason = null; }
+        changed = true;
+      }
+    }
+    if (found) this.log(`discovered ${found} codex thread(s) from ~/.codex (last ${CODEX_DISCOVER_DAYS} days)`);
+    if (changed) { this.save(); this.emit('state', {}); }
+  }
+
   syncRegistry() {
     let changed = false;
     const seen = new Set();
@@ -838,6 +877,8 @@ server.listen(PORT, HOST, async () => {
   hub.log(`agenthub ${VERSION} listening on http://${HOST}:${PORT} (state in ${HOME})`);
   hub.syncRegistry();
   setInterval(() => hub.syncRegistry(), 5000).unref();
+  hub.syncCodexThreads();
+  setInterval(() => hub.syncCodexThreads(), 30_000).unref();
   setInterval(() => hub.checkStalls(), 60_000).unref();
   if (MIGRATION_NOTE) hub.log(MIGRATION_NOTE);
   hub.llm.init().then(() => { hub.emit('state', { reason: 'llm' }); if (hub.llm.enabled) hub.brain.markDirty(); });

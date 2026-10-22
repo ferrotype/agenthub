@@ -220,9 +220,10 @@ re-verified against the code and, where cheap, reproduced before the fix. What c
   it reads the same `~/.codex/hooks.json` and shows a *"Review hooks"* dialog on the next thread
   after an install. *Allow all* writes the six `[hooks.state."…hooks.json:<event>:0:0"]` trust
   entries into `~/.codex/config.toml`, the same ones the TUI writes.
-* The thread that triggered the dialog did not report its first turn (hooks were not yet trusted
-  when it ran); the hub back-filled that turn from the rollout once the thread reported. From the
-  next turn on every hook fired: trace `UserPromptSubmit → Stop` with the hub answering 200.
+* The dialog was allowed before the thread started, and the thread reported from its first turn:
+  the hub log has its SessionStart one second after the rollout's first line (an earlier note that
+  the first turn was back-filled from the rollout was wrong — the check had simply raced the hook).
+  Trace of the queued turn: `UserPromptSubmit → Stop` with the hub answering 200.
 * `codex queue --thread <app thread id> --message …` (the hub's push path) reaches an app thread:
   the message appeared as the next user turn in the app and the thread answered 3 s later; the
   hub recorded both. So an app thread can take part in a flow like a TUI session.
@@ -231,3 +232,22 @@ re-verified against the code and, where cheap, reproduced before the fix. What c
   codex session. The hub now marks them `helper` and the UI hides them from session lists.
 * Hook tracing: `~/.agenthub/hooks.debug` switches on a one-line-per-invocation trace in
   `~/.agenthub/hooks.log`; rejected hook posts are now logged by the hub too.
+
+## 13. Codex thread discovery (2026-10-22)
+
+* Claude sessions appear in the hub without any hook because Claude Code keeps a live registry
+  (`~/.claude/sessions/<pid>.json`, one file per running process); 21 of the 32 Claude sessions on
+  this machine were discovered that way. Codex has no registry, so until now a Codex thread existed
+  for the hub only once a hook fired.
+* Now `readCodexThreads()` scans `~/.codex/sessions/YYYY/MM/DD` (local dates) for rollouts modified
+  in the last `AGENTHUB_CODEX_DISCOVER_DAYS` days, reads each rollout's first line (`session_meta`:
+  id, cwd, originator, cli_version) and joins the thread index for names and `updated_at`. The hub
+  syncs every 30 s: new threads become `discovered` sessions (idle if active within
+  `AGENTHUB_STALE_MINUTES`, else ended/inactive), with the rollout as transcript; file activity keeps
+  a hook-less thread from going stale; the first hook from the thread takes it over in place.
+* Push semantics: `codex queue --thread <id>` accepts a message for any thread whose rollout Codex
+  knows, live or not — Codex keeps a persistent per-thread queue and a process that has the thread
+  loaded takes it at once (the ChatGPT app answered in 3 s), a dormant thread takes it when it runs
+  again. Only a thread Codex does not know at all falls back to the hub's outbox (next prompt) with
+  an alert that names `codex resume <id>`.
+* Originator values seen: `Codex Desktop` (ChatGPT app), `codex_exec`; the UI shows them as a tag.

@@ -86,11 +86,17 @@ lives. `node install.mjs --uninstall` removes exactly the entries it added.
 * **Codex CLI**: the next interactive start shows *"Hooks need review"* once — choose *Trust all and
   continue*. Non-interactive runs use `codex exec --dangerously-bypass-hook-trust …`.
 * **ChatGPT desktop app** (the successor of the discontinued standalone Codex app; it runs the same
-  Codex core for its local threads): the next thread you start shows a *"Review hooks"* dialog
-  listing the six agenthub hooks — choose *Allow all*. The thread that triggered the dialog reports
-  from its next turn on; later threads report from their first turn. Threads that run in the cloud
-  never run local hooks and stay invisible to the hub. The app also runs short helper threads
-  ("suggest a next message"); the hub marks them as helpers and keeps them out of the session lists.
+  Codex core for its local threads): after an install it shows a *"Review hooks"* dialog listing
+  the six agenthub hooks — choose *Allow all*; threads started after that report from their first
+  turn. Threads that run in the cloud never run local hooks and stay invisible to the hub. The app
+  also runs short helper threads ("suggest a next message"); the hub marks them as helpers and
+  keeps them out of the session lists.
+* **Codex threads without hooks** are still discovered: the hub scans `~/.codex` (rollouts and the
+  thread index) for threads active in the last `AGENTHUB_CODEX_DISCOVER_DAYS` days (3) and lists
+  them like Claude's registry sessions — name, folder, origin (ChatGPT app, TUI, `codex exec`),
+  idle while recently active, ended otherwise, transcript readable. They become live the moment one
+  of their hooks fires. A message sent to one goes into Codex's own per-thread queue, which a running
+  process (ChatGPT app, TUI) takes at once and a dormant thread takes when it runs again.
 * **Is a hook even firing?** `touch ~/.agenthub/hooks.debug` and every hook invocation appends a
   line to `~/.agenthub/hooks.log` (event, session, hub answer); remove the file to stop.
 * If the hub is not running, the hooks exit silently and nothing changes for the agents.
@@ -124,6 +130,7 @@ The old `AGENT_HUB_*` spellings are still honoured; the first start after the re
 | `AGENTHUB_HOLD_SECONDS` | `3300` | max time a held Stop hook is kept open (hook `timeout` is 3600) |
 | `AGENTHUB_HOLD_ALERT_MINUTES` | `20` | alert when a run has waited this long for one session |
 | `AGENTHUB_STALE_MINUTES` | `180` | Codex/simulated sessions with no events for this long are marked ended (never while in a run) |
+| `AGENTHUB_CODEX_DISCOVER_DAYS` | `3` | Discover Codex threads active this many days back from `~/.codex` (`0` disables) |
 | `AGENTHUB_URL` | `http://127.0.0.1:4777` | where the hook scripts post |
 | `AGENTHUB_MODEL` | `openai-codex/gpt-5.6-luna,openai-codex/gpt-5.6-terra,…` | comma-separated candidates; first with credentials wins; unset providers disable LLM features |
 | `AGENTHUB_AUTH_FILE` | `~/.pi-ai/auth.json` | pi-ai OAuth credentials (ChatGPT plan / Claude plan); API-key providers read `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, … |

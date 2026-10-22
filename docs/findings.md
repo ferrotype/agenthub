@@ -209,3 +209,25 @@ re-verified against the code and, where cheap, reproduced before the fix. What c
   a folder whose trust prompt was never accepted ("Workspace not trusted", instant exit), so the hub
   now refuses such a spawn with a 400 that says what to do, and any spawned process that exits early
   or with an error raises an alert carrying the last lines of its log.
+
+## 12. ChatGPT desktop app (Codex Desktop) — verified 2026-10-22 08:04-08:07 local
+
+* There is no standalone Codex app on this machine any more: Homebrew marks the `codex-app` cask
+  as discontinued upstream, and `ChatGPT.app` (bundle id `com.openai.codex`, Electron, bundled
+  `codex-cli 0.163.0-alpha.11`) is its successor; its local threads carry the rollout originator
+  "Codex Desktop". `ChatGPT Classic.app` (`com.openai.chat`) has no coding agent.
+* The app runs its own `codex app-server` daemon (child of the app) and asks it for `hooks/list`;
+  it reads the same `~/.codex/hooks.json` and shows a *"Review hooks"* dialog on the next thread
+  after an install. *Allow all* writes the six `[hooks.state."…hooks.json:<event>:0:0"]` trust
+  entries into `~/.codex/config.toml`, the same ones the TUI writes.
+* The thread that triggered the dialog did not report its first turn (hooks were not yet trusted
+  when it ran); the hub back-filled that turn from the rollout once the thread reported. From the
+  next turn on every hook fired: trace `UserPromptSubmit → Stop` with the hub answering 200.
+* `codex queue --thread <app thread id> --message …` (the hub's push path) reaches an app thread:
+  the message appeared as the next user turn in the app and the thread answered 3 s later; the
+  hub recorded both. So an app thread can take part in a flow like a TUI session.
+* The app spawns short helper forks per thread ("This is an app-generated request for a suggested
+  next user message", session source `fork`, no rollout file, a JSON answer); each shows up as a
+  codex session. The hub now marks them `helper` and the UI hides them from session lists.
+* Hook tracing: `~/.agenthub/hooks.debug` switches on a one-line-per-invocation trace in
+  `~/.agenthub/hooks.log`; rejected hook posts are now logged by the hub too.

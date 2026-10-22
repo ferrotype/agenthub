@@ -69,6 +69,7 @@ const now = () => Date.now();
 const asText = (v) => (typeof v === 'string' ? v : v == null ? '' : (() => { try { return JSON.stringify(v); } catch { return String(v); } })());
 const clip = (s, n = MAX_TEXT) => { const t = asText(s); return t.length > n ? `${t.slice(0, n)}… [truncated ${t.length - n} chars]` : t; };
 const preview = (s, n = 140) => asText(s).replace(/\s+/g, ' ').trim().slice(0, n);
+const HELPER_PROMPT = /^\s*This is an app-generated request/i; // ChatGPT app helper forks (suggested next message etc.)
 const MAX_DELIVERY_TEXT = 40_000; // one hook answer or mailbox wake: pipes and prompts have limits
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const safeId = (v) => typeof v === 'string' && ID_RE.test(v) && !/(^|:)(__proto__|constructor|prototype)$/.test(v);
@@ -135,6 +136,9 @@ class Hub {
   }
 
   emit(type, payload) {
+    // App helper threads (see helperPrompt) never reach the UI: not as sessions, not as messages.
+    if (type === 'session' && payload?.helper) return;
+    if (type === 'message') { const sid = payload?.sessionId ?? payload?.session?.id ?? payload?.id; if (sid && this.sessions[sid]?.helper) return; }
     const body = type === 'session' ? this.publicSession(payload) : payload;
     const data = `event: ${type}\ndata: ${JSON.stringify(body)}\n\n`;
     for (const res of this.sse) { try { res.write(data); } catch { this.sse.delete(res); } }
@@ -383,6 +387,12 @@ class Hub {
         s.turns += 1; s.attention = null;
         this.setStatus(s, 'working');
         this.addMessage(s, { kind: 'user', text: input.prompt || '' });
+        if (!s.helper && HELPER_PROMPT.test(input.prompt || '')) {
+          // The ChatGPT app forks a short helper thread per turn ("suggest a next message"); it is not a conversation.
+          s.helper = true; if (!s.name) s.name = 'app helper (suggested next message)';
+          this.log(`${s.id} is an app helper thread; hidden from the session lists`);
+          this.emit('state', {}); // the UI already saw its SessionStart: make it reload the filtered list
+        }
         const pending = this.takeOutbox(s);
         return pending ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: pending } } : {};
       }
@@ -541,7 +551,7 @@ class Hub {
 
   // ------------------------------------------------------------------ views
   stateView() {
-    const sessions = Object.values(this.sessions).map((s) => this.publicSession(s)).sort((a, b) => (b.lastEventAt || 0) - (a.lastEventAt || 0));
+    const sessions = Object.values(this.sessions).filter((s) => !s.helper).map((s) => this.publicSession(s)).sort((a, b) => (b.lastEventAt || 0) - (a.lastEventAt || 0));
     return {
       hub: { version: VERSION, startedAt: this.startedAt, home: HOME, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status() },
       sessions,
@@ -626,7 +636,7 @@ const server = http.createServer(async (req, res) => {
       if (!input || typeof input !== 'object' || Array.isArray(input)) return send(res, 400, { error: 'hook input must be a JSON object' });
       const out = await hub.handleHook(m[1], input, req, res);
       if (out === null) return;
-      if (out?.error) return send(res, 400, out);
+      if (out?.error) { hub.log(`rejected ${m[1]} hook (${input.hook_event_name || 'no event'} from ${String(input.session_id || '?').slice(0, 8)}): ${out.error}`); return send(res, 400, out); }
       return send(res, 200, out);
     }
 

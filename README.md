@@ -1,12 +1,14 @@
 # agenthub
 
-A small local server that lets **Claude Code** and **Codex CLI** sessions talk to each other,
+A small local server that lets **Claude Code** and **Codex** sessions (the CLI, `codex exec`, and
+the local threads of OpenAI's **ChatGPT desktop app**) talk to each other,
 shows every session (what it is doing, whether it is working) in a web UI, and runs
 implementer / reviewer loops between two sessions across the two tools.
 
 ```
- Claude Code ──hooks──▶ ┌──────────────┐ ◀──hooks── Codex CLI
- (desktop app,          │   agent-hub  │            (TUI, codex exec)
+ Claude Code ──hooks──▶ ┌──────────────┐ ◀──hooks── Codex
+ (desktop app,          │   agent-hub  │            (TUI, codex exec,
+                        │              │             ChatGPT app threads)
   terminal, -p)   ◀──── │ 127.0.0.1:4777│ ────▶
    held Stop hook /     └──────┬───────┘   held Stop hook / codex queue /
    mailbox / next prompt       │           next prompt
@@ -81,14 +83,23 @@ and points the hook commands there, so the global config never depends on where 
 lives. `node install.mjs --uninstall` removes exactly the entries it added.
 
 * **Claude Code**: new sessions pick the hooks up immediately (desktop app and terminal alike).
-* **Codex**: the next interactive start shows *"Hooks need review"* once — choose *Trust all and
+* **Codex CLI**: the next interactive start shows *"Hooks need review"* once — choose *Trust all and
   continue*. Non-interactive runs use `codex exec --dangerously-bypass-hook-trust …`.
+* **ChatGPT desktop app** (the successor of the discontinued standalone Codex app; it runs the same
+  Codex core for its local threads): the next thread you start shows a *"Review hooks"* dialog
+  listing the six agenthub hooks — choose *Allow all*. The thread that triggered the dialog reports
+  from its next turn on; later threads report from their first turn. Threads that run in the cloud
+  never run local hooks and stay invisible to the hub. The app also runs short helper threads
+  ("suggest a next message"); the hub marks them as helpers and keeps them out of the session lists.
+* **Is a hook even firing?** `touch ~/.agenthub/hooks.debug` and every hook invocation appends a
+  line to `~/.agenthub/hooks.log` (event, session, hub answer); remove the file to stop.
 * If the hub is not running, the hooks exit silently and nothing changes for the agents.
 * Hooks installed both user-level and project-level fire twice; the hub ignores the duplicate.
 
 ## Using it
 
-1. Start a Codex session and a Claude session (any way you like: desktop app, `claude`, `codex`).
+1. Start a Codex session and a Claude session (any way you like: the Claude desktop app, `claude`,
+   `codex`, or a local thread in the ChatGPT app).
    Both appear in the UI with status.
 2. In **Flows**, pick a flow (e.g. *Implement → review loop*), bind each role to a live session,
    fill the parameters (task, test command, max rounds) and start the run.

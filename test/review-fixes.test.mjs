@@ -182,3 +182,16 @@ test('spawn: a missing binary is a 502, not a crash; a bad cwd is a 400', async 
     assert.equal((await fetch(`${P.base}/healthz`)).status, 200, 'hub alive');
   } finally { await P.stop(); }
 });
+
+test('ChatGPT app helper forks are marked and kept out of the session list', async () => {
+  await H.hook('codex', 'helper-1', 'SessionStart', { source: 'fork' });
+  await H.hook('codex', 'helper-1', 'UserPromptSubmit', { prompt: 'This is an app-generated request for a suggested next user message. The user did not write this message.' });
+  await H.hook('codex', 'helper-1', 'Stop', { last_assistant_message: '{"suggestion":null}' });
+  const st = (await H.api('/api/state')).body;
+  assert.ok(!st.sessions.some((s) => s.id === 'codex:helper-1'), 'not listed');
+  const s = (await H.api('/api/sessions/codex:helper-1')).body;
+  assert.equal(s.helper, true); assert.match(s.name, /helper/);
+  await H.hook('codex', 'real-1', 'SessionStart', { source: 'startup' });
+  await H.hook('codex', 'real-1', 'UserPromptSubmit', { prompt: 'let us do some work' });
+  assert.ok((await H.api('/api/state')).body.sessions.some((s) => s.id === 'codex:real-1'), 'ordinary sessions stay listed');
+});

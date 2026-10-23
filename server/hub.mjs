@@ -20,6 +20,7 @@ import { FlowEngine } from './flows.mjs';
 import { Brain } from './brain.mjs';
 import { LLM } from './llm.mjs';
 import { MessageSummaries } from './summaries.mjs';
+import { TaskSummaries } from './task-summaries.mjs';
 import { observedModel, modelCatalog } from './models.mjs';
 import { readTranscript, ingestTranscript, recordStopEntry } from './transcript.mjs';
 import { providers as launchProviders, which } from './launch.mjs';
@@ -131,6 +132,7 @@ class Hub {
     this.llm = new LLM({ log: (t) => this.log(t) });
     this.brain = new Brain(this, this.llm);
     this.summaries = new MessageSummaries(this, this.llm);
+    this.taskSummaries = new TaskSummaries(this, this.llm);
     this.flows = new FlowEngine(this, this.brain, {
       userDir: path.join(HOME, 'flows'),
       // Launched sessions use this checkout's hook client: it forwards AGENTHUB_LAUNCH_ID, an older installed copy may not.
@@ -1052,7 +1054,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'DELETE') { hub.flows.remove(m[1]); return send(res, 200, { ok: true }); }
     }
     if (p === '/api/runs' && req.method === 'GET') return send(res, 200, Object.values(hub.runs).map((r) => hub.flows.publicRun(r)).sort((a, b) => b.createdAt - a.createdAt));
-    if (p === '/api/runs' && req.method === 'POST') { const run = await hub.flows.start(await json(req)); return send(res, 200, hub.flows.publicRun(run)); }
+    if (p === '/api/runs' && req.method === 'POST') { const run = await hub.flows.start(await json(req)); hub.taskSummaries.onStarted(run); return send(res, 200, hub.flows.publicRun(run)); }
     if (p === '/api/launch/providers' && req.method === 'GET') return send(res, 200, launchProviders({ home: os.homedir() }));
     if (p === '/api/launch/models' && req.method === 'GET') {
       const seen = { claude: [], codex: [] };
@@ -1082,6 +1084,11 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { queued, remaining: Math.max(0, open.filter((s) => s.topicState?.status !== 'pending').length) });
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)$/)) && req.method === 'GET') { const r = hub.flows.run(m[1]); return r ? send(res, 200, { ...hub.flows.publicRun(r), flow: r.flow, bindingHistory: hub.db.runSessions(r.id), archive: { messages: hub.db.messages({ runId: r.id, limit: 1 }).total } }) : send(res, 404, { error: 'unknown run' }); }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/task-summary$/)) && req.method === 'POST') {
+      const body = await json(req);
+      const r = hub.taskSummaries.request(m[1], { retry: !!body.retry });
+      return r.error ? send(res, r.status || 400, { error: r.error }) : send(res, 200, r);
+    }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/summaries$/)) && req.method === 'GET') {
       if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });
       return send(res, 200, hub.db.summariesSince(m[1], { since: url.searchParams.get('since'), sinceId: url.searchParams.get('sinceId'), limit: url.searchParams.get('limit') }));

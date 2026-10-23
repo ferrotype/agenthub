@@ -39,7 +39,8 @@ implementer / reviewer loops between two sessions across the two tools.
   `llm` routes, and answers questions about the current state. The same model gives each session a
   stable **topic** (once, from its first prompts; renameable) and writes a 1–3 sentence **hub
   summary** above long run messages (the original stays whole, one call per message, generated on
-  demand for older history). Without an LLM, topics stay *Uncategorized* and nothing is invented.
+  demand for older history), and a short summary of each run's task (when the run starts, or when an
+  older run is first opened; the original prompt stays whole on the run's Task tab). Without an LLM, topics stay *Uncategorized* and nothing is invented.
 * **Organizes sessions**: group the Sessions list by project, repository (the main checkout, so
   worktrees of one repo group together and two repos with the same folder name do not), full
   folder, topic, flow run (every run a session served, ended ones included), agent, model or status,
@@ -155,7 +156,12 @@ lives. `node install.mjs --uninstall` removes exactly the entries it added.
    session** (Claude Code CLI / Codex CLI, alternating, in the working directory you set); switch a
    role to **Existing session** to bind a live one instead. Fill the parameters (task, test
    command, max rounds) and start the run. With fresh roles the run shows *starting* until every
-   launched session has registered; its log file, pid and resume command are on the run page.
+   launched session has registered; its log file, pid and resume command are under the role's
+   *Launch details* on the run's **Roles** tab. The run page keeps a compact header (status, step,
+   actions, each role's provider, model and state, and only alerts that need you), with tabs for
+   Messages, Roles, Task (the hub's summary of the task and the whole original prompt),
+   Parameters, History and Flow. The runs list folds away on its own (*Hide runs*), and each run
+   in it expands to its agents.
 3. When the implementer ends its turn, the hub runs the checks, then the reviewer receives the
    review request (it arrives in the reviewer's terminal as a `[agent-hub] …` instruction). The
    implementer shows *waiting for partner* until the review is back. Fixes and re-reviews loop
@@ -200,7 +206,7 @@ for both. Run `npm run llm:smoke` to verify a real gateway completion.
 The full contract (objects, SSE events, every endpoint) is in [docs/api.md](docs/api.md). In short:
 `/hook/{claude,codex}`, `/api/state`, `/api/sessions/:id` (+ `/messages`, `/transcript`, `/send`,
 `/release`, `/summarize`), `/api/messages/:id`, `/api/flows`, `/api/runs` (+ `/messages`,
-`/transcript`, `/stop`, `/advance`, `/swap`, `/retry-checks`, `/message`), `/api/launch/providers`,
+`/transcript`, `/task-summary`, `/stop`, `/advance`, `/swap`, `/retry-checks`, `/message`), `/api/launch/providers`,
 `/api/repos` (+ `/worktrees`), `/api/spawn`, `/api/llm/ask`, `/api/digest/refresh`,
 `/api/alerts/:id/ack`, `/mailbox/:id`, `/events`.
 
@@ -215,6 +221,7 @@ server/flows.mjs      runbook engine: steps, checks, routing, holds, launched-ro
 server/brain.mjs      LLM evaluation, summaries, digest, llm checks/routing, ask
 server/llm.mjs        pi-ai model registry (OAuth plan providers + API keys)
 server/summaries.mjs  hub summaries of run messages (bounded queue, stored beside the originals)
+server/task-summaries.mjs  hub summaries of a run's task (on start or when opened; kept with the run)
 server/models.mjs     session models from transcripts; local launch model choices
 server/git.mjs        worktrees, status, PRs, create/remove worktree
 server/adapters.mjs   git info per cwd, Claude registry, Codex names, codex queue, spawn

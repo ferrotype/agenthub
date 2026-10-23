@@ -197,7 +197,12 @@ export class FlowEngine {
     return !!(run && run.hold && run.status === 'running' && run.expecting && !run.expecting.listen.includes(sessionId));
   }
 
-  publicRun(run) { const { flow, ...rest } = run; return rest; }
+  /** A run as clients see it: no flow snapshot; the task summary as its current state (server/task-summaries.mjs). */
+  publicRun(run) {
+    const { flow, taskSummary, ...rest } = run;
+    const ts = this.hub.taskSummaries?.stateFor(run);
+    return ts ? { ...rest, taskSummary: ts } : rest;
+  }
 
   /**
    * Plan the run's workspace (POST /api/runs/plan-workspace previews the same thing). `folder` (the

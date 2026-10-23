@@ -156,3 +156,18 @@ export function modelInfo(s, { requested, compact = false } = {}) {
   if (m.requested) return html`<span class="model model-req" title="Requested when the hub started it; the session has not reported its model yet">${icon('model', 13)}<span class="mono">${m.requested}</span><span class="dim">requested</span></span>`;
   return html`<span class="model model-unknown dim" title="The session has not reported its model yet (it appears after its first turn)">${icon('model', 13)}${compact ? 'unknown' : 'model not reported yet'}</span>`;
 }
+
+/**
+ * A "?" button that shows help text inline. It works by keyboard and touch (a real toggle with
+ * aria-expanded); the title only adds a hover preview. Returns { button, text } so the caller places
+ * both; `id` must be unique on the page.
+ */
+export function helpTip(id, text, { label = 'this', key = null } = {}) {
+  if (!text && !key) return { button: '', text: '' };
+  const open = !!st.ui.help[id];
+  const hid = `help-${String(id).replace(/[^\w-]/g, '_')}`;
+  return {
+    button: html`<button type="button" class="help-btn" data-act="help-toggle" data-k="${id}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${hid}" aria-label="${`About ${label}`}" title="${text || key}">${icon('question', 13)}</button>`,
+    text: html`<span id="${hid}" class="help-text"${open ? '' : raw(' hidden')}>${text}${key ? html`<span class="help-key">key <code>${key}</code></span>` : ''}</span>`,
+  };
+}

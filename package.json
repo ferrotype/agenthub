@@ -11,8 +11,8 @@
     "start": "node --env-file-if-exists=.env server/hub.mjs",
     "install-hooks": "node install.mjs",
     "test": "node --test test/*.test.mjs",
-    "test:ui": "node --test test/ui.test.mjs",
-    "test:backend": "node --test test/hub.test.mjs test/hub-restart.test.mjs test/scripts.test.mjs test/persistence.test.mjs test/launch.test.mjs test/review-fixes.test.mjs test/discovery.test.mjs",
+    "test:ui": "node --test test/ui.test.mjs test/run-layout.test.mjs",
+    "test:backend": "node --test test/hub.test.mjs test/hub-restart.test.mjs test/scripts.test.mjs test/persistence.test.mjs test/launch.test.mjs test/review-fixes.test.mjs test/discovery.test.mjs test/task-summary.test.mjs",
     "llm:smoke": "node --env-file-if-exists=.env test/llm-smoke.mjs"
   },
   "engines": {

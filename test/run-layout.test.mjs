@@ -1,0 +1,602 @@
+// Browser regression for the compact run layout, driven with playwright-core against the mock API
+// (its own port, --still) and against real hubs (isolated homes, a deterministic test LLM).
+// Skipped (not failed) when playwright-core or its cached Chromium is unavailable.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { freePort, sleep, startHub } from './helpers.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+let chromium = null;
+try { ({ chromium } = await import('playwright-core')); } catch { chromium = null; }
+const available = !!(chromium && fs.existsSync(chromium.executablePath()));
+const skipNote = available ? false : 'playwright-core or its Chromium build is not available';
+
+let mock, mockBase, browser;
+const errors = [];
+
+before(async () => {
+  if (!available) return;
+  const port = await freePort();
+  mock = spawn(process.execPath, [path.join(ROOT, 'ui', 'mock', 'server.mjs'), '--port', String(port), '--still'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  mockBase = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 100; i++) { try { if ((await fetch(`${mockBase}/healthz`)).ok) break; } catch { /* not yet */ } await sleep(100); }
+  browser = await chromium.launch({ headless: true });
+});
+after(async () => {
+  await Promise.race([browser?.close(), sleep(5000)]).catch(() => {});
+  mock?.kill('SIGKILL');
+});
+
+async function withPage(base, route, fn, { width = 1440, height = 900, colorScheme = 'dark', hasTouch = false } = {}) {
+  errors.length = 0;
+  const ctx = await browser.newContext({ viewport: { width, height }, colorScheme, hasTouch });
+  const page = await ctx.newPage();
+  page.on('console', (msg) => { if (msg.type() === 'error') errors.push(`console: ${msg.text()}`); });
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+  await page.goto(`${base}/${route}`);
+  await page.waitForSelector('main#view');
+  try { await fn(page); } finally { await ctx.close().catch(() => {}); }
+  assert.deepEqual(errors, [], 'no console/page errors');
+}
+
+const mockRun = async (id) => (await fetch(`${mockBase}/api/runs/${id}`)).json();
+const overflowX = (page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+/** Text of the run page above its tab list (header, strip, alerts, task line). */
+const aboveTabs = (page) => page.evaluate(() => {
+  const d = document.querySelector('.run-detail'); const out = [];
+  for (const el of d.children) { if (el.classList.contains('run-tabs')) break; out.push(el.innerText); }
+  return out.join('\n');
+});
+/** Go to a run and wait until its page (not the previous run's) is shown. */
+async function openRun(page, id) {
+  await page.goto(`${mockBase}/#/runs/${id}`);
+  await page.locator('.run-detail .detail-id .mono', { hasText: new RegExp(`^${id}$`) }).waitFor();
+}
+const selectedTab = (page) => page.locator('.run-tabs [role=tab][aria-selected=true]').getAttribute('data-v');
+
+// ------------------------------------------------------------------ header and default visibility
+test('run header: compact, the observed model and state of every role visible, no paths or diagnostics above the tabs', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
+  await page.locator('.run-detail .detail-title', { hasText: 'Implement → review loop' }).waitFor();
+  assert.equal(await selectedTab(page), 'messages', 'Messages is the default tab');
+  assert.deepEqual(await page.locator('.run-tabs [role=tab]').evaluateAll((l) => l.map((t) => [t.dataset.v, t.tabIndex])), [['messages', 0], ['roles', -1], ['task', -1], ['params', -1], ['history', -1], ['flow', -1]], 'six tabs, roving tabindex');
+  const strip = page.locator('.rstrip-item');
+  assert.equal(await strip.count(), 2);
+  const impl = await strip.filter({ hasText: 'Implementer' }).innerText();
+  assert.match(impl, /Claude/); assert.match(impl, /claude-opus-5-5/); assert.match(impl, /waiting for partner/);
+  const rev = await strip.filter({ hasText: 'Reviewer' }).innerText();
+  assert.match(rev, /Codex/); assert.match(rev, /gpt-6\.1-sol/); assert.match(rev, /its turn/);
+  const top = await aboveTabs(page);
+  assert.doesNotMatch(top, /\/Users\/|pid \d|--resume|codex resume|\.log\b|Held between steps|Workspace/, 'no paths, process, resume or role diagnostics above the tabs');
+  assert.equal(await page.locator('.run-detail .dg, .run-detail .strip, .run-detail .cast-list').count(), 0, 'no diagram or role cards on the default tab');
+  // The task: the hub's AI summary, labelled, with a link to the whole prompt.
+  const line = page.locator('.run-task');
+  assert.match(await line.locator('.chip').innerText(), /^AI summary$/);
+  assert.match(await line.innerText(), /Add per-API-key token-bucket rate limiting/);
+  // A failed check is surfaced and leads to its details.
+  await page.locator('.run-alerts .ralert', { hasText: 'Tests pass' }).getByRole('button', { name: 'Check details' }).click();
+  await page.locator('#runtab-flow[aria-selected=true]').waitFor();
+  await page.locator('.cres-detail', { hasText: 'refills after window' }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('cres-btn') && document.activeElement.getAttribute('aria-expanded')), 'true', 'focus lands on the expanded check');
+  assert.match(await page.locator('#runtab-flow .count-hot').innerText(), /1/, 'the Flow tab flags the failed check');
+}));
+
+test('tabs: Left/Right/Home/End with roving tabindex, aria-selected and the panel follow; links from the header select and focus a tab', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
+  await page.locator('#runtab-messages').focus();
+  const step = async (key, want) => {
+    await page.keyboard.press(key);
+    await page.locator(`#runtab-${want}[aria-selected=true][tabindex="0"]`).waitFor();
+    await page.waitForFunction((w) => document.activeElement?.id === `runtab-${w}`, want);
+    assert.equal(await page.locator('#run-tabpanel').getAttribute('aria-labelledby'), `runtab-${want}`);
+    assert.equal(await page.locator('.run-tabs [role=tab][tabindex="0"]').count(), 1);
+  };
+  await step('ArrowRight', 'roles');
+  await step('ArrowRight', 'task');
+  await step('End', 'flow');
+  await step('ArrowRight', 'messages'); // wraps
+  await step('ArrowLeft', 'flow');
+  await step('Home', 'messages');
+  await page.locator('.run-task').getByRole('button', { name: 'Read the task' }).click();
+  await page.waitForFunction(() => document.activeElement?.id === 'runtab-task');
+  assert.equal(await selectedTab(page), 'task');
+}, { width: 1024 }));
+
+// ------------------------------------------------------------------ roles tab
+test('roles tab: full cards, launch details collapsed per role, opened by keyboard, kept across live updates and navigation; honest failed / missing roles', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
+  await page.locator('#runtab-roles').click();
+  const card = (name) => page.locator('.cast-row', { hasText: name });
+  await card('Reviewer').waitFor();
+  assert.match(await page.locator('.run-roles').innerText(), /Held between steps/);
+  for (const name of ['Implementer', 'Reviewer']) {
+    assert.equal(await card(name).locator('.disc-btn').getAttribute('aria-expanded'), 'false', `${name}: details start collapsed`);
+    assert.match(await card(name).locator('.cast-model').innerText(), name === 'Reviewer' ? /gpt-6\.1-sol/ : /claude-opus-5-5/);
+  }
+  assert.doesNotMatch(await page.locator('.run-roles').innerText(), /--resume|codex resume|\/Users\//, 'diagnostics are collapsed');
+  // Keyboard: Enter opens one role's details only.
+  await card('Reviewer').locator('.disc-btn').focus();
+  await page.keyboard.press('Enter');
+  const panelId = await card('Reviewer').locator('.disc-btn').getAttribute('aria-controls');
+  await page.locator(`#${panelId}:not([hidden])`).waitFor();
+  assert.match(await page.locator(`#${panelId}`).innerText(), /codex resume 019a3f2e/);
+  assert.equal(await card('Implementer').locator('.disc-btn').getAttribute('aria-expanded'), 'false', 'per role, not one global toggle');
+  await page.keyboard.press(' ');
+  await page.locator(`#${panelId}[hidden]`).waitFor({ state: 'attached' });
+  await page.keyboard.press(' ');
+  await page.locator(`#${panelId}:not([hidden])`).waitFor();
+  // A live run update (SSE) re-renders the run: the open details stay open.
+  const before = (await mockRun('r1')).history.length;
+  await fetch(`${mockBase}/api/runs/r1/message`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ role: 'implementer', text: 'live update' }) });
+  await page.locator('#runtab-history .count', { hasText: String(before + 1) }).waitFor();
+  assert.equal(await card('Reviewer').locator('.disc-btn').getAttribute('aria-expanded'), 'true', 'kept across a live update');
+  // Navigation away and back keeps it too.
+  await openRun(page, 'r2');
+  await openRun(page, 'r1'); await card('Reviewer').waitFor();
+  assert.equal(await card('Reviewer').locator('.disc-btn').getAttribute('aria-expanded'), 'true', 'kept across navigation');
+  // r3: a role that could not start shows its error without opening anything; a long model and paths never overflow.
+  await openRun(page, 'r3'); await card('Builder').waitFor();
+  assert.match(await card('Builder').innerText(), /failed[\s\S]*command not found/);
+  assert.match(await card('Builder').locator('.cast-model').innerText(), /gpt-6\.1-sol-extended-context-preview-2026-10[\s\S]*requested/);
+  await page.locator('.banner').getByRole('button', { name: 'Builder launch details' }).click();
+  await page.waitForFunction(() => document.activeElement?.classList.contains('disc-btn') && document.activeElement.getAttribute('aria-expanded') === 'true');
+  assert.match(await card('Builder').locator('.launch-info').innerText(), /run-r3-builder-with-a-long-log-file-name\.log/);
+  assert.equal(await overflowX(page), 0);
+  // r4: the reviewer's session is gone: an honest state, no link to it.
+  await openRun(page, 'r4'); await page.locator('.rstrip-item', { hasText: 'Reviewer' }).waitFor();
+  const missing = page.locator('.rstrip-item', { hasText: 'Reviewer' });
+  assert.match(await missing.innerText(), /session missing/);
+  assert.match(await missing.innerText(), /unknown/, 'no model claimed for a missing session');
+  assert.equal(await missing.locator('a').count(), 0);
+}));
+
+test('a desktop role waiting for Send: the Open action and its state show above the tabs', { skip: skipNote }, async () => withPage(mockBase, '#/runs', async (page) => {
+  const st = await (await fetch(`${mockBase}/api/state`)).json();
+  const free = st.sessions.filter((x) => x.status !== 'ended' && !x.run).map((x) => x.id);
+  const run = await (await fetch(`${mockBase}/api/runs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ flowId: 'relay', bindings: { left: free[0] }, launch: { right: { provider: 'claude-desktop', cwd: '/Users/dev/git/ledger-api' } } }) })).json();
+  await openRun(page, run.id);
+  const alert = page.locator('.run-alerts .ralert', { hasText: 'Right' });
+  await alert.getByRole('link', { name: 'Open in Claude desktop' }).waitFor();
+  assert.match(await alert.innerText(), /Confirm the folder, then press Send/);
+  const strip = page.locator('.rstrip-item', { hasText: 'Right' });
+  assert.match(await strip.innerText(), /Claude desktop[\s\S]*model chosen in the app[\s\S]*waiting for you/);
+  await fetch(`${mockBase}/api/runs/${run.id}/stop`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+}));
+
+// ------------------------------------------------------------------ runs list
+test('runs list: Hide runs is its own saved toggle; the run takes the width; filter, search and selection survive', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r2', async (page) => {
+  await page.locator('.runs-tools [data-v=finished]').click();
+  await page.locator('.runs-tools input[type=search]').fill('storefront');
+  await page.locator('.runlist > li[data-key="r2"]').waitFor();
+  const railBefore = await page.locator('.app').getAttribute('class');
+  const w0 = (await page.locator('.run-detail').boundingBox()).width;
+  const toggle = page.locator('#runs-list-toggle');
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(await toggle.getAttribute('aria-controls'), 'runs-list');
+  await toggle.click();
+  await page.locator('#runs-list[hidden]').waitFor({ state: 'attached' });
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  assert.match(await toggle.innerText(), /Show runs/);
+  const w1 = (await page.locator('.run-detail').boundingBox()).width;
+  assert.ok(w1 > w0 + 200, `the run takes the list's width (${w0} → ${w1})`);
+  assert.equal(await page.locator('.app').getAttribute('class'), railBefore, 'the sidebar is not touched');
+  // Reopening keeps the filter, the search and the selection.
+  await toggle.click();
+  await page.locator('#runs-list:not([hidden])').waitFor();
+  assert.equal(await page.locator('.runs-tools [data-v=finished]').getAttribute('aria-pressed'), 'true', 'filter kept');
+  assert.equal(await page.locator('.runs-tools input[type=search]').inputValue(), 'storefront', 'search kept');
+  assert.equal(await page.locator('.runlist a[aria-current=page]').getAttribute('href'), '#/runs/r2', 'selection kept');
+  // The choice is saved: hidden after a reload, while the sidebar keeps its own setting.
+  await toggle.click(); await page.locator('#runs-list[hidden]').waitFor({ state: 'attached' });
+  await page.reload(); await page.locator('.run-detail .detail-title').waitFor();
+  await page.locator('#runs-list[hidden]').waitFor({ state: 'attached' });
+  assert.equal(await page.locator('#runs-list-toggle').getAttribute('aria-expanded'), 'false');
+  await page.locator('.rail-toggle').click();
+  await page.locator('#runs-list[hidden]').waitFor({ state: 'attached' });
+  await page.locator('.rail-toggle').click();
+}));
+
+test('runs list: each run expands to its agents (disclosure beside the link), kept per run across live updates, navigation and reload', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
+  assert.equal(await page.locator('.runlist a button, .runlist a [role=button]').count(), 0, 'no button inside a link');
+  const disc = (id) => page.locator(`.runlist > li[data-key="${id}"] > .ritem-row > .ritem-disc`);
+  const kids = (id) => page.locator(`.runlist > li[data-key="${id}"] .rkid`);
+  assert.equal(await disc('r1').getAttribute('aria-expanded'), 'false');
+  await disc('r1').focus(); await page.keyboard.press('Enter');
+  await kids('r1').first().waitFor();
+  assert.equal(await disc('r1').getAttribute('aria-expanded'), 'true');
+  const ctl = await disc('r1').getAttribute('aria-controls');
+  assert.equal(await page.locator(`#${ctl} .rkid`).count(), 2);
+  const rev = await kids('r1').filter({ hasText: 'Reviewer' }).innerText();
+  assert.match(rev, /Codex[\s\S]*Rate limiter review/); assert.match(rev, /gpt-6\.1-sol/); assert.match(rev, /working/);
+  assert.match(await kids('r1').filter({ hasText: 'Reviewer' }).locator('a').getAttribute('href'), /^#\/conversations\/codex%3A019a3f2e/, 'a registered agent links to its session');
+  await page.keyboard.press(' ');
+  await page.locator(`#${ctl}[hidden]`).waitFor({ state: 'attached' });
+  await page.keyboard.press(' ');
+  await kids('r1').first().waitFor();
+  // Honest children: a missing session (no link) and a role that never started.
+  await disc('r4').click(); await kids('r4').first().waitFor();
+  const gone = kids('r4').filter({ hasText: 'Reviewer' });
+  assert.match(await gone.innerText(), /session missing/); assert.equal(await gone.locator('a').count(), 0);
+  await disc('r3').click(); await kids('r3').first().waitFor();
+  const failed = kids('r3').filter({ hasText: 'Builder' });
+  assert.match(await failed.innerText(), /failed[\s\S]*Codex CLI/); assert.equal(await failed.locator('a').count(), 0);
+  assert.equal(await disc('r2').getAttribute('aria-expanded'), 'false', 'per run');
+  // Live update, navigation, reload: still expanded.
+  const before = (await mockRun('r1')).history.length;
+  await fetch(`${mockBase}/api/runs/r1/message`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ role: 'reviewer', text: 'live update' }) });
+  await page.locator('#runtab-history .count', { hasText: String(before + 1) }).waitFor();
+  assert.equal(await disc('r1').getAttribute('aria-expanded'), 'true');
+  await page.locator('.runlist > li[data-key="r2"] a.ritem').click(); await page.waitForURL(/#\/runs\/r2$/);
+  assert.equal(await disc('r1').getAttribute('aria-expanded'), 'true');
+  await page.reload(); await kids('r1').first().waitFor();
+  assert.equal(await disc('r3').getAttribute('aria-expanded'), 'true');
+  assert.equal(await disc('r2').getAttribute('aria-expanded'), 'false');
+  // The flow definition page lists the same items inline.
+  await page.goto(`${mockBase}/#/flows/implement-review`);
+  const inline = page.locator('.runlist-inline > li[data-key="r1"]');
+  await inline.waitFor();
+  assert.equal(await inline.locator('.ritem-disc').getAttribute('aria-expanded'), 'true');
+  assert.equal(await inline.locator('.rkid').count(), 2);
+}));
+
+// ------------------------------------------------------------------ task and parameters
+test('task tab: AI summary with provenance, the whole original prompt (formatted and exact plain text); parameters exclude only the task', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
+  const original = (await mockRun('r1')).params.task;
+  await page.locator('#runtab-task').click();
+  const sum = page.locator('.task-sum');
+  await sum.waitFor();
+  assert.match(await sum.innerText(), /Task summary[\s\S]*AI[\s\S]*Written by the hub's LLM \(openai-codex\/gpt-5\.4-mini\) from the task parameter \(575 characters\)/);
+  const md = page.locator('.task-md');
+  await md.locator('h2, h3, h4', { hasText: 'Requirements' }).waitFor();
+  assert.equal(await md.locator('li').count(), 3);
+  assert.match(await md.locator('pre').innerText(), /export function rateLimit\(opts: \{ rate: number; burst: number \}\): Middleware;/);
+  await page.getByRole('button', { name: 'Plain text' }).click();
+  assert.equal(await page.locator('.task-plain').evaluate((el) => el.textContent), original, 'the original text, unchanged');
+  // Parameters: short labels; the task is not repeated; the full wording and key behind an accessible toggle.
+  await page.locator('#runtab-params').click();
+  await page.locator('.params-kv').waitFor();
+  const labels = await page.locator('.params-kv dt .param-l').allInnerTexts();
+  assert.deepEqual(labels, ['Test command', 'Max rounds', 'Post review']);
+  assert.doesNotMatch(await page.locator('.run-params').innerText(), /token-bucket/);
+  const help = page.locator('.params-kv .kv-row', { hasText: 'Max rounds' }).locator('.help-btn');
+  assert.equal(await help.getAttribute('aria-expanded'), 'false');
+  await help.focus(); await page.keyboard.press('Enter');
+  const text = page.locator(`#${await help.getAttribute('aria-controls')}`);
+  await text.waitFor();
+  assert.match(await text.innerText(), /Max review rounds[\s\S]*maxRounds/);
+  // The run's params are untouched by the view.
+  assert.equal((await mockRun('r1')).params.task, original);
+  // false, 0 and the empty task: r2 posts no review, r3 has 0 rounds, r4 has an empty task and a long test command.
+  await openRun(page, 'r2'); await page.locator('#runtab-params').click(); await page.locator('.params-kv').waitFor();
+  assert.match(await page.locator('.params-kv .kv-row', { hasText: 'Post review' }).innerText(), /\bno\b/);
+  await openRun(page, 'r3'); await page.locator('#runtab-params').click(); await page.locator('.params-kv').waitFor();
+  assert.match(await page.locator('.params-kv .kv-row', { hasText: 'Max rounds' }).innerText(), /\b0\b/);
+  assert.equal(await page.locator('.params-kv .kv-row', { hasText: 'Feature' }).count(), 0, 'feature is r3\'s task');
+  await openRun(page, 'r4'); await page.locator('#runtab-task').click();
+  await page.locator('.empty-title', { hasText: 'The task was left empty.' }).waitFor();
+  assert.equal(await page.locator('.run-task').count(), 0, 'no task line: a test command is not a task');
+  assert.equal(await page.locator('.runlist > li[data-key="r4"] .ritem-task').count(), 0);
+  await page.locator('#runtab-params').click();
+  assert.match(await page.locator('.params-kv .kv-row', { hasText: 'Test command' }).innerText(), /settlement worker polls after migrations/);
+}));
+
+test('task summary on demand: opening a run with a long task asks once; pending, then the AI summary; a clipped excerpt is labelled Preview', { skip: skipNote }, async () => withPage(mockBase, '#/runs', async (page) => {
+  const st = await (await fetch(`${mockBase}/api/state`)).json();
+  const free = st.sessions.filter((x) => x.status !== 'ended' && !x.run).map((x) => x.id);
+  const task = `Migrate the settlement worker to the new queue.\n\n${'Keep idempotency keys stable across retries. '.repeat(12)}\n\n- step one\n- step two`;
+  const run = await (await fetch(`${mockBase}/api/runs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ flowId: 'implement-review', bindings: { implementer: free[0], reviewer: free[1] }, params: { task, testCommand: '', maxRounds: 2 } }) })).json();
+  assert.equal(run.taskSummary.status, 'none');
+  let posts = 0;
+  page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith(`/api/runs/${run.id}/task-summary`)) posts += 1; });
+  await openRun(page, run.id);
+  await page.locator('.run-task .chip', { hasText: /^(Preview|AI summary)$/ }).waitFor();
+  await page.locator('.run-task .chip', { hasText: 'AI summary' }).waitFor();
+  assert.match(await page.locator('.run-task').innerText(), /Mock summary: Migrate the settlement worker/);
+  await page.locator('#runtab-task').click();
+  await page.locator('.task-sum', { hasText: 'Mock summary' }).waitFor();
+  assert.equal(posts, 1, 'asked once');
+  await fetch(`${mockBase}/api/runs/${run.id}/stop`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+}));
+
+test('start-run form: short parameter labels with the full wording kept as visible help', { skip: skipNote }, async () => withPage(mockBase, '#/runs', async (page) => {
+  await page.getByRole('button', { name: /Start a run/ }).first().click();
+  const dlg = page.locator('[role=dialog]');
+  await dlg.waitFor();
+  await dlg.locator('label:has(input[type=radio][value="implement-review"])').first().click();
+  await dlg.locator('#rp-testCommand').waitFor();
+  assert.equal((await dlg.locator('label[for=rp-testCommand]').innerText()).trim(), 'Test command');
+  assert.match(await dlg.locator('.field', { has: page.locator('#rp-testCommand') }).locator('.field-hint').innerText(), /Test command \(shell check\)/);
+  assert.match(await dlg.locator('.field', { has: page.locator('#rp-postToGithub') }).innerText(), /Post review[\s\S]*Post each review on the GitHub PR/);
+  await page.keyboard.press('Escape');
+}));
+
+// ------------------------------------------------------------------ responsive and themes
+for (const width of [620, 390]) {
+  test(`narrow window (${width}px): one column, the list collapsed until opened, nothing overflows`, { skip: skipNote }, async () => withPage(mockBase, '#/runs/r3', async (page) => {
+    await page.locator('.run-detail .detail-title').waitFor();
+    await page.locator('#runs-list[hidden]').waitFor({ state: 'attached' });
+    const view = await page.locator('#view').boundingBox();
+    const detail = await page.locator('.run-detail').boundingBox();
+    assert.ok(detail.width > view.width - 60, `the run uses the full width (${detail.width} of ${view.width})`);
+    for (const tab of ['messages', 'roles', 'task', 'params', 'history', 'flow']) {
+      await page.locator(`#runtab-${tab}`).click();
+      await page.locator(`#runtab-${tab}[aria-selected=true]`).waitFor();
+      if (tab === 'roles') for (const b of await page.locator('.disc-btn[aria-expanded=false]').all()) await b.click();
+      assert.equal(await overflowX(page), 0, `no horizontal overflow on ${tab}`);
+    }
+    // Open the list: it stacks above the run; picking a run folds it again and focus returns to the toggle.
+    await page.locator('#runs-list-toggle').click();
+    await page.locator('#runs-list:not([hidden])').waitFor();
+    assert.equal(await overflowX(page), 0);
+    await page.locator('.runlist > li[data-key="r1"] a.ritem').click();
+    await page.waitForURL(/#\/runs\/r1$/);
+    await page.locator('#runs-list[hidden]').waitFor({ state: 'attached' });
+    await page.waitForFunction(() => document.activeElement?.id === 'runs-list-toggle');
+    assert.equal(await overflowX(page), 0);
+    // Touch: a tap opens a parameter's full help (no hover needed).
+    await page.locator('#runtab-params').click();
+    const help = page.locator('.params-kv .kv-row', { hasText: 'Post review' }).locator('.help-btn');
+    await help.tap();
+    await page.locator(`#${await help.getAttribute('aria-controls')}:not([hidden])`).waitFor();
+    assert.match(await page.locator(`#${await help.getAttribute('aria-controls')}`).innerText(), /Post each review on the GitHub PR[\s\S]*postToGithub/);
+  }, { width, hasTouch: true }));
+}
+
+test('1024px, both themes: the model is readable in full, the list collapses to release width, no overflow', { skip: skipNote }, async () => {
+  for (const colorScheme of ['dark', 'light']) {
+    await withPage(mockBase, '#/runs/r3', async (page) => {
+      const model = page.locator('.rstrip-item', { hasText: 'Builder' }).locator('.model .mono');
+      await model.waitFor();
+      assert.equal(await model.innerText(), 'gpt-6.1-sol-extended-context-preview-2026-10');
+      assert.ok(await model.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'not clipped');
+      const name = page.locator('.rstrip-item', { hasText: 'Architect' }).locator('.rstrip-name');
+      assert.equal(await name.getAttribute('title'), `Dependency audit · ${(await mockRun('r3')).bindings.architect}`, 'a truncated session name keeps its full name');
+      const w0 = (await page.locator('.run-detail').boundingBox()).width;
+      await page.locator('#runs-list-toggle').click();
+      await page.locator('#runs-list[hidden]').waitFor({ state: 'attached' });
+      assert.ok((await page.locator('.run-detail').boundingBox()).width > w0 + 150);
+      assert.equal(await overflowX(page), 0);
+      const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+      assert.equal(bg, colorScheme === 'dark' ? 'rgb(17, 22, 29)' : 'rgb(238, 241, 245)', `${colorScheme} theme applied`);
+    }, { width: 1024, colorScheme });
+  }
+});
+
+// ------------------------------------------------------------------ real hub
+const LONG_TASK = 'Rework the settlement retry policy.\n\n## Constraints\n\n- Retries back off exponentially, capped at 5 minutes.\n- Keep idempotency keys stable.\n\n```js\nretry({ max: 5, base: 200 });\n```\n\n' + 'The worker must never double-post a ledger entry. '.repeat(8);
+
+function fakeLlm(dir) {
+  const file = path.join(dir, 'fake-llm.json');
+  const log = path.join(dir, 'fake-llm.log');
+  fs.writeFileSync(file, JSON.stringify({ log, rules: [{ match: '^Summarize the task', reply: 'Rework settlement retries: capped exponential backoff, stable idempotency keys, never double-post.' }], default: 'ok' }));
+  const calls = () => { try { return fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((c) => /^Summarize the task/.test(c.prompt)); } catch { return []; } };
+  return { file, calls };
+}
+
+test('real hub: an archived run is summarized only when opened (after a restart that enabled the LLM), shown with provenance; the original text is exact', { skip: skipNote, timeout: 90000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-layout-'));
+  const llm = fakeLlm(dir);
+  let H = await startHub(); // no LLM: runs started now get no summary
+  const home = H.tmp;
+  let ids;
+  try {
+    await H.hook('claude', 'li', 'SessionStart', { source: 'startup' });
+    await H.hook('codex', 'lr', 'SessionStart', { source: 'startup' });
+    const a = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: 'claude:li', reviewer: 'codex:lr' }, params: { task: LONG_TASK, testCommand: 'npm test -- --grep "a long shell command that is not a task"', maxRounds: 0, postToGithub: false } })).body;
+    assert.equal(a.taskSummary.status, 'unavailable');
+    await H.api(`/api/runs/${a.id}/stop`, {});
+    await H.hook('claude', 'li2', 'SessionStart', { source: 'startup' });
+    await H.hook('codex', 'lr2', 'SessionStart', { source: 'startup' });
+    const b = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: 'claude:li2', reviewer: 'codex:lr2' }, params: { task: `${LONG_TASK} (second)`, testCommand: '', maxRounds: 1 } })).body;
+    await H.api(`/api/runs/${b.id}/stop`, {});
+    ids = [a.id, b.id];
+  } finally { await H.stop(); }
+  H = await startHub({ home, env: { AGENTHUB_TEST_LLM: llm.file } });
+  try {
+    const st = (await H.api('/api/state')).body;
+    for (const id of ids) assert.equal(st.runs.find((r) => r.id === id).taskSummary.status, 'none', 'nothing generated at startup or by listing');
+    await sleep(300);
+    assert.equal(llm.calls().length, 0);
+    await withPage(H.base, `#/runs/${ids[0]}`, async (page) => {
+      await page.locator('.run-task .chip', { hasText: 'AI summary' }).waitFor({ timeout: 15000 });
+      assert.match(await page.locator('.rstrip-item', { hasText: 'Implementer' }).innerText(), /Claude/);
+      await page.locator('#runtab-task').click();
+      assert.match(await page.locator('.task-sum').innerText(), /Rework settlement retries[\s\S]*Written by the hub's LLM \(test\/fake-llm\) from the task parameter/);
+      await page.getByRole('button', { name: 'Plain text' }).click();
+      assert.equal(await page.locator('.task-plain').evaluate((el) => el.textContent), LONG_TASK);
+      await page.locator('#runtab-params').click();
+      await page.locator('.params-kv').waitFor();
+      assert.deepEqual(await page.locator('.params-kv dt .param-l').allInnerTexts(), ['Test command', 'Max rounds', 'Post review']);
+      assert.match(await page.locator('.params-kv .kv-row', { hasText: 'Max rounds' }).innerText(), /\b0\b/);
+      assert.match(await page.locator('.params-kv .kv-row', { hasText: 'Post review' }).innerText(), /\bno\b/);
+    });
+    assert.equal(llm.calls().length, 1, 'only the opened run');
+    const after2 = (await H.api('/api/state')).body;
+    assert.equal(after2.runs.find((r) => r.id === ids[1]).taskSummary.status, 'none', 'the other archived run waits until opened');
+    assert.equal(llm.calls()[0].prompt.includes(LONG_TASK), true, 'the model saw the original task');
+    assert.equal((await H.api(`/api/runs/${ids[0]}`)).body.params.task, LONG_TASK, 'params unchanged');
+  } finally { await H.stop(); }
+});
+
+// ------------------------------------------------------------------ review round 1 regressions
+test('task summary: a run detail GET answered late (with an older "pending") never replaces the newer "done" from the live stream', { skip: skipNote }, async () => withPage(mockBase, '#/runs', async (page) => {
+  const st = await (await fetch(`${mockBase}/api/state`)).json();
+  const free = st.sessions.filter((x) => x.status !== 'ended' && !x.run).map((x) => x.id);
+  const task = `Late reply check.\n\n${'The detail request is held until after the summary is done. '.repeat(8)}`;
+  const run = await (await fetch(`${mockBase}/api/runs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ flowId: 'implement-review', bindings: { implementer: free[0], reviewer: free[1] }, params: { task } }) })).json();
+  // Hold the page's GET of this run; answer it only after the live "done" arrived, with the state the
+  // hub had while the summary was pending (same epoch, an older rev).
+  let release; const held = new Promise((r) => { release = r; });
+  let heldBody = null;
+  let first = true;
+  await page.route(`**/api/runs/${run.id}`, async (route) => {
+    if (route.request().method() !== 'GET' || !first) return route.continue();
+    first = false;
+    await held;
+    await route.fulfill({ json: heldBody });
+  });
+  await openRun(page, run.id);
+  await page.locator('.run-task .chip', { hasText: 'AI summary' }).waitFor();
+  const now = await mockRun(run.id);
+  assert.equal(now.taskSummary.status, 'done');
+  const { text, model, ts, attempts, ...rest } = now.taskSummary;
+  // A field no SSE event or other reply carries marks the held reply. The page's own store module
+  // (same URL, so the same instance the app uses) records the moment loadRun stores that reply, and
+  // what the reply's taskSummary is once loadRun has reconciled it and finished.
+  const marker = `held-${run.id}-${Math.random().toString(36).slice(2)}`;
+  heldBody = { ...now, heldReplyMarker: marker, taskSummary: { ...rest, status: 'pending', rev: now.taskSummary.rev - 1 } };
+  await page.evaluate(async ({ id, marker }) => {
+    const { st } = await import('/ui/lib/store.js');
+    const cur = st.runDetails[id];
+    if (!cur?.loading) throw new Error('the detail GET is not in flight');
+    window.__heldEntry = cur;
+    let data = cur.data;
+    Object.defineProperty(cur, 'data', { configurable: true, enumerable: true, get: () => data, set: (v) => { data = v; if (v?.heldReplyMarker === marker) window.__heldReply = v; } });
+  }, { id: run.id, marker });
+  release();
+  const after = await page.waitForFunction(() => (window.__heldReply && !window.__heldEntry.loading ? { status: window.__heldReply.taskSummary?.status, rev: window.__heldReply.taskSummary?.rev } : null));
+  assert.deepEqual(await after.jsonValue(), { status: 'done', rev: now.taskSummary.rev }, 'the late reply was consumed and kept the newer "done"');
+  assert.equal(await page.locator('.run-task .chip', { hasText: 'AI summary' }).count(), 1, 'the late reply did not bring "pending" back');
+  await page.locator('#runtab-task').click();
+  await page.locator('.task-sum', { hasText: 'Mock summary: Late reply check.' }).waitFor();
+  assert.equal(await page.locator('.run-task .chip', { hasText: 'AI summary' }).count(), 1, 'still done, not pending again');
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  await fetch(`${mockBase}/api/runs/${run.id}/stop`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+}));
+
+test('real hub: after a restart interrupted a pending summary, the page accepts the new hub\'s "not summarized", asks again and shows the result', { skip: skipNote, timeout: 90000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-layout-'));
+  const llm = fakeLlm(dir);
+  const cfg = JSON.parse(fs.readFileSync(llm.file, 'utf8'));
+  fs.writeFileSync(llm.file, JSON.stringify({ ...cfg, rules: [{ match: '^Summarize the task', reply: 'Never delivered.', delayMs: 60000 }] }));
+  let H = await startHub({ env: { AGENTHUB_TEST_LLM: llm.file } });
+  const { tmp: home, port } = H;
+  try {
+    await H.hook('claude', 'ri', 'SessionStart', { source: 'startup' });
+    await H.hook('codex', 'rr', 'SessionStart', { source: 'startup' });
+    const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: 'claude:ri', reviewer: 'codex:rr' }, params: { task: LONG_TASK } })).body;
+    await withPage(H.base, `#/runs/${run.id}`, async (page) => {
+      await page.locator('#runtab-task').click();
+      await page.locator('.hubsum-state', { hasText: 'Summarizing the task' }).waitFor();
+      await H.stop();
+      fs.writeFileSync(llm.file, JSON.stringify({ ...cfg, rules: [{ match: '^Summarize the task', reply: 'Summary after the restart.' }] }));
+      H = await startHub({ home, port, env: { AGENTHUB_TEST_LLM: llm.file } });
+      await page.locator('.task-sum', { hasText: 'Summary after the restart.' }).waitFor({ timeout: 40000 });
+    });
+    await H.api(`/api/runs/${run.id}/stop`, {});
+  } finally { await H.stop(); }
+});
+
+test('swapped roles: provider, model, launch details, resume command and hold follow the session, not the role slot', { skip: skipNote }, async () => withPage(mockBase, '#/runs', async (page) => {
+  const st = await (await fetch(`${mockBase}/api/state`)).json();
+  const codex = st.sessions.find((x) => x.status !== 'ended' && !x.run && x.agent === 'codex');
+  assert.ok(codex, 'the mock has a free Codex session');
+  const post = (p, body) => fetch(`${mockBase}${p}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
+  // left: a fresh Claude CLI launched by the run (held); right: an existing Codex session (the run does not hold).
+  const run = await post('/api/runs', { flowId: 'relay', hold: false, bindings: { right: codex.id }, launch: { left: { provider: 'claude-cli', cwd: '/Users/dev/git/ledger-api', model: 'claude-sonnet-5-5' } } });
+  const fresh = run.bindings.left;
+  await openRun(page, run.id);
+  const strip = (role) => page.locator('.rstrip-item', { has: page.locator('.rstrip-role', { hasText: new RegExp(`^${role}$`) }) });
+  await strip('Left').locator('.rstrip-prov', { hasText: 'Claude CLI' }).waitFor();
+  await post(`/api/runs/${run.id}/swap`, { a: 'left', b: 'right' });
+  await strip('Left').locator('.rstrip-prov', { hasText: /^Codex$/ }).waitFor();
+  assert.match(await strip('Left').innerText(), new RegExp(codex.model.replace(/\./g, '\\.')));
+  assert.match(await strip('Right').innerText(), /Claude CLI[\s\S]*claude-sonnet-5-5/);
+  await page.locator('#runtab-roles').click();
+  const card = (role) => page.locator('.cast-row', { has: page.locator('.cast-role-l', { hasText: new RegExp(`^${role}$`) }) });
+  for (const role of ['Left', 'Right']) await card(role).locator('.disc-btn').click();
+  await card('Right').locator('.launch-info:not([hidden])').waitFor();
+  const left = await card('Left').innerText();
+  assert.doesNotMatch(left, /Claude CLI|pid |\.agenthub\/spawned|claude --resume|held between steps/, 'the existing Codex session shows no launch of the Claude CLI and is not held');
+  assert.match(left, new RegExp(`codex resume ${codex.id.split(':')[1]}`));
+  const right = await card('Right').innerText();
+  assert.match(right, /Claude CLI[\s\S]*held between steps/);
+  assert.match(right, /pid \d+[\s\S]*run-[\w]+-left\.log/);
+  assert.match(right, new RegExp(`claude --resume ${fresh.split(':')[1]}`));
+  assert.match(await page.locator('.run-roles').innerText(), /Held between steps: on for right; off for left/);
+  await page.locator('.runlist > li[data-key="' + run.id + '"] .ritem-disc').click();
+  assert.match(await page.locator(`.runlist > li[data-key="${run.id}"] .rkid`, { has: page.locator('.rkid-role', { hasText: /^Left$/ }) }).innerText(), /Codex/);
+  // Stopping: the run's own process is the one bound to "right" now.
+  await page.getByRole('button', { name: 'Stop run' }).click();
+  const dlg = await page.locator('[role=dialog]').innerText();
+  assert.match(dlg, /End \(started by this run\):\s*Right/);
+  assert.match(dlg, /Stay available[^]*Left/);
+  await page.keyboard.press('Escape');
+  await post(`/api/runs/${run.id}/stop`, {});
+}));
+
+test('roleHeld shows the hub\'s hold policy: the run\'s hold or the hold of the launch behind the current session', { skip: skipNote }, async () => withPage(mockBase, '#/runs', async (page) => {
+  const got = await page.evaluate(async () => {
+    const { roleHeld } = await import('/ui/views/runs.js');
+    const reg = (sessionId, extra) => ({ state: 'registered', sessionId, ...extra });
+    const desk = (sessionId) => reg(sessionId, { provider: 'codex-app', assisted: true, hold: false });
+    const cli = (sessionId, hold) => reg(sessionId, { provider: 'claude-cli', hold });
+    const cases = {
+      runHoldDesktop: [{ hold: true, bindings: { a: 'codex:d1' }, launch: { a: desk('codex:d1') } }, 'a'],
+      runHoldLaunchOff: [{ hold: true, bindings: { a: 'claude:c1' }, launch: { a: cli('claude:c1', false) } }, 'a'],
+      runHoldBound: [{ hold: true, bindings: { a: 'claude:b1' } }, 'a'],
+      launchHoldRunOff: [{ hold: false, bindings: { a: 'claude:c1' }, launch: { a: cli('claude:c1', true) } }, 'a'],
+      launchHoldStarting: [{ hold: false, bindings: {}, launch: { a: { state: 'launching', provider: 'claude-cli', hold: true } } }, 'a'],
+      nothingHeld: [{ hold: false, bindings: { a: 'codex:d1', b: 'claude:b1' }, launch: { a: desk('codex:d1') } }, 'b'],
+      desktopRunOff: [{ hold: false, bindings: { a: 'codex:d1' }, launch: { a: desk('codex:d1') } }, 'a'],
+      // Swapped: the held CLI launch started in "a" now runs the session bound to "b".
+      swappedToLaunch: [{ hold: false, bindings: { a: 'codex:x1', b: 'claude:c1' }, launch: { a: cli('claude:c1', true) } }, 'b'],
+      swappedAwayFromLaunch: [{ hold: false, bindings: { a: 'codex:x1', b: 'claude:c1' }, launch: { a: cli('claude:c1', true) } }, 'a'],
+      swappedRunHold: [{ hold: true, bindings: { a: 'codex:d1', b: 'claude:c1' }, launch: { a: cli('claude:c1', false), b: desk('codex:d1') } }, 'a'],
+    };
+    return Object.fromEntries(Object.entries(cases).map(([k, [run, role]]) => [k, roleHeld(run, role)]));
+  });
+  assert.deepEqual(got, {
+    runHoldDesktop: true, runHoldLaunchOff: true, runHoldBound: true, launchHoldRunOff: true, launchHoldStarting: true,
+    nothingHeld: false, desktopRunOff: false, swappedToLaunch: true, swappedAwayFromLaunch: false, swappedRunHold: true,
+  });
+}));
+
+test('real hub: a registered desktop role swapped with a bound CLI session keeps its desktop identity (no CLI resume) and is held by the run\'s hold', { skip: skipNote, timeout: 60000 }, async () => {
+  const H = await startHub();
+  try {
+    await H.hook('claude', 'cli1', 'SessionStart', { source: 'startup', model: 'claude-cli-model' });
+    const run = (await H.api('/api/runs', { flowId: 'relay', hold: true, bindings: { a: 'claude:cli1' }, launch: { b: { provider: 'codex-app', cwd: H.tmp } }, params: { maxMessages: 10 } })).body;
+    assert.ok(run.launch?.b?.url, JSON.stringify(run).slice(0, 300));
+    const prompt = decodeURIComponent(run.launch.b.url.split('&prompt=')[1]);
+    await H.hook('codex', 'desk2', 'SessionStart', { source: 'startup', model: 'gpt-desk-model' });
+    await H.hook('codex', 'desk2', 'UserPromptSubmit', { prompt, model: 'gpt-desk-model' });
+    await H.until((s) => s.runs.find((r) => r.id === run.id)?.status === 'running');
+    assert.equal((await H.api(`/api/runs/${run.id}/swap`, { a: 'a', b: 'b' })).status, 200);
+    await withPage(H.base, `#/runs/${run.id}`, async (page) => {
+      const strip = (role) => page.locator('.rstrip-item', { has: page.locator('.rstrip-role', { hasText: new RegExp(`^${role}$`) }) });
+      const a = strip('Session A');
+      await a.locator('.model', { hasText: 'gpt-desk-model' }).waitFor();
+      assert.match(await a.innerText(), /Codex app[\s\S]*chosen in the app/);
+      assert.match(await strip('Session B').innerText(), /Claude[\s\S]*claude-cli-model/);
+      await page.locator('#runtab-roles').click();
+      const card = (role) => page.locator('.cast-row', { has: page.locator('.cast-role-l', { hasText: new RegExp(`^${role}$`) }) });
+      for (const role of ['Session A', 'Session B']) await card(role).locator('.disc-btn').click();
+      await card('Session B').locator('.launch-info:not([hidden])').waitFor();
+      const ca = await card('Session A').innerText();
+      assert.match(ca, /assisted: you press Send/);
+      assert.doesNotMatch(ca, /codex resume|claude --resume/, 'a desktop thread has no CLI resume');
+      assert.match(ca, /held between steps/, 'the run holds every session, a desktop thread too (FlowEngine.holdsFor)');
+      const cb = await card('Session B').innerText();
+      assert.match(cb, /claude --resume cli1[\s\S]*/);
+      assert.match(cb, /held between steps/, 'the bound session follows the run\'s hold');
+      assert.doesNotMatch(cb, /Codex app|assisted/);
+      assert.match(await page.locator('.run-roles').innerText(), /Held between steps: on for every role/);
+    });
+    await H.api(`/api/runs/${run.id}/stop`, {});
+  } finally { await H.stop(); }
+});
+
+test('narrowing the window with focus in the runs list moves focus to the list toggle, not the page', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
+  const search = page.locator('.runs-tools input[type=search]');
+  await search.focus();
+  await page.setViewportSize({ width: 620, height: 900 });
+  await page.locator('#runs-list[hidden]').waitFor({ state: 'attached' });
+  await page.waitForFunction(() => document.activeElement?.id === 'runs-list-toggle');
+  // Wider again: the list is back (the wide setting was never changed) and focus stays put.
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await page.locator('#runs-list:not([hidden])').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'runs-list-toggle');
+}, { width: 1024 }));

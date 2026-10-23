@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { selectTask } from '../lib/task.js';
 
 // ------------------------------------------------------------------ options
 const argv = process.argv.slice(2);
@@ -222,7 +223,8 @@ function tools(s, fromMin, toMin, list) {
 const IMPL_R1 = 'Rate limiting is in for `POST /v2/transfers`.\n\n- `src/limiter/bucket.ts`: per-key token bucket (capacity 20, refill 100/min), state in Redis through the existing client so limits hold across instances.\n- `src/limiter/middleware.ts`: resolves the API key, takes a token, and answers **429** with `Retry-After` (seconds until the next token) when the bucket is empty.\n- `src/routes/transfers.ts`: middleware mounted on the POST route only.\n\nTests: `npm test -- limiter` → 14 passed. GET routes are untouched.';
 const REVIEW_R1 = 'CHANGES REQUESTED\n\n1. `refill()` calls `Date.now()` twice, so tokens can be over-granted when the clock ticks between the two reads. Read the clock once.\n2. The burst cap is applied after adding refilled tokens, so a long-idle key gets 20 + refill. Clamp to capacity before taking.\n3. No test covers `Retry-After` rounding. It should round **up** to whole seconds.\n\nTests: 2 failing on my side (`limiter › refills after window`, `limiter › burst cap`).';
 const FIX_R1 = 'Addressed all three review points:\n\n1. `refill()` now reads the clock once per call and passes `now` through.\n2. Tokens are clamped to capacity **before** a take, so idle keys cannot exceed the burst of 20.\n3. Added `retry-after rounds up to whole seconds` and a burst-cap regression test.\n\n`npm test -- limiter` → 17 passed (5 runs with `--runInBand`, no flakes).';
-const TASK_R1 = 'Add token-bucket rate limiting to POST /v2/transfers: 100 requests/min per API key, burst of 20. Over the limit, return 429 with a Retry-After header.';
+const TASK_R1 = 'Add token-bucket rate limiting to POST /v2/transfers: 100 requests/min per API key, burst of 20. Over the limit, return 429 with a Retry-After header.\n\n## Requirements\n\n- Keep the bucket state in Redis through the existing client, so limits hold across instances.\n- Mount the middleware on `POST /v2/transfers` only; GET routes stay untouched.\n- `Retry-After` rounds **up** to whole seconds.\n\n```ts\n// expected shape\nexport function rateLimit(opts: { rate: number; burst: number }): Middleware;\n```\n\nDone when `npm test -- limiter` passes and the README documents the limits.';
+const TASK_R1_SUMMARY = 'Add per-API-key token-bucket rate limiting (100/min, burst 20) to POST /v2/transfers, kept in Redis, answering 429 with a Retry-After rounded up to whole seconds. Done when the limiter tests pass and the README documents the limits.';
 const TASK_R2 = 'Address autocomplete on the checkout form (Places API), debounce 250 ms, fully keyboard navigable.';
 
 function seed() {
@@ -308,6 +310,7 @@ function seedRuns() {
     id: 'r1', flowId: 'implement-review', flow: structuredClone(flow), status: 'running', hold: true,
     bindings: { implementer: S1, reviewer: S2 },
     params: { task: TASK_R1, testCommand: 'npm test -- limiter', maxRounds: 5, postToGithub: true },
+    taskSum: { status: 'done', text: TASK_R1_SUMMARY, field: 'task', model: LLM_MODEL, sourceChars: TASK_R1.length, attempts: 1, ts: ago(41) },
     step: 'review', expecting: { stepId: 'review', sessionId: S2 }, visits: { implement: 1, review: 2, fix: 1 },
     createdAt: ago(42), endedAt: null, outcome: null,
     history: [
@@ -328,7 +331,7 @@ function seedRuns() {
   runs.set('r2', {
     id: 'r2', flowId: 'implement-review', flow: structuredClone(flow), status: 'done', hold: true,
     bindings: { implementer: S4, reviewer: S5 },
-    params: { task: TASK_R2, testCommand: 'pnpm test checkout', maxRounds: 4, postToGithub: true },
+    params: { task: TASK_R2, testCommand: 'pnpm test checkout', maxRounds: 4, postToGithub: false },
     step: 'finish', expecting: null, visits: { implement: 1, review: 2, fix: 1, finish: 1 },
     createdAt: ago(190), endedAt: ago(100), outcome: 'approved',
     history: [
@@ -349,6 +352,33 @@ function seedRuns() {
       { ts: ago(101), step: 'review', role: 'reviewer', sessionId: S5, event: 'routed', route: { to: 'finish', by: 'verdict', reason: 'reply starts with "APPROVED"' } },
     ],
   });
+}
+
+/** Runs that show the honest role states: a role that could not start, one never registered, a missing session, an empty task. */
+function seedEdgeRuns() {
+  const sbv = flows.get('spec-build-verify');
+  runs.set('r3', {
+    id: 'r3', flowId: 'spec-build-verify', flow: structuredClone(sbv), status: 'failed', hold: true,
+    bindings: { architect: S6 },
+    params: { feature: 'Export ledger statements as CSV', buildCommand: 'npm run build', testCommand: 'npm test', maxRounds: 0, strictness: 'normal' },
+    launch: {
+      builder: { provider: 'codex-cli', agent: 'codex', cwd: `${LEDGER}/.worktrees/feat-statements-csv-with-a-rather-long-branch-name-for-layout-checks`, model: 'gpt-6.1-sol-extended-context-preview-2026-10', state: 'failed', sandbox: 'workspace-write', error: 'codex exited with code 127 before registering:\n/bin/sh: codex: command not found', logFile: '/Users/dev/.agenthub/spawned/run-r3-builder-with-a-long-log-file-name.log', startedAt: ago(70) },
+    },
+    step: null, expecting: null, visits: {}, createdAt: ago(70), endedAt: ago(69), outcome: 'launch failed',
+    history: [
+      { ts: ago(70), role: 'builder', event: 'launched', note: `codex-cli in ${LEDGER}/.worktrees/feat-statements-csv` },
+      { ts: ago(69), event: 'launch-failed', note: 'builder: codex exited with code 127 before registering\n/bin/sh: codex: command not found' },
+    ],
+  });
+  const ir = flows.get('implement-review');
+  runs.set('r4', {
+    id: 'r4', flowId: 'implement-review', flow: structuredClone(ir), status: 'stopped', hold: true,
+    bindings: { implementer: S3, reviewer: 'codex:019a0000-dead-7000-8000-00000000beef' },
+    params: { task: '', testCommand: 'npm run test:integration -- --runInBand --reporter=dot --grep "settlement worker polls after migrations"', maxRounds: 0, postToGithub: false },
+    step: 'implement', expecting: null, visits: { implement: 1 }, createdAt: ago(35), endedAt: ago(33), outcome: 'stopped',
+    history: [{ ts: ago(35), step: 'implement', role: 'implementer', sessionId: S3, event: 'started' }],
+  });
+  runSeq = 4;
 }
 
 // ------------------------------------------------------------------ data: repos
@@ -490,8 +520,31 @@ function sessionView(s) {
     run: runRefFor(s.id),
   };
 }
-const runSummaryView = (r) => { const { flow, history, ...rest } = r; return rest; };
-const runFullView = (r) => ({ ...r, flow: r.flow || flows.get(r.flowId) || null });
+const MOCK_EPOCH = Date.now();
+/** Mock of the hub's task summary state (server/task-summaries.mjs): short tasks are shown whole; others wait to be asked. */
+function taskSummaryOf(r) {
+  const t = selectTask(r.params);
+  if (!t || t.empty) return null;
+  const base = { field: t.key, sourceChars: t.text.length, epoch: MOCK_EPOCH };
+  if (t.text.trim().length < 280) return { ...base, status: 'short' };
+  return { ...base, ...(r.taskSum || { status: llm.enabled ? 'none' : 'unavailable' }) };
+}
+function requestTaskSummary(r, retry) {
+  const cur = taskSummaryOf(r);
+  if (!cur) throw new HttpError(409, 'this run has no task to summarize');
+  if (cur.status === 'short') throw new HttpError(409, 'the task is short; it is shown in full');
+  if (cur.status === 'pending' || ((cur.status === 'done' || cur.status === 'error') && !retry)) return { summary: cur };
+  r.taskSum = { status: 'pending', rev: Date.now() };
+  emit('run', runFullView(r));
+  const text = selectTask(r.params).text;
+  setTimeout(() => {
+    r.taskSum = { status: 'done', text: `Mock summary: ${text.split(/(?<=[.!?])\s/)[0].slice(0, 200)}`, field: cur.field, model: LLM_MODEL, sourceChars: text.length, attempts: 1, ts: now(), rev: Date.now() };
+    emit('run', runFullView(r));
+  }, 500);
+  return { summary: taskSummaryOf(r) };
+}
+const runSummaryView = (r) => { const { flow, history, taskSum, ...rest } = r; return { ...rest, taskSummary: taskSummaryOf(r) }; };
+const runFullView = (r) => { const { taskSum, ...rest } = r; return { ...rest, flow: r.flow || flows.get(r.flowId) || null, taskSummary: taskSummaryOf(r) }; };
 function repoView(r) {
   const worktrees = r.worktrees.map((w) => ({
     ...w,
@@ -1039,6 +1092,7 @@ async function route(req, res, url) {
   if (p === '/api/launch/providers' && M === 'GET') return send(res, 200, PROVIDERS);
   if (p === '/api/launch/models' && M === 'GET') return send(res, 200, MODELS);
   if (p === '/api/runs/plan-workspace' && M === 'POST') { const body = await readJson(req); return send(res, 200, planWorkspace(body.flowId, body.workspace, body.roles)); }
+  if ((m = p.match(/^\/api\/runs\/([^/]+)\/task-summary$/)) && M === 'POST') { const body = await readJson(req); return send(res, 200, requestTaskSummary(getRun(m[1]), !!body.retry)); }
   if ((m = p.match(/^\/api\/runs\/([^/]+)\/summaries$/)) && M === 'GET') { getRun(m[1]); return send(res, 200, { items: [], hasMore: false, next: { since: Number(url.searchParams.get('since')) || 0, sinceId: Number(url.searchParams.get('sinceId')) || 0 } }); }
   if ((m = p.match(/^\/api\/messages\/(\d+)$/)) && M === 'GET') {
     for (const sx of sessions.values()) { const x = sx.messages.find((y) => y.id === Number(m[1])); if (x) return send(res, 200, { ...archived(x, sx), sessionId: sx.id }); }
@@ -1368,7 +1422,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (!PROXY) {
-  seed(); seedRuns(); seedRepos(); seedAlerts(); seedLog();
+  seed(); seedRuns(); seedEdgeRuns(); seedRepos(); seedAlerts(); seedLog();
   digest = makeDigest();
   digest.ts = ago(2);
   if (!STILL) setInterval(simTick, TICK_MS).unref();

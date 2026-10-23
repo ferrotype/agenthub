@@ -6,16 +6,16 @@ import { html, raw, cls } from './lib/html.js';
 import { morph, markRendered } from './lib/morph.js';
 import { icon } from './lib/icons.js';
 import * as F from './lib/format.js';
-import { st, invalidate, setRenderer, setPath, savePref, saveTheme, dismissToast } from './lib/store.js';
+import { st, invalidate, setRenderer, setPath, savePref, saveTheme, dismissToast, runById } from './lib/store.js';
 import { token } from './lib/api.js';
-import { loadState, loadLog, loadLlm, loadSession, loadRun, loadRunArchive, connectLive, releaseLive, liveVisibilityChanged, clearUnread, isOpenConversation } from './lib/ops.js';
+import { loadState, loadLog, loadLlm, loadSession, loadRun, loadRunArchive, ensureTaskSummary, connectLive, releaseLive, liveVisibilityChanged, clearUnread, isOpenConversation } from './lib/ops.js';
 import { VIEWS, parseRoute, navView } from './views/nav.js';
 import { lamp } from './views/components.js';
 import { renderOverview, overviewActions, attentionItems } from './views/overview.js';
 import { renderSessions, sessionsActions, persistSessionFilters } from './views/sessions.js';
 import { renderConversations, conversationsActions, transcriptDrawer } from './views/conversations.js';
 import { renderFlows, flowsActions } from './views/flows.js';
-import { renderRuns, runsActions, filteredRuns, isActiveRun } from './views/runs.js';
+import { renderRuns, runsActions, filteredRuns, isActiveRun, runTabsKey, runPicked } from './views/runs.js';
 import { toolActions } from './views/tools.js';
 import { renderRepos, reposActions } from './views/repos.js';
 import { renderActivity, activityActions } from './views/activity.js';
@@ -204,7 +204,13 @@ function afterRender() {
   if (st.ui.focus) {
     const el = document.querySelector(st.ui.focus);
     st.ui.focus = null;
-    if (el) { try { el.focus({ preventScroll: false }); if (el.select && el.matches('input[type="text"], input:not([type])')) el.select(); } catch { /* not focusable */ } }
+    if (el) {
+      try {
+        el.focus({ preventScroll: false });
+        if (el.select && el.matches('input[type="text"], input:not([type])')) el.select();
+        if (el.matches('[role="tab"]')) el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); // a tab scrolled out of a narrow tab bar
+      } catch { /* not focusable */ }
+    }
   }
   // conversation timeline sticks to the bottom unless the reader scrolled up
   const tl = document.getElementById('timeline');
@@ -228,6 +234,7 @@ function ensureRouteData() {
     const id = r.id || filteredRuns()[0]?.id;
     if (id && !st.runDetails[id]) loadRun(id);
     if (id && !st.runArchive[id]) loadRunArchive(id, 'messages');
+    if (id) ensureTaskSummary(runById(id)); // an opened run asks for its task summary once; nothing else does
   }
 }
 
@@ -266,7 +273,7 @@ function onRoute() {
   } else if (st.transcript) {
     st.transcript = null;
   }
-  if (r.view === 'runs' && r.id && (prev.view !== 'runs' || prev.id !== r.id)) loadRun(r.id);
+  if (r.view === 'runs' && r.id && (prev.view !== 'runs' || prev.id !== r.id)) { loadRun(r.id); runPicked(); }
   if (r.view === 'activity' && prev.view !== 'activity') loadLlm();
   if (r.view !== 'conversations' && (navView(prev) !== navView(r) || prev.id !== r.id)) document.getElementById('view')?.scrollTo?.(0, 0);
   invalidate();
@@ -365,6 +372,7 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (st.ui.dialog) return;
+  if (runTabsKey(e)) return;
   // Enter / Space on focusable rows and cards that act like links
   if ((k === 'Enter' || k === ' ') && e.target.matches?.('[data-act][tabindex]') && !/^(A|BUTTON|INPUT|TEXTAREA|SELECT|SUMMARY)$/.test(e.target.tagName)) {
     e.preventDefault();

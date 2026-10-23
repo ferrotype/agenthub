@@ -52,6 +52,7 @@ export const st = {
   providers: null, // launch providers from /api/launch/providers (null until loaded)
   models: null, // launch model choices from /api/launch/models (null until loaded)
   full: {}, // messageId -> { loading, data, error }: whole archived messages (tool input/result) fetched on demand
+  taskSums: {}, // runId -> newest task-summary state seen from any source (ops.reconcileTaskSummary)
   runArchive: {}, // runId -> { tab, messages: Page, transcript: Page, open: {} }; Page = { items, hasMore, loading, error, total, sessions }
   unread: loadPref('unread', {}),
   ui: {
@@ -74,7 +75,12 @@ export const st = {
     conv: { q: '', sumOpen: loadPref('summaryOpen', true) !== false, showTools: !!loadPref('showTools', false), showEvents: !!loadPref('showEvents', false), drafts: {}, expanded: {}, groups: {}, tools: {}, lastSend: {}, freshAfter: {}, last: loadPref('lastConversation', null) },
     flows: { selected: null },
     // compose: runId -> { role, text } so a draft never follows you to another run.
-    runs: { filter: 'all', q: '', tab: loadPref('runTab', 'messages'), compose: {}, advanceTo: '', swapA: '', swapB: '', open: {} },
+    // listHidden: the runs list collapsed by hand on a wide window (saved; separate from the sidebar).
+    // narrowOpen: on a narrow window the list starts collapsed and opens only when asked (not saved).
+    // expanded: runId -> its agents shown under it in the list (saved). roleOpen: `${runId}:${role}` -> launch details open.
+    // taskPlain: runId -> the original task shown as plain text instead of rendered markdown.
+    runs: { filter: 'all', q: '', tab: loadPref('runTab', 'messages'), compose: {}, advanceTo: '', swapA: '', swapB: '', open: {}, listHidden: loadPref('runsListHidden', false) === true, narrowOpen: false, expanded: loadPref('runsExpanded', {}), roleOpen: {}, taskPlain: {}, taskAsked: {} },
+    help: {}, // help text toggled open by its "?" button (keyboard and touch; the title is only a hover extra)
     log: { q: '', errorsOnly: false, follow: true },
     ask: { q: '', pending: false, history: [] },
     dialog: null,

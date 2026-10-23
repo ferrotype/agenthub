@@ -107,10 +107,15 @@ test('start-run wizard: fresh CLI sessions per role by default; the desktop apps
   for (let i = 0; i < await required.count(); i++) await required.nth(i).fill('ui test task');
   await submitWizard(page, dlg);
   await page.getByText(/Run started|Run starting/).first().waitFor();
-  await page.getByText(/registered/).first().waitFor();
-  await page.getByRole('button', { name: 'Hook messages' }).waitFor();
-  await page.getByRole('button', { name: 'Transcript' }).first().click();
-  await sleep(300);
+  // Both fresh roles show in the header strip with their provider and model; launch states are on the Roles tab.
+  await page.locator('.rstrip-item', { hasText: 'Claude CLI' }).locator('.model').waitFor();
+  await page.locator('.rstrip-item', { hasText: 'Codex CLI' }).locator('.model').waitFor();
+  await page.locator('#runtab-roles').click();
+  await page.locator('.cast-row .chip', { hasText: /^idle$/ }).first().waitFor();
+  await page.locator('#runtab-messages').click();
+  await page.locator('.run-archive [data-act=arch-tab][data-v=messages]').waitFor();
+  await page.locator('.run-archive [data-act=arch-tab][data-v=transcript]').click();
+  await page.locator('.run-archive [data-act=arch-tab][data-v=transcript][aria-pressed=true]').waitFor();
 }));
 
 test('an assisted desktop role shows its deep link on the run page while it waits', { skip: skipNote }, async () => withPage(mockBase, '#/overview', async (page) => {
@@ -127,6 +132,7 @@ test('an assisted desktop role shows its deep link on the run page while it wait
   assert.match(await link.getAttribute('href'), /^claude:\/\/code\/new\?folder=%2FUsers%2Fdev%2Fgit%2Fledger-api&q=/);
   await page.getByText(/waiting for you/).first().waitFor();
   // mixed run: the fresh CLI role is held, the desktop role is not (whatever the run's own hold says)
+  await page.locator('#runtab-roles').click();
   const hold = await page.getByText(/Held between steps:/).first().innerText();
   assert.match(hold, /on for [^;]+; off for /, hold);
 }));
@@ -569,6 +575,11 @@ test('real hub: a registered desktop role shows the model its session reports, a
     await H.hook('codex', 'desk', 'UserPromptSubmit', { prompt, model: 'gpt-desk-model' });
     await H.until((s) => s.runs.find((r) => r.id === run.id)?.status === 'running');
     await withPage(H.base, `#/runs/${run.id}`, async (page) => {
+      // Visible without opening anything: the header's role strip.
+      const strip = page.locator('.rstrip-item').first();
+      await strip.locator('.model', { hasText: 'gpt-desk-model' }).waitFor();
+      assert.match(await strip.innerText(), /chosen in the app/);
+      await page.locator('#runtab-roles').click();
       const row = page.locator('.cast-row').first();
       await row.locator('.model', { hasText: 'gpt-desk-model' }).waitFor();
       assert.match(await row.innerText(), /chosen in the app/);

@@ -31,6 +31,7 @@ async function doLoadState({ quiet }) {
   try {
     const next = normalizeState(await api('/api/state'));
     Object.assign(st, next);
+    for (const r of st.runs) reconcileTaskSummary(r.id, r.taskSummary);
     if (next.hub.llm && typeof next.hub.llm === 'object') st.llm = { ...(st.llm || {}), ...next.hub.llm };
     st.booted = true;
     st.loadError = null;
@@ -146,6 +147,7 @@ export async function loadRun(id) {
   invalidate();
   try {
     cur.data = obj(await api(`/api/runs/${enc(id)}`));
+    reconcileTaskSummary(id, cur.data.taskSummary);
     cur.error = null;
   } catch (err) {
     cur.error = err.message;
@@ -292,6 +294,41 @@ export async function requestSummary(id) {
   const r = await attempt('Summarize', () => api(`/api/messages/${enc(id)}/summary`, { method: 'POST' }));
   // The hub says what happened: pending, or deferred when its queue is full.
   if (r.ok && r.value?.summary) { patchArchive(id, { summary: r.value.summary }); invalidate(); }
+}
+
+/**
+ * A run's task-summary state can arrive by /api/state, GET /api/runs/:id, an SSE run event or a
+ * POST reply, in any order. Each state carries the hub's `epoch` (process start) and a `rev` that
+ * only grows within it; every cache that shows the run gets the newest state seen so far, so a
+ * slow reply never brings back an older one, while a restarted hub's states replace the old process's.
+ */
+const newerSum = (a, b) => !b || (Number(a?.epoch) || 0) > (Number(b?.epoch) || 0) || ((Number(a?.epoch) || 0) === (Number(b?.epoch) || 0) && (Number(a?.rev) || 0) >= (Number(b?.rev) || 0));
+export function reconcileTaskSummary(runId, incoming) {
+  const known = st.taskSums[runId];
+  const best = incoming && newerSum(incoming, known) ? incoming : known || incoming || null;
+  if (best) st.taskSums[runId] = best;
+  for (const r of [st.runs.find((x) => x.id === runId), st.runDetails[runId]?.data]) if (r && best) r.taskSummary = best;
+}
+
+/** Ask the hub for a run's task summary (`retry` asks again after an error or for a new one). */
+export async function requestTaskSummary(runId, { retry = false, quiet = false, epoch = 0 } = {}) {
+  st.ui.runs.taskAsked[runId] = { at: Date.now(), epoch };
+  const call = () => api(`/api/runs/${enc(runId)}/task-summary`, { method: 'POST', body: { retry } });
+  const r = quiet ? await call().then((value) => ({ ok: true, value }), () => ({ ok: false })) : await attempt('Summarize the task', call, { busy: `tasksum:${runId}` });
+  if (r.ok && r.value?.summary) { reconcileTaskSummary(runId, r.value.summary); invalidate(); }
+}
+
+/**
+ * An opened run whose task has no summary yet asks for one, once per page (again after 30 s if the
+ * hub still says "not summarized", e.g. it restarted while the job waited). Nothing is asked for
+ * runs nobody opens, so archives are never summarized in bulk.
+ */
+export function ensureTaskSummary(run) {
+  const ts = run?.taskSummary;
+  if (ts?.status !== 'none') return;
+  const asked = st.ui.runs.taskAsked[run.id];
+  if (asked && asked.epoch === (ts.epoch || 0) && Date.now() - asked.at < 30_000) return; // a restarted hub (new epoch) is asked at once
+  requestTaskSummary(run.id, { quiet: true, epoch: ts.epoch || 0 });
 }
 
 /**
@@ -465,6 +502,7 @@ function onRun(run) {
     if (Array.isArray(run.history)) cur.data = { ...cur.data, ...run, flow: flow || cur.data.flow };
     else refreshRunSoon(run.id);
   }
+  reconcileTaskSummary(run.id, run.taskSummary);
   for (const det of Object.values(st.details)) {
     if (det.data?.runFull?.id === run.id) det.data.runFull = { ...det.data.runFull, ...run, flow: flow || det.data.runFull.flow };
   }

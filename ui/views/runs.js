@@ -1,12 +1,17 @@
-/** Runs: the list (search, active / finished) and one run (messages first; history and the flow behind tabs). */
+/**
+ * Runs: the list (search, active / finished, each run's agents beneath it) and one run: a compact
+ * header (status, step, actions, one line per role with its model and state, and only actionable
+ * alerts), then tabs: Messages, Roles, Task, Parameters, History, Flow.
+ */
 import { html, raw, cls } from '../lib/html.js';
 import { icon } from '../lib/icons.js';
 import { md } from '../lib/md.js';
 import * as F from '../lib/format.js';
+import { selectTask, paramLabel } from '../lib/task.js';
 import { st, invalidate, sessionById, runById, flowForRun, toast, isBusy, savePref } from '../lib/store.js';
 import { api, enc, token as apiToken } from '../lib/api.js';
-import { attempt, loadRun, refreshSoon, runArchive, loadRunArchive, requestSummary } from '../lib/ops.js';
-import { agentMark, btn, chip, empty, secHead, sessionChip, skeleton, timeAgo, lamp, transportChip, runHref, kv, modelInfo } from './components.js';
+import { attempt, loadRun, refreshSoon, runArchive, loadRunArchive, requestSummary, requestTaskSummary } from '../lib/ops.js';
+import { agentMark, btn, chip, empty, secHead, sessionChip, skeleton, timeAgo, lamp, transportChip, runHref, convHref, modelInfo, helpTip } from './components.js';
 import { flowDiagram, pipelineStrip, routesText, roleLabel } from './diagram.js';
 import { openDialog, openStartRun } from './dialogs.js';
 import { foldTools, toolFromMessage, itemsFromTranscript, toolSwitches } from './tools.js';
@@ -14,16 +19,37 @@ import { foldTools, toolFromMessage, itemsFromTranscript, toolSwitches } from '.
 const RUN_LAMP = { starting: 'waiting', running: 'working', done: 'done', failed: 'attention', stopped: 'ended' };
 const LAUNCH_CHIP = { pending: ['queued', 'muted'], launching: ['launching', 'live'], 'awaiting-user': ['waiting for you', 'attn'], registered: ['registered', 'done'], failed: ['failed', 'attn'], cancelled: ['cancelled', 'muted'] };
 const APP_NAME = { 'codex-app': 'ChatGPT / Codex app', 'claude-desktop': 'Claude desktop' };
+const PROVIDER = { 'claude-cli': 'Claude CLI', 'codex-cli': 'Codex CLI', 'codex-app': 'Codex app', 'claude-desktop': 'Claude desktop' };
 const ACTIVE = new Set(['starting', 'running']);
 const FINISHED = new Set(['done', 'failed', 'stopped']);
 export const isActiveRun = (r) => ACTIVE.has(r?.status);
+const TABS = [['messages', 'Messages'], ['roles', 'Roles'], ['task', 'Task'], ['params', 'Parameters'], ['history', 'History'], ['flow', 'Flow']];
+const TAB_IDS = TABS.map(([v]) => v);
+const domId = (...parts) => parts.join('-').replace(/[^\w-]/g, '_');
+
+// A narrow window shows one column: the run, with the list collapsed until asked for.
+const mqRunsNarrow = window.matchMedia('(max-width: 760px)');
+mqRunsNarrow.addEventListener?.('change', () => {
+  // Narrowing the window folds the list away: focus inside it goes to the toggle, not to the page.
+  if (runsListHidden() && document.getElementById('runs-list')?.contains(document.activeElement)) st.ui.focus = '#runs-list-toggle';
+  invalidate();
+});
+export function runsListHidden() { return mqRunsNarrow.matches ? !st.ui.runs.narrowOpen : !!st.ui.runs.listHidden; }
+
+/** Hiding the list while focus is inside it gives focus back to its toggle. */
+function hideRunsList() {
+  if (document.getElementById('runs-list')?.contains(document.activeElement)) st.ui.focus = '#runs-list-toggle';
+  if (mqRunsNarrow.matches) st.ui.runs.narrowOpen = false;
+  else { st.ui.runs.listHidden = true; savePref('runsListHidden', true); }
+}
+/** A run was picked on a narrow window: show it (the list folds away again). */
+export function runPicked() { if (mqRunsNarrow.matches && st.ui.runs.narrowOpen) hideRunsList(); }
 
 // ------------------------------------------------------------------ list
-/** What a run is about: its task-like parameter, else its first text parameter. */
+/** What a run is about, on one line: its task parameter (selectTask), never another long parameter. */
 export function runTask(r) {
-  const p = F.obj(r?.params);
-  const key = ['task', 'goal', 'topic', 'feature', 'description', 'prompt', 'spec'].find((k) => typeof p[k] === 'string' && p[k].trim()) || Object.keys(p).find((k) => typeof p[k] === 'string' && p[k].trim().length > 8);
-  return key ? F.oneLine(p[key]) : '';
+  const t = selectTask(r?.params);
+  return t && !t.empty ? F.oneLine(t.text) : '';
 }
 
 /** Where a run works: its own worktree repo, else the bound sessions' projects. */
@@ -44,16 +70,87 @@ function statusChip(r) {
   return chip(r.outcome || r.status || 'stopped', 'muted');
 }
 
-export function runItem(r, selected) {
+/** Every role of a run: the flow's, then any bound or launched role the flow does not list. */
+function runRoles(run, flow) {
+  const out = Object.keys(F.obj(flow?.roles));
+  for (const r of [...Object.keys(F.obj(run?.bindings)), ...Object.keys(F.obj(run?.launch))]) if (!out.includes(r)) out.push(r);
+  return out;
+}
+
+/**
+ * The launch behind a role's current session. A registered launch belongs to its session, not to the
+ * role slot it started in: after a swap the role shows the launch of the session now bound to it
+ * (as the hub's launchOf does), and a bound session the run did not launch has none. A role still
+ * starting (nothing registered) keeps its own launch.
+ */
+export function launchFor(run, role) {
+  const own = run?.launch?.[role] || null;
+  const sid = run?.bindings?.[role];
+  if (!sid) return own;
+  const bySession = Object.values(F.obj(run.launch)).find((L) => L?.sessionId === sid && L.state === 'registered');
+  if (bySession) return bySession;
+  return own && !(own.state === 'registered' && own.sessionId && own.sessionId !== sid) ? own : null;
+}
+
+/**
+ * One role as the run sees it: its session (if the hub still knows it), its launch, provider and an
+ * honest state: launch states first (queued, waiting for you, failed …), then the session's status,
+ * "session missing" when the bound session is gone, "unbound" when nothing was ever bound.
+ */
+function roleView(run, role) {
+  const sid = run.bindings?.[role] || null;
+  const L = launchFor(run, role);
+  const s = sid ? sessionById(sid) : null;
+  const expecting = !!(sid && run.expecting?.sessionId === sid);
+  let state;
+  if (L && L.state !== 'registered') { const [label, kind] = LAUNCH_CHIP[L.state] || [L.state || 'unknown', 'muted']; state = { label, kind, title: L.state === 'awaiting-user' ? 'Open the link and press Send; the role joins once its startup prompt reaches the hub' : null }; }
+  else if (sid && !s) state = { label: 'session missing', kind: 'attn', title: `The hub no longer lists session ${sid} (forgotten or removed)` };
+  else if (s) { const k = F.statusKey(s); state = { label: F.STATUS[k].label.toLowerCase(), kind: k === 'attention' ? 'attn' : k === 'working' ? 'live' : 'muted', title: F.statusTitle(s) }; }
+  else state = { label: L ? 'not registered yet' : 'unbound', kind: 'muted', title: L ? null : 'No session is bound to this role' };
+  const agent = s?.agent || L?.agent || (String(L?.provider || '').startsWith('claude') ? 'claude' : String(L?.provider || '').startsWith('codex') ? 'codex' : null);
+  const provider = L ? PROVIDER[L.provider] || F.humanize(L.provider || L.agent || '') : s ? F.agentLabel(s.agent) : '';
+  return { role, sid, L, s, expecting, state, agent, provider };
+}
+
+/** The model a role runs: observed, else requested at launch, else honestly unknown (a desktop app picks its own). */
+function roleModel(v, { compact = false } = {}) {
+  if (v.L?.assisted) {
+    return v.s?.model
+      ? html`${modelInfo(v.s, { requested: null, compact })}<span class="dim model-note" title="The hub cannot set a desktop app's model">(chosen in the app)</span>`
+      : html`<span class="model model-unknown dim" title="The hub cannot set a desktop app's model; it shows once the session reports it">${icon('model', 13)}model chosen in the app</span>`;
+  }
+  return modelInfo(v.s, { requested: v.L ? v.L.model || null : undefined, compact });
+}
+
+function runKid(run, flow, role) {
+  const v = roleView(run, role);
+  const label = roleLabel(flow, role);
+  const who = v.s
+    ? html`<a class="rkid-name" href="${convHref(v.s.id)}" title="${`${F.sessionTitle(v.s)} (${v.provider}) · ${v.s.id}`}">${agentMark(v.agent)}<span class="rkid-prov">${v.provider}</span><span class="rkid-sess">${F.sessionTitle(v.s)}</span></a>`
+    : html`<span class="rkid-name rkid-none" title="${v.sid ? `Bound to ${v.sid}, which the hub no longer lists` : v.L ? 'No session has registered for this role yet' : 'No session is bound to this role'}">${agentMark(v.agent)}<span class="rkid-prov">${v.provider || 'no session'}</span>${v.sid ? html`<span class="rkid-sess mono">${F.shortId({ id: v.sid })}</span>` : ''}</span>`;
+  return html`<li class="rkid" data-key="${role}"><span class="rkid-top"><span class="rkid-role">${label}</span>${chip(v.state.label, v.state.kind, v.state.title)}${v.expecting ? chip('its turn', 'live') : ''}</span><span class="rkid-sub">${who}${roleModel(v, { compact: true })}</span></li>`;
+}
+
+/** A run in a list: a disclosure for its agents beside (never inside) the link to the run. `ctx` keeps ids unique per list. */
+export function runItem(r, selected, { ctx = 'rl' } = {}) {
   const flow = flowForRun(r);
   const step = F.arr(flow?.steps).find((s) => s.id === r.step);
   const task = runTask(r);
   const repo = runRepo(r);
-  return html`<li data-key="${r.id}"><a class="${cls('ritem', selected && 'is-active', `rs-${r.status}`)}" href="${runHref(r.id)}"${selected ? raw(' aria-current="page"') : ''}>
-    <span class="ritem-top">${lamp(RUN_LAMP[r.status] || 'idle')}<span class="ritem-name">${flow?.name || r.flowId}</span><span class="mono dim">${r.id}</span><span class="grow"></span>${statusChip(r)}</span>
-    ${task ? html`<span class="ritem-task" title="${task}">${F.clip(task, 110)}</span>` : ''}
-    <span class="ritem-sub">${repo ? html`<span class="ritem-repo" title="${repo.path || ''}">${icon('repos', 12)}${repo.name}</span>` : ''}<span>${r.status === 'starting' ? 'launching sessions' : r.status === 'running' ? `at ${step?.label || r.step || '?'}` : r.step ? `ended at ${step?.label || r.step}` : 'ended before its first step'}</span><span class="ritem-cast">${Object.values(F.obj(r.bindings)).map((sid) => agentMark(sessionById(sid)?.agent))}</span><span class="grow"></span><time title="${F.stamp(r.createdAt)}">${F.clock(r.createdAt)} · ${F.rel(r.createdAt)}</time></span>
-  </a></li>`;
+  const open = !!st.ui.runs.expanded[r.id];
+  const kidsId = domId(ctx, 'agents', r.id);
+  const roles = runRoles(r, flow);
+  return html`<li data-key="${r.id}" class="ritem-li">
+    <div class="ritem-row">
+      <button type="button" class="ritem-disc" data-act="run-expand" data-id="${r.id}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${kidsId}" aria-label="${`${open ? 'Hide' : 'Show'} the agents of run ${r.id}`}" title="${`${open ? 'Hide' : 'Show'} its ${F.plural(roles.length, 'agent')}`}">${icon(open ? 'chevD' : 'chevR', 14)}</button>
+      <a class="${cls('ritem', selected && 'is-active', `rs-${r.status}`)}" href="${runHref(r.id)}"${selected ? raw(' aria-current="page"') : ''}>
+        <span class="ritem-top">${lamp(RUN_LAMP[r.status] || 'idle')}<span class="ritem-name" title="${flow?.name || r.flowId}">${flow?.name || r.flowId}</span><span class="mono dim">${r.id}</span><span class="grow"></span>${statusChip(r)}</span>
+        ${task ? html`<span class="ritem-task" title="${F.clip(task, 600)}">${F.clip(task, 110)}</span>` : ''}
+        <span class="ritem-sub">${repo ? html`<span class="ritem-repo" title="${repo.path || ''}">${icon('repos', 12)}${repo.name}</span>` : ''}<span>${r.status === 'starting' ? 'launching sessions' : r.status === 'running' ? `at ${step?.label || r.step || '?'}` : r.step ? `ended at ${step?.label || r.step}` : 'ended before its first step'}</span><span class="ritem-cast">${Object.values(F.obj(r.bindings)).map((sid) => agentMark(sessionById(sid)?.agent))}</span><span class="grow"></span><time title="${F.stamp(r.createdAt)}">${F.clock(r.createdAt)} · ${F.rel(r.createdAt)}</time></span>
+      </a>
+    </div>
+    <ul class="ritem-kids" id="${kidsId}" aria-label="${`Agents of run ${r.id}`}"${open ? '' : raw(' hidden')}>${open ? (roles.length ? roles.map((role) => runKid(r, flow, role)) : html`<li class="rkid dim">No roles.</li>`) : ''}</ul>
+  </li>`;
 }
 
 export function filteredRuns() {
@@ -80,11 +177,12 @@ function checkResult(c, key) {
   const state = c.skipped ? 'skipped' : c.pass ? 'pass' : 'fail';
   const glyph = state === 'pass' ? icon('check', 14) : state === 'fail' ? icon('x', 14) : raw('<span class="skip-dash" aria-hidden="true">–</span>');
   const open = !!st.ui.runs.open[key];
-  return html`<li class="${cls('cres', `cres-${state}`)}">
-    <button type="button" class="cres-btn" data-act="toggle-check" data-k="${key}" aria-expanded="${open ? 'true' : 'false'}"${c.detail ? '' : raw(' disabled')}>
+  const did = domId('chk', key);
+  return html`<li class="${cls('cres', `cres-${state}`)}" id="${did}">
+    <button type="button" class="cres-btn" data-act="toggle-check" data-k="${key}" aria-expanded="${open ? 'true' : 'false'}"${c.detail ? raw(` aria-controls="${did}-detail"`) : raw(' disabled')}>
       <span class="cres-glyph">${glyph}</span><span class="cres-label">${c.label || c.id}</span><span class="cres-state">${state === 'pass' ? 'passed' : state === 'fail' ? 'failed' : 'skipped'}</span>${c.ms ? html`<span class="dim">${F.duration(c.ms)}</span>` : ''}${c.detail ? icon(open ? 'chevD' : 'chevR', 14) : ''}
     </button>
-    ${open && c.detail ? html`<pre class="cres-detail">${c.detail}</pre>` : ''}
+    ${open && c.detail ? html`<pre class="cres-detail" id="${`${did}-detail`}">${c.detail}</pre>` : ''}
   </li>`;
 }
 
@@ -153,44 +251,70 @@ function histItem(h, run, flow, i, isLast) {
   </li>`;
 }
 
-function launchInfo(L) {
-  if (!L) return '';
-  const [label, kind] = LAUNCH_CHIP[L.state] || [L.state || '?', 'muted'];
-  const resume = L.sessionId ? (L.agent === 'claude' ? `claude --resume ${L.sessionId.replace(/^claude:/, '')}` : `codex resume ${L.sessionId.replace(/^codex:/, '')}`) : null;
-  return html`<div class="launch-info">
-    <p class="launch-line">${chip(`fresh ${L.provider || L.agent}`, 'muted')}${chip(label, kind)}${L.pid ? html`<span class="mono dim">pid ${L.pid}</span>` : ''}${L.sandbox ? html`<span class="dim">sandbox <span class="mono">${L.sandbox}</span></span>` : ''}${L.permissionMode ? html`<span class="dim">mode <span class="mono">${L.permissionMode}</span></span>` : ''}${L.exit ? html`<span class="dim">exited ${L.exit.code ?? L.exit.signal ?? ''}${L.killed ? ` (${L.killed.why})` : ''}</span>` : ''}</p>
-    <p class="dim mono launch-cwd" title="${L.cwd}">${F.shortPath(L.cwd)}</p>
-    ${L.assisted && /^(codex:\/\/threads\/new|claude:\/\/code\/new)\?/.test(String(L.url || '')) && L.state === 'awaiting-user' ? html`<p class="launch-line"><a class="btn btn-primary btn-sm" href="${L.url}">Open in ${APP_NAME[L.provider] || 'the app'}</a><span class="dim">Opens a new task with the folder and a startup prompt filled in. ${L.provider === 'claude-desktop' ? 'Confirm the folder, then press Send.' : 'Press Send.'} The role joins once that prompt reaches the hub.</span></p>` : ''}
-    ${L.error ? html`<pre class="launch-error">${L.error}</pre>` : ''}
-    ${L.logFile ? html`<p class="dim">log <span class="mono">${F.shortPath(L.logFile)}</span></p>` : ''}
-    ${resume && L.state === 'registered' && !L.assisted ? html`<p class="dim">resume <span class="mono">${resume}</span></p>` : ''}
-  </div>`;
+/** The resume command of a CLI session (never for a desktop app's thread). */
+function resumeCommand(sid, agent) {
+  if (!sid) return null;
+  const id = String(sid).replace(/^\w+:/, '');
+  return agent === 'claude' ? `claude --resume ${id}` : agent === 'codex' ? `codex resume ${id}` : null;
 }
 
-/** Which roles are held between steps: a fresh CLI role by its own launch setting, a desktop role never, a bound session by the run's hold. */
+/** Desktop app deep link while it waits for you to press Send. */
+function assistedOpen(L, { short = false } = {}) {
+  if (!(L?.assisted && /^(codex:\/\/threads\/new|claude:\/\/code\/new)\?/.test(String(L.url || '')) && L.state === 'awaiting-user')) return '';
+  return html`<a class="btn btn-primary btn-sm" href="${L.url}">Open in ${APP_NAME[L.provider] || 'the app'}</a><span class="dim">${short ? (L.provider === 'claude-desktop' ? 'Confirm the folder, then press Send.' : 'Then press Send.') : html`Opens a new task with the folder and a startup prompt filled in. ${L.provider === 'claude-desktop' ? 'Confirm the folder, then press Send.' : 'Press Send.'} The role joins once that prompt reaches the hub.`}</span>`;
+}
+
+/** Diagnostics behind a role's "Launch details": process, permissions, paths, ids, resume command. */
+function launchDetails(v) {
+  const { L, s, sid } = v;
+  const rows = [];
+  if (L) {
+    const [label, kind] = LAUNCH_CHIP[L.state] || [L.state || '?', 'muted'];
+    rows.push(['Launch', html`${chip(`fresh ${PROVIDER[L.provider] || L.provider || L.agent}`, 'muted')}${chip(label, kind)}${L.assisted ? chip('assisted: you press Send', 'muted') : ''}`]);
+    if (L.pid) rows.push(['Process', html`<span class="mono">pid ${L.pid}</span>${L.exit ? html` <span class="dim">exited ${L.exit.code ?? L.exit.signal ?? ''}${L.killed ? ` (${L.killed.why})` : ''}</span>` : ''}`]);
+    if (L.sandbox || L.permissionMode) rows.push(['Permissions', html`${L.sandbox ? html`sandbox <span class="mono">${L.sandbox}</span> ` : ''}${L.permissionMode ? html`mode <span class="mono">${L.permissionMode}</span>` : ''}`]);
+    if (L.model) rows.push(['Requested model', html`<span class="mono">${L.model}</span>`]);
+    if (L.cwd) rows.push(['Folder', html`<span class="mono path">${L.cwd}</span>`]);
+    if (L.logFile) rows.push(['Log', html`<span class="mono path">${L.logFile}</span>`]);
+    if (L.startedAt) rows.push(['Started', timeAgo(L.startedAt)]);
+    if (L.registeredAt) rows.push(['Registered', timeAgo(L.registeredAt)]);
+  } else if (s?.cwd) rows.push(['Folder', html`<span class="mono path">${s.cwd}</span>`]);
+  if (sid) rows.push(['Session id', html`<span class="mono path">${sid}</span>`]);
+  const resume = !L?.assisted && (!L || L.state === 'registered') ? resumeCommand(sid, s?.agent || L?.agent) : null;
+  if (resume) rows.push(['Resume', html`<code class="mono path">${resume}</code>`]);
+  return rows.length ? html`<dl class="kv launch-kv">${rows.map(([k, val]) => html`<div class="kv-row"><dt>${k}</dt><dd>${val}</dd></div>`)}</dl>` : html`<p class="dim">Nothing launched or bound yet.</p>`;
+}
+
+/**
+ * Is a role held between steps? The hub's policy (FlowEngine.holdsFor): the run's hold, or the own
+ * hold of the launch behind the role's current session. A launch's `hold: false` does not override
+ * the run's hold, and a desktop role is held like any other when the run holds.
+ */
 export function roleHeld(run, role) {
-  const L = run.launch?.[role];
-  if (L) return !L.assisted && L.hold !== false;
-  return !!run.hold;
+  return !!(run?.hold || launchFor(run, role)?.hold);
 }
 function holdSummary(run, flow) {
-  const roles = Object.keys(F.obj(flow?.roles)).length ? Object.keys(F.obj(flow.roles)) : Object.keys(F.obj(run.bindings));
+  const roles = runRoles(run, flow);
   const held = roles.filter((r) => roleHeld(run, r));
   const text = !held.length ? 'off' : held.length === roles.length ? 'on for every role' : `on for ${held.map((r) => roleLabel(flow, r).toLowerCase()).join(', ')}; off for ${roles.filter((r) => !held.includes(r)).map((r) => roleLabel(flow, r).toLowerCase()).join(', ')}`;
   return html`<p class="dim">Held between steps: <strong>${text}</strong></p>`;
 }
 
-function castList(run, flow) {
-  const roles = Object.keys(F.obj(flow?.roles)).length ? Object.keys(F.obj(flow.roles)) : Object.keys(F.obj(run.bindings));
-  return html`<ul class="cast-list">${roles.map((role) => {
-    const sid = run.bindings?.[role];
-    const L = run.launch?.[role];
-    const s = sid ? sessionById(sid) : null;
-    const expecting = run.expecting?.sessionId && run.expecting.sessionId === sid;
-    return html`<li class="${cls('cast-row', expecting && 'is-expecting')}"><span class="cast-role-l">${roleLabel(flow, role)}</span>${sid ? sessionChip(sid) : html`<span class="dim">${L ? 'not registered yet' : 'unbound'}</span>`}${expecting ? html`<span class="chip chip-live">${lamp('working')}its turn</span>` : ''}${roleHeld(run, role) ? chip('held between steps', 'muted') : ''}
-      ${L?.assisted ? html`${s?.model ? modelInfo(s, { requested: null }) : ''}<span class="dim" title="The hub cannot set a desktop app's model">${s?.model ? '(chosen in the app)' : 'model chosen in the app'}</span>` : modelInfo(s, { requested: L ? L.model || null : undefined })}
-      ${launchInfo(L)}</li>`;
-  })}</ul>`;
+/** A role's full card (Roles tab): identity, model and state always visible; diagnostics behind Launch details. */
+function roleCard(run, flow, role) {
+  const v = roleView(run, role);
+  const key = `${run.id}:${role}`;
+  const open = !!st.ui.runs.roleOpen[key];
+  const did = domId('launch', run.id, role);
+  const L = v.L;
+  return html`<li class="${cls('cast-row', v.expecting && 'is-expecting')}" data-key="${`role-${role}`}">
+    <div class="cast-head"><span class="cast-role-l">${roleLabel(flow, role)}</span>${agentMark(v.agent)}<span class="cast-prov">${v.provider || 'no session'}</span>${v.sid && v.s ? sessionChip(v.sid) : v.sid ? html`<span class="schip schip-unknown mono" title="${v.sid}">${F.shortId({ id: v.sid })}</span>` : ''}${chip(v.state.label, v.state.kind, v.state.title)}${v.expecting ? html`<span class="chip chip-live">${lamp('working')}its turn</span>` : ''}${roleHeld(run, role) ? chip('held between steps', 'muted') : ''}</div>
+    <div class="cast-model">${roleModel(v)}</div>
+    ${assistedOpen(L) ? html`<p class="launch-line">${assistedOpen(L)}</p>` : ''}
+    ${L?.error ? html`<pre class="launch-error">${L.error}</pre>` : ''}
+    ${L || v.sid ? html`<button type="button" class="disc-btn" id="${`${did}-btn`}" data-act="role-details" data-k="${key}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${did}">${icon(open ? 'chevD' : 'chevR', 14)}<span>Launch details</span></button>
+    <div class="launch-info" id="${did}"${open ? '' : raw(' hidden')}>${open ? launchDetails(v) : ''}</div>` : ''}
+  </li>`;
 }
 
 function workspaceSection(run) {
@@ -332,45 +456,210 @@ function messageRole(run, flow) {
   </form>`;
 }
 
+// ------------------------------------------------------------------ detail: header
+/** Only what needs you: a failed start, a role that could not start, a desktop app waiting for Send, failed checks. */
+function runAlerts(run, flow, { startFailed = false } = {}) {
+  const items = [];
+  for (const role of runRoles(run, flow)) {
+    const L = launchFor(run, role);
+    if (!L) continue;
+    if (assistedOpen(L)) items.push(html`<li class="ralert ralert-act" data-key="${`open-${role}`}">${icon('external', 14)}<span><strong>${roleLabel(flow, role)}</strong> waits for you in ${APP_NAME[L.provider] || 'the app'}.</span>${assistedOpen(L, { short: true })}</li>`);
+    if (!startFailed && roleFailed(L)) items.push(html`<li class="ralert ralert-attn" data-key="${`fail-${role}`}">${icon('alert', 14)}<span><strong>${roleLabel(flow, role)}</strong> could not start${L.error ? html`: <span class="ralert-msg">${F.clip(F.oneLine(L.error), 160)}</span>` : ''}</span><button type="button" class="linkbtn" data-act="run-role-details" data-run="${run.id}" data-role="${role}">Launch details</button></li>`);
+  }
+  for (const [stepId, got] of latestChecksByStep(run)) {
+    const step = F.arr(flow?.steps).find((s) => s.id === stepId);
+    got.checks.forEach((c, i) => {
+      if (c.pass || c.skipped) return;
+      items.push(html`<li class="ralert ralert-attn" data-key="${`chk-${stepId}-${i}`}">${icon('x', 14)}<span>Check <strong>${c.label || c.id}</strong> failed on ${step?.label || stepId} ${timeAgo(got.ts)}</span><button type="button" class="linkbtn" data-act="run-check-details" data-run="${run.id}" data-k="${`${run.id}:${stepId}:${i}`}">Check details</button></li>`);
+    });
+  }
+  return items.length ? html`<ul class="run-alerts" aria-label="Needs attention">${items}</ul>` : '';
+}
+
+const roleFailed = (L) => !!L && (L.state === 'failed' || (!!L.error && L.state !== 'registered'));
+
+/** The run could not start: what failed, and a way to each failed role's launch details. */
+function startFailedBanner(run, flow) {
+  const note = F.arr(run.history).find((h) => h.event === 'launch-failed')?.note || '';
+  const failed = runRoles(run, flow).filter((role) => roleFailed(launchFor(run, role)));
+  return html`<div class="banner banner-attn" role="alert">${icon('alert')}<div><strong>The run could not start</strong><pre class="launch-error">${note}</pre><p>Every process it launched was stopped; no session was left running unbound.${failed.map((role) => html` <button type="button" class="linkbtn" data-act="run-role-details" data-run="${run.id}" data-role="${role}">${roleLabel(flow, role)} launch details</button>`)}</p></div></div>`;
+}
+
+/** One line per role: role, provider, session (truncated, full name in its title), model and state. */
+function roleStrip(run, flow) {
+  const roles = runRoles(run, flow);
+  if (!roles.length) return '';
+  return html`<ul class="rstrip" aria-label="Roles">${roles.map((role) => {
+    const v = roleView(run, role);
+    return html`<li class="${cls('rstrip-item', v.expecting && 'is-turn')}" data-key="${role}">
+      <span class="rstrip-role">${roleLabel(flow, role)}</span>
+      <span class="rstrip-who">${agentMark(v.agent)}<span class="rstrip-prov">${v.provider || 'no session'}</span>${v.s ? html`<a class="rstrip-name" href="${convHref(v.s.id)}" title="${`${F.sessionTitle(v.s)} · ${v.s.id}`}">${F.sessionTitle(v.s)}</a>` : ''}</span>
+      <span class="rstrip-model">${roleModel(v, { compact: true })}</span>
+      <span class="rstrip-state">${chip(v.state.label, v.state.kind, v.state.title)}${v.expecting ? html`<span class="chip chip-live">${lamp('working')}its turn</span>` : ''}</span>
+    </li>`;
+  })}</ul>`;
+}
+
+/** The task in one or two lines: the AI summary when there is one, else a labelled preview, and a link to the Task tab. */
+function taskLine(run) {
+  const t = selectTask(run.params);
+  if (!t || t.empty) return '';
+  const ts = run.taskSummary;
+  const ai = ts?.status === 'done' && ts.text;
+  const short = ts?.status === 'short';
+  return html`<p class="run-task">${ai ? html`<span class="chip chip-ai" title="${`Task summary written by the hub's LLM${ts.model ? ` (${ts.model})` : ''}, not by a person or an agent`}">AI summary</span>` : html`<span class="chip chip-muted" title="${short ? 'The whole task' : 'The start of the task, clipped; not a summary'}">${short ? 'Task' : 'Preview'}</span>`}<span class="run-task-text">${ai ? ts.text : short ? F.oneLine(t.text) : F.clip(F.oneLine(t.text), 220)}</span><button type="button" class="linkbtn" data-act="run-tab" data-v="task">Read the task</button></p>`;
+}
+
+function statusLine(run, flow) {
+  const step = F.arr(flow?.steps).find((s) => s.id === run.step);
+  const ended = F.toMs(run.endedAt);
+  if (run.status === 'starting') return html`Launching ${F.plural(Object.keys(F.obj(run.launch)).length, 'fresh session')}: ${Object.values(F.obj(run.launch)).filter((L) => L.state === 'registered').length} registered so far. The first step starts once every role has registered.`;
+  if (run.status === 'running') return html`At <strong>${step?.label || run.step || '?'}</strong>${run.expecting?.sessionId ? html`, waiting on ${sessionChip(run.expecting.sessionId, { showStatus: false })}` : ''}. Started ${timeAgo(run.createdAt)}${Date.now() - (F.toMs(run.createdAt) || Date.now()) > 60e3 ? `, running for ${F.since(run.createdAt)}` : ''}.`;
+  return html`${run.step ? html`Ended at <strong>${step?.label || run.step}</strong>` : 'Ended before its first step'}${run.outcome ? html` with outcome <strong>${run.outcome}</strong>` : ''}${ended ? html` ${timeAgo(ended)} after ${F.duration(ended - (F.toMs(run.createdAt) || ended))}` : ''}.`;
+}
+
+// ------------------------------------------------------------------ detail: tab panels
+function rolesPanel(run, flow) {
+  const roles = runRoles(run, flow);
+  return html`<section class="run-roles" aria-label="Roles">
+    ${roles.length ? html`<ul class="cast-list">${roles.map((role) => roleCard(run, flow, role))}</ul>` : html`<p class="dim">This run has no roles.</p>`}
+    ${holdSummary(run, flow)}
+    ${workspaceSection(run)}
+  </section>`;
+}
+
+function taskSummaryCard(run, ts) {
+  const busy = isBusy(`tasksum:${run.id}`);
+  const again = (label, retry) => html`<button type="button" class="linkbtn" data-act="${retry ? 'task-sum-retry' : 'task-sum-request'}" data-id="${run.id}"${busy ? raw(' disabled') : ''}>${label}</button>`;
+  switch (ts?.status) {
+    case 'short': return '';
+    case 'done': return html`<div class="hubsum task-sum">
+      <p class="hubsum-head">${icon('sum', 14)}<span class="strong">Task summary</span><span class="chip chip-ai" title="${`Written by the hub's LLM${ts.model ? ` (${ts.model})` : ''}, not by a person or an agent`}">AI${ts.model ? html` · ${F.modelShort(ts.model)}` : ''}</span></p>
+      <p class="hubsum-text">${ts.text}</p>
+      ${ts.regenError ? html`<p class="task-prov err-text" role="status">${icon('alert', 13)} Regenerating failed${ts.regenAt ? html` ${timeAgo(ts.regenAt)}` : ''}: ${ts.regenError}. This summary is the previous one.</p>` : ''}
+      <p class="task-prov dim">Written by the hub's LLM${ts.model ? html` (<span class="mono">${ts.model}</span>)` : ''} from the <code>${ts.field}</code> parameter (${F.num(ts.sourceChars || 0)} characters)${ts.ts ? html`, ${timeAgo(ts.ts)}` : ''}. The original is below, unchanged. ${again('Regenerate', true)}</p>
+    </div>`;
+    case 'pending': return html`<p class="hubsum hubsum-state dim" role="status">${icon('refresh', 14, 'spin')} Summarizing the task with the hub's LLM…</p>`;
+    case 'error': return html`<p class="hubsum hubsum-state" role="status"><span class="err-text">${icon('alert', 14)} The task summary failed${ts.error ? `: ${ts.error}` : ''}.</span> ${again('Retry', true)}</p>`;
+    case 'deferred': return html`<p class="hubsum hubsum-state dim" role="status">${icon('clock', 14)} The hub has too many summaries queued. ${again('Ask again', false)}</p>`;
+    case 'unavailable': return html`<p class="hubsum hubsum-state dim" title="${ts.error || ''}">${icon('info', 14)} No AI summary: the hub's LLM is off. The full task is below.</p>`;
+    case 'none': return html`<p class="hubsum hubsum-state dim">${icon('sum', 14)} Not summarized yet. ${again('Summarize now', false)}</p>`;
+    default: return '';
+  }
+}
+
+function taskPanel(run) {
+  const t = selectTask(run.params);
+  if (!t) return empty('This run has no task.', 'Its flow takes no task parameter (task, goal, topic, feature, description, prompt or spec). Its settings are under Parameters.');
+  if (t.empty) return empty('The task was left empty.', `The run started without a ${t.key}: the session was told what to do some other way (it may already have been working).`);
+  const plain = !!st.ui.runs.taskPlain[run.id];
+  const seg = (v, label) => html`<button type="button" class="${cls('seg-btn', plain === v && 'is-on')}" data-act="task-view" data-id="${run.id}" data-v="${v ? 'plain' : 'md'}" aria-pressed="${plain === v ? 'true' : 'false'}">${label}</button>`;
+  return html`<section class="task-view">
+    ${taskSummaryCard(run, run.taskSummary)}
+    <section class="task-orig" aria-labelledby="task-orig-h">
+      <div class="sec-head"><h3 class="sec-title" id="task-orig-h">Original task</h3><span class="sec-meta">the <code>${t.key}</code> parameter · ${F.num(t.text.length)} characters</span><div class="sec-actions"><div class="seg seg-sm" role="group" aria-label="Show the task as">${seg(false, 'Formatted')}${seg(true, 'Plain text')}</div></div></div>
+      ${plain ? html`<pre class="task-plain">${t.text}</pre>` : html`<div class="task-md md">${raw(md(t.text))}</div>`}
+    </section>
+  </section>`;
+}
+
+function paramValue(v) {
+  if (typeof v === 'boolean') return html`<span>${v ? 'yes' : 'no'}</span>`;
+  if (typeof v === 'number') return html`<span class="mono">${String(v)}</span>`;
+  if (v === null || v === undefined) return html`<span class="dim">not set</span>`;
+  if (typeof v === 'string') {
+    if (v === '') return html`<span class="dim">empty</span>`;
+    return v.includes('\n') || v.length > 120 ? html`<pre class="param-pre">${v}</pre>` : html`<span class="mono param-v">${v}</span>`;
+  }
+  return html`<pre class="param-pre">${JSON.stringify(v, null, 2)}</pre>`;
+}
+
+function paramsPanel(run, flow) {
+  const t = selectTask(run.params);
+  const rows = Object.entries(F.obj(run.params)).filter(([k]) => k !== t?.key);
+  return html`<section class="run-params" aria-label="Parameters">
+    ${rows.length ? html`<dl class="kv params-kv">${rows.map(([k, v]) => {
+      const pl = paramLabel(k, flow?.params?.[k]);
+      const h = helpTip(`param:${run.id}:${k}`, pl.help, { label: pl.short, key: k });
+      return html`<div class="kv-row" data-key="${`p-${k}`}"><dt><span class="param-l">${pl.short}</span>${h.button}</dt><dd>${paramValue(v)}${h.text}</dd></div>`;
+    })}</dl>` : html`<p class="dim">${t ? 'No parameters besides the task.' : 'No parameters.'}</p>`}
+    ${t ? html`<p class="field-hint">The task (<code>${t.key}</code>)${t.empty ? ' was left empty; see' : ' is on'} the <button type="button" class="linkbtn" data-act="run-tab" data-v="task">Task</button> tab.</p>` : ''}
+  </section>`;
+}
+
+function flowPanel(run, flow) {
+  return html`${flow ? html`<div class="run-strip">${pipelineStrip(flow, run)}</div><div class="panel panel-flush">${flowDiagram(flow, { run, key: `run-${run.id}` })}</div>
+      <details class="disclosure"><summary>Steps and routes as text</summary>${routesText(flow)}</details>` : empty(`Flow “${run.flowId}” is not available.`, 'The run continues; only the picture is missing.')}
+    ${checksSection(run, flow) || html`<section>${secHead('Checks', { level: 3 })}<p class="dim">This flow has no checks.</p></section>`}`;
+}
+
+function historyPanel(run, flow, entry) {
+  const hasHistory = Array.isArray(run.history);
+  const history = F.arr(run.history);
+  return html`<section class="run-history">${entry?.loading ? html`<p class="dim">${icon('refresh', 14, 'spin')} updating</p>` : ''}${hasHistory ? (history.length ? html`<ol class="histlist">${history.map((h, i) => histItem(h, run, flow, i, i === history.length - 1))}</ol>` : html`<p class="dim">Nothing has happened yet.</p>`) : entry?.error ? empty("Couldn't load the run history.", entry.error, btn('Try again', { act: 'run-reload', data: { id: run.id } })) : skeleton(4)}</section>`;
+}
+
 // ------------------------------------------------------------------ detail
+function failedChecks(run) {
+  let n = 0;
+  for (const got of latestChecksByStep(run).values()) n += got.checks.filter((c) => !c.pass && !c.skipped).length;
+  return n;
+}
+
 function runDetail(run) {
   const flow = flowForRun(run);
   const entry = st.runDetails[run.id];
-  const hasHistory = Array.isArray(run.history);
   const history = F.arr(run.history);
-  const step = F.arr(flow?.steps).find((s) => s.id === run.step);
-  const params = Object.entries(F.obj(run.params));
-  const ended = F.toMs(run.endedAt);
-  const task = runTask(run);
-  const tab = ['messages', 'history', 'flow'].includes(st.ui.runs.tab) ? st.ui.runs.tab : 'messages';
-  const tabBtn = (v, label, count = null) => html`<button type="button" role="tab" id="${`runtab-${v}`}" class="${cls('tab', tab === v && 'is-on')}" data-act="run-tab" data-v="${v}" aria-selected="${tab === v ? 'true' : 'false'}" aria-controls="run-tabpanel">${label}${count != null ? html` <span class="count">${count}</span>` : ''}</button>`;
+  const tab = TAB_IDS.includes(st.ui.runs.tab) ? st.ui.runs.tab : 'messages';
+  const t = selectTask(run.params);
+  const failed = failedChecks(run);
+  const startFailed = run.status === 'failed' && history.some((h) => h.event === 'launch-failed');
+  const counts = {
+    messages: st.runArchive[run.id]?.messages?.total ?? null,
+    roles: runRoles(run, flow).length || null,
+    params: Object.keys(F.obj(run.params)).filter((k) => k !== t?.key).length,
+    history: Array.isArray(run.history) ? history.length : null,
+  };
+  const tabBtn = ([v, label]) => html`<button type="button" role="tab" id="${`runtab-${v}`}" class="${cls('tab', tab === v && 'is-on')}" data-act="run-tab" data-v="${v}" aria-selected="${tab === v ? 'true' : 'false'}" aria-controls="run-tabpanel" tabindex="${tab === v ? '0' : '-1'}">${label}${counts[v] != null ? html` <span class="count">${counts[v]}</span>` : ''}${v === 'flow' && failed ? html` <span class="count count-hot" title="${F.plural(failed, 'failed check')}"><span aria-hidden="true">${failed}</span><span class="sr-only">${F.plural(failed, 'failed check')}</span></span>` : ''}</button>`;
   let panel;
-  if (tab === 'history') panel = html`<section class="run-history">${entry?.loading ? html`<p class="dim">${icon('refresh', 14, 'spin')} updating</p>` : ''}${hasHistory ? (history.length ? html`<ol class="histlist">${history.map((h, i) => histItem(h, run, flow, i, i === history.length - 1))}</ol>` : html`<p class="dim">Nothing has happened yet.</p>`) : entry?.error ? empty("Couldn't load the run history.", entry.error, btn('Try again', { act: 'run-reload', data: { id: run.id } })) : skeleton(4)}</section>`;
-  else if (tab === 'flow') panel = html`<div class="panel panel-flush">${flow ? flowDiagram(flow, { run, key: `run-${run.id}` }) : empty(`Flow “${run.flowId}” is not available.`, 'The run continues; only the picture is missing.')}</div>
-      ${flow ? html`<details class="disclosure"><summary>Steps and routes as text</summary>${routesText(flow)}</details>` : ''}
-      <section>${secHead('Parameters', { level: 3 })}${params.length ? kv(params.map(([k, v]) => [flow?.params?.[k]?.label || F.humanize(k), typeof v === 'boolean' ? (v ? 'yes' : 'no') : String(v ?? ''), typeof v !== 'string' || String(v).length < 60])) : html`<p class="dim">No parameters.</p>`}</section>`;
+  if (tab === 'roles') panel = rolesPanel(run, flow);
+  else if (tab === 'task') panel = taskPanel(run);
+  else if (tab === 'params') panel = paramsPanel(run, flow);
+  else if (tab === 'history') panel = historyPanel(run, flow, entry);
+  else if (tab === 'flow') panel = flowPanel(run, flow);
   else panel = html`${archiveSection(run)}${run.status === 'running' ? messageRole(run, flow) : ''}`;
   return html`<section class="run-detail" aria-labelledby="run-title">
     <header class="detail-head">
       <div class="detail-id"><h2 id="run-title" class="detail-title">${flow?.name || run.flowId}</h2><span class="mono dim">${run.id}</span>${statusChip(run)}</div>
       ${runActions(run, flow)}
     </header>
-    ${task ? html`<p class="run-task" title="${task}">${F.clip(task, 400)}</p>` : ''}
-    ${run.status === 'failed' && history.some((h) => h.event === 'launch-failed') ? html`<div class="banner banner-attn" role="alert">${icon('alert')}<div><strong>The run could not start</strong><pre class="launch-error">${history.find((h) => h.event === 'launch-failed')?.note || ''}</pre><p>Every process it launched was stopped; no session was left running unbound.</p></div></div>` : ''}
-    <p class="detail-desc">${run.status === 'starting'
-      ? html`Launching ${F.plural(Object.keys(F.obj(run.launch)).length, 'fresh session')}: ${Object.values(F.obj(run.launch)).filter((L) => L.state === 'registered').length} registered so far. The first step starts once every role has registered.`
-      : run.status === 'running'
-      ? html`At <strong>${step?.label || run.step || '?'}</strong>${run.expecting?.sessionId ? html`, waiting on ${sessionChip(run.expecting.sessionId, { showStatus: false })}` : ''}. Started ${timeAgo(run.createdAt)}${Date.now() - (F.toMs(run.createdAt) || Date.now()) > 60e3 ? `, running for ${F.since(run.createdAt)}` : ''}.`
-      : html`Ended at <strong>${step?.label || run.step || '?'}</strong>${run.outcome ? html` with outcome <strong>${run.outcome}</strong>` : ''}${ended ? html` ${timeAgo(ended)} after ${F.duration(ended - (F.toMs(run.createdAt) || ended))}` : ''}.`}</p>
-    ${flow ? html`<div class="run-strip">${pipelineStrip(flow, run)}</div>` : ''}
-    <div class="detail-grid">
-      <section>${secHead('Roles', { level: 3 })}${castList(run, flow)}${holdSummary(run, flow)}</section>
-      ${workspaceSection(run) || html`<section>${checksSection(run, flow) || html`${secHead('Checks', { level: 3 })}<p class="dim">This flow has no checks.</p>`}</section>`}
-    </div>
-    ${run.workspace ? checksSection(run, flow) : ''}
-    <div class="tabs run-tabs" role="tablist" aria-label="Run">${tabBtn('messages', 'Messages', st.runArchive[run.id]?.messages?.total ?? null)}${tabBtn('history', 'History', hasHistory ? history.length : null)}${tabBtn('flow', 'Flow & parameters')}</div>
-    <div id="run-tabpanel" role="tabpanel" aria-labelledby="${`runtab-${tab}`}">${panel}</div>
+    <p class="detail-desc">${statusLine(run, flow)}</p>
+    ${startFailed ? startFailedBanner(run, flow) : ''}
+    ${runAlerts(run, flow, { startFailed })}
+    ${roleStrip(run, flow)}
+    ${taskLine(run)}
+    <div class="tabs run-tabs" role="tablist" aria-label="Run">${TABS.map(tabBtn)}</div>
+    <div id="run-tabpanel" class="run-tabpanel" role="tabpanel" aria-labelledby="${`runtab-${tab}`}">${panel}</div>
   </section>`;
+}
+
+/** Left / Right / Home / End move between the run tabs (roving tabindex; the focused tab is shown). */
+export function runTabsKey(e) {
+  const tabEl = e.target.closest?.('.run-tabs [role=tab]');
+  if (!tabEl || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return false;
+  const i = TAB_IDS.indexOf(tabEl.dataset.v);
+  const next = e.key === 'Home' ? 0 : e.key === 'End' ? TAB_IDS.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + TAB_IDS.length) % TAB_IDS.length;
+  e.preventDefault();
+  selectRunTab(TAB_IDS[next], { focus: true });
+  return true;
+}
+
+function selectRunTab(v, { focus = false } = {}) {
+  if (!TAB_IDS.includes(v)) return;
+  st.ui.runs.tab = v;
+  savePref('runTab', v);
+  if (focus) st.ui.focus = `#runtab-${v}`;
+  invalidate();
 }
 
 export function renderRuns() {
@@ -380,14 +669,17 @@ export function renderRuns() {
   const list = filteredRuns();
   const sel = st.route.id ? runById(st.route.id) : list[0] || null;
   const active = all.filter((r) => ACTIVE.has(r.status)).length;
+  const hidden = runsListHidden();
+  const narrow = mqRunsNarrow.matches;
   const seg = (v, label, n = null) => html`<button type="button" class="${cls('seg-btn', filter === v && 'is-on')}" data-act="runs-filter" data-v="${v}" aria-pressed="${filter === v ? 'true' : 'false'}">${label}${n ? html` <span class="count">${n}</span>` : ''}</button>`;
-  const head = html`<div class="view-head"><p class="dim">${F.plural(all.length, 'run')}${active ? html` · ${lamp('working')} ${active} active` : ''}</p><span class="grow"></span>${btn('Flow definitions', { act: 'go-flows', ic: 'flows', variant: 'ghost', size: 'sm' })}${st.flows.length ? btn('Start a run', { act: 'open-start-run', ic: 'play', variant: 'primary', size: 'sm' }) : ''}</div>`;
+  const toggle = all.length ? html`<button type="button" class="btn btn-sm btn-ghost runs-toggle" id="runs-list-toggle" data-act="runs-list-toggle" aria-expanded="${hidden ? 'false' : 'true'}" aria-controls="runs-list" title="${hidden ? 'Show the list of runs' : 'Hide the list of runs; the run takes the width'}">${icon('sidebar', 16)}<span>${hidden ? 'Show runs' : 'Hide runs'}</span></button>` : '';
+  const head = html`<div class="view-head">${toggle}<p class="dim">${F.plural(all.length, 'run')}${active ? html` · ${lamp('working')} ${active} active` : ''}</p><span class="grow"></span>${btn('Flow definitions', { act: 'go-flows', ic: 'flows', variant: 'ghost', size: 'sm' })}${st.flows.length ? btn('Start a run', { act: 'open-start-run', ic: 'play', variant: 'primary', size: 'sm' }) : ''}</div>`;
   if (!all.length) {
     return html`<div class="view-pad">${head}${st.booted ? empty('No runs yet.', st.flows.length ? 'A run binds each role of a flow to a session and drives the steps between them.' : 'This hub does not offer flows yet.', st.flows.length ? btn('Start a run', { act: 'open-start-run', ic: 'play', variant: 'primary' }) : null) : skeleton(4)}</div>`;
   }
   return html`<div class="view-pad flows-view">${head}
-    <div class="split">
-      <aside class="split-list" aria-label="Runs">
+    <div class="${cls('split', 'runs-split', hidden && 'list-hidden', narrow && 'is-narrow')}">
+      <aside class="split-list" id="runs-list" aria-label="Runs"${hidden ? raw(' hidden') : ''}>
         <div class="runs-tools">
           <div class="seg seg-sm" role="group" aria-label="Show">${seg('all', 'All')}${seg('active', 'Active', active)}${seg('finished', 'Finished')}</div>
           <label class="search-field">${icon('search', 14)}<input class="input input-sm" type="search" placeholder="Task, repo, flow, id" aria-label="Search runs" data-bind="ui.runs.q" data-rerender data-search value="${u.q}"></label>
@@ -423,19 +715,52 @@ function stopBody(run) {
   const roles = Object.keys(F.obj(flow?.roles)).length ? Object.keys(F.obj(flow.roles)) : Object.keys(F.obj(run?.bindings));
   const name = (role) => { const sid = run.bindings?.[role]; const s = sid ? sessionById(sid) : null; return html`<strong>${roleLabel(flow, role)}</strong>${s ? html` (${F.sessionTitle(s)})` : ''}`; };
   const ended = (L) => !L || L.exit || L.killed || L.state === 'failed' || L.state === 'cancelled';
-  const launched = roles.filter((r) => run.launch?.[r] && !run.launch[r].assisted && !ended(run.launch[r]));
+  const L = (r) => launchFor(run, r);
+  const launched = roles.filter((r) => L(r) && !L(r).assisted && !ended(L(r)));
   const stay = roles.filter((r) => !launched.includes(r) && run.bindings?.[r]);
   const starting = run.status === 'starting';
   return html`<p>The hub stops routing and releases held Stop hooks.</p>
-    ${launched.length ? html`<p class="dlg-k">${starting ? 'Stopped now' : 'End'} (started by this run):</p><ul class="dlg-list">${launched.map((r) => html`<li>${name(r)} — ${starting ? 'its CLI process is terminated.' : `its ${run.launch[r].agent === 'claude' ? 'claude -p' : 'codex exec'} process finishes its turn and exits; resume it later with ${run.launch[r].agent === 'claude' ? 'claude --resume' : 'codex resume'}.`}</li>`)}</ul>` : ''}
-    ${stay.length ? html`<p class="dlg-k">Stay available (not started by this run):</p><ul class="dlg-list">${stay.map((r) => html`<li>${name(r)} — ${run.launch?.[r]?.assisted ? 'the desktop app keeps its thread open.' : 'the session keeps running and keeps its work; it just gets no more steps.'}</li>`)}</ul>` : ''}
+    ${launched.length ? html`<p class="dlg-k">${starting ? 'Stopped now' : 'End'} (started by this run):</p><ul class="dlg-list">${launched.map((r) => html`<li>${name(r)} — ${starting ? 'its CLI process is terminated.' : `its ${L(r).agent === 'claude' ? 'claude -p' : 'codex exec'} process finishes its turn and exits; resume it later with ${L(r).agent === 'claude' ? 'claude --resume' : 'codex resume'}.`}</li>`)}</ul>` : ''}
+    ${stay.length ? html`<p class="dlg-k">Stay available (not started by this run):</p><ul class="dlg-list">${stay.map((r) => html`<li>${name(r)} — ${L(r)?.assisted ? 'the desktop app keeps its thread open.' : 'the session keeps running and keeps its work; it just gets no more steps.'}</li>`)}</ul>` : ''}
     ${run.workspace ? html`<p class="dim">The run's worktrees and their changes are kept.</p>` : ''}`;
 }
 
 export const runsActions = {
   'runs-filter': (el) => { st.ui.runs.filter = el.dataset.v; invalidate(); },
   'runs-show-all': () => { st.ui.runs.filter = 'all'; st.ui.runs.q = ''; invalidate(); },
-  'run-tab': (el) => { st.ui.runs.tab = el.dataset.v; savePref('runTab', el.dataset.v); invalidate(); },
+  // From outside the tab list (e.g. "Read the task") focus moves to the tab it opened.
+  'run-tab': (el) => selectRunTab(el.dataset.v, { focus: !el.closest('.run-tabs') }),
+  'runs-list-toggle': () => {
+    if (runsListHidden()) {
+      if (mqRunsNarrow.matches) st.ui.runs.narrowOpen = true;
+      else { st.ui.runs.listHidden = false; savePref('runsListHidden', false); }
+    } else hideRunsList();
+    invalidate();
+  },
+  'run-expand': (el) => {
+    const x = st.ui.runs.expanded;
+    if (x[el.dataset.id]) delete x[el.dataset.id]; else x[el.dataset.id] = true;
+    const known = new Set(st.runs.map((r) => r.id));
+    for (const id of Object.keys(x)) if (!known.has(id)) delete x[id]; // deleted runs drop out of the saved set
+    savePref('runsExpanded', x);
+    invalidate();
+  },
+  'role-details': (el) => { const o = st.ui.runs.roleOpen; o[el.dataset.k] = !o[el.dataset.k]; invalidate(); },
+  'run-role-details': (el) => {
+    const key = `${el.dataset.run}:${el.dataset.role}`;
+    st.ui.runs.roleOpen[key] = true;
+    selectRunTab('roles');
+    st.ui.focus = `#${domId('launch', el.dataset.run, el.dataset.role)}-btn`;
+  },
+  'run-check-details': (el) => {
+    st.ui.runs.open[el.dataset.k] = true;
+    selectRunTab('flow');
+    st.ui.focus = `#${domId('chk', el.dataset.k)} .cres-btn`;
+  },
+  'task-sum-request': (el) => requestTaskSummary(el.dataset.id),
+  'task-sum-retry': (el) => requestTaskSummary(el.dataset.id, { retry: true }),
+  'task-view': (el) => { st.ui.runs.taskPlain[el.dataset.id] = el.dataset.v === 'plain'; invalidate(); },
+  'help-toggle': (el) => { const h = st.ui.help; h[el.dataset.k] = !h[el.dataset.k]; invalidate(); },
   'go-flows': () => { location.hash = '#/flows'; },
   'arch-tab': (el) => { const a = runArchive(el.dataset.run); a.tab = el.dataset.v; if (!a[a.tab].loaded) loadRunArchive(el.dataset.run, a.tab); invalidate(); },
   'arch-older': (el) => { const a = runArchive(el.dataset.run); loadRunArchive(el.dataset.run, a.tab, { older: true }); },

@@ -10,6 +10,7 @@ import { st, invalidate, sessionById, flowById, toast } from '../lib/store.js';
 import { api, enc } from '../lib/api.js';
 import { refreshSoon, refreshSessionSoon, loadProviders, loadModels } from '../lib/ops.js';
 import { checkFlowText, NEW_FLOW_TEMPLATE } from '../lib/flowcheck.js';
+import { paramLabel } from '../lib/task.js';
 import { agentBadge, agentMark, statusPill, whereLine, field, sessionOptions, btn, modelInfo } from './components.js';
 import { pipelineStrip, roleLabel } from './diagram.js';
 
@@ -258,7 +259,10 @@ async function submitSendTo(d) {
 // ------------------------------------------------------------------ start run
 function paramField(key, spec, value) {
   const id = `rp-${String(key).replace(/[^\w-]/g, '_')}`;
-  const label = spec?.label || F.humanize(key);
+  // A short label; the flow's full wording stays visible as the field's hint (readable by keyboard and touch).
+  const pl = paramLabel(key, spec);
+  const label = pl.short;
+  if (pl.help && !spec?.hint) spec = { ...spec, hint: pl.help };
   const type = spec?.type || 'text';
   const bind = raw(`data-bind="ui.dialog.form.params" data-bind-key="${esc(key)}"`);
   const options = Array.isArray(spec?.options) ? spec.options : Array.isArray(spec?.enum) ? spec.enum : null;
@@ -391,8 +395,8 @@ function runCheck(flow, f) {
   }
   for (const [k, p] of Object.entries(F.obj(flow.params))) {
     const v = f.params[k];
-    if (p?.required && (v === undefined || v === null || String(v).trim() === '')) errors.push(`Fill in “${p.label || F.humanize(k)}”.`);
-    if (p?.type === 'number' && v !== '' && v != null && !Number.isFinite(Number(v))) errors.push(`“${p.label || F.humanize(k)}” must be a number.`);
+    if (p?.required && (v === undefined || v === null || String(v).trim() === '')) errors.push(`Fill in “${paramLabel(k, p).short}”.`);
+    if (p?.type === 'number' && v !== '' && v != null && !Number.isFinite(Number(v))) errors.push(`“${paramLabel(k, p).short}” must be a number.`);
   }
   const firstRole = F.arr(flow.steps)[0]?.role;
   for (const id of new Set(bound)) {

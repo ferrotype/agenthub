@@ -67,7 +67,7 @@ function flowDetail(f) {
       <section>${secHead('Parameters', { level: 3 })}${paramTable(f)}</section>
       <section class="span-2">${secHead('Checks', { level: 3 })}${checksList(f)}</section>
     </div>
-    ${runsOf.length ? html`<section>${secHead('Runs of this flow', { level: 3, count: runsOf.length })}<ul class="runlist runlist-inline">${runsOf.map((r) => runItem(r, false))}</ul></section>` : ''}
+    ${runsOf.length ? html`<section>${secHead('Runs of this flow', { level: 3, count: runsOf.length })}<ul class="runlist runlist-inline">${runsOf.map((r) => runItem(r, false, { ctx: 'fl' }))}</ul></section>` : ''}
     <details class="disclosure"><summary>Definition JSON</summary><pre class="json-view">${JSON.stringify(f, null, 2)}</pre></details>
   </section>`;
 }

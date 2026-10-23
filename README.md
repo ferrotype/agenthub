@@ -33,8 +33,8 @@ implementer / reviewer loops between two sessions across the two tools.
   `gh pr review`), `plan-implement-review`, `ping-pong` (roles alternate every turn), `relay`,
   `review-only`. Roles can be swapped mid-run; a run can be advanced to any step by hand.
 * **Thinks with an LLM** (pi-ai, `@earendil-works/pi-ai`): after every turn a cheap model
-  (`openai-codex/gpt-5.6-luna` through your ChatGPT plan by default, any provider via
-  `AGENT_HUB_MODEL`) writes a gist/state for the turn, keeps a rolling summary per session, refreshes
+  (`openai-codex/gpt-5.6-luna` through your ChatGPT plan by default, or an AI gateway model via
+  `AGENTHUB_MODEL`) writes a gist/state for the turn, keeps a rolling summary per session, refreshes
   a cross-session digest ("what is everyone doing, who needs me"), judges `llm` checks, routes
   `llm` routes, and answers questions about the current state.
 * **Knows git**: repos and worktrees (which agent works in which worktree), dirty/ahead/behind,
@@ -62,8 +62,8 @@ Nothing here uses undocumented APIs. Everything goes through hooks, public CLI c
 
 ```bash
 cd agenthub
-npm install                      # only needed for the optional channel server (MCP SDK)
-node server/hub.mjs              # UI at http://127.0.0.1:4777
+npm install
+npm start                        # UI at http://127.0.0.1:4777; loads .env when present
 ```
 
 Then install the hooks. User-level (all projects):
@@ -139,6 +139,17 @@ The old `AGENT_HUB_*` spellings are still honoured; the first start after the re
 | `AGENTHUB_URL` | `http://127.0.0.1:4777` | where the hook scripts post |
 | `AGENTHUB_MODEL` | `openai-codex/gpt-5.6-luna,openai-codex/gpt-5.6-terra,…` | comma-separated candidates; first with credentials wins; unset providers disable LLM features |
 | `AGENTHUB_AUTH_FILE` | `~/.pi-ai/auth.json` | pi-ai OAuth credentials (ChatGPT plan / Claude plan); API-key providers read `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, … |
+| `AGENTHUB_GATEWAY_LOGIN` | `ai-gateway-login` | executable that prints a fresh AI gateway API key; called for each request |
+| `AGENTHUB_GATEWAY_ANTHROPIC_BASE_URL` | *(none)* | Anthropic-compatible gateway base URL; registers `anthropic-gateway/claude-haiku-5-5` when pi-ai has that model |
+| `AGENTHUB_GATEWAY_OPENAI_BASE_URL` | *(none)* | OpenAI Responses-compatible gateway base URL; registers `openai-gateway/gpt-6.1-sol` when pi-ai has that model |
+
+To use the AI gateway, copy [.env.example](.env.example) to `.env` and set the two endpoint URLs.
+The Anthropic URL can match Claude Code's `ANTHROPIC_BASE_URL`; the OpenAI URL can match jscout's
+`llm.openai_base_url` or `JSCOUT_PI_AI_OPENAI_BASE_URL`. Use Claude Code's `apiKeyHelper` as
+`AGENTHUB_GATEWAY_LOGIN`: it returns a fresh key on every call, so AgentHub does not need to
+read or rewrite Codex's auth file. The model list tries Haiku 5.5 first and Sol 6.1 if Haiku
+is absent from pi-ai or the Anthropic gateway URL is not configured. AgentHub sends `low` reasoning
+for both. Run `npm run llm:smoke` to verify a real gateway completion.
 
 ## HTTP API
 

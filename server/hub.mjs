@@ -346,8 +346,9 @@ class Hub {
     s.outbox.push({ ...item, transport: 'outbox-next-prompt' });
     this.save(); this.emit('session', s);
     this.log(`→ ${sessionId} queued; injected at its next prompt${meta.passive ? '' : ' (or picked up by a mailbox poll)'}`);
-    if (meta.runId && !meta.passive && s.status !== 'ended') {
-      this.alert({ level: 'warn', sessionId, runId: meta.runId, title: `${s.agent} "${s.name || s.project || s.sessionId.slice(0, 8)}" cannot be reached — run ${meta.runId} waits for its next prompt`, detail: s.agent === 'codex' ? `No Codex process has this thread loaded (codex queue found nothing). Open it in the ChatGPT app or with \`codex resume ${s.sessionId}\` and the message is injected at its next prompt.` : 'No mailbox poller answered. Type anything in that session, or install the hooks user-level so idle sessions can be woken.', key: `unreachable:${sessionId}:${m.id}` });
+    if (meta.runId && !meta.passive) {
+      const inactive = s.status === 'ended';
+      this.alert({ level: 'warn', sessionId, runId: meta.runId, title: `${s.agent} "${s.name || s.project || s.sessionId.slice(0, 8)}" ${inactive ? 'is inactive' : 'cannot be reached'} — run ${meta.runId} waits for its next prompt`, detail: inactive ? 'Resume this session with the same session ID to receive the queued message.' : s.agent === 'codex' ? `No Codex process has this thread loaded (codex queue found nothing). Open it in the ChatGPT app or with \`codex resume ${s.sessionId}\` and the message is injected at its next prompt.` : 'No mailbox poller answered. Type anything in that session, or install the hooks user-level so idle sessions can be woken.', key: `unreachable:${sessionId}:${m.id}` });
     }
     return 'outbox-next-prompt';
   }
@@ -558,7 +559,7 @@ class Hub {
       s.pid = r.pid; s.sock = r.sock; s.entrypoint = r.entrypoint || s.entrypoint; s.hostSessionId = r.hostSessionId || s.hostSessionId;
       s.registryStatus = r.status; s.alive = true;
       if (r.name && s.nameSource !== 'user') s.name = r.name;
-      if (s.status === 'ended') { s.status = 'idle'; s.endedAt = null; }
+      if (s.status === 'ended') { s.status = 'idle'; s.endedAt = null; s.endReason = null; }
       // Hooks are authoritative once seen: every turn start fires UserPromptSubmit. The registry only
       // (a) drives sessions without hooks and (b) rescues a session stuck in "working" (e.g. Esc, no Stop).
       // The registry reports "busy" while async hooks (the mailbox poller) run, so it must never flip idle→working.

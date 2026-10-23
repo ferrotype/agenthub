@@ -21,6 +21,7 @@ const DEADLINE_MS = (Number.isFinite(totalSecs) && totalSecs > 0 ? totalSecs : 2
 const POLL_MS = 20 * 60 * 1000;
 const retrySecs = Number(process.env.AGENTHUB_MAILBOX_RETRY_SECONDS);
 const RETRY_MS = (Number.isFinite(retrySecs) && retrySecs >= 0 ? retrySecs : 90) * 1000; // how long to wait for a restarting hub
+const STARTUP_GRACE_MS = 15_000; // SessionStart's synchronous hook may revive an ended session after this poller starts
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 
 let input = {};
@@ -57,7 +58,12 @@ for (;;) {
   if (left < 5000) process.exit(0);
   const r = await poll(Math.min(POLL_MS, left - 2000));
   if (!r.ok) {
-    if (r.status === 409 || r.status === 410) process.exit(0);                          // replaced by a newer poller / session ended
+    if (r.status === 409) process.exit(0);                                              // replaced by a newer poller
+    if (r.status === 410) {
+      if (Date.now() - started >= STARTUP_GRACE_MS) process.exit(0);                    // still ended after SessionStart had time to run
+      await sleep(500);
+      continue;
+    }
     if (r.status === 404) { notFound += 1; if (notFound > 5) process.exit(0); await sleep(1000); continue; } // our SessionStart may not have landed yet
     if (r.status) process.exit(0);                                                      // any other answer: give up quietly
     downSince ??= Date.now();                                                           // unreachable: the hub may be restarting

@@ -190,6 +190,32 @@ test('relay flow: bySpeaker routing, passive delivery, a turn that ended before 
   for (const id of [A, B]) await H.hook('claude', id, 'SessionEnd', { reason: 'other' });
 });
 
+test('ping-pong waits for a bound session to resume', async () => {
+  const A = 'resume-a', B = 'resume-b';
+  await H.hook('claude', A, 'SessionStart', { source: 'startup' });
+  await H.hook('claude', B, 'SessionStart', { source: 'startup' });
+  const run = (await H.api('/api/runs', { flowId: 'ping-pong', bindings: { a: `claude:${A}`, b: `claude:${B}` }, params: { task: 'Investigate missing messages' } })).body;
+  await H.hook('claude', A, 'UserPromptSubmit', { prompt: 'Start' }); // receives kickoff
+  await H.hook('claude', B, 'SessionEnd', { reason: 'other' });
+  await H.hook('claude', A, 'Stop', { last_assistant_message: 'The old process exited; check the resumed session.' });
+  const state = await H.until((s) => s.runs.some((r) => r.id === run.id && r.step === 'b-turn' && r.status === 'running')
+    && s.sessions.find((x) => x.id === `claude:${B}`)?.pendingCount === 1
+    && s.alerts.some((a) => a.runId === run.id && /is inactive/.test(a.title)));
+  assert.equal(state.runs.find((r) => r.id === run.id).status, 'running');
+  const pending = (await H.api(`/api/sessions/claude:${B}`)).body;
+  assert.equal(pending.outbox.length, 1);
+  assert.match(pending.outbox[0].text, /The old process exited/);
+  assert.ok(state.alerts.some((a) => a.runId === run.id && /is inactive/.test(a.title)));
+  const resumed = await H.hook('claude', B, 'SessionStart', { source: 'resume' });
+  assert.match(resumed.body.hookSpecificOutput.additionalContext, /The old process exited/);
+  assert.equal((await H.api(`/api/sessions/claude:${B}`)).body.outbox.length, 0);
+  await H.hook('claude', B, 'Stop', { last_assistant_message: 'The resumed session received the queued turn.' });
+  const routed = await H.until((s) => s.runs.some((r) => r.id === run.id && r.step === 'a-turn' && r.status === 'running'));
+  assert.equal(routed.runs.find((r) => r.id === run.id).status, 'running');
+  await H.api(`/api/runs/${run.id}/stop`, {});
+  for (const id of [A, B]) await H.hook('claude', id, 'SessionEnd', { reason: 'other' });
+});
+
 test('review-only: single role, terminal outcomes', async () => {
   await H.hook('codex', 'ro', 'SessionStart', { source: 'startup' });
   const run = (await H.api('/api/runs', { flowId: 'review-only', bindings: { reviewer: 'codex:ro' }, params: { base: 'main' } })).body;
@@ -304,7 +330,9 @@ test('transcripts: Claude jsonl and Codex rollout parsing', async () => {
 
 test('Claude live registry: discovery, naming, process gone; codex stale rule', async () => {
   const dir = path.join(H.fakeHome, '.claude', 'sessions');
-  fs.writeFileSync(path.join(dir, `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: 'reg-1', cwd: H.tmp, status: 'busy', name: 'From registry', kind: 'interactive', entrypoint: 'cli', messagingSocketPath: '/tmp/x.sock' }));
+  const registryFile = path.join(dir, `${process.pid}.json`);
+  const registryEntry = { pid: process.pid, sessionId: 'reg-1', cwd: H.tmp, status: 'busy', name: 'From registry', kind: 'interactive', entrypoint: 'cli', messagingSocketPath: '/tmp/x.sock' };
+  fs.writeFileSync(registryFile, JSON.stringify(registryEntry));
   let st = await H.until((s) => s.sessions.some((x) => x.id === 'claude:reg-1'), 8000);
   const s = st.sessions.find((x) => x.id === 'claude:reg-1');
   assert.equal(s.name, 'From registry'); assert.equal(s.status, 'working'); assert.equal(s.statusSource, 'registry'); assert.equal(s.pid, process.pid);
@@ -312,9 +340,13 @@ test('Claude live registry: discovery, naming, process gone; codex stale rule', 
   await H.hook('claude', 'reg-1', 'Stop', { last_assistant_message: 'x' });
   await sleep(5500);
   assert.equal((await H.api('/api/sessions/claude:reg-1')).body.status, 'idle');
-  fs.unlinkSync(path.join(dir, `${process.pid}.json`));
+  fs.unlinkSync(registryFile);
   st = await H.until((x) => x.sessions.find((y) => y.id === 'claude:reg-1')?.status === 'ended', 8000);
   assert.equal(st.sessions.find((y) => y.id === 'claude:reg-1').endReason, 'process gone');
+  fs.writeFileSync(registryFile, JSON.stringify(registryEntry));
+  st = await H.until((x) => x.sessions.find((y) => y.id === 'claude:reg-1')?.status === 'idle', 8000);
+  assert.equal(st.sessions.find((y) => y.id === 'claude:reg-1').endReason, null, 'resumed process is no longer marked gone');
+  fs.unlinkSync(registryFile);
   // codex stale after 15s (AGENTHUB_STALE_MINUTES=0.25); a session inside a running run is never stale
   await H.hook('codex', 'stale-1', 'SessionStart', { source: 'startup' });
   await H.hook('codex', 'stale-2', 'SessionStart', { source: 'startup' });

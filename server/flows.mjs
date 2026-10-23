@@ -244,7 +244,9 @@ export class FlowEngine {
     run.expecting = { stepId, sessionId: sid, listen: (step.listen || [role]).map((r) => run.bindings[r]).filter(Boolean), since: Date.now() };
     this.bump(run);
     const session = this.hub.sessions[sid];
-    if (!session || session.status === 'ended') return this.fail(run, `session for role ${role} (${sid}) is gone`);
+    // A bound session may be temporarily inactive and later resume with the same ID.
+    // deliver() keeps its step prompt in the outbox until that session returns.
+    if (!session) return this.fail(run, `session for role ${role} (${sid}) no longer exists`);
     const ctx = this.ctxFor(run, step, extra);
     this.history(run, { step: stepId, role, sessionId: sid, event: 'entered', round: run.visits[stepId] });
     this.entering.add(run.id);

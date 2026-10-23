@@ -63,6 +63,25 @@ test('mailbox: exits 2 with the message when woken, 0 when replaced or on hub lo
   assert.equal((await p3).code, 0, 'hub shutdown releases the poller cleanly');
 });
 
+test('mailbox waits for SessionStart to revive an ended session', async () => {
+  const H = await startHub();
+  const id = 'mb-resume';
+  await H.hook('claude', id, 'SessionStart', { source: 'startup' });
+  await H.hook('claude', id, 'SessionEnd', { reason: 'resume' });
+  const input = JSON.stringify({ session_id: id, hook_event_name: 'SessionStart' });
+  const poller = run('mailbox.mjs', ['claude'], { input, env: { AGENTHUB_URL: H.base } });
+  await sleep(200); // let the poller see 410 before SessionStart is processed
+  await H.hook('claude', id, 'SessionStart', { source: 'resume' });
+  const state = await H.until((s) => s.sessions.find((x) => x.id === `claude:${id}`)?.mailbox, 3000);
+  assert.ok(state.sessions.find((x) => x.id === `claude:${id}`)?.mailbox, 'poller survived the temporary 410');
+  const sent = await H.api(`/api/sessions/claude:${id}/send`, { text: 'resume delivery' });
+  assert.equal(sent.body.transport, 'mailbox');
+  const result = await poller;
+  assert.equal(result.code, 2);
+  assert.equal(result.err, 'resume delivery');
+  await H.stop();
+});
+
 test('install.mjs: user-level install/uninstall against a fake HOME, idempotent', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-install-'));
   fs.mkdirSync(path.join(home, '.claude')); fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ model: 'x', hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] } }));

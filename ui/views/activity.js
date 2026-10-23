@@ -100,7 +100,7 @@ function hubPanel() {
       ['Started', started ? html`${timeAgo(started)} <span class="dim">(up ${F.since(started)})</span>` : '—'],
       ['Home', F.shortPath(h.home) || '—', true],
       ['Address', location.host, true],
-      ['Live stream', html`${lamp(st.conn === 'live' ? 'working' : st.conn === 'down' ? 'attention' : 'waiting')}${st.conn === 'live' ? 'connected' : st.conn === 'down' ? 'disconnected' : 'reconnecting'}`],
+      ['Live stream', html`${lamp(st.conn === 'live' ? 'working' : st.conn === 'down' ? 'attention' : 'waiting')}${st.conn === 'live' ? 'connected' : st.conn === 'down' ? 'disconnected' : st.conn === 'paused' ? 'paused while hidden' : 'reconnecting'}`],
       ['Held Stop hooks', idList(h.holds)],
       ['Mailbox pollers', idList(h.mailboxes)],
       h.hookClient ? ['Hook client', F.shortPath(h.hookClient), true] : null,

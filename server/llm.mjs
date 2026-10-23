@@ -9,8 +9,12 @@
  *                   refresh tokens in AGENT_HUB_AUTH_FILE (default ~/.pi-ai/auth.json, the same
  *                   file `npx @earendil-works/pi-ai login` writes).
  * If nothing resolves, the hub runs with llm.enabled=false and every LLM feature degrades to "off".
+ *
+ * Tests only: AGENTHUB_TEST_LLM=<file.json> replaces the model with canned replies, re-read per call:
+ *   { "rules": [{ "match": "<regex on the prompt>", "reply": "…", "error": "…", "delayMs": 0 }],
+ *     "default": "…", "log": "<file that gets one JSON line per call>" }
  */
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile, appendFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -109,8 +113,10 @@ export class LLM {
     gatewayLogin = process.env.AGENTHUB_GATEWAY_LOGIN || 'ai-gateway-login',
     anthropicGatewayUrl = process.env.AGENTHUB_GATEWAY_ANTHROPIC_BASE_URL,
     openaiGatewayUrl = process.env.AGENTHUB_GATEWAY_OPENAI_BASE_URL,
+    testFile = process.env.AGENTHUB_TEST_LLM || null,
     log = () => {},
   } = {}) {
+    this.testFile = testFile;
     this.modelSpec = modelSpec; this.authFile = expandHome(authFile); this.log = log;
     this.gateway = { login: gatewayLogin, anthropicBaseUrl: anthropicGatewayUrl, openaiBaseUrl: openaiGatewayUrl };
     this.enabled = false; this.reason = 'not initialised'; this.model = null; this.models = null;
@@ -119,6 +125,11 @@ export class LLM {
   }
 
   async init() {
+    if (this.testFile) {
+      this.modelSpec = 'test/fake-llm'; this.enabled = true; this.reason = `canned replies from ${this.testFile} (tests only)`;
+      this.log(`llm: ${this.modelSpec} ready (${this.reason})`);
+      return this;
+    }
     const candidates = this.modelSpec.split(',').map((s) => s.trim()).filter(Boolean);
     const reasons = [];
     try {
@@ -157,6 +168,7 @@ export class LLM {
     if (signal) signal.addEventListener('abort', () => controller.abort(), { once: true });
     try {
       this.stats.calls += 1; this.stats.lastCallAt = Date.now();
+      if (this.testFile) return await this.fakeAsk(prompt, controller.signal);
       const res = await this.models.completeSimple(this.model, {
         systemPrompt: system,
         messages: [{ role: 'user', content: prompt, timestamp: Date.now() }],
@@ -170,6 +182,15 @@ export class LLM {
       this.stats.errors += 1; this.stats.lastError = `${new Date().toISOString()} ${err.message}`;
       throw err;
     } finally { clearTimeout(timer); this.release(); }
+  }
+
+  async fakeAsk(prompt, signal) {
+    const cfg = JSON.parse(await readFile(this.testFile, 'utf8'));
+    const rule = (cfg.rules || []).find((r) => new RegExp(r.match, 'i').test(prompt)) || { reply: cfg.default ?? '{}' };
+    if (cfg.log) await appendFile(cfg.log, `${JSON.stringify({ ts: Date.now(), match: rule.match || null, prompt })}\n`);
+    if (rule.delayMs) await new Promise((r, j) => { const t = setTimeout(r, rule.delayMs); signal.addEventListener('abort', () => { clearTimeout(t); j(new Error('model call aborted (timeout)')); }, { once: true }); });
+    if (rule.error) throw new Error(rule.error);
+    return String(rule.reply ?? '');
   }
 
   /** JSON answer: the prompt must describe the object; the first {...} block in the reply is parsed. One retry. */

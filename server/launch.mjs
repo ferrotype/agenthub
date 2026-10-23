@@ -1,0 +1,210 @@
+/**
+ * Fresh sessions for flow roles: the hub starts one CLI process per role, owns it until the run
+ * ends, and binds the session when its first hook arrives.
+ *
+ *  claude-cli  `claude -p --session-id <uuid> --output-format stream-json …` — the session id is
+ *              chosen by the hub, so the first hook with that id is the registration.
+ *  codex-cli   `codex exec --json …` — the hook client forwards AGENTHUB_LAUNCH_ID from its
+ *              environment, which identifies the launch.
+ * Both are one-shot by nature; the run keeps them alive by holding their Stop hook between steps
+ * (`hold` defaults to on for launched roles). When the run ends the hold is released, the
+ * process finishes its turn and exits; `claude --resume <id>` / `codex resume <id>` continue it.
+ *
+ * Sandboxes and approvals are never bypassed: Claude gets an explicit permission mode from an
+ * allow-list (default auto — Claude's classifier-reviewed mode, so an unattended role can run tests
+ * without a terminal to approve them; never bypassPermissions); Codex keeps the sandbox from
+ * ~/.codex/config.toml, or gets workspace-write when the config sets none (codex exec would
+ * otherwise run read-only and could not edit). danger-full-access is refused.
+ *
+ * Desktop apps (assisted): both apps document deep links that open a new task with a folder and a
+ * prefilled prompt — `codex://threads/new?path=…&prompt=…` (ChatGPT/Codex app) and
+ * `claude://code/new?folder=…&q=…` (Claude desktop). The prompt carries a startup token
+ * (`agenthub-launch:<id>`); the user presses Send (Claude also asks to confirm the folder) and the
+ * role registers when that prompt reaches the hub through the app's hooks. Nothing is automatic:
+ * the hub only builds the link, waits (AGENTHUB_ASSISTED_LAUNCH_TIMEOUT_SECONDS) and cannot stop
+ * the app's thread if startup fails.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { spawn, execFileSync } from 'node:child_process';
+import { inlineHooks } from './adapters.mjs';
+
+export const CLAUDE_PERMISSION_MODES = ['auto', 'acceptEdits', 'plan', 'dontAsk', 'manual'];
+export const CODEX_SANDBOXES = ['workspace-write', 'read-only'];
+
+export function which(cmd, envPath = process.env.PATH || '') {
+  for (const dir of envPath.split(path.delimiter)) {
+    if (!dir) continue;
+    const f = path.join(dir, cmd);
+    try { fs.accessSync(f, fs.constants.X_OK); if (fs.statSync(f).isFile()) return f; } catch { /* not here */ }
+  }
+  return null;
+}
+
+/** Top-level `sandbox_mode` of ~/.codex/config.toml (profiles are not resolved), or null. */
+export function codexConfiguredSandbox(home = os.homedir()) {
+  let text;
+  try { text = fs.readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8'); } catch { return null; }
+  for (const line of text.split('\n')) {
+    if (/^\s*\[/.test(line)) break; // the first table header ends the top level
+    const m = line.match(/^\s*sandbox_mode\s*=\s*["']([^"']+)["']/);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+export function providers({ home = os.homedir() } = {}) {
+  const claude = which('claude'); const codex = which('codex');
+  const sandbox = codexConfiguredSandbox(home);
+  return [
+    { id: 'claude-cli', agent: 'claude', kind: 'cli', label: 'Claude Code CLI', available: !!claude, path: claude,
+      detail: 'claude -p with a hub-chosen session id; kept alive between steps by a held Stop hook; resumable with claude --resume <id>.',
+      permissionModes: CLAUDE_PERMISSION_MODES, defaultPermissionMode: 'auto' },
+    { id: 'codex-cli', agent: 'codex', kind: 'cli', label: 'Codex CLI', available: !!codex, path: codex,
+      detail: `codex exec --json; kept alive between steps by a held Stop hook; resumable with codex resume <id>. Sandbox: ${!sandbox ? 'workspace-write (your config sets none; exec alone would be read-only)' : CODEX_SANDBOXES.includes(sandbox) ? `${sandbox} (from ~/.codex/config.toml)` : `workspace-write (your config sets ${sandbox}, which hub-launched sessions do not use)`}.`,
+      sandboxes: CODEX_SANDBOXES, configuredSandbox: sandbox, defaultSandbox: sandbox && CODEX_SANDBOXES.includes(sandbox) ? sandbox : 'workspace-write' },
+    { id: 'codex-app', agent: 'codex', kind: 'desktop', label: 'ChatGPT / Codex app (assisted)', available: appInstalled(['ChatGPT.app', 'Codex.app']), assisted: true,
+      detail: 'The run page gives you a link that opens a new thread in the app with the folder and a short startup prompt filled in. You press Send; the role joins the run when that prompt reaches the hub (the app\'s hooks must be installed and allowed). The app keeps its own model and sandbox settings; the hub cannot hold or stop that thread.' },
+    { id: 'claude-desktop', agent: 'claude', kind: 'desktop', label: 'Claude desktop (assisted)', available: appInstalled(['Claude.app']), assisted: true,
+      detail: 'The run page gives you a link that opens a new Claude Code session in Claude desktop with the folder and a short startup prompt filled in. You confirm the folder and press Send; the role joins the run when that prompt reaches the hub (hooks must be installed). The app keeps its own permission settings; the hub cannot hold or stop that session.' },
+  ];
+}
+
+function appInstalled(names) {
+  if (process.platform !== 'darwin') return false;
+  return names.some((n) => [path.join('/Applications', n), path.join(os.homedir(), 'Applications', n)].some((p) => fs.existsSync(p)));
+}
+
+/** Documented deep links that open a prefilled new task (the user still presses Send). */
+export function desktopLink(provider, { cwd, prompt }) {
+  if (provider === 'codex-app') return `codex://threads/new?path=${encodeURIComponent(cwd)}&prompt=${encodeURIComponent(prompt)}`;
+  if (provider === 'claude-desktop') return `claude://code/new?folder=${encodeURIComponent(cwd)}&q=${encodeURIComponent(prompt)}`;
+  return null;
+}
+
+/** The startup token an assisted role's first prompt carries; the hub matches it in UserPromptSubmit. */
+export const launchToken = (launchId) => `agenthub-launch:${launchId}`;
+
+/** Validate one launch request → normalized spec, or throws a 400. */
+export function normalizeLaunch(role, spec, { home = os.homedir(), plannedCwd = null } = {}) {
+  const bad = (msg) => Object.assign(new Error(`role ${role}: ${msg}`), { status: 400 });
+  if (!spec || typeof spec !== 'object') throw bad('launch must be an object');
+  const provider = spec.provider || (spec.agent === 'codex' ? 'codex-cli' : spec.agent === 'claude' ? 'claude-cli' : null);
+  const p = providers({ home }).find((x) => x.id === provider);
+  if (!p) throw bad(`unknown provider ${provider || spec.agent}`);
+  // plannedCwd: a worktree the run creates before launching (it does not exist yet)
+  let cwd = plannedCwd || (typeof spec.cwd === 'string' ? spec.cwd.trim().replace(/^~(?=\/|$)/, os.homedir()) : '');
+  if (!cwd) throw bad('cwd is required');
+  cwd = path.resolve(cwd);
+  if (!plannedCwd && (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory())) throw bad(`cwd is not a directory: ${cwd}`);
+  if (cwd === path.resolve(os.homedir()) || cwd === '/') throw bad('refusing to start an agent in the home or root directory');
+  const model = typeof spec.model === 'string' && spec.model.trim() ? spec.model.trim() : null;
+  if (model && !/^[\w.:/@[\]-]{1,120}$/.test(model)) throw bad('model name has unexpected characters');
+  const out = { provider: p.id, agent: p.agent, cwd, model };
+  if (p.assisted) {
+    // The app owns the session: no model, sandbox or permission flags, no held Stop hook (the thread stays open by itself).
+    return { ...out, model: null, assisted: true, hold: false };
+  }
+  if (p.agent === 'claude') {
+    const mode = spec.permissionMode || p.defaultPermissionMode;
+    if (mode === 'bypassPermissions') throw bad('bypassPermissions is not allowed for hub-launched sessions');
+    if (!CLAUDE_PERMISSION_MODES.includes(mode)) throw bad(`permissionMode must be one of ${CLAUDE_PERMISSION_MODES.join(', ')}`);
+    out.permissionMode = mode;
+  } else {
+    // Always resolved to a concrete allowed mode and passed as --sandbox, so neither the config's
+    // top level nor a profile can widen it. "config" means: the configured mode, if it is allowed.
+    let sandbox = spec.sandbox || p.defaultSandbox;
+    if (sandbox === 'config') {
+      if (!p.configuredSandbox) sandbox = 'workspace-write';
+      else if (!CODEX_SANDBOXES.includes(p.configuredSandbox)) throw bad(`~/.codex/config.toml sets sandbox_mode = "${p.configuredSandbox}", which is not allowed for hub-launched sessions; pick ${CODEX_SANDBOXES.join(' or ')}`);
+      else sandbox = p.configuredSandbox;
+    }
+    if (sandbox === 'danger-full-access') throw bad('danger-full-access is not allowed for hub-launched sessions');
+    if (!CODEX_SANDBOXES.includes(sandbox)) throw bad(`sandbox must be one of ${CODEX_SANDBOXES.join(', ')} (or config)`);
+    out.sandbox = sandbox;
+  }
+  out.hold = spec.hold !== false;
+  return out;
+}
+
+export function readyPrompt({ run, role, label, token = null }) {
+  return `[agenthub] You were started by AgentHub for flow run ${run.id} ("${run.flow?.name || run.flowId}") as the ${String(label || role).toUpperCase()}. Do not start any work yet: reply with the single word READY and end your turn. The hub sends your first instruction next; later instructions arrive prefixed with [agent-hub].${token ? `\n\n(${token})` : ''}`;
+}
+
+/** argv + env for one launch. `launchId` goes into the environment; Claude also gets a preassigned session id. */
+export function launchCommand(spec, { hookClient, hubUrl, launchId, sessionUuid, prompt }) {
+  let cmd; let args;
+  if (spec.agent === 'claude') {
+    cmd = 'claude';
+    args = ['-p', '--session-id', sessionUuid, '--output-format', 'stream-json', '--verbose', '--permission-mode', spec.permissionMode];
+    if (spec.model) args.push('--model', spec.model);
+    if (hookClient) args.push('--settings', JSON.stringify({ hooks: inlineHooks('claude', hookClient) }));
+    args.push('--', prompt);
+  } else {
+    cmd = 'codex';
+    args = ['exec', '--json', '--skip-git-repo-check', '--dangerously-bypass-hook-trust', '-C', spec.cwd];
+    if (!CODEX_SANDBOXES.includes(spec.sandbox)) throw new Error(`refusing to launch codex with sandbox ${spec.sandbox}`);
+    args.push('--sandbox', spec.sandbox);
+    if (spec.model) args.push('-m', spec.model);
+    if (hookClient) {
+      for (const [ev, groups] of Object.entries(inlineHooks('codex', hookClient))) {
+        const inner = groups[0].hooks.map((h) => `{type="command",command=${JSON.stringify(h.command)},timeout=${h.timeout}${h.async ? ',async=true' : ''}}`).join(',');
+        args.push('-c', `hooks.${ev}=[{hooks=[${inner}]}]`);
+      }
+    }
+    args.push('--', prompt);
+  }
+  const env = { ...process.env, AGENTHUB_LAUNCH_ID: launchId };
+  if (spec.model) env.AGENTHUB_REQUESTED_MODEL = spec.model; else delete env.AGENTHUB_REQUESTED_MODEL;
+  delete env.CLAUDECODE; // allow starting claude from inside a claude session
+  if (hubUrl) { env.AGENTHUB_URL = hubUrl; env.AGENT_HUB_URL = hubUrl; }
+  return { cmd, args, env };
+}
+
+export const newLaunchId = () => crypto.randomBytes(8).toString('hex');
+export const newUuid = () => crypto.randomUUID();
+
+/**
+ * Start the process (own process group, output to a log). Resolves { pid, logFile, command } once it
+ * has started; rejects when the binary cannot be started. `onExit({ code, signal, ms, tail })`.
+ */
+export async function startProcess({ cmd, args, env }, { cwd, logDir, label, onExit = null }) {
+  fs.mkdirSync(logDir, { recursive: true });
+  const logFile = path.join(logDir, `${label}-${new Date().toISOString().replace(/[:.]/g, '-')}.log`);
+  const out = fs.openSync(logFile, 'a');
+  try {
+    const child = spawn(cmd, args, { cwd, env, detached: true, stdio: ['ignore', out, out] });
+    const startedAt = Date.now();
+    await new Promise((resolve, reject) => {
+      child.once('spawn', resolve);
+      child.once('error', (err) => reject(Object.assign(new Error(`could not start ${cmd}: ${err.message}`), { status: 502 })));
+    });
+    child.once('exit', (code, signal) => {
+      if (!onExit) return;
+      try { onExit({ code, signal, ms: Date.now() - startedAt, tail: logTail(logFile) }); } catch { /* reporting only */ }
+    });
+    child.unref();
+    const shown = args.map((a) => (a.length > 120 ? `${a.slice(0, 60)}…` : a));
+    return { pid: child.pid, logFile, command: [cmd, ...shown].join(' ') };
+  } finally { try { fs.closeSync(out); } catch { /* */ } }
+}
+
+export function logTail(file, lines = 6) {
+  try { return fs.readFileSync(file, 'utf8').trim().split('\n').slice(-lines).join('\n').slice(-1200); } catch { return ''; }
+}
+
+export function alive(pid) { if (!pid) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } }
+
+/** The command line of a pid (to avoid signalling a reused pid after a hub restart), or ''. */
+export function commandOf(pid) { try { return execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000 }).trim(); } catch { return ''; } }
+
+/** Terminate a launched process group: SIGTERM, then SIGKILL after `graceMs` if still there. */
+export function killGroup(pid, graceMs = 3000) {
+  if (!pid) return false;
+  const sig = (s) => { try { process.kill(-pid, s); return true; } catch { try { process.kill(pid, s); return true; } catch { return false; } } };
+  const sent = sig('SIGTERM');
+  if (sent) setTimeout(() => { if (alive(pid)) sig('SIGKILL'); }, graceMs).unref();
+  return sent;
+}

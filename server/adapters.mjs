@@ -283,6 +283,7 @@ export async function spawnSession({ agent, cwd, prompt, model, background, logD
   const env = { ...process.env };
   delete env.CLAUDECODE; // allow starting claude from inside a claude session
   if (hubUrl) { env.AGENTHUB_URL = hubUrl; env.AGENT_HUB_URL = hubUrl; }
+  if (model) env.AGENTHUB_REQUESTED_MODEL = model; else delete env.AGENTHUB_REQUESTED_MODEL; // the hook client reports it as the session's requested model
   try {
     const child = spawn(cmd, args, { cwd, env, detached: true, stdio: ['ignore', out, out] });
     const startedAt = Date.now();

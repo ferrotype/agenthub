@@ -27,11 +27,13 @@ export function saveTheme(t) {
 }
 
 const savedSessions = loadPref('sessionsFilter', {});
+export const GROUP_KEYS = ['project', 'repo', 'folder', 'topic', 'run', 'agent', 'model', 'status'];
+const groupPref = (v) => (GROUP_KEYS.includes(v) ? v : '');
 
 export const st = {
   booted: false,
   loadError: null,
-  conn: 'connecting', // live | connecting | down
+  conn: 'connecting', // live | connecting | down | paused (own stream released while hidden or unloading)
   route: { view: 'overview', id: null },
   hub: {},
   sessions: [],
@@ -47,6 +49,10 @@ export const st = {
   details: {}, // sessionId -> { data, loading, error }
   runDetails: {}, // runId -> { data, loading, error }
   transcript: null, // { id, limit, loading, data, error }
+  providers: null, // launch providers from /api/launch/providers (null until loaded)
+  models: null, // launch model choices from /api/launch/models (null until loaded)
+  full: {}, // messageId -> { loading, data, error }: whole archived messages (tool input/result) fetched on demand
+  runArchive: {}, // runId -> { tab, messages: Page, transcript: Page, open: {} }; Page = { items, hasMore, loading, error, total, sessions }
   unread: loadPref('unread', {}),
   ui: {
     theme: loadTheme(),
@@ -58,11 +64,17 @@ export const st = {
       project: savedSessions.project || 'all',
       showEnded: !!savedSessions.showEnded,
       sort: savedSessions.sort === 'asc' ? 'asc' : 'desc',
+      // Ordered grouping: group, then by, then by (each '' = none), and which groups are collapsed.
+      group: [groupPref(savedSessions.group?.[0]), groupPref(savedSessions.group?.[1]), groupPref(savedSessions.group?.[2])],
+      collapsed: loadPref('sessionsCollapsed', {}),
       q: '',
     },
-    conv: { q: '', sumOpen: loadPref('summaryOpen', true) !== false, showTools: !!loadPref('showTools', false), drafts: {}, expanded: {}, groups: {}, lastSend: {}, freshAfter: {}, last: loadPref('lastConversation', null) },
+    rail: { collapsed: loadPref('railCollapsed', null) }, // null: follow the window width
+    // Tool calls and events: one setting for the conversation timeline and the run archive.
+    conv: { q: '', sumOpen: loadPref('summaryOpen', true) !== false, showTools: !!loadPref('showTools', false), showEvents: !!loadPref('showEvents', false), drafts: {}, expanded: {}, groups: {}, tools: {}, lastSend: {}, freshAfter: {}, last: loadPref('lastConversation', null) },
     flows: { selected: null },
-    runs: { filter: 'all', msgRole: '', msgText: '', advanceTo: '', swapA: '', swapB: '', open: {} },
+    // compose: runId -> { role, text } so a draft never follows you to another run.
+    runs: { filter: 'all', q: '', tab: loadPref('runTab', 'messages'), compose: {}, advanceTo: '', swapA: '', swapB: '', open: {} },
     log: { q: '', errorsOnly: false, follow: true },
     ask: { q: '', pending: false, history: [] },
     dialog: null,

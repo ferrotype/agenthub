@@ -5,8 +5,9 @@ import { md } from '../lib/md.js';
 import * as F from '../lib/format.js';
 import { st, invalidate, sessionById, flowForRun, toast, isBusy, savePref } from '../lib/store.js';
 import { api, enc } from '../lib/api.js';
-import { attempt, loadTranscript, loadSession, refreshSessionSoon, refreshSoon, persistUnreadSoon } from '../lib/ops.js';
-import { agentBadge, agentMark, statusPill, whereLine, runBadge, timeAgo, chip, transportChip, btn, empty, skeleton, lamp, convHref, runHref, unreadBadge } from './components.js';
+import { attempt, loadTranscript, loadSession, refreshSessionSoon, refreshSoon, persistUnreadSoon, loadOlderMessages, loadFullMessage, archiveLeft } from '../lib/ops.js';
+import { agentBadge, agentMark, statusPill, whereLine, runBadge, timeAgo, chip, transportChip, btn, empty, skeleton, lamp, convHref, runHref, unreadBadge, modelInfo } from './components.js';
+import { foldTools, toolFromMessage, itemsFromTranscript, toolSwitches } from './tools.js';
 import { pipelineStrip } from './diagram.js';
 import { openDialog } from './dialogs.js';
 
@@ -99,16 +100,6 @@ function isLong(text) {
 function msgItem(m, s, freshAfter) {
   const key = `m${m.id}`;
   const fresh = typeof m.id === 'number' && typeof freshAfter === 'number' && m.id > freshAfter;
-  if (m.kind === 'event') {
-    return html`<div class="${cls('tl-ev', fresh && 'is-fresh')}" data-key="${key}"><span class="tl-ev-text">${m.text}</span><time title="${F.stamp(m.ts)}">${F.clock(m.ts)}</time></div>`;
-  }
-  if (m.kind === 'tool') {
-    const t = String(m.text || '');
-    const i = t.indexOf(': ');
-    const name = m.meta?.tool || (i > 0 ? t.slice(0, i) : 'tool');
-    const arg = i > 0 && t.slice(0, i) === name ? t.slice(i + 2) : t;
-    return html`<div class="${cls('tl-tool', fresh && 'is-fresh')}" data-key="${key}"><span class="tool-name">${name}</span><span class="tool-arg mono" title="${arg}">${arg}</span><time title="${F.stamp(m.ts)}">${F.clock(m.ts)}</time></div>`;
-  }
   const long = isLong(m.text);
   const open = !!st.ui.conv.expanded[m.id];
   const queued = m.direction === 'in' && !m.deliveredAt && m.transport !== 'superseded';
@@ -116,45 +107,28 @@ function msgItem(m, s, freshAfter) {
     <header class="msg-head">${whoLine(m, s)}<span class="msg-chips">${msgChips(m)}</span><span class="grow"></span><time title="${F.stamp(m.ts)}">${F.clock(m.ts)}</time></header>
     <div class="${cls('msg-body', 'md', long && !open && 'is-clamped')}">${raw(md(m.text))}</div>
     ${long ? html`<button type="button" class="linkbtn msg-more" data-act="toggle-msg" data-id="${m.id}" aria-expanded="${open ? 'true' : 'false'}">${open ? 'Show less' : 'Show the whole message'}</button>` : ''}
+    ${m.fullChars ? html`<button type="button" class="linkbtn msg-more" data-act="load-full-msg" data-session="${s.id}" data-id="${m.id}">Clipped here; load all ${F.num(m.fullChars)} characters from the archive</button>` : ''}
   </article>`;
 }
 
-function toolSummary(list) {
-  const counts = F.countBy(list.filter((m) => m.kind === 'tool'), (m) => m.meta?.tool || String(m.text || '').split(':')[0] || 'tool');
-  return Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join(' · ');
-}
-
 function timeline(s, messages) {
-  const showTools = st.ui.conv.showTools;
   const freshAfter = st.ui.conv.freshAfter[s.id];
-  const items = [];
-  let group = null;
-  for (const m of messages) {
-    if (m.kind === 'tool' || m.kind === 'event') {
-      if (showTools) { items.push(msgItem(m, s, freshAfter)); continue; }
-      if (!group) { group = []; items.push(group); }
-      group.push(m);
-    } else {
-      group = null;
-      items.push(msgItem(m, s, freshAfter));
-    }
-  }
-  return items.map((it) => {
-    if (!Array.isArray(it)) return it;
-    const first = it[0];
-    const lastM = it[it.length - 1];
-    const open = !!st.ui.conv.groups[first.id];
-    const nTools = it.filter((m) => m.kind === 'tool').length;
-    const nEv = it.length - nTools;
-    const label = [nTools ? F.plural(nTools, 'tool call') : '', nEv ? F.plural(nEv, 'event') : ''].filter(Boolean).join(', ');
-    return html`<div class="${cls('tl-group', open && 'is-open')}" data-key="${`g${first.id}`}">
-      <button type="button" class="tl-group-btn" data-act="toggle-group" data-id="${first.id}" aria-expanded="${open ? 'true' : 'false'}">${icon(open ? 'chevD' : 'chevR', 14)}<span class="tl-group-label">${label}</span><span class="tl-group-tools mono">${toolSummary(it)}</span><span class="grow"></span><time>${F.clock(first.ts)}${lastM !== first ? `–${F.clock(lastM.ts)}` : ''}</time></button>
-      ${open ? html`<div class="tl-group-body">${it.map((m) => msgItem(m, s, freshAfter))}</div>` : ''}
-    </div>`;
-  });
+  // Tool calls and events fold into groups like everywhere else (views/tools.js); keys stay m<id>.
+  const items = messages.map((m) => (m.kind === 'tool' ? { type: 'tool', tool: toolFromMessage(m, { prefix: 'm' }) } : m.kind === 'event' ? { type: 'event', key: `m${m.id}`, ts: m.ts, text: m.text } : { type: 'msg', m }));
+  return foldTools(items, { render: (x) => msgItem(x.m, s, freshAfter), groupKey: (x) => `c${x.tool?.key || x.key}`, isOpen: (k) => !!st.ui.conv.groups[k], toolOpen: (k) => !!st.ui.conv.tools[k] });
 }
 
 // ------------------------------------------------------------------ pane
+export function topicLabel(s) {
+  const t = s.topic;
+  const state = s.topicState?.status;
+  if (state === 'pending') return html`<span class="dim">${icon('refresh', 12, 'spin')} generating…</span>`;
+  if (t?.label) return html`<span class="topic" title="${t.source === 'user' ? 'Set by you' : `Generated by the hub's LLM${t.model ? ` (${t.model})` : ''} from the first prompts`}">${t.label}</span>`;
+  if (state === 'error') return html`<span class="err-text" title="${s.topicState.error || ''}">generation failed</span>`;
+  return html`<span class="dim">Uncategorized</span>`;
+}
+
+
 function summaryBox(sum) {
   if (!sum || typeof sum !== 'object' || (!sum.headline && !sum.summary)) return '';
   const open = st.ui.conv.sumOpen !== false;
@@ -214,7 +188,16 @@ function pane(s) {
   if (!det && entry?.error) body = empty("Couldn't load this conversation.", entry.error, btn('Try again', { act: 'reload-session', data: { id: s.id } }));
   else if (!det) body = skeleton(5);
   else if (!messages.length) body = empty('No messages recorded yet.', 'Prompts, replies and tool calls appear here as the session works.');
-  else body = timeline(s, messages);
+  else {
+    // The hub keeps the latest 400 messages in memory; older ones come from its archive on request.
+    const inWindow = new Set(messages.map((m) => m.id));
+    const older = F.arr(entry.older).filter((m) => !inWindow.has(m.id));
+    const left = archiveLeft(entry);
+    const bar = left > 0
+      ? html`<div class="tl-older">${btn(entry.olderLoading ? 'Loading…' : `Load older messages (${F.num(left)} more in the archive)`, { act: 'load-older', data: { id: s.id }, size: 'sm', variant: 'ghost', disabled: !!entry.olderLoading })}${entry.olderError ? html`<span class="err-text">${entry.olderError}</span>` : ''}</div>`
+      : older.length ? html`<div class="tl-older dim">Beginning of the archive.</div>` : '';
+    body = html`${bar}${timeline(s, older.length ? [...older, ...messages].sort((a, b) => a.id - b.id) : messages)}`;
+  }
   return html`<section class="conv-main" aria-labelledby="conv-title">
     <header class="conv-head">
       <div class="conv-id">${agentBadge(s.agent)}<h2 id="conv-title" class="conv-title" title="${F.sessionTitle(s)}">${F.sessionTitle(s)}</h2>${statusPill(s)}${s.run?.id || det?.runFull ? '' : runBadge(s)}</div>
@@ -228,7 +211,8 @@ function pane(s) {
       </div>
       <div class="conv-meta">
         ${whereLine(s, { showCwd: true })}
-        ${s.model ? html`<span class="meta-item"><span class="meta-k">model</span><span class="mono">${s.model}</span></span>` : ''}
+        <span class="meta-item"><span class="meta-k">model</span>${modelInfo(s)}</span>
+        <span class="meta-item"><span class="meta-k">topic</span>${topicLabel(s)}<button type="button" class="linkbtn" data-act="topic-edit" data-id="${s.id}">${s.topic?.label ? 'Rename' : 'Set'}</button>${st.llm?.enabled || st.hub.llm?.enabled ? html`<button type="button" class="linkbtn" data-act="topic-refresh" data-id="${s.id}" title="Ask the hub's LLM for a new topic from this session's first prompts">${s.topic?.label ? 'Regenerate' : 'Generate'}</button>` : ''}</span>
         ${s.permissionMode ? html`<span class="meta-item"><span class="meta-k">mode</span><span class="mono">${s.permissionMode}</span></span>` : ''}
         ${s.entrypoint ? html`<span class="meta-item"><span class="meta-k">via</span><span class="mono">${s.entrypoint}</span></span>` : ''}
         <span class="meta-item"><span class="meta-k">turns</span>${F.num(s.turns ?? 0)}</span>
@@ -243,8 +227,8 @@ function pane(s) {
     ${summaryBox(s.summary)}
     ${runContext(s, det)}
     <div class="tl-bar">
-      <label class="switch"><input type="checkbox" role="switch" data-bind="ui.conv.showTools" data-rerender data-persist="showTools"${st.ui.conv.showTools ? raw(' checked') : ''}><span class="switch-track" aria-hidden="true"></span><span>Show tool calls and events</span></label>
-      <span class="dim">${F.plural(messages.length - hidden, 'message')}${hidden ? `, ${hidden} tool calls and events` : ''}</span>
+      ${toolSwitches()}
+      <span class="dim">${F.plural(messages.length - hidden, 'message')}${hidden ? `, ${counts.tool || 0} tool calls, ${counts.event || 0} events` : ''}</span>
       <span class="grow"></span>
       ${entry?.loading && det ? html`<span class="dim">${icon('refresh', 14, 'spin')} updating</span>` : ''}
     </div>
@@ -270,35 +254,10 @@ function turnsOf(entries) {
   return turns;
 }
 
-function toolArgs(text) {
-  try {
-    const o = JSON.parse(text);
-    if (o && typeof o === 'object') {
-      const main = o.command ?? o.cmd ?? o.file_path ?? o.path ?? o.pattern ?? o.url ?? o.query ?? o.description ?? null;
-      if (main != null) return { main: Array.isArray(main) ? main.join(' ') : String(main), full: JSON.stringify(o, null, 2) };
-      return { main: F.clip(JSON.stringify(o), 160), full: JSON.stringify(o, null, 2) };
-    }
-  } catch { /* not JSON */ }
-  return { main: F.clip(F.oneLine(text), 160), full: String(text || '') };
-}
-
 function entryItem(e) {
-  if (e.kind === 'tool_use') {
-    const a = toolArgs(e.text);
-    return html`<li class="te te-use"><span class="tool-name">${e.tool || 'tool'}</span>${a.full.length > a.main.length + 4 ? html`<details class="te-more"><summary class="mono">${a.main}</summary><pre class="te-pre">${a.full}</pre></details>` : html`<code class="mono">${a.main}</code>`}</li>`;
-  }
-  if (e.kind === 'tool_result') {
-    const first = F.clip(F.oneLine(e.text), 110) || '(empty)';
-    return html`<li class="${cls('te', 'te-res', e.isError && 'is-error')}"><details><summary><span class="te-res-k">${e.isError ? 'error' : 'result'}</span><span class="mono">${first}</span></summary><pre class="te-pre">${e.text}</pre></details></li>`;
-  }
-  if (e.kind === 'thinking') {
-    return html`<li class="te te-think"><details><summary>Thinking</summary><p>${e.text}</p></details></li>`;
-  }
-  if (e.role === 'system' || e.kind === 'event' || e.kind === 'meta') {
-    return html`<li class="te te-ev"><span>${e.text}</span>${e.ts ? html`<time>${F.clock(e.ts)}</time>` : ''}</li>`;
-  }
-  if (e.role === 'user') return html`<li class="te te-user md">${raw(md(F.clip(e.text, 3000)))}</li>`;
-  return html`<li class="te te-text md">${raw(md(e.text))}</li>`;
+  if (e.kind === 'thinking') return html`<div class="te te-think"><details><summary>Thinking</summary><p>${e.text}</p></details></div>`;
+  if (e.role === 'user') return html`<div class="te te-user md">${raw(md(F.clip(e.text, 3000)))}</div>`;
+  return html`<div class="te te-text md">${raw(md(e.text))}</div>`;
 }
 
 export function transcriptDrawer() {
@@ -320,7 +279,7 @@ export function transcriptDrawer() {
       return html`<section class="turn" data-key="${`t${i}-${turn.start || ''}`}">
         <header class="turn-head"><span class="turn-n">${turn.prompt ? `Turn ${n}` : 'Before the first prompt'}</span>${turn.start ? html`<time title="${F.stamp(turn.start)}">${F.clock(turn.start)}</time>` : ''}<span class="dim">${F.plural(tools, 'tool call')}${errors ? html`, <span class="err-text">${F.plural(errors, 'error')}</span>` : ''}</span></header>
         ${turn.prompt ? html`<div class="turn-prompt md">${raw(md(F.clip(turn.prompt.text, 2400)))}</div>` : ''}
-        <ol class="turn-steps">${turn.items.map(entryItem)}</ol>
+        <ol class="turn-steps">${foldTools(itemsFromTranscript(turn.items, { prefix: `d${i}-` }), { render: (x) => html`<li class="te-fold">${entryItem(x.entry)}</li>`, groupKey: (x) => `d${x.tool?.key || x.key}`, isOpen: (k) => !!st.ui.conv.groups[k], toolOpen: (k) => !!st.ui.conv.tools[k], listItems: true })}</ol>
       </section>`;
     })}`;
   return html`<div class="drawer-scrim" data-act="close-transcript-scrim"></div>
@@ -328,6 +287,7 @@ export function transcriptDrawer() {
     <header class="drawer-head">
       <div class="drawer-title-wrap"><h2 id="drawer-title">Transcript</h2><span class="dim">${s ? F.sessionTitle(s) : t.id}</span></div>
       <span class="grow"></span>
+      ${toolSwitches()}
       ${t.loading && entries.length ? html`<span class="dim">${icon('refresh', 14, 'spin')}</span>` : ''}
       ${btn('', { act: 'transcript-reload', ic: 'refresh', variant: 'ghost', size: 'sm', title: 'Reload transcript' })}
       ${btn('', { act: 'close-transcript', ic: 'x', variant: 'ghost', size: 'sm', title: 'Close transcript' })}
@@ -351,10 +311,11 @@ export function renderConversations() {
 
 export const conversationsActions = {
   'toggle-summary': () => { st.ui.conv.sumOpen = st.ui.conv.sumOpen === false; savePref('summaryOpen', st.ui.conv.sumOpen); invalidate(); },
-  'toggle-group': (el) => { const id = el.dataset.id; st.ui.conv.groups[id] = !st.ui.conv.groups[id]; invalidate(); },
   'toggle-msg': (el) => { const id = el.dataset.id; st.ui.conv.expanded[id] = !st.ui.conv.expanded[id]; invalidate(); },
   'mark-all-read': () => { st.unread = {}; persistUnreadSoon(); invalidate(); },
   'reload-session': (el) => { loadSession(el.dataset.id); },
+  'load-older': (el) => { loadOlderMessages(el.dataset.id); },
+  'load-full-msg': (el) => { loadFullMessage(el.dataset.session, Number(el.dataset.id)); },
   'send-session': async (form) => {
     const id = form.dataset.id;
     const text = (st.ui.conv.drafts[id] || '').trim();
@@ -401,7 +362,7 @@ export const conversationsActions = {
   },
   forget: (el) => {
     const s = sessionById(el.dataset.id);
-    openDialog({ type: 'confirm', title: `Forget ${s ? F.sessionTitle(s) : 'this session'}?`, body: 'The hub drops its record, messages and any hold. The agent itself keeps running; if it fires a hook again it reappears.', confirm: 'Forget session', danger: true, onConfirm: 'forget-confirm', data: { id: el.dataset.id } });
+    openDialog({ type: 'confirm', title: `Forget ${s ? F.sessionTitle(s) : 'this session'}?`, body: 'The hub hides it from its lists, releases any hold and stops its run. Its archived messages and cached transcript stay in the hub database (run history keeps them). The agent itself keeps running; if it fires a hook again it reappears.', confirm: 'Forget session', danger: true, onConfirm: 'forget-confirm', data: { id: el.dataset.id } });
   },
   'forget-confirm': async (dlg) => {
     const id = dlg.data.id;
@@ -415,6 +376,22 @@ export const conversationsActions = {
       return true;
     }
     return false;
+  },
+  'topic-edit': (el) => {
+    const s = sessionById(el.dataset.id);
+    openDialog({ type: 'prompt', title: 'Session topic', label: 'Topic', value: s?.topic?.label || '', placeholder: 'e.g. Rate limiter middleware', hint: 'Groups sessions on the Sessions page. Leave empty for Uncategorized.', confirm: 'Save topic', onConfirm: 'topic-confirm', data: { id: el.dataset.id } });
+  },
+  'topic-confirm': async (dlg) => {
+    const id = dlg.data.id;
+    const label = String(dlg.form.value || '').trim();
+    const r = await attempt('Topic', () => api(`/api/sessions/${enc(id)}/topic`, { method: 'POST', body: { label } }), { ok: label ? `Topic set to “${label}”` : 'Topic cleared' });
+    if (r.ok) { const s = sessionById(id); if (s) s.topic = r.value?.topic || null; invalidate(); return true; }
+    return false;
+  },
+  'topic-refresh': async (el) => {
+    const id = el.dataset.id;
+    const r = await attempt('Generate topic', () => api(`/api/sessions/${enc(id)}/topic`, { method: 'POST', body: { refresh: true } }));
+    if (r.ok) { const s = sessionById(id); if (s && r.value?.queued) s.topicState = { status: 'pending' }; invalidate(); }
   },
   'open-transcript': (el) => { loadTranscript(el.dataset.id, 300); st.ui.focus = '.drawer-head button:last-of-type'; },
   'transcript-more': () => { const t = st.transcript; if (t) loadTranscript(t.id, Math.min(5000, (t.limit || 300) * 3)); },

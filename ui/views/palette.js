@@ -6,6 +6,7 @@ import { st, invalidate, flowForRun } from '../lib/store.js';
 import { enc } from '../lib/api.js';
 import { VIEWS } from './nav.js';
 import { agentMark, lamp } from './components.js';
+import { runTask, runRepo } from './runs.js';
 
 let actionRunner = null;
 /** app.js hands in a function that runs a named action (same registry as data-act). */
@@ -35,6 +36,7 @@ function allItems() {
     { key: 'a:flow', group: 'Actions', title: 'New flow…', sub: 'Write a flow definition in JSON', ic: 'code', act: 'flow-new' },
     { key: 'a:repo', group: 'Actions', title: 'Add a repo…', sub: 'Watch another git checkout', ic: 'repos', act: 'repo-add' },
     { key: 'a:digest', group: 'Actions', title: 'Refresh the digest', sub: 'Ask the hub’s LLM for a new cross-session digest', ic: 'refresh', act: 'digest-refresh' },
+    { key: 'a:rail', group: 'Actions', title: 'Collapse or expand the sidebar', sub: 'Saved in this browser', ic: 'sidebar', act: 'rail-toggle', kbd: '[' },
     { key: 'a:theme', group: 'Actions', title: dark ? 'Switch to light theme' : 'Switch to dark theme', sub: 'Saved in this browser', ic: dark ? 'sun' : 'moon', act: 'toggle-theme' },
   );
   for (const s of F.sortSessions(st.sessions)) {
@@ -44,7 +46,8 @@ function allItems() {
   for (const r of st.runs) {
     const flow = flowForRun(r);
     const step = F.arr(flow?.steps).find((x) => x.id === r.step);
-    out.push({ key: `r:${r.id}`, group: 'Runs', title: `${flow?.name || r.flowId} ${r.id}`, sub: `${r.status}${step ? ` · at ${step.label || step.id}` : ''}`, ic: 'flows', href: `#/runs/${enc(r.id)}`, live: r.status === 'running' });
+    const task = runTask(r); const repo = runRepo(r);
+    out.push({ key: `r:${r.id}`, group: 'Runs', title: `${flow?.name || r.flowId} ${r.id}`, sub: [r.status, step ? `at ${step.label || step.id}` : '', repo?.name, task ? F.clip(task, 70) : ''].filter(Boolean).join(' · '), ic: 'runs', href: `#/runs/${enc(r.id)}`, live: r.status === 'running' || r.status === 'starting' });
   }
   for (const f of st.flows) out.push({ key: `f:${f.id}`, group: 'Flows', title: f.name || f.id, sub: `${f.id}${f.builtin ? ' · built-in' : ''}`, ic: 'flows', href: `#/flows/${enc(f.id)}` });
   for (const r of st.repos) out.push({ key: `p:${r.root}`, group: 'Repos', title: r.name || F.basename(r.root), sub: F.shortPath(r.root), ic: 'repos', href: '#/repos' });
@@ -112,7 +115,7 @@ export function renderPalette() {
     <div class="palette" role="dialog" aria-modal="true" aria-label="Jump to">
       <div class="pal-input-wrap">${icon('search', 18)}<input class="pal-input" type="text" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-activedescendant="${items.length ? `pal-${idx}` : ''}" aria-autocomplete="list" placeholder="Jump to a session, run, flow, view or action" data-bind="ui.palette.q" data-rerender data-palette-input value="${p.q}" autocomplete="off" spellcheck="false"><kbd>esc</kbd></div>
       <ul class="pal-list" id="pal-list" role="listbox" aria-label="Results">${items.length ? rows : html`<li class="pal-empty">Nothing matches “${p.q}”.</li>`}</ul>
-      <p class="pal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> open</span><span><kbd>1</kbd>–<kbd>6</kbd> views, outside text fields</span></p>
+      <p class="pal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> open</span><span><kbd>1</kbd>–<kbd>${VIEWS.length}</kbd> views, <kbd>[</kbd> sidebar, outside text fields</span></p>
     </div>
   </div>`;
 }

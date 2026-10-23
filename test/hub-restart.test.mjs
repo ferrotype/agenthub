@@ -23,6 +23,10 @@ test('state survives restart; running runs keep going; token auth', async () => 
   const R = st.runs.find((r) => r.id === run.id);
   assert.equal(R.status, 'running', 'a run with an expectation keeps running across restarts');
   assert.equal(R.step, 'b-turn');
+  assert.ok(fs.existsSync(path.join(home, 'hub', 'state.db')) && !fs.existsSync(path.join(home, 'hub', 'state.json')), 'state lives in SQLite');
+  const archived = (await H.api('/api/sessions/claude:p1/messages')).body;
+  assert.ok(archived.items.some((m) => m.kind === 'assistant' && m.text === 'line 1'), 'messages survive the restart in the archive');
+  assert.ok((await H.api(`/api/runs/${run.id}`)).body.flow?.steps?.length, 'the run keeps its flow snapshot');
   // the partner answers after the restart → continues
   await H.hook('codex', 'p2', 'UserPromptSubmit', { prompt: 'x' });
   const r = await H.hook('codex', 'p2', 'Stop', { last_assistant_message: 'DONE all good' });
@@ -50,6 +54,8 @@ test('first start after the rename migrates ~/.agent-hub to ~/.agenthub and leav
     const st = (await H.api('/api/state')).body;
     assert.equal(st.hub.home, path.join(fakeHome, '.agenthub'));
     assert.ok(st.sessions.some((s) => s.id === 'claude:old-1'), 'old state carried over');
+    assert.ok(fs.existsSync(path.join(fakeHome, '.agenthub', 'state.db')), 'imported into SQLite');
+    assert.ok(fs.readdirSync(path.join(fakeHome, '.agenthub')).some((f) => /^state\.json\.imported-.*\.bak$/.test(f)), 'state.json kept as a backup');
     assert.ok(fs.lstatSync(path.join(fakeHome, '.agent-hub')).isSymbolicLink(), 'legacy path is now a symlink');
     assert.match(H.log(), /migrated .*\.agent-hub → .*\.agenthub/);
   } finally { await H.stop(); }

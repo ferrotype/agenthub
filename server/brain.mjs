@@ -8,6 +8,8 @@
  *  - check(prompt)           {pass, reason} for flow checks of type llm
  *  - route(question, options, context) → {next, reason} for smart routing in flows
  *  - answer(question)        free-form question about the current state
+ *  - topic(session)          a stable 2–5 word topic for grouping, from the session's first prompts
+ *                            (not from the rolling summary, whose headline changes every turn)
  */
 const TURN_DEBOUNCE_MS = 4000;
 const DIGEST_MIN_INTERVAL_MS = 90_000;
@@ -20,6 +22,7 @@ export class Brain {
     this.hub = hub; this.llm = llm;
     this.turnTimers = new Map();
     this.digestTimer = null; this.lastDigestAt = 0; this.digestDirty = false;
+    this.topicQueue = []; this.topicBusy = false;
   }
 
   get enabled() { return !!this.llm?.enabled; }
@@ -28,7 +31,11 @@ export class Brain {
   onTurn(session) {
     if (!this.enabled) return;
     clearTimeout(this.turnTimers.get(session.id));
-    this.turnTimers.set(session.id, setTimeout(() => { this.turnTimers.delete(session.id); this.evaluateTurn(session).catch((e) => this.hub.log(`brain: eval failed for ${session.id}: ${e.message}`)); }, TURN_DEBOUNCE_MS));
+    this.turnTimers.set(session.id, setTimeout(() => {
+      this.turnTimers.delete(session.id);
+      this.evaluateTurn(session).catch((e) => this.hub.log(`brain: eval failed for ${session.id}: ${e.message}`));
+      this.queueTopic(session); // once per session: a no-op when it already has a topic (or its generation failed)
+    }, TURN_DEBOUNCE_MS));
     this.markDirty();
   }
 
@@ -59,7 +66,8 @@ The agent ended the turn with:\n"""${clip(ctx.assistant.text, 4000)}"""
 Return {"gist": "≤15 words, what happened", "state": one of ${JSON.stringify(STATES)}, "needsHuman": true|false (true only if the agent is blocked, asks a question, or hit a permission/credential wall), "concern": "≤20 words or null"}.`;
     const ev = await this.llm.askJson(prompt, { reasoning: 'low' });
     ctx.assistant.eval = { gist: String(ev.gist || '').slice(0, 200), state: STATES.includes(ev.state) ? ev.state : 'implementing', needsHuman: !!ev.needsHuman, concern: ev.concern ? String(ev.concern).slice(0, 200) : null, ts: Date.now() };
-    this.hub.emit('message', { sessionId: session.id, message: ctx.assistant });
+    this.hub.noteMessage?.(ctx.assistant.id, { eval: ctx.assistant.eval });
+    this.hub.emit('message', { sessionId: session.id, message: ctx.assistant, update: true }); // the same message, now evaluated
     await this.summarize(session);
     return ctx.assistant.eval;
   }
@@ -91,6 +99,85 @@ Return {"headline": "≤12 words, present tense", "summary": "≤80 words: goal,
     this.hub.save(); this.hub.emit('session', session);
     this.markDirty();
     return session.summary;
+  }
+
+  // ------------------------------------------------------------ topics
+  /**
+   * Generated once per session (after its first turn, or on request) and then left alone: a topic
+   * is a grouping key, so it must not drift with progress. Without the LLM the session stays
+   * uncategorized; nothing is guessed. `force` regenerates (also over a topic the user set).
+   */
+  /**
+   * What a session is asked to do, oldest first: its user prompts, the instructions the hub or a
+   * partner delivered (a flow role is driven by those, not by typed prompts), and its run's task.
+   * The hub's own READY startup prompt says nothing about the work and is left out.
+   */
+  topicSource(session) {
+    const startup = (t) => /^\s*\[agenthub\] You were started by AgentHub/.test(t);
+    const asks = [];
+    const add = (t) => { const x = String(t || '').trim(); if (x && !startup(x) && !asks.includes(x) && asks.length < 3) asks.push(x); };
+    const run = session.runId ? this.hub.runs?.[session.runId] : session.launch?.runId ? this.hub.runs?.[session.launch.runId] : null;
+    if (typeof run?.params?.task === 'string') add(run.params.task);
+    for (const m of session.messages || []) if (m.kind === 'user' || ((m.kind === 'partner' || m.kind === 'hub') && m.direction === 'in')) add(m.text);
+    if (asks.length < 3) { try { for (const t of this.hub.db.firstPrompts(session.id, 3)) add(t); } catch { /* archive unavailable */ } }
+    return asks;
+  }
+
+  /** Queue topic generation (bounded, one at a time). Returns false when it is not queued. */
+  queueTopic(session, { force = false } = {}) {
+    if (!this.enabled || !session || session.helper) return false;
+    // "no-content" is not final: a later turn (a flow role's first real instruction) may give it something to go on.
+    if (!force && (session.topic?.label || session.topicState?.status === 'error')) return false;
+    if (this.topicQueue.some((q) => q.id === session.id) || session.topicState?.status === 'pending') return false;
+    if (this.topicQueue.length >= 100) return false;
+    this.topicQueue.push({ id: session.id, force, rev: session.topicRev || 0 });
+    session.topicState = { status: 'pending', ts: Date.now() }; this.hub.emit('session', session);
+    setImmediate(() => this.pumpTopics());
+    return true;
+  }
+
+  async pumpTopics() {
+    if (this.topicBusy) return;
+    this.topicBusy = true;
+    try {
+      while (this.topicQueue.length) {
+        const { id, force, rev } = this.topicQueue.shift();
+        const s = this.hub.sessions[id];
+        if (!s) continue;
+        try { await this.topic(s, { force, rev }); } catch (err) {
+          if ((s.topicRev || 0) !== rev) continue; // edited by hand meanwhile: this failure no longer applies
+          s.topicState = { status: 'error', error: String(err.message || err).slice(0, 200), ts: Date.now() };
+          this.hub.log(`brain: topic failed for ${id}: ${err.message}`); this.hub.save(); this.hub.emit('session', s);
+        }
+      }
+    } finally { this.topicBusy = false; }
+  }
+
+  /**
+   * `rev` is session.topicRev when the job was queued. A manual edit bumps topicRev: a job queued or
+   * running before it neither overwrites the user's topic nor reports its own failure.
+   */
+  async topic(session, { force = false, rev = session.topicRev || 0 } = {}) {
+    const stale = () => (session.topicRev || 0) !== rev;
+    if (stale()) return session.topic || null;
+    if (!this.enabled) { session.topicState = null; return null; }
+    if (session.topic?.label && !force) { session.topicState = null; return session.topic; }
+    const prompts = this.topicSource(session);
+    const name = session.nameSource === 'user' || session.nameSource === 'index' ? session.name : null;
+    if (!prompts.length && !name) { session.topicState = { status: 'no-content', ts: Date.now() }; this.hub.save(); this.hub.emit('session', session); return null; }
+    const asks = prompts.map((p, i) => `${i + 1}. """${clip(p, 1200)}"""`).join('\n');
+    const r = await this.llm.askJson(`Name the topic of an AI coding agent session so sessions can be grouped by what they are about.
+Project: ${session.project || '?'}${name ? `\nSession name: ${clip(name, 120)}` : ''}
+${prompts.length ? `What it was asked to do (oldest first):\n${asks}` : ''}
+
+Return {"topic": "2 to 5 words naming the feature, bug or area of work (no project name, no status, no trailing punctuation)"}.`, { reasoning: 'low' });
+    if (stale()) { this.hub.log(`brain: topic for ${session.id} discarded (set by hand meanwhile)`); return session.topic || null; }
+    const label = String(r.topic || '').replace(/[\s.]+$/, '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (!label) throw new Error('the model returned no topic');
+    session.topic = { label, source: 'llm', model: this.llm.modelSpec, ts: Date.now() };
+    session.topicState = null;
+    this.hub.save(); this.hub.emit('session', session);
+    return session.topic;
   }
 
   // ------------------------------------------------------------ digest

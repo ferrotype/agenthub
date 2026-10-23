@@ -3,7 +3,8 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 
 const execFileP = promisify(execFile);
@@ -152,4 +153,146 @@ export async function removeWorktree(root, wtPath, force = false) {
   const args = ['worktree', 'remove']; if (force) args.push('--force'); args.push(wtPath);
   await git(args, root, 30_000);
   return { ok: true };
+}
+
+// ---------------------------------------------------------------- run workspaces (worktrees owned by a run)
+export const WORKSPACE_MODES = ['folder', 'shared-worktree', 'role-worktrees'];
+const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+/** Default branch name of a run's worktree: codex/<flow>-<suffix>; per-role trees append -<role>. */
+export const runBranchName = (flowId, suffix) => `codex/${slug(flowId) || 'run'}-${slug(suffix) || 'x'}`;
+const worktreePath = (mainRoot, branch) => path.join(mainRoot, '.worktrees', branch.replace(/[^\w.-]+/g, '-'));
+
+async function validBranchName(name, cwd) {
+  if (!name || name.startsWith('-') || !/^[\w./-]+$/.test(name) || name.length > 120) return false;
+  try { await git(['check-ref-format', '--branch', name], cwd); return true; } catch { return false; }
+}
+
+/**
+ * Resolve where a run's fresh roles will work, without changing anything: the repository (main
+ * checkout), the base commit and, per tree, its branch and path. Every problem is reported in
+ * `errors` (nothing is created by planning). `roles` = the fresh roles; existing sessions keep
+ * their own folders and are never placed in a tree.
+ *   shared-worktree:  one new tree for every fresh role (they see each other's uncommitted changes)
+ *   role-worktrees:   one new tree per fresh role (isolated; changes reach the other role only once committed)
+ */
+export async function planWorkspace(opts) {
+  // No branch and no suffix: a fresh random suffix (retried when taken), so runs that rely on the
+  // defaults never collide with a kept tree. The plan returns the suffix; pass it back to repeat the preview.
+  if ((typeof opts.branch === 'string' && opts.branch.trim()) || (typeof opts.suffix === 'string' && opts.suffix.trim())) return planOnce(opts);
+  let plan;
+  for (let i = 0; i < 6; i += 1) {
+    plan = await planOnce({ ...opts, suffix: crypto.randomBytes(3).toString('hex') });
+    if (!plan.trees?.some((t) => t.problems.some((p) => /already exists/.test(p)))) break;
+  }
+  return plan;
+}
+
+async function planOnce({ mode, root, base, branch, roles = [], flowId = 'run', suffix = '', baseCommit: expected = null }) {
+  const errors = [];
+  if (!WORKSPACE_MODES.includes(mode)) return { mode, errors: [`workspace mode must be one of ${WORKSPACE_MODES.join(', ')}`], trees: [] };
+  if (mode === 'folder') return { mode, errors, trees: [] };
+  if (!roles.length) return { mode, errors: ['no fresh role would use the new worktree; pick a fresh session for at least one role'], trees: [] };
+  const given = typeof root === 'string' ? root.trim().replace(/^~(?=\/|$)/, process.env.HOME || '') : '';
+  if (!given || !path.isAbsolute(given)) return { mode, errors: ['repository must be an absolute path'], trees: [] };
+  if (!fs.existsSync(given)) return { mode, errors: [`repository folder does not exist: ${given}`], trees: [] };
+  const found = await mainRootOf(given);
+  if (!found) return { mode, errors: [`${given} is not inside a git repository`], trees: [] };
+  const mainRoot = canonicalPath(found); // /tmp/x and /private/tmp/x are one repository; git reports the real path
+  const baseRef = (typeof base === 'string' && base.trim()) || (await defaultBranch(mainRoot)) || 'HEAD';
+  let baseCommit = null;
+  if (!/^[\w./@^~-]+$/.test(baseRef) || baseRef.startsWith('-')) errors.push(`base ${baseRef} is not a valid ref`);
+  else { try { baseCommit = (await git(['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`], mainRoot)).trim(); } catch { errors.push(`base ${baseRef} does not name a commit in ${mainRoot}`); } }
+  // The commit a preview showed: the trees must start there, so a base that moved since is refused.
+  if (expected != null && expected !== '') {
+    if (typeof expected !== 'string' || !/^[0-9a-f]{7,40}$/i.test(expected)) errors.push('baseCommit must be a commit id (7–40 hex digits)');
+    else if (baseCommit && !baseCommit.toLowerCase().startsWith(expected.toLowerCase())) errors.push(`base ${baseRef} moved since the preview (${expected.slice(0, 8)} → ${baseCommit.slice(0, 8)}); check the new preview and start again`);
+  }
+  const stem = (typeof branch === 'string' && branch.trim()) || runBranchName(flowId, suffix);
+  const wanted = mode === 'shared-worktree' ? [{ roles: [...roles], branch: stem }] : roles.map((r) => ({ roles: [r], branch: `${stem}-${slug(r) || 'role'}` }));
+  const trees = [];
+  for (const t of wanted) {
+    const tree = { ...t, path: worktreePath(mainRoot, t.branch), problems: [] };
+    if (!(await validBranchName(t.branch, mainRoot))) tree.problems.push(`branch ${t.branch} is not a valid branch name`);
+    else {
+      let exists = true; try { await git(['rev-parse', '--verify', '--quiet', `refs/heads/${t.branch}`], mainRoot); } catch { exists = false; }
+      if (exists) tree.problems.push(`branch ${t.branch} already exists (a run creates new branches; pick another name)`);
+    }
+    if (fs.existsSync(tree.path)) tree.problems.push(`${tree.path} already exists`);
+    if (trees.some((x) => x.path === tree.path)) tree.problems.push(`two roles would share ${tree.path}`);
+    trees.push(tree);
+    for (const p of tree.problems) errors.push(p);
+  }
+  return { mode, root: mainRoot, repoName: path.basename(mainRoot), base: baseRef, baseCommit, branch: stem, suffix: (typeof branch === 'string' && branch.trim()) ? null : suffix, trees, errors };
+}
+
+/**
+ * What a tree left behind, checked against git and the disk (not assumed from the last step):
+ * { branch, path, registered } — the branch exists, the folder exists, git lists it as a worktree.
+ */
+export function inspectTreeSync(root, t) {
+  const run = (args) => { try { return execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }).toString(); } catch { return null; } };
+  const branch = run(['rev-parse', '--verify', '--quiet', `refs/heads/${t.branch}`]) != null;
+  const list = run(['worktree', 'list', '--porcelain']) || '';
+  // Compare canonical paths: git lists real paths (/private/tmp/…) while a plan may hold a symlinked one (/tmp/…).
+  const want = canonicalPath(t.path);
+  const registered = list.split('\n').some((l) => l.startsWith('worktree ') && canonicalPath(l.slice(9)) === want);
+  return { branch, path: fs.existsSync(t.path), registered };
+}
+
+/**
+ * The real path of `p`, following symlinks; for a path that does not exist (yet, or any more), its
+ * nearest existing ancestor is resolved and the rest appended, so planned and removed trees compare too.
+ */
+export function canonicalPath(p) {
+  const abs = path.resolve(String(p || ''));
+  let head = abs; const rest = [];
+  for (;;) {
+    try { return path.join(fs.realpathSync(head), ...rest); } catch { /* not there: try its parent */ }
+    const parent = path.dirname(head);
+    if (parent === head) return abs;
+    rest.unshift(path.basename(head)); head = parent;
+  }
+}
+const leftSomething = (r) => !!(r && (r.branch || r.path || r.registered));
+
+/**
+ * Create the planned trees in order (new branch at the planned base commit), checking `cancelled()`
+ * before each and calling `onProgress()` after each so the caller can persist it. Stops at the first
+ * failure or cancellation. Nothing is ever removed: each tree ends as created | failed (with
+ * `residue`: what git and the disk still hold) | not-created (never attempted).
+ * Returns { created: [path…], failed: { path, error, residue } | null, cancelled }.
+ */
+export async function createPlannedWorktrees(plan, { cancelled = () => false, onProgress = () => {} } = {}) {
+  const created = [];
+  try { // keep .worktrees out of git status
+    const exclude = path.join(plan.root, '.git', 'info', 'exclude');
+    if (fs.existsSync(path.dirname(exclude)) && !(fs.existsSync(exclude) && fs.readFileSync(exclude, 'utf8').includes('.worktrees'))) fs.appendFileSync(exclude, '\n.worktrees/\n');
+  } catch { /* best effort */ }
+  const skipRest = (i) => { for (const rest of plan.trees.slice(i)) if (!rest.state || rest.state === 'planned') rest.state = 'not-created'; };
+  for (let i = 0; i < plan.trees.length; i += 1) {
+    const t = plan.trees[i];
+    if (cancelled()) { skipRest(i); onProgress(); return { created, failed: null, cancelled: true }; }
+    try {
+      if (fs.existsSync(t.path)) throw new Error(`${t.path} already exists`);
+      await git(['worktree', 'add', '-b', t.branch, t.path, plan.baseCommit || plan.base], plan.root, 60_000);
+      t.state = 'created'; t.createdAt = Date.now(); created.push(t.path);
+      onProgress();
+    } catch (err) {
+      t.state = 'failed'; t.error = String(err.stderr || err.message || err).trim().split('\n').slice(-3).join(' ').slice(0, 400);
+      t.residue = inspectTreeSync(plan.root, t); // e.g. a failing post-checkout hook leaves the tree and its branch registered
+      skipRest(i + 1);
+      onProgress();
+      return { created, failed: { path: t.path, error: t.error, residue: t.residue }, cancelled: false };
+    }
+  }
+  return { created, failed: null, cancelled: false };
+}
+
+/** Trees of a run that hold something on disk or in git (created, or failed with residue), as text. */
+export function retainedTrees(W) {
+  return (W?.trees || []).filter((t) => t.state === 'created' || leftSomething(t.residue)).map((t) => {
+    if (t.state === 'created') return `${t.path} (${t.branch})`;
+    const r = t.residue; const parts = [r.registered ? 'registered worktree' : r.path ? 'folder' : null, r.branch ? `branch ${t.branch}` : null].filter(Boolean);
+    return `${t.path}: ${parts.join(' and ')} left by the failed creation`;
+  });
 }

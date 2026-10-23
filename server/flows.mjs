@@ -11,7 +11,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { detectTestCommand } from './git.mjs';
+import { detectTestCommand, planWorkspace, createPlannedWorktrees, inspectTreeSync, retainedTrees } from './git.mjs';
+import { normalizeLaunch, launchCommand, readyPrompt, startProcess, newLaunchId, newUuid, killGroup, alive, commandOf, logTail, desktopLink, launchToken } from './launch.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUILTIN_DIR = path.join(__dirname, '..', 'flows');
@@ -101,13 +102,33 @@ export function validateFlow(flow) {
 
 // ---------------------------------------------------------------- engine
 export class FlowEngine {
-  constructor(hub, brain, { userDir }) {
+  /** launch: { hookClient, hubUrl, logDir, timeoutMs, home } for roles the hub starts itself. */
+  constructor(hub, brain, { userDir, launch = {} }) {
     this.hub = hub; this.brain = brain; this.userDir = userDir;
+    this.launchOpts = { timeoutMs: 120_000, assistedTimeoutMs: 900_000, ...launch };
     this.flows = new Map();
     this.gen = new Map();      // runId -> generation, bumped by every state transition (stop/advance/swap/enter)
     this.routing = new Set();  // runs whose turn is being routed right now
     this.entering = new Set(); // runs whose next step prompt is being delivered right now
+    this.settled = new Map();  // runId -> { promise, resolve }: resolves once the run is neither routing nor entering
+    this.launchTimers = new Map(); // runId -> startup watchdog
     this.loadFlows();
+  }
+
+  /** The run started a transition (routing or entering a step). */
+  busy(runId) { if (!this.settled.has(runId)) { let resolve; const promise = new Promise((r) => { resolve = r; }); this.settled.set(runId, { promise, resolve }); } }
+  /** A transition part ended: wake whoever waits once nothing is in progress. */
+  maybeSettled(runId) {
+    if (this.routing.has(runId) || this.entering.has(runId)) return;
+    const w = this.settled.get(runId); if (w) { this.settled.delete(runId); w.resolve(); }
+  }
+  /** Wait until the run's current transition is over (bounded by `ms`). */
+  async waitSettled(runId, ms) {
+    const until = Date.now() + ms;
+    while ((this.routing.has(runId) || this.entering.has(runId)) && Date.now() < until) {
+      await Promise.race([this.settled.get(runId)?.promise, new Promise((r) => setTimeout(r, Math.min(1000, Math.max(1, until - Date.now()))).unref?.())]);
+    }
+    return !(this.routing.has(runId) || this.entering.has(runId));
   }
 
   bump(run) { const g = (this.gen.get(run.id) || 0) + 1; this.gen.set(run.id, g); return g; }
@@ -156,21 +177,56 @@ export class FlowEngine {
 
   run(id) { return typeof id === 'string' && Object.hasOwn(this.runs, id) ? this.runs[id] : undefined; }
 
-  runOf(sessionId) { return Object.values(this.runs).find((r) => r.status === 'running' && Object.values(r.bindings).includes(sessionId)) || null; }
+  /** The active (starting or running) run a session is bound to. */
+  runOf(sessionId) { return Object.values(this.runs).find((r) => (r.status === 'running' || r.status === 'starting') && Object.values(r.bindings).includes(sessionId)) || null; }
   roleOf(run, sessionId) { return Object.entries(run.bindings).find(([, sid]) => sid === sessionId)?.[0] || null; }
   stepOf(run, id) { return run.flow.steps.find((s) => s.id === id) || null; }
+  /** The launch record of a session the hub started for this run (follows the session across swaps). */
+  launchOf(run, sessionId) { return Object.values(run.launch || {}).find((L) => L.sessionId === sessionId && L.state === 'registered') || null; }
+  /** Is this session's Stop hook held between steps? (the run's hold, or a launched role's own hold) */
+  holdsFor(run, sessionId) { return !!(run.hold || this.launchOf(run, sessionId)?.hold); }
+  /** A launched, held session waits in its Stop hook whenever it is idle and the run is active (a one-shot CLI exits otherwise). */
+  launchHold(run, sessionId) { return !!(run && (run.status === 'starting' || run.status === 'running') && this.launchOf(run, sessionId)?.hold); }
+  /**
+   * Hold a Stop hook that routing did not hold: a launched held role whenever it is idle (so it
+   * survives until its first assignment), and in a hold run any bound session that is not the one
+   * the run is waiting on (e.g. the reviewer finishing an unrelated turn before the first review).
+   */
+  idleHold(run, sessionId) {
+    if (this.launchHold(run, sessionId)) return true;
+    return !!(run && run.hold && run.status === 'running' && run.expecting && !run.expecting.listen.includes(sessionId));
+  }
 
   publicRun(run) { const { flow, ...rest } = run; return rest; }
 
-  async start({ flowId, bindings = {}, params = {}, hold }) {
+  /**
+   * Plan the run's workspace (POST /api/runs/plan-workspace previews the same thing). `folder` (the
+   * default) keeps every role where it is told to start; the worktree modes put the fresh roles in
+   * new worktrees created before anything is launched. Existing sessions keep their own folders.
+   */
+  async planWorkspace(flow, workspace, freshRoles) {
+    if (workspace == null || workspace.mode == null || workspace.mode === 'folder') return null;
+    if (typeof workspace !== 'object' || Array.isArray(workspace)) throw Object.assign(new Error('workspace must be an object { mode, root, base, branch }'), { status: 400 });
+    return planWorkspace({ mode: workspace.mode, root: workspace.root, base: workspace.base, branch: workspace.branch, suffix: workspace.suffix, baseCommit: workspace.baseCommit, roles: freshRoles, flowId: flow.id });
+  }
+
+  async start({ flowId, bindings = {}, params = {}, hold, launch = {}, workspace = null }) {
     const flow = this.get(flowId);
     if (!flow) { const e = new Error(`unknown flow ${flowId}`); e.status = 404; throw e; }
-    if (!bindings || typeof bindings !== 'object') throw Object.assign(new Error('bindings must be an object'), { status: 400 });
-    for (const role of Object.keys(bindings)) if (!flow.roles[role]) throw Object.assign(new Error(`unknown role ${role}`), { status: 400 });
+    if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) throw Object.assign(new Error('bindings must be an object'), { status: 400 });
+    if (launch == null) launch = {};
+    if (typeof launch !== 'object' || Array.isArray(launch)) throw Object.assign(new Error('launch must be an object of role → { provider, cwd, … }'), { status: 400 });
+    for (const role of [...Object.keys(bindings), ...Object.keys(launch)]) if (!Object.hasOwn(flow.roles, role)) throw Object.assign(new Error(`unknown role ${role}`), { status: 400 });
+    // Validated before anything is created or launched: a bad workspace is a 400 with nothing left behind.
+    const ws = await this.planWorkspace(flow, workspace, Object.keys(flow.roles).filter((r) => launch[r] && !bindings[r]));
+    if (ws?.errors.length) throw Object.assign(new Error(`workspace: ${ws.errors.join('; ')}`), { status: 400, plan: ws });
     const clean = {};
+    const fresh = {};
     for (const role of Object.keys(flow.roles)) {
       const sid = bindings[role];
-      if (!sid) throw Object.assign(new Error(`role ${role} is not bound to a session`), { status: 400 });
+      if (sid && launch[role]) throw Object.assign(new Error(`role ${role} is both bound to a session and launched; pick one`), { status: 400 });
+      if (launch[role]) { fresh[role] = normalizeLaunch(role, launch[role], { home: this.launchOpts.home, plannedCwd: ws ? ws.trees.find((t) => t.roles.includes(role))?.path : null }); continue; }
+      if (!sid) throw Object.assign(new Error(`role ${role} is not bound to a session (bind one, or launch a fresh session for it)`), { status: 400 });
       if (typeof sid !== 'string' || !Object.hasOwn(this.hub.sessions, sid)) throw Object.assign(new Error(`unknown session ${sid}`), { status: 400 });
       const s = this.hub.sessions[sid];
       if (s.status === 'ended') throw Object.assign(new Error(`session ${sid} has ended`), { status: 400 });
@@ -188,16 +244,205 @@ export class FlowEngine {
       if (def.required && !truthy(p[k])) throw Object.assign(new Error(`param ${k} is required`), { status: 400 });
     }
     bindings = clean;
+    const freshRoles = Object.keys(fresh);
+    let id; do { id = crypto.randomBytes(3).toString('hex'); } while (this.runs[id] || this.hub.db?.runRow(id));
+    const { builtin, ...snapshot } = flow;
     const run = {
-      id: crypto.randomBytes(3).toString('hex'), flowId, flow, status: 'running', outcome: null,
+      id, flowId, flow: structuredClone(snapshot), status: freshRoles.length ? 'starting' : 'running', outcome: null,
       bindings: { ...bindings }, params: p, step: null, expecting: null, visits: {},
       createdAt: Date.now(), endedAt: null, hold: hold ?? flow.hold === true, history: [], lastMessage: '', lastChecks: null,
+      launch: freshRoles.length ? {} : null,
+      workspace: ws ? { mode: ws.mode, root: ws.root, repoName: ws.repoName, base: ws.base, baseCommit: ws.baseCommit, branch: ws.branch, trees: ws.trees.map((t) => ({ roles: t.roles, branch: t.branch, path: t.path, state: 'planned' })) } : null,
     };
+    for (const role of freshRoles) {
+      const L = fresh[role];
+      const sessionUuid = L.agent === 'claude' && !L.assisted ? newUuid() : null;
+      run.launch[role] = { ...L, state: 'pending', launchId: newLaunchId(), sessionUuid, sessionId: sessionUuid ? `claude:${sessionUuid}` : null, pid: null, logFile: null, command: null, startedAt: null, registeredAt: null, readyAt: null, exit: null, error: null };
+    }
+    // The run row and its bindings are durable before the request is acknowledged (the archive API reads the row).
+    this.hub.db?.tx(() => {
+      this.hub.db.saveRun(run);
+      for (const [role, sid] of Object.entries(bindings)) this.hub.db.bind(run.id, role, sid);
+    });
     this.runs[run.id] = run;
     for (const sid of Object.values(bindings)) { const s = this.hub.sessions[sid]; if (s) s.runId = run.id; }
-    this.hub.log(`run ${run.id}: ${flowId} started with ${Object.entries(bindings).map(([r, s]) => `${r}=${s}`).join(', ')}`);
-    await this.enter(run, flow.steps[0].id, { message: '', fromSession: null });
+    const cast = [...Object.entries(bindings).map(([r, s]) => `${r}=${s}`), ...freshRoles.map((r) => `${r}=fresh ${fresh[r].provider}`)].join(', ');
+    if (!freshRoles.length) {
+      this.hub.log(`run ${run.id}: ${flowId} started with ${cast}`);
+      this.history(run, { event: 'started', step: flow.steps[0].id });
+      await this.enter(run, flow.steps[0].id, { message: '', fromSession: null });
+      return run;
+    }
+    this.hub.log(`run ${run.id}: ${flowId} starting with ${cast}; launching ${freshRoles.length} session(s)`);
+    this.history(run, { event: 'starting', note: `launching ${freshRoles.map((r) => `${r} (${fresh[r].provider})`).join(', ')}` });
+    if (run.workspace) {
+      const W = run.workspace;
+      this.touch(run);
+      // Stopping the run between two trees stops the creation; each finished tree is saved as it lands.
+      const res = await createPlannedWorktrees(W, { cancelled: () => run.status !== 'starting', onProgress: () => this.touch(run) });
+      for (const t of W.trees) if (t.state === 'created') this.history(run, { event: 'worktree-created', note: `${t.path} on new branch ${t.branch} from ${W.base} (${String(W.baseCommit || '').slice(0, 8)}) for ${t.roles.join(', ')}` });
+      if (res.failed) { this.failStartup(run, `could not create the worktree ${res.failed.path}: ${res.failed.error}`); return run; }
+      if (run.status !== 'starting') { // stopped while the trees were being created
+        const kept = retainedTrees(W);
+        this.history(run, { event: 'worktrees-stopped', note: `worktree creation stopped with the run; ${W.trees.filter((t) => t.state === 'not-created').length} not created${kept.length ? `; kept: ${kept.join(', ')}` : ''}` });
+        this.touch(run);
+        return run;
+      }
+      for (const t of W.trees) this.hub.log(`run ${run.id}: worktree ${t.path} (${t.branch}) for ${t.roles.join(', ')}`);
+    }
+    for (const role of freshRoles) {
+      try { await this.spawnLaunch(run, role); }
+      catch (err) { this.failStartup(run, `could not launch ${role} (${run.launch[role].provider}): ${err.message}`, role); return run; }
+      if (run.status !== 'starting') return run; // failed while the next role was being started
+    }
+    const timer = setTimeout(() => this.launchTimeout(run.id), this.startupTimeoutMs(run));
+    timer.unref?.();
+    this.launchTimers.set(run.id, timer);
+    this.touch(run);
     return run;
+  }
+
+  // ---------------------------------------------------------------- launched roles
+  /** A person has to press Send for an assisted (desktop) role, so such runs wait longer. */
+  startupTimeoutMs(run) { return Object.values(run.launch || {}).some((L) => L.assisted) ? this.launchOpts.assistedTimeoutMs : this.launchOpts.timeoutMs; }
+
+  async spawnLaunch(run, role) {
+    const L = run.launch[role];
+    if (L.assisted) {
+      // Desktop app: build the documented deep link with the READY prompt and its startup token; the user opens it and presses Send.
+      L.token = launchToken(L.launchId);
+      L.url = desktopLink(L.provider, { cwd: L.cwd, prompt: readyPrompt({ run, role, label: run.flow.roles?.[role]?.label, token: L.token }) });
+      L.state = 'awaiting-user'; L.startedAt = Date.now();
+      this.history(run, { event: 'launch-link', role, note: `${L.provider}: open the link on the run page, then press Send in the app (the role registers when its prompt reaches the hub)` });
+      this.hub.log(`run ${run.id}: ${role} waits for the user to send the prefilled ${L.provider} prompt`);
+      this.hub.alert({ level: 'warn', runId: run.id, title: `Run ${run.id}: open the ${L.provider === 'codex-app' ? 'ChatGPT/Codex app' : 'Claude desktop'} link for the ${role} and press Send`, detail: 'The run page has the link. The run starts once every role has registered.', key: `launch-link:${run.id}:${role}` });
+      this.touch(run);
+      return;
+    }
+    const prompt = readyPrompt({ run, role, label: run.flow.roles?.[role]?.label });
+    const cmd = launchCommand(L, { hookClient: this.launchOpts.hookClient, hubUrl: this.launchOpts.hubUrl, launchId: L.launchId, sessionUuid: L.sessionUuid, prompt });
+    L.state = 'launching'; L.startedAt = Date.now();
+    const p = await startProcess(cmd, { cwd: L.cwd, logDir: this.launchOpts.logDir, label: `run-${run.id}-${role}`, onExit: (x) => this.onLaunchExit(run.id, role, x) });
+    L.pid = p.pid; L.logFile = p.logFile; L.command = p.command;
+    this.history(run, { event: 'launched', role, note: `${L.provider} pid ${p.pid} in ${L.cwd}` });
+    this.hub.log(`run ${run.id}: launched ${role} (${L.provider}, pid ${p.pid}) in ${L.cwd}; log ${p.logFile}`);
+    this.touch(run);
+  }
+
+  /** Called for every hook: is this the first hook of a session the hub launched? Binds it; starts the run when every role is in. */
+  async claimLaunch(session, input) {
+    const lid = input?.hub_env?.AGENTHUB_LAUNCH_ID;
+    const prompt = typeof input?.prompt === 'string' ? input.prompt : '';
+    for (const run of Object.values(this.runs)) {
+      if (run.status !== 'starting' || !run.launch) continue;
+      for (const [role, L] of Object.entries(run.launch)) {
+        if (L.state !== 'launching' && L.state !== 'pending' && L.state !== 'awaiting-user') continue;
+        if (L.assisted && session.agent !== L.agent) continue;
+        const byToken = L.assisted && L.token && prompt.includes(L.token);
+        if (!(byToken || (!L.assisted && lid && L.launchId === lid) || (!L.assisted && L.sessionId && L.sessionId === session.id))) continue;
+        if (this.runOf(session.id)) { this.hub.log(`run ${run.id}: ${session.id} claims the ${role} launch but is already in run ${this.runOf(session.id).id}; ignored`); return null; }
+        L.state = 'registered'; L.registeredAt = Date.now(); L.sessionId = session.id;
+        run.bindings[role] = session.id;
+        session.runId = run.id;
+        session.launch = { runId: run.id, role, provider: L.provider, ready: false };
+        session.requestedModel = L.model || null; // what the run asked for; `model` is what the session reports
+        if (L.assisted) session.requestedModel = null;
+        if (!session.name) { session.name = `${run.flow.roles?.[role]?.label || role} · run ${run.id}`; session.nameSource = 'launch'; }
+        this.hub.db?.bind(run.id, role, session.id, { launched: true });
+        this.history(run, { event: 'registered', role, sessionId: session.id, note: `${L.provider} registered after ${((L.registeredAt - (L.startedAt || L.registeredAt)) / 1000).toFixed(1)} s` });
+        this.hub.log(`run ${run.id}: ${role} registered as ${session.id}`);
+        if (Object.values(run.launch).every((x) => x.state === 'registered')) await this.activate(run);
+        else this.touch(run);
+        return { run, role };
+      }
+    }
+    return null;
+  }
+
+  async activate(run) {
+    if (run.status !== 'starting') return run;
+    clearTimeout(this.launchTimers.get(run.id)); this.launchTimers.delete(run.id);
+    run.status = 'running';
+    this.history(run, { event: 'started', step: run.flow.steps[0].id, note: 'every launched role registered' });
+    this.hub.log(`run ${run.id}: every role registered; starting at "${run.flow.steps[0].id}"`);
+    await this.enter(run, run.flow.steps[0].id, { message: '', fromSession: null });
+    return run;
+  }
+
+  launchTimeout(runId) {
+    this.launchTimers.delete(runId);
+    const run = this.run(runId);
+    if (!run || run.status !== 'starting') return;
+    const missing = Object.entries(run.launch || {}).filter(([, L]) => L.state !== 'registered');
+    const secs = Math.round(this.startupTimeoutMs(run) / 1000);
+    const detail = missing.map(([role, L]) => (L.assisted
+      ? `${role} (${L.provider}): its prefilled prompt did not reach the hub within ${secs} s (link not opened, Send not pressed, or the app's hooks are not installed/allowed)`
+      : `${role} (${L.provider}, pid ${L.pid ?? '?'}) sent no hook within ${secs} s${L.logFile ? `; last output:\n${logTail(L.logFile) || '(none)'}` : ''}`)).join('\n');
+    this.failStartup(run, `startup timed out: ${detail}`, missing[0]?.[0] || null);
+  }
+
+  onLaunchExit(runId, role, { code, signal, ms, tail }) {
+    const run = this.run(runId);
+    const L = run?.launch?.[role];
+    if (!L) return;
+    L.exit = { code, signal, at: Date.now(), ms };
+    const s = L.sessionId ? this.hub.sessions[L.sessionId] : null;
+    if (s && s.status !== 'ended') { s.status = 'ended'; s.endedAt = Date.now(); s.endReason = `process exited (${code ?? signal})`; this.hub.releaseHold(s.id, null, { gone: true }); this.hub.emit('session', s); }
+    if (run.status === 'starting' && !L.killed) {
+      const when = L.state === 'registered' ? 'while the run was still starting' : 'before it registered with the hub';
+      this.failStartup(run, `${role} (${L.provider}) exited with ${code ?? signal} after ${(ms / 1000).toFixed(1)} s ${when}${tail ? `:\n${tail}` : ' (no output)'}`, role);
+      return;
+    }
+    this.history(run, { event: 'process-exited', role, sessionId: L.sessionId, note: `${L.provider} pid ${L.pid} exited with ${code ?? signal}${L.killed ? ` (${L.killed.why})` : ''}` });
+    this.touch(run);
+  }
+
+  /** Stop every process this run launched that is still running (startup failure, stop during startup, restart recovery). */
+  killLaunched(run, why) {
+    for (const [role, L] of Object.entries(run.launch || {})) {
+      if (!L.pid || L.exit || L.killed) continue;
+      if (!alive(L.pid)) continue;
+      L.killed = { at: Date.now(), why };
+      killGroup(L.pid);
+      this.history(run, { event: 'process-killed', role, sessionId: L.sessionId, note: `pid ${L.pid}: ${why}` });
+      const s = L.sessionId ? this.hub.sessions[L.sessionId] : null;
+      if (s && s.status !== 'ended') { s.status = 'ended'; s.endedAt = Date.now(); s.endReason = why; this.hub.releaseHold(s.id, null, { gone: true }); }
+    }
+  }
+
+  failStartup(run, reason, role = null) {
+    if (run.status !== 'starting') return run;
+    clearTimeout(this.launchTimers.get(run.id)); this.launchTimers.delete(run.id);
+    if (role && run.launch?.[role]) { run.launch[role].state = 'failed'; run.launch[role].error = reason; }
+    for (const L of Object.values(run.launch || {})) if (L.state === 'pending' || L.state === 'launching' || L.state === 'awaiting-user') { L.state = 'cancelled'; L.error ||= 'another role failed to start'; }
+    run.status = 'failed'; run.outcome = 'failed'; run.endedAt = Date.now(); run.expecting = null;
+    const kept = retainedTrees(run.workspace);
+    if (kept.length) reason += `\nWorktrees created for this run were kept (nothing is removed automatically): ${kept.join(', ')}`;
+    this.history(run, { event: 'launch-failed', role, note: reason });
+    this.hub.log(`run ${run.id}: startup failed — ${reason.split('\n')[0]}`);
+    this.hub.alert({ level: 'warn', runId: run.id, title: `Run ${run.id} (${run.flow.name}) could not start${role ? `: ${role}` : ''}`, detail: reason, key: `launch-fail:${run.id}` });
+    this.killLaunched(run, 'run startup failed');
+    return this.finish(run);
+  }
+
+  /** After a hub restart: a run that was still starting cannot be resumed (its launches lost their hub); fail it and stop what it started. */
+  recoverAfterRestart() {
+    for (const run of Object.values(this.runs)) {
+      if (run.status !== 'starting') continue;
+      // Interrupted while creating its worktrees: whatever exists now is reported (and kept).
+      for (const t of run.workspace?.trees || []) {
+        if (t.state !== 'planned') continue;
+        const r = inspectTreeSync(run.workspace.root, t);
+        if (r.registered && r.branch && r.path) t.state = 'created';
+        else if (r.branch || r.path || r.registered) { t.state = 'failed'; t.residue = r; t.error = 'the hub restarted while this worktree was being created'; }
+        else t.state = 'not-created';
+      }
+      for (const L of Object.values(run.launch || {})) {
+        // Only signal a pid that still runs the agent we started (pids are reused).
+        if (L.pid && !L.exit && !L.killed && alive(L.pid) && !commandOf(L.pid).includes(L.agent)) L.exit = { code: null, signal: null, at: Date.now(), note: 'pid reused; not signalled' };
+      }
+      this.failStartup(run, 'the hub restarted while this run was starting; launched sessions were stopped');
+    }
   }
 
   ctxFor(run, step, extra = {}) {
@@ -249,7 +494,7 @@ export class FlowEngine {
     if (!session) return this.fail(run, `session for role ${role} (${sid}) no longer exists`);
     const ctx = this.ctxFor(run, step, extra);
     this.history(run, { step: stepId, role, sessionId: sid, event: 'entered', round: run.visits[stepId] });
-    this.entering.add(run.id);
+    this.entering.add(run.id); this.busy(run.id);
     try {
     if (step.terminal) {
       if (step.prompt) {
@@ -270,7 +515,7 @@ export class FlowEngine {
     }
     this.touch(run);
     return run;
-    } finally { this.entering.delete(run.id); }
+    } finally { this.entering.delete(run.id); this.maybeSettled(run.id); }
   }
 
   fail(run, reason) {
@@ -284,11 +529,14 @@ export class FlowEngine {
   finish(run, { release = true } = {}) {
     this.bump(run);
     this.hub.dropRunMessages(run.id);
+    // Last transcript pass while the bindings are known (late flushes are picked up by delayed passes).
+    try { this.hub.captureRunTranscripts?.(run, { final: true }); } catch (err) { this.hub.log(`run ${run.id}: transcript capture failed: ${err.message}`); }
     for (const sid of Object.values(run.bindings)) {
       const s = this.hub.sessions[sid];
       if (s && s.runId === run.id) s.runId = null;
       if (release) this.hub.releaseHold(sid, null);
     }
+    this.hub.db?.unbindRun(run.id, run.endedAt || Date.now());
     this.touch(run);
     return run;
   }
@@ -300,12 +548,20 @@ export class FlowEngine {
     const message = (text || '').trim();
     if (!message) return null;
     // The step's prompt is still queued for this session: this turn is an unrelated one, not the answer.
+    if (this.entering.has(run.id)) {
+      // The step prompt for this session is being handed over right now (e.g. `codex queue` has
+      // delivered it but not exited yet), so this turn can be its answer: route it once the
+      // transition is over, unless the run moved on meanwhile.
+      const gen0 = this.genOf(run); const step0 = run.expecting.stepId;
+      this.hub.log(`run ${run.id}: ${session.id} ended a turn while its step prompt was being delivered; routing it once that finishes`);
+      if (!(await this.waitSettled(run.id, 15 * 60_000))) { this.hub.log(`run ${run.id}: the transition did not finish; the turn of ${session.id} is not routed`); return null; }
+      if (run.status !== 'running' || this.genOf(run) !== gen0 || run.expecting?.stepId !== step0 || !run.expecting.listen.includes(session.id)) { this.hub.log(`run ${run.id}: moved on while ${session.id}'s turn waited; not routed`); return null; }
+    }
     if (session.outbox?.some((it) => it.runId === run.id && (it.type === 'step' || it.type === 'kickoff'))) { this.hub.log(`run ${run.id}: ${session.id} ended a turn before its step prompt was delivered; not routed`); return null; }
     if (this.routing.has(run.id)) { this.hub.log(`run ${run.id}: a turn is already being routed; ignoring a second Stop from ${session.id}`); return null; }
-    if (this.entering.has(run.id)) { this.hub.log(`run ${run.id}: ${session.id} ended a turn while its step prompt was being delivered; not routed`); return null; }
     const step = this.stepOf(run, run.expecting.stepId);
     const gen = this.genOf(run);
-    this.routing.add(run.id);
+    this.routing.add(run.id); this.busy(run.id);
     try {
       run.lastMessage = message;
       this.history(run, { step: step.id, role: this.roleOf(run, session.id), sessionId: session.id, event: 'message', message: message.slice(0, 20_000) });
@@ -324,9 +580,9 @@ export class FlowEngine {
       await this.enter(run, route.to, { message, checksText: formatChecks(checks), fromSession: session.id, fromStep: step.id });
       const next = this.stepOf(run, route.to);
       const nextSid = next ? run.bindings[this.resolveRole(run, next, { fromSession: session.id })] : null;
-      const hold = !!(run.hold && run.status === 'running' && nextSid && nextSid !== session.id);
+      const hold = !!(this.holdsFor(run, session.id) && run.status === 'running' && nextSid && nextSid !== session.id);
       return { hold };
-    } finally { this.routing.delete(run.id); }
+    } finally { this.routing.delete(run.id); this.maybeSettled(run.id); }
   }
 
   async runChecks(run, step, message, session) {
@@ -407,11 +663,15 @@ export class FlowEngine {
 
   stop(id, reason = 'stopped by user') {
     const run = this.run(id); if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
-    if (run.status !== 'running') return run;
+    if (run.status !== 'running' && run.status !== 'starting') return run;
+    const wasStarting = run.status === 'starting';
+    if (wasStarting) { clearTimeout(this.launchTimers.get(run.id)); this.launchTimers.delete(run.id); }
     run.status = 'stopped'; run.outcome = 'stopped'; run.endedAt = Date.now(); run.expecting = null;
     this.bump(run);
     this.history(run, { event: 'stopped', note: reason });
     this.hub.log(`run ${run.id}: ${reason}`);
+    // Stopped before it ever started: nothing the launched sessions did belongs to a user; do not leave them running unbound.
+    if (wasStarting) this.killLaunched(run, `run stopped while starting (${reason})`);
     return this.finish(run);
   }
 
@@ -429,8 +689,11 @@ export class FlowEngine {
 
   swap(id, a, b) {
     const run = this.run(id); if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
-    if (!(a in run.bindings) || !(b in run.bindings)) throw Object.assign(new Error('unknown role'), { status: 400 });
+    if (!Object.hasOwn(run.bindings, a) || !Object.hasOwn(run.bindings, b)) throw Object.assign(new Error('unknown role'), { status: 400 });
+    if (run.status !== 'running') throw Object.assign(new Error(`run is ${run.status}`), { status: 409 });
     [run.bindings[a], run.bindings[b]] = [run.bindings[b], run.bindings[a]];
+    const at = Date.now();
+    for (const role of [a, b]) { this.hub.db?.unbindRole(run.id, role, at); this.hub.db?.bind(run.id, role, run.bindings[role], { at, launched: !!this.launchOf(run, run.bindings[role]) }); }
     this.bump(run);
     if (run.expecting) { const step = this.stepOf(run, run.expecting.stepId); const role = this.roleOf(run, run.expecting.sessionId) === a ? b : this.roleOf(run, run.expecting.sessionId) === b ? a : step.role; run.expecting = { stepId: step.id, sessionId: run.bindings[role] || run.expecting.sessionId, listen: (step.listen || [role]).map((r) => run.bindings[r]).filter(Boolean), since: run.expecting.since || Date.now() }; }
     this.history(run, { event: 'swapped', note: `${a} ⇄ ${b}` });

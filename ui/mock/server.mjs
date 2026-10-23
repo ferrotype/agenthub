@@ -227,7 +227,7 @@ const TASK_R2 = 'Address autocomplete on the checkout form (Places API), debounc
 
 function seed() {
   // S1 — Claude implementer, waiting for the reviewer (held Stop hook)
-  const s1 = addSession({ id: S1, name: 'Rate limiter middleware', status: 'waiting', statusAt: ago(6), cwd: WT_RATE, project: 'ledger-api', repoRoot: LEDGER, branch: 'feat/rate-limit', worktree: { path: WT_RATE, isMain: false }, permissionMode: 'acceptEdits', entrypoint: 'cli', pid: 48211, startedAt: ago(44), lastEventAt: ago(6), lastEvent: 'Stop', held: true, mailbox: true });
+  const s1 = addSession({ id: S1, topic: { label: 'Transfer rate limits', source: 'llm', model: LLM_MODEL, ts: ago(40) }, requestedModel: 'opus', name: 'Rate limiter middleware', status: 'waiting', statusAt: ago(6), cwd: WT_RATE, project: 'ledger-api', repoRoot: LEDGER, branch: 'feat/rate-limit', worktree: { path: WT_RATE, isMain: false }, permissionMode: 'acceptEdits', entrypoint: 'cli', pid: 48211, startedAt: ago(44), lastEventAt: ago(6), lastEvent: 'Stop', held: true, mailbox: true });
   addMsg(s1, 44, 'event', 'session start (startup)');
   addMsg(s1, 42, 'hub', `[agent-hub] implement-review · Implement (round 1)\n\n${TASK_R1}\n\nWhen you are done, end your turn with a short summary of what changed and how you tested it. Your summary goes to the reviewer.`, { direction: 'in', transport: 'mailbox', deliveredAt: ago(42), meta: { from: 'hub', runId: 'r1', type: 'step-prompt', step: 'implement' } });
   tools(s1, 41, 28, ['Read: src/routes/transfers.ts', 'Read: src/infra/redis.ts', 'Grep: rateLimit|throttle', 'Write: src/limiter/bucket.ts', 'Write: src/limiter/middleware.ts', 'Edit: src/routes/transfers.ts', 'Write: test/limiter.test.ts', 'Bash: npm test -- limiter', 'Edit: src/limiter/bucket.ts', 'Bash: npm test -- limiter']);
@@ -239,7 +239,7 @@ function seed() {
   s1.summary = { ts: ago(5), headline: 'Limiter fixes done; waiting on the round 2 review', summary: 'Implemented a Redis-backed token bucket for POST /v2/transfers and fixed the three issues from round 1 (single clock read, clamp before take, Retry-After rounding). 17 limiter tests pass. Held until Codex finishes the re-review.', state: 'waiting', needsHuman: false, openQuestions: [] };
 
   // S2 — Codex reviewer, working on round 2
-  const s2 = addSession({ id: S2, name: 'Rate limiter review', status: 'working', statusAt: ago(6), cwd: WT_RATE, project: 'ledger-api', repoRoot: LEDGER, branch: 'feat/rate-limit', worktree: { path: WT_RATE, isMain: false }, permissionMode: 'workspace-write', entrypoint: 'codex-tui', pid: 48390, startedAt: ago(40), lastEventAt: ago(1), lastEvent: 'PostToolUse' });
+  const s2 = addSession({ id: S2, topic: { label: 'Transfer rate limits', source: 'llm', model: LLM_MODEL, ts: ago(38) }, name: 'Rate limiter review', status: 'working', statusAt: ago(6), cwd: WT_RATE, project: 'ledger-api', repoRoot: LEDGER, branch: 'feat/rate-limit', worktree: { path: WT_RATE, isMain: false }, permissionMode: 'workspace-write', entrypoint: 'codex-tui', pid: 48390, startedAt: ago(40), lastEventAt: ago(1), lastEvent: 'PostToolUse' });
   addMsg(s2, 40, 'event', 'session start (startup)');
   addMsg(s2, 39, 'user', "You're the reviewer for the rate limiter work in this worktree. Wait for review requests from the hub.");
   addMsg(s2, 39, 'assistant', "Ready. I'll review each request against the diff on `feat/rate-limit` and run `npm test -- limiter` before answering.", { eval: { gist: 'standing by for review requests', state: 'idle', needsHuman: false, concern: null } });
@@ -253,7 +253,7 @@ function seed() {
   s2.summary = { ts: ago(2), headline: 'Re-reviewing the limiter fixes (round 2)', summary: 'Reviewing the implementer’s fixes for the three round 1 issues. Has re-read bucket.ts and is running the limiter tests before answering.', state: 'reviewing', needsHuman: false, openQuestions: [] };
 
   // S3 — Claude, blocked on a permission prompt
-  const s3 = addSession({ id: S3, name: 'Flaky settlement test', status: 'working', statusAt: ago(30), cwd: WT_FLAKY, project: 'ledger-api', repoRoot: LEDGER, branch: 'fix/flaky-settlement', worktree: { path: WT_FLAKY, isMain: false }, entrypoint: 'claude-desktop', pid: 51022, startedAt: ago(31), lastEventAt: ago(3), lastEvent: 'Notification' });
+  const s3 = addSession({ id: S3, topic: { label: 'Settlement test flakes', source: 'user', ts: ago(30) }, name: 'Flaky settlement test', status: 'working', statusAt: ago(30), cwd: WT_FLAKY, project: 'ledger-api', repoRoot: LEDGER, branch: 'fix/flaky-settlement', worktree: { path: WT_FLAKY, isMain: false }, entrypoint: 'claude-desktop', pid: 51022, startedAt: ago(31), lastEventAt: ago(3), lastEvent: 'Notification' });
   addMsg(s3, 31, 'event', 'session start (startup)');
   addMsg(s3, 30, 'user', '`settlement.int.test.ts` fails about 1 run in 5 on CI with a timeout. Find the cause and fix it. Don\'t skip or retry the test.');
   tools(s3, 29, 4, ['Bash: npm test -- settlement --runInBand', 'Read: test/settlement.int.test.ts', 'Read: src/settlement/worker.ts', 'Grep: setTimeout\\(|sleep\\(', 'Bash: for i in $(seq 1 10); do npm test -- settlement || break; done', 'Read: test/helpers/db.ts', 'Edit: test/helpers/db.ts']);
@@ -472,11 +472,18 @@ function runRefFor(sessionId) {
   }
   return null;
 }
+/** Every run a session took part in (mock: from the runs' bindings), oldest first. */
+function sessionRuns(sessionId) {
+  return [...runs.values()].filter((r) => Object.values(r.bindings).includes(sessionId)).sort((a, b) => a.createdAt - b.createdAt)
+    .map((r) => { const roles = Object.keys(r.bindings).filter((k) => r.bindings[k] === sessionId); return { runId: r.id, flowId: r.flowId, roles, role: roles[roles.length - 1], status: r.status, createdAt: r.createdAt, boundAt: r.createdAt, unboundAt: r.endedAt || null, launched: !!r.launch?.[roles[0]] }; });
+}
 function sessionView(s) {
   const { messages, outbox, ...rest } = s;
   const last = messages[messages.length - 1];
   return {
     ...rest,
+    repoKey: s.repoRoot || null,
+    runs: sessionRuns(s.id),
     messageCount: messages.length,
     pendingCount: outbox.length,
     lastMessage: last ? { kind: last.kind, ts: last.ts, preview: preview(last.text) } : null,
@@ -605,10 +612,70 @@ function deliverStep(run, stepId, message, { by = 'default', reason = 'next step
   return transport;
 }
 
-function createRun({ flowId, bindings = {}, params = {}, hold }) {
+const MODELS = {
+  claude: { configured: { model: 'opus', source: '~/.claude/settings.json' }, choices: [{ id: 'fable', label: 'fable', source: 'cli-help' }, { id: 'opus', label: 'opus', source: 'cli-help' }, { id: 'sonnet', label: 'sonnet', source: 'cli-help' }, { id: 'claude-opus-5-5', label: 'claude-opus-5-5', source: 'seen' }], note: 'Aliases from claude --help, your configured default and models seen in sessions here (mock).' },
+  codex: { configured: { model: 'gpt-6.1-sol', source: '~/.codex/config.toml' }, choices: [{ id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol', description: 'Workhorse model for coding', source: 'local-cache' }, { id: 'gpt-6-astra', label: 'GPT-6-Astra', source: 'local-cache' }], cache: { fetchedAt: '2026-10-20T00:00:00Z', clientVersion: '0.163.0' }, note: "From Codex's local model cache (fetched 2026-10-20) (mock)." },
+  desktop: 'Desktop apps keep their own model choice; pick it in the app.',
+};
+
+/** The archive form of a mock message: tool calls carry an input and a result; long replies a hub summary. */
+function archived(x, s) {
+  const out = { ...x, chars: String(x.text || '').length };
+  if (x.kind === 'tool') {
+    const [name, ...rest] = String(x.text).split(': '); const arg = rest.join(': ');
+    const input = /^(Bash|shell)$/.test(name) ? { command: arg } : /^(Read|Edit|Write)$/.test(name) ? { file_path: arg } : { pattern: arg };
+    out.meta = { ...(x.meta || {}), input: JSON.stringify(input), response: /^(Bash|shell)$/.test(name) ? JSON.stringify({ stdout: `$ ${arg}\nok (mock output)`, stderr: '', interrupted: false }) : `contents of ${arg} (mock)` };
+  }
+  if (['assistant', 'partner', 'hub', 'user'].includes(x.kind) && String(x.text || '').length >= 280 && !(x.kind === 'partner' && String(x.meta?.from || '').includes(':'))) {
+    out.summary = { status: 'done', text: `${s?.name || 'The session'}: ${preview(x.text, 140)}`, model: LLM_MODEL, ts: x.ts };
+  }
+  return out;
+}
+
+/** Mock of POST /api/runs/plan-workspace: watched repos only, new branches under <repo>/.worktrees. */
+function planWorkspace(flowId, ws = {}, roles = []) {
+  if (!ws || ws.mode === 'folder') return { mode: 'folder', errors: [], trees: [] };
+  const repo = [...repos.values()].find((r) => ws.root && (ws.root === r.root || ws.root.startsWith(`${r.root}/`)));
+  if (!repo) return { mode: ws.mode, errors: [`${ws.root || '(empty)'} is not inside a git repository`], trees: [] };
+  const stem = ws.branch || `codex/${flowId}-${ws.suffix || 'x'}`;
+  const wanted = ws.mode === 'shared-worktree' ? [{ roles, branch: stem }] : roles.map((r) => ({ roles: [r], branch: `${stem}-${r}` }));
+  const trees = wanted.map((t) => ({ ...t, path: `${repo.root}/.worktrees/${t.branch.replace(/[^\w.-]+/g, '-')}`, problems: [] }));
+  const errors = trees.filter((t) => repo.worktrees.some((w) => w.branch === t.branch)).map((t) => `branch ${t.branch} already exists (a run creates new branches; pick another name)`);
+  return { mode: ws.mode, root: repo.root, repoName: repo.name, base: ws.base || repo.defaultBranch || 'main', baseCommit: 'a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0', trees, errors };
+}
+
+const PROVIDERS = [
+  { id: 'claude-cli', agent: 'claude', kind: 'cli', label: 'Claude Code CLI', available: true, detail: 'claude -p with a hub-chosen session id; kept alive between steps by a held Stop hook (mock).', permissionModes: ['auto', 'acceptEdits', 'plan', 'dontAsk', 'manual'], defaultPermissionMode: 'auto' },
+  { id: 'codex-cli', agent: 'codex', kind: 'cli', label: 'Codex CLI', available: true, detail: 'codex exec --json; sandbox workspace-write (mock).', sandboxes: ['workspace-write', 'read-only'], configuredSandbox: null, defaultSandbox: 'workspace-write' },
+  { id: 'codex-app', agent: 'codex', kind: 'desktop', label: 'ChatGPT / Codex app (assisted)', available: true, assisted: true, detail: 'A codex://threads/new link opens a prefilled thread; you press Send (mock).' },
+  { id: 'claude-desktop', agent: 'claude', kind: 'desktop', label: 'Claude desktop (assisted)', available: true, assisted: true, detail: 'A claude://code/new link opens a prefilled session; you confirm the folder and press Send (mock).' },
+];
+
+/** Mock of the hub's launch: a fresh session per role, registered at once (the real hub waits for its first hook). */
+function launchRoles(flow, launch) {
+  const out = {};
+  for (const [role, spec] of Object.entries(launch || {})) {
+    if (!flow.roles?.[role]) throw new HttpError(400, `unknown role ${role}`);
+    const p = PROVIDERS.find((x) => x.id === spec?.provider);
+    if (!p) throw new HttpError(400, `role ${role}: unknown provider ${spec?.provider}`);
+    const cwd = String(spec.cwd || '').trim();
+    if (!cwd.startsWith('/')) throw new HttpError(400, `role ${role}: cwd must be an absolute path`);
+    if (p.assisted) { out[role] = { provider: p.id, agent: p.agent, cwd, model: null, assisted: true, hold: false }; continue; }
+    out[role] = { provider: p.id, agent: p.agent, cwd, model: spec.model || null, sandbox: p.agent === 'codex' ? spec.sandbox || 'workspace-write' : undefined, permissionMode: p.agent === 'claude' ? spec.permissionMode || 'auto' : undefined };
+  }
+  return out;
+}
+
+function createRun({ flowId, bindings = {}, params = {}, hold, launch = {}, workspace = null }) {
   const flow = flows.get(flowId);
   if (!flow) throw new HttpError(404, `unknown flow "${flowId}"`);
+  const fresh = launchRoles(flow, launch);
+  const plan = workspace && workspace.mode !== 'folder' ? planWorkspace(flowId, workspace, Object.keys(fresh)) : null;
+  if (plan?.errors.length) throw new HttpError(400, `workspace: ${plan.errors.join('; ')}`);
+  if (plan) for (const t of plan.trees) for (const r of t.roles) fresh[r].cwd = t.path;
+  bindings = { ...bindings };
   for (const role of Object.keys(flow.roles || {})) {
+    if (fresh[role]) continue;
     const sid = bindings[role];
     if (!sid) throw new HttpError(400, `role "${role}" is not bound`);
     const s = sessions.get(sid);
@@ -625,9 +692,39 @@ function createRun({ flowId, bindings = {}, params = {}, hold }) {
   const run = {
     id, flowId, flow: structuredClone(flow), status: 'running', hold: hold ?? flow.hold ?? true,
     bindings: { ...bindings }, params: merged, step: null, expecting: null, visits: {},
-    createdAt: now(), endedAt: null, outcome: null, history: [],
+    createdAt: now(), endedAt: null, outcome: null, history: [], launch: Object.keys(fresh).length ? {} : null,
+    workspace: plan ? { mode: plan.mode, root: plan.root, repoName: plan.repoName, base: plan.base, baseCommit: plan.baseCommit, trees: plan.trees.map((t) => ({ roles: t.roles, branch: t.branch, path: t.path, state: 'created', createdAt: now() })) } : null,
   };
+  for (const [role, L] of Object.entries(fresh)) {
+    if (L.assisted) {
+      const token = `agenthub-launch:${hex(16)}`;
+      const prompt = `[agenthub] You were started by AgentHub for flow run ${id} as the ${role.toUpperCase()}. Reply READY. (${token})`;
+      const url = L.provider === 'codex-app' ? `codex://threads/new?path=${encodeURIComponent(L.cwd)}&prompt=${encodeURIComponent(prompt)}` : `claude://code/new?folder=${encodeURIComponent(L.cwd)}&q=${encodeURIComponent(prompt)}`;
+      run.launch[role] = { ...L, state: 'awaiting-user', token, url, startedAt: now() };
+      run.status = 'starting';
+      pushHistory(run, { event: 'launch-link', role, note: `${L.provider}: open the link on the run page, then press Send` });
+      continue;
+    }
+    const sid =`${L.agent}:${L.agent === 'codex' ? `019a${hex(4)}-${hex(4)}-7${hex(3)}-${hex(4)}-${hex(12)}` : uuid()}`;
+    const pid = 50000 + Math.floor(Math.random() * 9999);
+    const s = addSession({ id: sid, name: `${flow.roles[role]?.label || role} · run ${id}`, status: 'idle', statusAt: now(), cwd: L.cwd, project: plan ? plan.repoName : path.basename(L.cwd), repoRoot: plan ? plan.root : undefined, requestedModel: L.model || null, model: L.model || undefined, entrypoint: L.agent === 'codex' ? 'codex-exec' : 'sdk-cli', pid, startedAt: now(), lastEventAt: now(), lastEvent: 'Stop' });
+    if (!s.model) s.model = L.agent === 'codex' ? 'gpt-6.1-sol' : 'claude-opus-5-5';
+    recordMessage(s, 'event', 'session start (startup)');
+    recordMessage(s, 'assistant', 'READY', { meta: { launchReady: true } });
+    s.held = true;
+    run.bindings[role] = sid;
+    run.launch[role] = { ...L, state: 'registered', sessionId: sid, pid, logFile: `/Users/dev/.agenthub/spawned/run-${id}-${role}.log`, startedAt: now(), registeredAt: now(), readyAt: now(), hold: true };
+    pushHistory(run, { event: 'launched', role, note: `${L.provider} pid ${pid} in ${L.cwd}` });
+    pushHistory(run, { event: 'registered', role, sessionId: sid });
+    emitSession(s);
+  }
+  bindings = run.bindings;
   runs.set(id, run);
+  if (run.status === 'starting') { // an assisted (desktop) role waits for the user to press Send; the mock never registers it
+    log(`run ${id} starting: waiting for the desktop app prompt`);
+    emit('run', runFullView(run)); emit('state', { reason: 'run created' });
+    return run;
+  }
   const first = flow.steps[0];
   pushHistory(run, { step: first.id, role: first.role, sessionId: bindings[first.role], event: 'started' });
   log(`run ${id} started: ${flowId} (${Object.entries(bindings).map(([r, s]) => `${r} ${shortSid(s)}`).join(', ')})`);
@@ -867,6 +964,18 @@ async function route(req, res, url) {
     emitSession(s);
     return send(res, 200, { ok: true });
   }
+  if ((m = p.match(/^\/api\/sessions\/([^/]+)\/topic$/)) && M === 'POST') {
+    const sx = getSession(m[1]); const body = await readJson(req);
+    if (body.refresh) { sx.topic = { label: `${sx.project || 'Session'} work`, source: 'llm', model: LLM_MODEL, ts: now() }; emitSession(sx); return send(res, 200, { queued: true, topic: sx.topic }); }
+    const label = String(body.label || '').trim().slice(0, 60);
+    sx.topic = label ? { label, source: 'user', ts: now() } : null; emitSession(sx);
+    return send(res, 200, { topic: sx.topic });
+  }
+  if (p === '/api/topics/generate' && M === 'POST') {
+    let queued = 0;
+    for (const sx of sessions.values()) if (!sx.topic?.label && queued < 25) { sx.topic = { label: `${sx.project || 'Session'} work`, source: 'llm', model: LLM_MODEL, ts: now() }; queued += 1; emitSession(sx); }
+    return send(res, 200, { queued, remaining: 0 });
+  }
   if ((m = p.match(/^\/api\/sessions\/([^/]+)\/summarize$/)) && M === 'POST') {
     const s = getSession(m[1]);
     await sleep(700);
@@ -927,12 +1036,50 @@ async function route(req, res, url) {
     return send(res, 200, runFullView(run));
   }
   if ((m = p.match(/^\/api\/runs\/([^/]+)$/)) && M === 'GET') return send(res, 200, runFullView(getRun(m[1])));
+  if (p === '/api/launch/providers' && M === 'GET') return send(res, 200, PROVIDERS);
+  if (p === '/api/launch/models' && M === 'GET') return send(res, 200, MODELS);
+  if (p === '/api/runs/plan-workspace' && M === 'POST') { const body = await readJson(req); return send(res, 200, planWorkspace(body.flowId, body.workspace, body.roles)); }
+  if ((m = p.match(/^\/api\/runs\/([^/]+)\/summaries$/)) && M === 'GET') { getRun(m[1]); return send(res, 200, { items: [], hasMore: false, next: { since: Number(url.searchParams.get('since')) || 0, sinceId: Number(url.searchParams.get('sinceId')) || 0 } }); }
+  if ((m = p.match(/^\/api\/messages\/(\d+)$/)) && M === 'GET') {
+    for (const sx of sessions.values()) { const x = sx.messages.find((y) => y.id === Number(m[1])); if (x) return send(res, 200, { ...archived(x, sx), sessionId: sx.id }); }
+    throw new HttpError(404, 'unknown message');
+  }
+  if ((m = p.match(/^\/api\/messages\/(\d+)\/summary$/)) && M === 'POST') return send(res, 200, { summary: { status: 'pending' } });
+  if ((m = p.match(/^\/api\/runs\/([^/]+)\/(messages|transcript)$/)) && M === 'GET') {
+    const run = getRun(m[1]);
+    const items = [];
+    for (const [role, sid] of Object.entries(run.bindings)) {
+      const s = sessions.get(sid);
+      if (!s) continue;
+      for (const x of s.messages) {
+        if (x.meta?.runId !== run.id && x.ts < run.createdAt) continue;
+        items.push(m[2] === 'messages'
+          ? { ...archived(x, s), sessionId: sid, runId: run.id, role, source: x.direction === 'in' ? 'hub' : 'hook' }
+          : { id: x.id, sessionId: sid, agent: s.agent, runId: run.id, role, source: x.kind === 'assistant' ? 'stop-hook' : 'transcript', ts: x.ts, entryRole: x.kind === 'tool' ? 'assistant' : x.kind === 'assistant' ? 'assistant' : 'user', kind: x.kind === 'tool' ? 'tool_use' : 'text', tool: x.kind === 'tool' ? String(x.text).split(':')[0] : undefined, text: x.text, chars: String(x.text || '').length, isError: false });
+      }
+    }
+    items.sort((a, b) => a.id - b.id);
+    const before = Number(url.searchParams.get('before')) || Infinity;
+    const limit = Math.max(1, Math.min(500, Number(url.searchParams.get('limit')) || 100));
+    const older = items.filter((x) => x.id < before);
+    const page = older.slice(-limit);
+    const sessionsInfo = Object.fromEntries(Object.values(run.bindings).map((sid) => [sid, { agent: sessions.get(sid)?.agent, name: sessions.get(sid)?.name || null, status: sessions.get(sid)?.status || null, forgotten: !sessions.has(sid) }]));
+    return send(res, 200, { items: page, hasMore: older.length > page.length, total: items.length, sessions: sessionsInfo, run: { id: run.id, status: run.status, deleted: false } });
+  }
+  if ((m = p.match(/^\/api\/sessions\/([^/]+)\/messages$/)) && M === 'GET') {
+    const s = getSession(m[1]);
+    const before = Number(url.searchParams.get('before')) || Infinity;
+    const limit = Math.max(1, Math.min(500, Number(url.searchParams.get('limit')) || 100));
+    const older = s.messages.filter((x) => x.id < before);
+    const page = older.slice(-limit);
+    return send(res, 200, { items: page.map((x) => ({ ...x, sessionId: s.id, chars: String(x.text || '').length })), hasMore: older.length > page.length, total: s.messages.length });
+  }
   if ((m = p.match(/^\/api\/runs\/([^/]+)\/(stop|advance|swap|retry-checks|message)$/)) && M === 'POST') {
     const run = getRun(m[1]);
     const action = m[2];
     const body = await readJson(req);
     const flow = run.flow || flows.get(run.flowId);
-    if (action !== 'message' && run.status !== 'running') throw new HttpError(409, `run ${run.id} is ${run.status}`);
+    if (action !== 'message' && run.status !== 'running' && !(action === 'stop' && run.status === 'starting')) throw new HttpError(409, `run ${run.id} is ${run.status}`);
     if (action === 'stop') {
       run.status = 'stopped'; run.outcome = 'stopped'; run.endedAt = now(); run.expecting = null;
       pushHistory(run, { step: run.step, event: 'stopped', message: 'stopped from the UI' });

@@ -139,9 +139,11 @@ function patch(from, to) {
     return;
   }
   if (from.getAttribute('data-morph') === 'skip') return;
+  // Read the wanted value first: patchChildren moves unmatched new nodes (an <optgroup> holding the
+  // selected option) out of `to`, after which `to` would report its first option instead.
+  const v = tag === 'SELECT' ? selectedValueOf(to) : null;
   patchChildren(from, to);
   if (tag === 'SELECT') {
-    const v = selectedValueOf(to);
     if (from[RENDERED_VALUE] !== v) {
       from[RENDERED_VALUE] = v;
       if (from.value !== v) from.value = v;

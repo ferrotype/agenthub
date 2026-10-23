@@ -8,9 +8,9 @@ import { icon } from '../lib/icons.js';
 import * as F from '../lib/format.js';
 import { st, invalidate, sessionById, flowById, toast } from '../lib/store.js';
 import { api, enc } from '../lib/api.js';
-import { refreshSoon, refreshSessionSoon } from '../lib/ops.js';
+import { refreshSoon, refreshSessionSoon, loadProviders, loadModels } from '../lib/ops.js';
 import { checkFlowText, NEW_FLOW_TEMPLATE } from '../lib/flowcheck.js';
-import { agentBadge, agentMark, statusPill, whereLine, field, sessionOptions } from './components.js';
+import { agentBadge, agentMark, statusPill, whereLine, field, sessionOptions, btn, modelInfo } from './components.js';
 import { pipelineStrip, roleLabel } from './diagram.js';
 
 let seq = 0;
@@ -36,11 +36,48 @@ export function closeDialog() {
 // ------------------------------------------------------------------ openers
 export function openSpawn({ cwd = '', root = '' } = {}) {
   const repo = st.repos.find((r) => r.root === root) || st.repos[0] || null;
+  if (st.models === null) loadModels();
   openDialog({
     type: 'spawn',
     title: 'Spawn an agent',
-    form: { agent: 'claude', where: 'folder', cwd: cwd || '', model: '', prompt: '', root: repo?.root || '', branch: '', base: repo?.defaultBranch || 'main' },
+    // models: the choice per agent, so switching Claude ↔ Codex keeps what you picked for each
+    form: { agent: 'claude', where: 'folder', cwd: cwd || '', models: {}, prompt: '', root: repo?.root || '', branch: '', base: repo?.defaultBranch || 'main' },
   });
+}
+
+// ------------------------------------------------------------------ model picker (spawn + fresh flow roles)
+const CUSTOM = '__custom__';
+const MODEL_RE = /^[\w.:/@[\]-]{1,120}$/;
+const SOURCE_GROUP = { 'cli-help': 'Aliases from the CLI', 'local-cache': 'Codex local model list', config: 'Your configured default', seen: 'Seen in sessions here' };
+
+/** The model a picker state stands for: '' = the CLI's default (no flag passed). */
+export function pickedModel(m) { return m?.choice === CUSTOM ? String(m.custom || '').trim() : String(m?.choice || ''); }
+export function modelError(m) { const v = pickedModel(m); if (m?.choice === CUSTOM && !v) return 'Enter a model ID or pick one from the list.'; return v && !MODEL_RE.test(v) ? 'Model IDs use letters, digits and . : / @ [ ] - only.' : null; }
+
+/**
+ * Provider-specific model choice: the configured default, models known on this machine (with
+ * where each comes from) and a custom ID. `bind` is the data-bind path of { choice, custom }.
+ */
+function modelPicker({ id, agent, bind, state, label = 'Model' }) {
+  const cat = st.models?.[agent];
+  const conf = cat?.configured;
+  const choices = F.arr(cat?.choices);
+  const choice = state?.choice ?? '';
+  const known = choice === '' || choice === CUSTOM || choices.some((c) => c.id === choice);
+  const groups = Object.entries(F.countBy(choices, (c) => c.source)).map(([src]) => src);
+  const defLabel = conf ? `Default — ${conf.model} (from ${conf.source})` : `Default — the ${agent === 'codex' ? 'Codex' : 'Claude'} CLI's own`;
+  const err = modelError(state);
+  const control = html`<div class="model-pick">
+    <select id="${id}" class="input" data-bind="${`${bind}.choice`}" data-rerender aria-describedby="${`${id}-hint`}">
+      <option value=""${choice === '' ? raw(' selected') : ''}>${defLabel}</option>
+      ${groups.map((src) => html`<optgroup label="${SOURCE_GROUP[src] || src}">${choices.filter((c) => c.source === src).map((c) => html`<option value="${c.id}"${choice === c.id ? raw(' selected') : ''}>${c.label && c.label !== c.id ? `${c.label} (${c.id})` : c.id}${c.description ? ` — ${F.clip(c.description, 60)}` : ''}</option>`)}</optgroup>`)}
+      ${!known ? html`<option value="${choice}" selected>${choice}</option>` : ''}
+      <option value="${CUSTOM}"${choice === CUSTOM ? raw(' selected') : ''}>Custom model ID…</option>
+    </select>
+    ${choice === CUSTOM ? html`<input id="${`${id}-custom`}" class="input mono" type="text" data-bind="${`${bind}.custom`}" data-rerender value="${state?.custom || ''}" placeholder="${agent === 'codex' ? 'e.g. gpt-…' : 'e.g. sonnet or a full model name'}" aria-label="Custom model ID" autocomplete="off" spellcheck="false">` : ''}
+  </div>`;
+  const hint = st.models === null ? 'Loading the models known on this machine…' : cat?.note || 'No local model list from this hub; the default or a custom ID still work.';
+  return html`<div class="${cls('field', err && 'has-error')}"><label class="field-label" for="${id}">${label}</label>${control}${err ? html`<p class="field-error" role="alert" id="${`${id}-hint`}">${err}</p>` : html`<p class="field-hint" id="${`${id}-hint`}">${hint}</p>`}</div>`;
 }
 
 export function openSendTo(targetId = null) {
@@ -58,12 +95,28 @@ function defaultParams(flow) {
   return out;
 }
 
+function defaultCwd() {
+  const live = F.sortSessions(st.sessions.filter(F.isLive));
+  return st.repos[0]?.root || live.find((s) => s.cwd)?.cwd || '';
+}
+
+function repoOf(p) {
+  if (!p) return null;
+  return st.repos.find((r) => p === r.root || p.startsWith(`${r.root}/`) || F.arr(r.worktrees).some((w) => w.path && (p === w.path || p.startsWith(`${w.path}/`)))) || null;
+}
+
 export function openStartRun(flowId = null) {
   const flow = flowById(flowId) || null;
+  if (st.providers === null) loadProviders();
+  if (st.models === null) loadModels();
+  const cwd = defaultCwd();
+  const suffix = Math.random().toString(16).slice(2, 6); // keeps the previewed branch names stable while the dialog is open
   openDialog({
     type: 'start-run',
     title: 'Start a run',
-    form: { flowId: flow?.id || '', bindings: {}, params: defaultParams(flow), hold: flow ? flow.hold === true : true, pickedFlow: !!flow },
+    // Every role defaults to a fresh session the hub launches; "existing" binds a live session instead.
+    // ws: where the fresh roles work — the folder below (default), one new shared worktree, or one per role.
+    form: { flowId: flow?.id || '', bindings: {}, mode: {}, launch: {}, cwd, params: defaultParams(flow), hold: flow ? flow.hold === true : false, pickedFlow: !!flow, ws: { mode: 'folder', root: repoOf(cwd)?.root || st.repos[0]?.root || '', base: '', branch: '', suffix } },
   });
 }
 
@@ -130,7 +183,7 @@ function spawnDialog(d) {
     ['claude-bg', 'Claude, background', 'claude --bg, attach later'],
     ['codex', 'Codex', 'codex exec --json'],
   ];
-  const models = [...new Set(st.sessions.filter((s) => s.agent === (f.agent === 'codex' ? 'codex' : 'claude')).map((s) => s.model).filter(Boolean))];
+  const agentKey = f.agent === 'codex' ? 'codex' : 'claude';
   const repo = st.repos.find((r) => r.root === f.root);
   const canWorktree = st.repos.length > 0;
   const body = html`
@@ -147,9 +200,9 @@ function spawnDialog(d) {
       ${field('Repo', html`<select id="sp-root" class="input" data-bind="ui.dialog.form.root" data-rerender>${st.repos.map((r) => html`<option value="${r.root}"${f.root === r.root ? raw(' selected') : ''}>${r.name}</option>`)}</select>`, { id: 'sp-root', hint: repo ? F.shortPath(repo.root) : null })}
       ${field('New branch', html`<input id="sp-branch" class="input mono" type="text" data-bind="ui.dialog.form.branch" data-rerender value="${f.branch}" placeholder="feat/my-change" autocomplete="off" spellcheck="false">`, { id: 'sp-branch', required: true, hint: 'Created with git worktree add.' })}
       ${field('Base', html`<input id="sp-base" class="input mono" type="text" data-bind="ui.dialog.form.base" value="${f.base}" placeholder="${repo?.defaultBranch || 'main'}" autocomplete="off" spellcheck="false">`, { id: 'sp-base' })}` : field('Working directory', html`<input id="sp-cwd" class="input mono" type="text" list="sp-cwd-list" data-bind="ui.dialog.form.cwd" data-rerender value="${f.cwd}" placeholder="/Users/you/git/project" autocomplete="off" spellcheck="false"><datalist id="sp-cwd-list">${pathSuggestions().map((p) => html`<option value="${p}"></option>`)}</datalist>`, { id: 'sp-cwd', required: true, hint: 'Known repo and worktree folders are suggested as you type.', wide: true })}
-    ${field('Model', html`<input id="sp-model" class="input mono" type="text" list="sp-model-list" data-bind="ui.dialog.form.model" value="${f.model}" placeholder="the agent's default" autocomplete="off" spellcheck="false"><datalist id="sp-model-list">${models.map((m) => html`<option value="${m}"></option>`)}</datalist>`, { id: 'sp-model', hint: 'Optional.' })}
+    ${modelPicker({ id: 'sp-model', agent: agentKey, bind: `ui.dialog.form.models.${agentKey}`, state: f.models?.[agentKey] })}
     ${field('Prompt', html`<textarea id="sp-prompt" class="input" rows="5" data-bind="ui.dialog.form.prompt" data-rerender placeholder="What should the new session do?">${f.prompt}</textarea>`, { id: 'sp-prompt', required: true, wide: true })}`;
-  const ready = f.prompt.trim() && (f.where === 'worktree' ? f.root && /^[\w./-]+$/.test(f.branch.trim()) : f.cwd.trim());
+  const ready = f.prompt.trim() && !modelError(f.models?.[agentKey]) && (f.where === 'worktree' ? f.root && /^[\w./-]+$/.test(f.branch.trim()) : f.cwd.trim());
   return frame(d, html`<div class="field-grid">${body}</div>`, html`<span class="dlg-foot-note">Spawned sessions report through the same hooks and appear in a few seconds.</span><span class="grow"></span>${cancelBtn()}${submitBtn('Spawn agent', { disabled: !ready, busy: d.busy })}`, { wide: true });
 }
 
@@ -158,7 +211,9 @@ async function submitSpawn(d) {
   const agent = f.agent === 'codex' ? 'codex' : 'claude';
   const body = { agent, prompt: f.prompt.trim() };
   if (f.agent === 'claude-bg') body.background = true;
-  if (f.model.trim()) body.model = f.model.trim();
+  const model = pickedModel(f.models?.[agent]);
+  if (modelError(f.models?.[agent])) throw new Error(modelError(f.models?.[agent]));
+  if (model) body.model = model;
   if (f.where === 'worktree') {
     if (!/^[\w./-]+$/.test(f.branch.trim())) throw new Error('Branch name: letters, digits and / . _ - only.');
     body.worktree = { root: f.root, branch: f.branch.trim(), base: f.base.trim() || undefined };
@@ -168,7 +223,7 @@ async function submitSpawn(d) {
     body.cwd = f.cwd.trim();
   }
   const r = await api('/api/spawn', { method: 'POST', body });
-  toast(`${F.agentLabel(agent)} started${r?.pid ? ` (pid ${r.pid})` : ''} in ${F.shortPath(r?.cwd || body.cwd)}. It appears once its first hook fires.`, { kind: 'ok', title: 'Agent spawned' });
+  toast(`${F.agentLabel(agent)} started${r?.pid ? ` (pid ${r.pid})` : ''} in ${F.shortPath(r?.cwd || body.cwd)}${model ? ` with ${model}` : ''}. It appears once its first hook fires.`, { kind: 'ok', title: 'Agent spawned' });
   refreshSoon();
   return true;
 }
@@ -223,13 +278,112 @@ function paramField(key, spec, value) {
     : field(label, html`<input id="${id}" class="input" type="text" ${bind} data-rerender value="${value ?? ''}" placeholder="${placeholder}" autocomplete="off">`, { id, required: !!spec?.required, hint: spec?.hint, wide: /command|path/i.test(key) });
 }
 
+// ---- role setup: fresh launch (default) or an existing session
+const FALLBACK_PROVIDERS = [
+  { id: 'claude-cli', agent: 'claude', kind: 'cli', label: 'Claude Code CLI', available: true, detail: '' },
+  { id: 'codex-cli', agent: 'codex', kind: 'cli', label: 'Codex CLI', available: true, detail: '' },
+];
+const providerList = () => (Array.isArray(st.providers) && st.providers.length ? st.providers : st.providers === null ? FALLBACK_PROVIDERS : []);
+const providerById = (id) => providerList().find((p) => p.id === id) || null;
+const launchable = (p) => !!(p && p.kind === 'cli' && p.available && !p.manual);
+
+function roleMode(f, role) {
+  if (f.mode[role]) return f.mode[role];
+  return providerList().some(launchable) ? 'fresh' : 'existing';
+}
+
+/** The launch settings of a fresh role with defaults filled in: alternate Claude / Codex across roles. */
+function roleLaunch(f, flow, role) {
+  const i = Object.keys(F.obj(flow.roles)).indexOf(role);
+  const want = i % 2 === 0 ? 'claude-cli' : 'codex-cli';
+  const cli = providerList().filter(launchable);
+  const L = F.obj(f.launch[role]);
+  const provider = L.provider || (cli.some((p) => p.id === want) ? want : cli[0]?.id || want);
+  const models = F.obj(L.models)[provider] || null;
+  return { provider, cwd: (L.cwd || '').trim() || (f.cwd || '').trim(), cwdOverride: L.cwd || '', models, model: pickedModel(models), sandbox: L.sandbox || '', permissionMode: L.permissionMode || '' };
+}
+
+// ---- workspace: where the fresh roles work
+const WS_MODES = [
+  ['folder', 'Existing folder', 'Fresh roles start in the folder below (each can override it). Roles in one folder see each other’s uncommitted changes.'],
+  ['shared-worktree', 'New shared worktree', 'One new branch and folder for every fresh role. They see each other’s changes as they make them. Recommended for implement/review.'],
+  ['role-worktrees', 'Worktree per role', 'Each fresh role gets its own branch and folder. Nothing syncs between them: another role sees a change only once it is committed and merged or cherry-picked into its branch, or handed over as a patch.'],
+];
+
+/** Ask the hub for the exact trees it would create (debounced; the hub checks it again on start). */
+function ensurePlan(d, flow) {
+  const f = d.form;
+  if (!flow || f.ws.mode === 'folder') return;
+  const roles = Object.keys(F.obj(flow.roles)).filter((r) => roleMode(f, r) === 'fresh');
+  const key = JSON.stringify([flow.id, f.ws.mode, f.ws.root.trim(), f.ws.base.trim(), f.ws.branch.trim(), f.ws.suffix, roles]);
+  if (d.planKey === key) return;
+  d.planKey = key; d.planLoading = true;
+  clearTimeout(d.planTimer);
+  d.planTimer = setTimeout(async () => {
+    try {
+      const plan = await api('/api/runs/plan-workspace', { method: 'POST', body: { flowId: flow.id, roles, workspace: { mode: f.ws.mode, root: f.ws.root.trim(), base: f.ws.base.trim(), branch: f.ws.branch.trim(), suffix: f.ws.suffix } } });
+      if (d.planKey === key) { d.plan = plan; d.planError = null; }
+    } catch (err) { if (d.planKey === key) { d.plan = null; d.planError = err.message; } }
+    if (d.planKey === key) d.planLoading = false;
+    invalidate();
+  }, 300);
+}
+
+function workspaceStep(d, flow, anyFresh) {
+  const f = d.form;
+  const W = f.ws;
+  const radio = ([v, label, sub]) => html`<label class="${cls('ws-mode', W.mode === v && 'is-on')}"><input type="radio" name="ws-mode" id="${`ws-${v}`}" value="${v}" data-bind="ui.dialog.form.ws.mode" data-rerender${W.mode === v ? raw(' checked') : ''}${!anyFresh && v !== 'folder' ? raw(' disabled') : ''}><span class="ws-mode-title">${label}</span><span class="ws-mode-sub">${sub}</span></label>`;
+  const plan = W.mode !== 'folder' ? d.plan : null;
+  const repo = st.repos.find((r) => r.root === W.root.trim());
+  return html`<section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">2</span>Workspace</h3>
+    <div class="ws-modes" role="radiogroup" aria-label="Where the fresh sessions work">${WS_MODES.map(radio)}</div>
+    ${!anyFresh ? html`<p class="field-hint">Every role is an existing session, which keeps its own folder.</p>` : W.mode === 'folder'
+      ? field('Folder for fresh sessions', html`<input id="rw-cwd" class="input mono" type="text" list="rw-cwd-list" data-bind="ui.dialog.form.cwd" data-rerender value="${f.cwd}" placeholder="/Users/you/git/project" autocomplete="off" spellcheck="false"><datalist id="rw-cwd-list">${pathSuggestions().map((p) => html`<option value="${p}"></option>`)}</datalist>`, { id: 'rw-cwd', required: true, wide: true, hint: 'Each fresh role starts here unless you override it in its card.' })
+      : html`<div class="field-grid">
+        ${field('Repository', html`<input id="ws-root" class="input mono" type="text" list="ws-root-list" data-bind="ui.dialog.form.ws.root" data-rerender value="${W.root}" placeholder="/Users/you/git/project" autocomplete="off" spellcheck="false"><datalist id="ws-root-list">${st.repos.map((r) => html`<option value="${r.root}">${r.name}</option>`)}</datalist>`, { id: 'ws-root', required: true, wide: true, hint: 'Any folder inside the repository; the worktrees go under its main checkout’s .worktrees/.' })}
+        ${field('Base', html`<input id="ws-base" class="input mono" type="text" data-bind="ui.dialog.form.ws.base" data-rerender value="${W.base}" placeholder="${plan?.base || repo?.defaultBranch || 'main'}" autocomplete="off" spellcheck="false">`, { id: 'ws-base', hint: 'Branch, tag or commit. The new trees start from what is committed there; uncommitted changes in your checkout are not included.' })}
+        ${field('Branch', html`<input id="ws-branch" class="input mono" type="text" data-bind="ui.dialog.form.ws.branch" data-rerender value="${W.branch}" placeholder="${`codex/${flow.id}-${W.suffix}`}" autocomplete="off" spellcheck="false">`, { id: 'ws-branch', hint: W.mode === 'role-worktrees' ? 'Each role’s branch adds -<role>. New branches only.' : 'A new branch; an existing one is refused.' })}
+      </div>
+      <div class="ws-preview" aria-live="polite">
+        <p class="ws-preview-head">${icon('worktree', 14)}<span class="strong">Will create</span>${d.planLoading ? html`<span class="dim">${icon('refresh', 12, 'spin')} checking…</span>` : ''}</p>
+        ${d.planError ? html`<p class="err-text">${d.planError}</p>` : !plan ? html`<p class="dim">Checking the repository…</p>` : html`
+          ${plan.root ? html`<p class="dim">In <span class="mono" title="${plan.root}">${F.shortPath(plan.root)}</span> from <span class="mono">${plan.base}</span>${plan.baseCommit ? html` <span class="mono">(${plan.baseCommit.slice(0, 8)})</span>` : ''}</p>` : ''}
+          <ul class="ws-trees">${F.arr(plan.trees).map((t) => html`<li><span class="strong">${F.arr(t.roles).map((r) => roleLabel(flow, r)).join(' + ')}</span>${icon('branch', 13)}<span class="mono">${t.branch}</span><span class="mono dim ws-path" title="${t.path}">${F.shortPath(t.path)}</span></li>`)}</ul>
+          ${F.arr(plan.errors).length ? html`<ul class="ws-errors">${plan.errors.map((e) => html`<li class="err-text">${e}</li>`)}</ul>` : html`<p class="field-hint">${W.mode === 'shared-worktree' ? 'Both roles edit one checkout and see each other’s uncommitted work.' : 'The trees do not synchronize. A commit stays on its own branch: to give another role that work, merge or cherry-pick it into that role’s branch, or hand it over as a patch.'} After the run the trees and branches stay; nothing is merged or removed for you. Existing sessions keep their own folders.</p>`}`}
+      </div>`}
+  </section>`;
+}
+
 function runCheck(flow, f) {
   const errors = [];
   const notes = [];
   if (!flow) return { errors: ['Choose a flow.'], notes };
   const roles = Object.keys(F.obj(flow.roles));
-  const bound = roles.map((r) => f.bindings[r]).filter(Boolean);
-  for (const r of roles) if (!f.bindings[r]) errors.push(`Bind the ${roleLabel(flow, r).toLowerCase()} role.`);
+  const existing = roles.filter((r) => roleMode(f, r) === 'existing');
+  const fresh = roles.filter((r) => roleMode(f, r) === 'fresh');
+  const bound = existing.map((r) => f.bindings[r]).filter(Boolean);
+  for (const r of existing) if (!f.bindings[r]) errors.push(`Bind the ${roleLabel(flow, r).toLowerCase()} role to a live session, or switch it to a fresh session.`);
+  for (const r of fresh) {
+    const L = roleLaunch(f, flow, r);
+    const p = providerById(L.provider);
+    if (!p) errors.push(`Pick how to start the ${roleLabel(flow, r).toLowerCase()}.`);
+    else if (p.assisted) notes.push(`${roleLabel(flow, r)}: after starting, open the link on the run page and press Send in ${p.agent === 'claude' ? 'Claude desktop (confirm the folder first)' : 'the app'}.${p.available ? '' : ' The hub did not find the app in /Applications.'}`);
+    else if (!p.available) errors.push(`${p.label} was not found on the hub's PATH.`);
+    if (f.ws?.mode === 'folder' || !f.ws) {
+      if (!L.cwd) errors.push(`Set a working directory for the ${roleLabel(flow, r).toLowerCase()}.`);
+      else if (!L.cwd.startsWith('/') && !L.cwd.startsWith('~')) errors.push(`The ${roleLabel(flow, r).toLowerCase()}'s working directory must be an absolute path.`);
+    }
+    if (!p?.assisted && modelError(L.models)) errors.push(`${roleLabel(flow, r)} model: ${modelError(L.models)}`);
+  }
+  if (f.ws && f.ws.mode !== 'folder' && fresh.length) {
+    const root = f.ws.root.trim();
+    if (!root) errors.push('Pick the repository for the new worktrees.');
+    else if (!root.startsWith('/') && !root.startsWith('~')) errors.push('The repository must be an absolute path.');
+    else if (st.ui.dialog?.planError) errors.push(`Workspace: ${st.ui.dialog.planError}`);
+    else if (st.ui.dialog?.plan && !st.ui.dialog.planLoading) for (const e of F.arr(st.ui.dialog.plan.errors)) errors.push(`Workspace: ${e}`);
+    else errors.push('Checking the workspace…');
+  }
+  if (fresh.length) notes.push(`The first step starts once ${fresh.length === 1 ? 'the fresh session is' : 'every fresh session is'} up. If one fails to start, the run stops and closes the sessions it launched.`);
   const dupes = [...new Set(bound.filter((id, i) => bound.indexOf(id) !== i))];
   for (const id of dupes) {
     const held = roles.filter((r) => f.bindings[r] === id).map((r) => roleLabel(flow, r).toLowerCase());
@@ -239,10 +393,6 @@ function runCheck(flow, f) {
     const v = f.params[k];
     if (p?.required && (v === undefined || v === null || String(v).trim() === '')) errors.push(`Fill in “${p.label || F.humanize(k)}”.`);
     if (p?.type === 'number' && v !== '' && v != null && !Number.isFinite(Number(v))) errors.push(`“${p.label || F.humanize(k)}” must be a number.`);
-  }
-  const agents = [...new Set(bound)].map((id) => sessionById(id)?.agent).filter(Boolean);
-  if (agents.length >= 2 && new Set(agents).size === 1) {
-    notes.push(`Every role is bound to a ${F.agentLabel(agents[0])} session. A reviewer from the other tool tends to catch different problems; consider a ${F.agentLabel(agents[0] === 'claude' ? 'codex' : 'claude')} session for one role.`);
   }
   const firstRole = F.arr(flow.steps)[0]?.role;
   for (const id of new Set(bound)) {
@@ -269,20 +419,61 @@ function startRunDialog(d) {
   if (!flow) return frame(d, step1, html`${cancelBtn()}${submitBtn('Start run', { disabled: true })}`, { wide: true, extra: 'dlg-wizard' });
   const roles = Object.entries(F.obj(flow.roles));
   const params = Object.entries(F.obj(flow.params));
+  const anyFresh = roles.some(([r]) => roleMode(f, r) === 'fresh');
+  ensurePlan(d, flow);
   const body = html`${step1}
-    <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">2</span>Roles</h3>
-      <div class="field-grid">${roles.map(([r, def], i) => field(def?.label || F.humanize(r), html`<select id="${`rb-${r}`}" class="input" data-bind="ui.dialog.form.bindings" data-bind-key="${r}" data-rerender${i === 0 && f.pickedFlow ? raw(' data-dialog-focus') : ''}>${sessionOptions(live, f.bindings[r])}</select>`, { id: `rb-${r}`, required: true, hint: def?.hint ? `Hint: ${def.hint}` : null }))}</div>
-      ${!live.length ? html`<p class="dim">No live sessions to bind. Start or spawn one first.</p>` : ''}
+    ${workspaceStep(d, flow, anyFresh)}
+    <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">3</span>Roles</h3>
+      <div class="role-setups">${roles.map(([r, def], i) => roleSetup(flow, f, r, def, live, i === 0 && f.pickedFlow, d))}</div>
+      ${st.providers !== null && !providerList().some(launchable) ? html`<p class="dim">This hub cannot launch sessions (no claude or codex CLI on its PATH, or an older hub). Bind live sessions instead.</p>` : ''}
     </section>
-    <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">3</span>Parameters</h3>
+    <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">4</span>Parameters</h3>
       ${params.length ? html`<div class="field-grid">${params.map(([k, p]) => paramField(k, p, f.params[k]))}</div>` : html`<p class="dim">This flow takes no parameters.</p>`}
     </section>
-    <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">4</span>Hold</h3>
-      <label class="switch"><input type="checkbox" role="switch" data-bind="ui.dialog.form.hold" data-rerender${f.hold ? raw(' checked') : ''}><span class="switch-track" aria-hidden="true"></span><span>Hold each session's turn open while its partner works</span></label>
-      <p class="field-hint">Held sessions show as <em>waiting for partner</em>, and the next step reaches them instantly through the held Stop hook. Without a hold, steps are delivered by mailbox, Codex queue or next prompt.</p>
+    <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">5</span>Hold</h3>
+      <label class="switch"><input type="checkbox" role="switch" data-bind="ui.dialog.form.hold" data-rerender${f.hold ? raw(' checked') : ''}><span class="switch-track" aria-hidden="true"></span><span>Hold each existing session's turn open while its partner works</span></label>
+      <p class="field-hint">A held session waits for its partner and gets the next step instantly; otherwise steps arrive by mailbox, Codex queue or its next prompt.${anyFresh ? ' Fresh CLI sessions are always held (they would exit between steps otherwise).' : ''}</p>
     </section>
     ${notes.length ? html`<ul class="wiz-notes">${notes.map((n) => html`<li>${icon('info', 14)}<span>${n}</span></li>`)}</ul>` : ''}`;
-  return frame(d, body, html`<span class="dlg-foot-note">${errors.length ? errors[0] : `Starts at ${F.arr(flow.steps)[0]?.label || 'the first step'}: its prompt goes to the ${roleLabel(flow, F.arr(flow.steps)[0]?.role).toLowerCase()} right away.`}</span><span class="grow"></span>${cancelBtn()}${submitBtn('Start run', { disabled: errors.length > 0, busy: d.busy })}`, { wide: true, extra: 'dlg-wizard' });
+  const first = F.arr(flow.steps)[0];
+  const foot = errors.length ? errors[0] : anyFresh ? `Launches the fresh sessions, then starts at ${first?.label || 'the first step'}.` : `Starts at ${first?.label || 'the first step'}: its prompt goes to the ${roleLabel(flow, first?.role).toLowerCase()} right away.`;
+  return frame(d, body, html`<span class="dlg-foot-note">${foot}</span><span class="grow"></span>${cancelBtn()}${submitBtn('Start run', { disabled: errors.length > 0, busy: d.busy })}`, { wide: true, extra: 'dlg-wizard' });
+}
+
+function roleSetup(flow, f, r, def, live, focus, d) {
+  const mode = roleMode(f, r);
+  const label = def?.label || F.humanize(r);
+  const bindL = (key) => raw(`data-bind="ui.dialog.form.launch.${esc(r)}" data-bind-key="${key}"`);
+  const seg = (value, text) => html`<label class="${cls('seg-btn', mode === value && 'is-on')}"><input class="sr-only" type="radio" id="${`rm-${r}-${value}`}" name="${`rm-${r}`}" value="${value}" data-bind="ui.dialog.form.mode" data-bind-key="${r}" data-rerender${mode === value ? raw(' checked') : ''}>${text}</label>`;
+  let body;
+  if (mode === 'existing') {
+    const bound = f.bindings[r] ? sessionById(f.bindings[r]) : null;
+    body = html`${field('Session', html`<select id="${`rb-${r}`}" class="input" data-bind="ui.dialog.form.bindings" data-bind-key="${r}" data-rerender${focus ? raw(' data-dialog-focus') : ''}>${sessionOptions(live, f.bindings[r])}</select>`, { id: `rb-${r}`, required: true, wide: true })}
+      ${bound ? html`<p class="role-bound dim">${modelInfo(bound)}<span class="mono" title="${bound.cwd || ''}">${F.shortPath(bound.cwd || '')}</span><span>keeps its own folder${f.ws?.mode !== 'folder' ? ' (not moved to a worktree)' : ''}</span></p>` : ''}
+      ${!live.length ? html`<p class="dim">No live sessions to bind. Use a fresh session, or start one first.</p>` : ''}`;
+  } else {
+    const L = roleLaunch(f, flow, r);
+    const p = providerById(L.provider);
+    const cli = providerList().filter((x) => x.kind === 'cli');
+    const desk = providerList().filter((x) => x.kind !== 'cli');
+    const opt = (x) => html`<option value="${x.id}"${x.id === L.provider ? raw(' selected') : ''}>${x.label}${x.assisted ? ' — you press Send' : !x.available ? ' — not found' : ''}</option>`;
+    const fallback = p?.assisted ? providerList().find((x) => launchable(x) && x.agent === p.agent) : null;
+    body = html`<div class="field-grid">
+        ${field('Start with', html`<select id="${`rl-${r}-provider`}" class="input" ${bindL('provider')} data-rerender${focus ? raw(' data-dialog-focus') : ''}><optgroup label="Launched by the hub (automatic)">${cli.map(opt)}</optgroup>${desk.length ? html`<optgroup label="Desktop apps (assisted)">${desk.map(opt)}</optgroup>` : ''}</select>`, { id: `rl-${r}-provider` })}
+        ${p?.assisted ? html`<div class="field"><span class="field-label">Model</span><p class="field-hint">Chosen in the app: desktop sessions keep their own model setting.</p></div>` : modelPicker({ id: `rl-${r}-model`, agent: p?.agent || 'claude', bind: `ui.dialog.form.launch.${r}.models.${L.provider}`, state: L.models })}
+        ${p?.agent === 'codex' && !p.assisted ? field('Sandbox', html`<select id="${`rl-${r}-sandbox`}" class="input" ${bindL('sandbox')}>${[['', `default (${p.defaultSandbox && p.defaultSandbox === p.configuredSandbox ? `${p.configuredSandbox}, from your config` : p.defaultSandbox || 'workspace-write'})`], ['workspace-write', 'workspace-write'], ['read-only', 'read-only (cannot edit)']].map(([v, t]) => html`<option value="${v}"${L.sandbox === v ? raw(' selected') : ''}>${t}</option>`)}</select>`, { id: `rl-${r}-sandbox`, hint: 'Never danger-full-access; approvals are not bypassed.' }) : ''}
+        ${p?.agent === 'claude' && !p.assisted ? field('Permission mode', html`<select id="${`rl-${r}-perm`}" class="input" ${bindL('permissionMode')}>${[['', 'auto (default)'], ['acceptEdits', 'acceptEdits'], ['plan', 'plan (read-only)'], ['dontAsk', 'dontAsk'], ['manual', 'manual']].map(([v, t]) => html`<option value="${v}"${L.permissionMode === v ? raw(' selected') : ''}>${t}</option>`)}</select>`, { id: `rl-${r}-perm`, hint: 'auto: Claude\'s safety classifier approves routine commands such as tests. acceptEdits: file edits only, other commands are denied. Never bypassPermissions.' }) : ''}
+        ${f.ws?.mode === 'folder' || !f.ws ? field('Working directory', html`<input id="${`rl-${r}-cwd`}" class="input mono" type="text" list="rw-cwd-list" ${bindL('cwd')} data-rerender value="${L.cwdOverride}" placeholder="${f.cwd || 'same as above'}" autocomplete="off" spellcheck="false">`, { id: `rl-${r}-cwd`, hint: 'Optional override for this role.', wide: true })
+          : html`<div class="field field-wide"><span class="field-label">Working directory</span><p class="mono ws-role-path">${(() => { const t = F.arr(d?.plan?.trees).find((x) => F.arr(x.roles).includes(r)); return t ? html`<span title="${t.path}">${F.shortPath(t.path)}</span> <span class="dim">(new worktree, branch ${t.branch})</span>` : html`<span class="dim">the new worktree (see Workspace)</span>`; })()}</p></div>`}
+      </div>
+      ${p?.detail ? html`<p class="field-hint">${p.detail}</p>` : ''}
+      ${p?.assisted ? html`<p class="role-manual">${icon('info', 14)}<span>You open the link and press Send; the hub cannot start or stop the app's thread.</span>${fallback ? btn(`Use ${fallback.label} instead`, { act: 'wizard-cli-fallback', data: { role: r, provider: fallback.id }, size: 'sm' }) : ''}</p>` : ''}`;
+  }
+  return html`<div class="role-setup" data-key="${`role-${r}`}">
+    <div class="role-setup-head"><span class="strong">${label}</span>${def?.hint ? html`<span class="dim">${def.hint}</span>` : ''}<span class="grow"></span>
+      <div class="seg seg-sm" role="radiogroup" aria-label="${`How to fill the ${label} role`}">${seg('fresh', 'Fresh session')}${seg('existing', 'Existing session')}</div></div>
+    ${body}
+  </div>`;
 }
 
 async function submitStartRun(d) {
@@ -298,9 +489,26 @@ async function submitStartRun(d) {
     if (v !== undefined) params[k] = v;
   }
   const bindings = {};
-  for (const r of Object.keys(F.obj(flow.roles))) bindings[r] = f.bindings[r];
-  const run = await api('/api/runs', { method: 'POST', body: { flowId: flow.id, bindings, params, hold: !!f.hold } });
-  toast(`${flow.name || flow.id}${run?.id ? ` (${run.id})` : ''} is running.`, { kind: 'ok', title: 'Run started' });
+  const launch = {};
+  for (const r of Object.keys(F.obj(flow.roles))) {
+    if (roleMode(f, r) === 'existing') { bindings[r] = f.bindings[r]; continue; }
+    const L = roleLaunch(f, flow, r);
+    launch[r] = { provider: L.provider, cwd: f.ws?.mode !== 'folder' && f.ws ? f.ws.root.trim() : L.cwd };
+    if (providerById(L.provider)?.assisted) continue;
+    if (L.model) launch[r].model = L.model;
+    if (L.sandbox) launch[r].sandbox = L.sandbox;
+    if (L.permissionMode) launch[r].permissionMode = L.permissionMode;
+  }
+  const body = { flowId: flow.id, bindings, params, hold: !!f.hold };
+  if (Object.keys(launch).length) body.launch = launch;
+  // The previewed commit goes along: the hub refuses the start if the base moved since the preview.
+  if (Object.keys(launch).length && f.ws && f.ws.mode !== 'folder') body.workspace = { mode: f.ws.mode, root: f.ws.root.trim(), base: f.ws.base.trim() || undefined, branch: f.ws.branch.trim() || undefined, suffix: f.ws.suffix, baseCommit: d.plan?.baseCommit || undefined };
+  let run;
+  try { run = await api('/api/runs', { method: 'POST', body }); }
+  catch (err) { d.planKey = null; throw err; } // check the workspace again (e.g. the base moved): the new preview shows what a retry would create
+  if (run?.status === 'starting') toast(`${flow.name || flow.id}${run?.id ? ` (${run.id})` : ''}: launching ${F.plural(Object.keys(launch).length, 'session')}; the first step starts once they are up.`, { kind: 'ok', title: 'Run starting' });
+  else if (run?.status === 'failed') toast(`${flow.name || flow.id} (${run.id}) could not start. The run page shows why.`, { kind: 'error', title: 'Run failed to start' });
+  else toast(`${flow.name || flow.id}${run?.id ? ` (${run.id})` : ''} is running.`, { kind: 'ok', title: 'Run started' });
   if (run?.id) {
     st.runDetails[run.id] = { data: run, loading: false, error: null };
     const i = st.runs.findIndex((r) => r.id === run.id);
@@ -378,7 +586,7 @@ async function submitWorktree(d) {
 }
 
 function addRepoDialog(d) {
-  const body = field('Repo folder', html`<input id="repo-root" class="input mono" type="text" data-bind="ui.dialog.form.root" data-rerender data-dialog-focus value="${d.form.root}" placeholder="/Users/you/git/project" autocomplete="off" spellcheck="false">`, { id: 'repo-root', required: true, hint: 'Absolute path to a git checkout. The hub keeps it in ~/.agenthub/repos.json.' });
+  const body = field('Repo folder', html`<input id="repo-root" class="input mono" type="text" data-bind="ui.dialog.form.root" data-rerender data-dialog-focus value="${d.form.root}" placeholder="/Users/you/git/project" autocomplete="off" spellcheck="false">`, { id: 'repo-root', required: true, hint: 'Absolute path to a git checkout. The hub remembers it across restarts.' });
   return frame(d, body, html`${cancelBtn()}${submitBtn('Add repo', { disabled: !d.form.root.trim(), busy: d.busy })}`);
 }
 
@@ -439,6 +647,8 @@ export const dialogActions = {
     invalidate();
   },
   'wizard-change-flow': () => { const d = st.ui.dialog; if (d) { d.form.pickedFlow = false; invalidate(); } },
+  'wizard-cli-fallback': (el) => { const d = st.ui.dialog; if (!d) return; const r = el.dataset.role; d.form.launch[r] = { ...F.obj(d.form.launch[r]), provider: el.dataset.provider }; invalidate(); },
+  'wizard-existing': (el) => { const d = st.ui.dialog; if (!d) return; d.form.mode[el.dataset.role] = 'existing'; invalidate(); },
   'flow-format': () => {
     const d = st.ui.dialog;
     if (!d) return;

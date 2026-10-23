@@ -8,13 +8,15 @@ import { icon } from './lib/icons.js';
 import * as F from './lib/format.js';
 import { st, invalidate, setRenderer, setPath, savePref, saveTheme, dismissToast } from './lib/store.js';
 import { token } from './lib/api.js';
-import { loadState, loadLog, loadLlm, loadSession, loadRun, connectLive, clearUnread, isOpenConversation } from './lib/ops.js';
+import { loadState, loadLog, loadLlm, loadSession, loadRun, loadRunArchive, connectLive, releaseLive, liveVisibilityChanged, clearUnread, isOpenConversation } from './lib/ops.js';
 import { VIEWS, parseRoute, navView } from './views/nav.js';
 import { lamp } from './views/components.js';
 import { renderOverview, overviewActions, attentionItems } from './views/overview.js';
 import { renderSessions, sessionsActions, persistSessionFilters } from './views/sessions.js';
 import { renderConversations, conversationsActions, transcriptDrawer } from './views/conversations.js';
 import { renderFlows, flowsActions } from './views/flows.js';
+import { renderRuns, runsActions, filteredRuns, isActiveRun } from './views/runs.js';
+import { toolActions } from './views/tools.js';
 import { renderRepos, reposActions } from './views/repos.js';
 import { renderActivity, activityActions } from './views/activity.js';
 import { renderDialog, dialogActions, confirmHandlers, closeDialog } from './views/dialogs.js';
@@ -39,6 +41,8 @@ const ACTIONS = {
   ...sessionsActions,
   ...conversationsActions,
   ...flowsActions,
+  ...runsActions,
+  ...toolActions,
   ...reposActions,
   ...activityActions,
   ...dialogActions,
@@ -51,13 +55,31 @@ const ACTIONS = {
     invalidate();
   },
   'toast-close': (el) => dismissToast(Number(el.dataset.id)),
+  'rail-toggle': () => toggleRail(),
+  'rail-scrim': () => { st.ui.rail.peek = false; invalidate(); },
   retry: () => { loadState(); loadLog(); connectLive(); },
 };
 Object.assign(confirmHandlers, ACTIONS);
 setPaletteRunner((name) => ACTIONS[name]?.(document.body, new Event('click')));
 
 // ------------------------------------------------------------------ shell
-const TITLES = { overview: 'Overview', sessions: 'Sessions', conversations: 'Conversations', flows: 'Flows', runs: 'Runs', repos: 'Repos', activity: 'Activity' };
+const TITLES = { overview: 'Overview', sessions: 'Sessions', conversations: 'Conversations', flows: 'Flow definitions', runs: 'Runs', repos: 'Repos', activity: 'Activity' };
+
+// ------------------------------------------------------------------ rail (sidebar)
+// Collapsed = icons only. Your choice is saved; until you make one it follows the window width.
+// On a narrow window the expanded rail opens over the page and closes again when you navigate.
+const mqMedium = window.matchMedia('(max-width: 1180px)');
+const mqNarrow = window.matchMedia('(max-width: 700px)');
+for (const mq of [mqMedium, mqNarrow]) mq.addEventListener?.('change', () => { st.ui.rail.peek = false; invalidate(); });
+function railMini() {
+  if (mqNarrow.matches) return !st.ui.rail.peek;
+  return st.ui.rail.collapsed ?? mqMedium.matches;
+}
+function toggleRail() {
+  if (mqNarrow.matches) st.ui.rail.peek = !st.ui.rail.peek;
+  else { st.ui.rail.collapsed = !railMini(); savePref('railCollapsed', st.ui.rail.collapsed); }
+  invalidate();
+}
 
 function brandMark() {
   return raw('<svg class="brand-mark" width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><path class="bm-line" d="M5 18.5C5 9 21 9 21 18.5"/><path class="bm-line" d="M3 18.5h20"/><circle class="bm-claude" cx="5" cy="18.5" r="3"/><rect class="bm-codex" x="18.6" y="16.1" width="4.8" height="4.8" rx=".8" transform="rotate(45 21 18.5)"/><circle class="bm-hub" cx="13" cy="18.5" r="3.4"/></svg>');
@@ -67,18 +89,22 @@ function navBadge(id) {
   if (id === 'overview') { const n = attentionItems().length; return n ? html`<span class="nav-badge nav-badge-hot" title="${F.plural(n, 'item')} need you">${n}</span>` : ''; }
   if (id === 'sessions') { const n = st.sessions.filter(F.isLive).length; return n ? html`<span class="nav-badge">${n}</span>` : ''; }
   if (id === 'conversations') { const n = Object.values(st.unread).reduce((a, b) => a + b, 0); return n ? html`<span class="nav-badge nav-badge-unread" title="${F.plural(n, 'unread message')}">${n > 99 ? '99+' : n}</span>` : ''; }
-  if (id === 'flows') { const n = st.runs.filter((r) => r.status === 'running').length; return n ? html`<span class="nav-badge nav-badge-live" title="${F.plural(n, 'running flow')}">${n}</span>` : ''; }
+  if (id === 'runs') { const n = st.runs.filter(isActiveRun).length; return n ? html`<span class="nav-badge nav-badge-live" title="${F.plural(n, 'active run')}">${n}</span>` : ''; }
   if (id === 'repos') { const n = st.repos.length; return n ? html`<span class="nav-badge">${n}</span>` : ''; }
   return '';
 }
 
 function rail() {
   const cur = navView(st.route);
-  return html`<nav class="rail" aria-label="Main">
-    <a class="brand" href="#/overview" aria-label="agent hub overview">${brandMark()}<span class="brand-name">agent hub</span></a>
-    <ul class="nav">${VIEWS.map((v, i) => html`<li><a class="${cls('nav-item', cur === v.id && 'is-on')}" href="${v.href}"${cur === v.id ? raw(' aria-current="page"') : ''} title="${`${v.label} (${i + 1})`}">${icon(v.icon, 18)}<span class="nav-label">${v.label}</span>${navBadge(v.id)}<kbd class="nav-kbd">${i + 1}</kbd></a></li>`)}</ul>
+  const mini = railMini();
+  return html`<nav class="rail" aria-label="Main" id="rail">
+    <div class="rail-top">
+      <a class="brand" href="#/overview" aria-label="agent hub overview" title="agent hub">${brandMark()}<span class="brand-name">agent hub</span></a>
+      <button type="button" class="btn btn-ghost btn-icon btn-sm rail-toggle" data-act="rail-toggle" aria-expanded="${mini ? 'false' : 'true'}" aria-controls="rail-nav" aria-label="${mini ? 'Expand sidebar' : 'Collapse sidebar'}" title="${`${mini ? 'Expand' : 'Collapse'} sidebar ([)`}">${icon('sidebar', 16)}</button>
+    </div>
+    <ul class="nav" id="rail-nav">${VIEWS.map((v, i) => html`<li><a class="${cls('nav-item', cur === v.id && 'is-on')}" href="${v.href}"${cur === v.id ? raw(' aria-current="page"') : ''} title="${`${v.label} (${i + 1})`}" aria-label="${v.label}" aria-keyshortcuts="${String(i + 1)}">${icon(v.icon, 18)}<span class="nav-label">${v.label}</span>${navBadge(v.id)}<kbd class="nav-kbd">${i + 1}</kbd></a></li>`)}</ul>
     <div class="rail-foot">
-      <button type="button" class="btn btn-primary rail-spawn" data-act="open-spawn" title="Spawn an agent">${icon('terminal')}<span>Spawn agent</span></button>
+      <button type="button" class="btn btn-primary rail-spawn" data-act="open-spawn" title="Spawn an agent" aria-label="Spawn agent">${icon('terminal')}<span>Spawn agent</span></button>
       <p class="rail-meta mono" title="${st.hub.home || ''}">${st.hub.version ? `hub ${st.hub.version}` : 'hub'}</p>
     </div>
   </nav>`;
@@ -86,14 +112,14 @@ function rail() {
 
 function connBadge() {
   const c = st.conn;
-  const label = c === 'live' ? 'Live' : c === 'down' ? 'Offline' : 'Reconnecting';
-  const title = c === 'live' ? 'Receiving live events from the hub' : c === 'down' ? 'The live event stream is down; retrying with backoff' : 'Connecting to the live event stream…';
+  const label = c === 'live' ? 'Live' : c === 'down' ? 'Offline' : c === 'paused' ? 'Paused' : 'Reconnecting';
+  const title = c === 'live' ? 'Receiving live events from the hub' : c === 'down' ? 'The live event stream is down; retrying with backoff' : c === 'paused' ? 'Live updates pause while this tab is hidden and resync when it is shown' : 'Connecting to the live event stream…';
   return html`<span class="${cls('conn', `conn-${c}`)}" title="${title}" role="status">${lamp(c === 'live' ? 'working' : c === 'down' ? 'attention' : 'waiting')}<span>${label}</span></span>`;
 }
 
 function topbar() {
   const live = st.sessions.filter(F.isLive).length;
-  const running = st.runs.filter((r) => r.status === 'running').length;
+  const running = st.runs.filter(isActiveRun).length;
   const attn = attentionItems().length;
   const dark = effectiveTheme() === 'dark';
   const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
@@ -102,7 +128,7 @@ function topbar() {
     <div class="topbar-stats">
       ${connBadge()}
       <a class="stat" href="#/sessions" title="Live sessions"><strong>${live}</strong> live</a>
-      <a class="stat" href="#/runs" title="Running flows"><strong>${running}</strong> running</a>
+      <a class="stat" href="#/runs" title="Runs starting or running"><strong>${running}</strong> active ${running === 1 ? 'run' : 'runs'}</a>
       <a class="${cls('stat', attn > 0 && 'stat-hot')}" href="#/overview" title="Unacknowledged alerts and sessions that need you"><strong>${attn}</strong> ${attn === 1 ? 'needs' : 'need'} you</a>
     </div>
     <div class="topbar-actions">
@@ -128,8 +154,8 @@ function viewContent() {
   switch (st.route.view) {
     case 'sessions': return renderSessions();
     case 'conversations': return renderConversations();
-    case 'flows':
-    case 'runs': return renderFlows();
+    case 'flows': return renderFlows();
+    case 'runs': return renderRuns();
     case 'repos': return renderRepos();
     case 'activity': return renderActivity();
     default: return renderOverview();
@@ -148,8 +174,11 @@ function toasts() {
 
 function shell() {
   const v = navView(st.route);
-  return html`<div class="${cls('app', st.conn === 'down' && 'is-offline')}">
+  const mini = railMini();
+  const overlay = mqNarrow.matches && !mini;
+  return html`<div class="${cls('app', st.conn === 'down' && 'is-offline', mini && 'rail-mini', overlay && 'rail-overlay')}">
     ${rail()}
+    ${overlay ? html`<div class="rail-scrim" data-act="rail-scrim" aria-hidden="true"></div>` : ''}
     <div class="main">
       ${topbar()}
       ${st.booted && st.loadError ? html`<div class="banner banner-error" role="alert">${icon('alert', 16)}<span>Lost contact with the hub: ${st.loadError}</span><span class="grow"></span><button type="button" class="btn btn-sm" data-act="retry">Retry now</button></div>` : ''}
@@ -196,8 +225,9 @@ function ensureRouteData() {
   const r = st.route;
   if (r.view === 'conversations' && r.id && !st.details[r.id]) loadSession(r.id).then(() => setFreshBaseline(r.id));
   if (r.view === 'runs') {
-    const id = r.id || st.runs[0]?.id;
+    const id = r.id || filteredRuns()[0]?.id;
     if (id && !st.runDetails[id]) loadRun(id);
+    if (id && !st.runArchive[id]) loadRunArchive(id, 'messages');
   }
 }
 
@@ -217,6 +247,7 @@ function onRoute() {
   const prev = st.route;
   const r = parseRoute(location.hash);
   st.route = r;
+  st.ui.rail.peek = false; // a narrow window's open rail closes once you pick a view
   if (r.view === 'conversations') {
     if (!r.id) {
       const last = st.ui.conv.last && st.sessions.some((s) => s.id === st.ui.conv.last) ? st.ui.conv.last : null;
@@ -286,6 +317,7 @@ function onBind(e) {
   markRendered(el);
   if (el.dataset.persist === 'sessions') persistSessionFilters();
   if (el.dataset.persist === 'showTools') savePref('showTools', !!st.ui.conv.showTools);
+  if (el.dataset.persist === 'showEvents') savePref('showEvents', !!st.ui.conv.showEvents);
   if (el.hasAttribute('data-palette-input') && st.ui.palette) st.ui.palette.idx = 0;
   if (el.hasAttribute('data-rerender')) invalidate();
 }
@@ -341,11 +373,12 @@ document.addEventListener('keydown', (e) => {
   }
   const typing = e.target.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
   if (typing || mod || e.altKey) return;
-  if (/^[1-6]$/.test(k)) {
+  if (/^[1-9]$/.test(k) && VIEWS[Number(k) - 1]) {
     e.preventDefault();
     location.hash = VIEWS[Number(k) - 1].href;
     return;
   }
+  if (k === '[') { e.preventDefault(); toggleRail(); return; }
   if (k === '/') {
     const s = document.querySelector('#view [data-search]');
     if (s) { e.preventDefault(); s.focus(); s.select?.(); }
@@ -355,9 +388,12 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   if (st.route.view === 'conversations' && st.route.id && isOpenConversation(st.route.id)) clearUnread(st.route.id);
-  if (st.conn === 'down') connectLive();
   invalidate();
 });
+document.addEventListener('visibilitychange', liveVisibilityChanged);
+// Give the live connection back when the page goes away (unload or bfcache); a restored page reconnects and resyncs.
+window.addEventListener('pagehide', releaseLive);
+window.addEventListener('pageshow', (e) => { if (e.persisted) connectLive(); });
 
 window.addEventListener('hashchange', onRoute);
 

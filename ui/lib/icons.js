@@ -45,6 +45,11 @@ const P = {
   pr: '<circle cx="4" cy="3.5" r="1.4"/><circle cx="4" cy="12.5" r="1.4"/><circle cx="12" cy="12.5" r="1.4"/><path d="M4 4.9v6.2M12 11.1V6.5c0-1.1-.9-2-2-2H7.5M9 3l-1.5 1.5L9 6"/>',
   commit: '<circle cx="8" cy="8" r="2.5"/><path d="M1.5 8h4M10.5 8h4"/>',
   clock: '<circle cx="8" cy="8" r="5.75"/><path d="M8 4.75V8l2.25 1.5"/>',
+  runs: '<circle cx="8" cy="8" r="5.75"/><path d="M6.75 5.6v4.8L10.6 8z"/>',
+  sidebar: '<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><path d="M6 2.75v10.5"/>',
+  model: '<rect x="4" y="4" width="8" height="8" rx="1.25"/><path d="M6.5 1.75V4M9.5 1.75V4M6.5 12v2.25M9.5 12v2.25M1.75 6.5H4M1.75 9.5H4M12 6.5h2.25M12 9.5h2.25"/>',
+  group: '<rect x="1.75" y="2.25" width="12.5" height="3.5" rx="1"/><path d="M4 8.25h10.25M4 11.25h10.25M4 14.25h10.25M1.75 8.25v6"/>',
+  folder: '<path d="M2 4.5c0-.55.45-1 1-1h3.25l1.5 1.75H13c.55 0 1 .45 1 1v6.25c0 .55-.45 1-1 1H3c-.55 0-1-.45-1-1z"/>',
   question: '<circle cx="8" cy="8" r="5.75"/><path d="M6.25 6.25a1.75 1.75 0 1 1 2.5 1.6c-.5.25-.75.6-.75 1.15v.25"/><circle cx="8" cy="11.25" r=".7" fill="currentColor" stroke="none"/>',
 };
 

@@ -121,8 +121,13 @@ test('burst: 300 concurrent hook events keep state consistent', async () => {
   assert.ok(s.messages.some((m) => m.kind === 'user'), 'conversation survives tool eviction');
   await H.hook('claude', 'burst', 'Stop', { last_assistant_message: 'done' });
   await sleep(400); // store debounce
-  const state = JSON.parse(fs.readFileSync(path.join(H.tmp, 'hub', 'state.json'), 'utf8'));
-  assert.equal(state.sessions['claude:burst'].toolCalls, 300);
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(path.join(H.tmp, 'hub', 'state.db'), { readOnly: true });
+  try {
+    assert.equal(JSON.parse(db.prepare('SELECT data FROM sessions WHERE id = ?').get('claude:burst').data).toolCalls, 300);
+    assert.equal(db.prepare('SELECT count(*) AS c FROM messages WHERE session_id = ? AND kind = ?').get('claude:burst', 'tool').c, 300, 'every tool event archived, none evicted');
+  } finally { db.close(); }
+  assert.ok(!fs.existsSync(path.join(H.tmp, 'hub', 'state.json')), 'no JSON state file is written any more');
   await H.stop();
 });
 

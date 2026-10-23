@@ -15,11 +15,14 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { Store } from './store.mjs';
+import { Db } from './db.mjs';
 import { FlowEngine } from './flows.mjs';
 import { Brain } from './brain.mjs';
 import { LLM } from './llm.mjs';
-import { readTranscript } from './transcript.mjs';
+import { MessageSummaries } from './summaries.mjs';
+import { observedModel, modelCatalog } from './models.mjs';
+import { readTranscript, ingestTranscript, recordStopEntry } from './transcript.mjs';
+import { providers as launchProviders, which } from './launch.mjs';
 import { gitInfo, readClaudeRegistry, readCodexSessionNames, codexQueue, spawnSession, claudeTrusts, readCodexThreads, readRolloutMeta } from './adapters.mjs';
 import { repoInfo, createWorktree, removeWorktree, repoRootOf, mainRootOf } from './git.mjs';
 
@@ -38,7 +41,10 @@ const REPO_REFRESH_MS = Number(env('REPO_REFRESH_SECONDS', 30)) * 1000;
 const STALE_MS = Number(env('STALE_MINUTES', 180)) * 60_000;
 const CODEX_DISCOVER_DAYS = Number(env('CODEX_DISCOVER_DAYS', 3)); // scan ~/.codex for threads active this many days back (0 = off)
 const HOLD_ALERT_MS = Number(env('HOLD_ALERT_MINUTES', 20)) * 60_000;
+const LAUNCH_TIMEOUT_MS = Number(env('LAUNCH_TIMEOUT_SECONDS', 120)) * 1000; // a launched role must send its first hook within this
+const ASSISTED_LAUNCH_TIMEOUT_MS = Number(env('ASSISTED_LAUNCH_TIMEOUT_SECONDS', 900)) * 1000; // a desktop role: a person opens the link and presses Send
 const DEDUP_MS = 3000;
+const CAPTURE_DELAYS_MS = [0, 1500, 5000, 15000]; // transcript passes after a Stop: the file is often flushed after the hook fires
 
 /** First run after the rename: move ~/.agent-hub to ~/.agenthub and leave a symlink so older hook configs keep working. */
 function migrateHome() {
@@ -97,14 +103,6 @@ function summarizeToolInput(name, input) {
 
 class Hub {
   constructor() {
-    this.store = new Store(path.join(HOME, 'state.json'));
-    const d = this.store.data;
-    d.runs ||= {}; d.alerts ||= []; d.repos ||= []; d.digest ||= null;
-    this.sessions = d.sessions;
-    this.runs = d.runs;
-    this.alerts = d.alerts;
-    this.extraRepos = d.repos;
-    this.digest = d.digest;
     this.repos = {};           // mainRoot -> Repo (in-memory cache)
     this.holds = new Map();    // sessionId -> { resolve, timer }
     this.mailboxes = new Map();
@@ -112,25 +110,120 @@ class Hub {
     this.stopping = new Set(); // sessions whose Stop hook is being answered right now (a mailbox poll must not drain them)
     this.sse = new Set();
     this.logs = [];
+    this.saveTimer = null;
+    this.messageUpdates = new Map(); // message id -> { transport, deliveredAt, eval } not yet written to the archive
+    this.archiveQueue = [];          // archive rows not written yet (a write failed): retried in order, never capped or dropped
+    this.captureErrors = new Map();  // sessionId -> last transcript capture error (logged once)
+    // SQLite is the primary store; a v1 state.json is imported once and kept as a backup (server/db.mjs).
+    this.db = new Db(path.join(HOME, 'state.db'));
+    const imported = this.db.importStateJson(path.join(HOME, 'state.json'));
+    const d = this.db.load({ messageWindow: MAX_MESSAGES, clipText: (t) => clip(t) });
+    this.sessions = d.sessions;
+    this.runs = d.runs;
+    this.alerts = d.alerts;
+    this.extraRepos = d.repos;
+    this.digest = d.digest;
+    this.msgSeq = d.msgSeq;
     // Sessions recorded before helper detection existed: mark them from their first prompt or their rollout header.
     for (const x of Object.values(this.sessions)) if (!x.helper && (x.messages || []).some((m) => m.kind === 'user' && HELPER_PROMPT.test(m.text || ''))) { x.helper = true; x.helperKind = 'app helper'; if (!x.name) x.name = 'app helper (suggested next message)'; }
     for (const x of Object.values(this.sessions)) if (x.agent === 'codex' && x.transcriptPath) { try { this.applyRolloutMeta(x); } catch { /* header unreadable */ } }
-    this.msgSeq = d.msgSeq || 0;
     this.startedAt = now();
     this.llm = new LLM({ log: (t) => this.log(t) });
     this.brain = new Brain(this, this.llm);
-    this.flows = new FlowEngine(this, this.brain, { userDir: path.join(HOME, 'flows') });
+    this.summaries = new MessageSummaries(this, this.llm);
+    this.flows = new FlowEngine(this, this.brain, {
+      userDir: path.join(HOME, 'flows'),
+      // Launched sessions use this checkout's hook client: it forwards AGENTHUB_LAUNCH_ID, an older installed copy may not.
+      launch: { hookClient: path.join(ROOT, 'hooks', 'hook-client.mjs'), hubUrl: `http://${HOST}:${PORT}`, logDir: path.join(HOME, 'spawned'), timeoutMs: LAUNCH_TIMEOUT_MS, assistedTimeoutMs: ASSISTED_LAUNCH_TIMEOUT_MS, home: os.homedir() },
+    });
     for (const s of Object.values(this.sessions)) {
       if (s.status === 'waiting') s.status = 'idle';
       s.outbox ||= []; s.messages ||= []; s.muted = !!s.muted;
-      if (s.runId && (!this.runs[s.runId] || this.runs[s.runId].status !== 'running')) s.runId = null;
       delete s.pairId;
+      if (s.topicState?.status === 'pending') s.topicState = null; // its job died with the previous process
+    }
+    this.flows.recoverAfterRestart(); // runs that were still starting cannot continue
+    for (const s of Object.values(this.sessions)) {
+      const r = s.runId ? this.runs[s.runId] : null;
+      if (s.runId && (!r || r.status !== 'running')) s.runId = null;
     }
     for (const r of Object.values(this.runs)) if (r.status === 'running' && !r.expecting) { r.status = 'stopped'; r.outcome = 'stopped'; }
+    this.startupNotes = [];
+    if (imported.note) this.startupNotes.push({ level: imported.status === 'imported' && !imported.rejected ? 'info' : imported.status === 'already-imported' ? null : 'warn', text: imported.note, key: `import:${imported.status}` });
+    for (const p of d.problems) this.startupNotes.push({ level: 'warn', text: p, key: `load:${p}` });
+  }
+
+  /** Log what loading the state found; called once the hub is listening (alerts need the logger). */
+  reportStartup() {
+    for (const n of this.startupNotes) {
+      this.log(n.text);
+      if (n.level) this.alert({ level: n.level, title: n.level === 'warn' ? 'Hub state needs attention' : 'Hub state migrated to SQLite', detail: n.text, key: n.key });
+    }
+    this.startupNotes = [];
   }
 
   // ------------------------------------------------------------------ infra
-  save() { this.store.data.msgSeq = this.msgSeq; this.store.data.digest = this.digest; this.store.save(); }
+  save(delay = 250) {
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => { this.saveTimer = null; this.flush(); }, delay);
+  }
+
+  /** One transaction with every changed session/run/alert and pending message updates. */
+  flush() {
+    clearTimeout(this.saveTimer); this.saveTimer = null;
+    try {
+      // Session/run state is written even while archive writes fail; updates of still-queued messages are already in their queued rows.
+      const archived = this.drainArchive();
+      const queued = archived ? null : new Set(this.archiveQueue.map((x) => x.id));
+      const updates = queued ? [...this.messageUpdates].filter(([id]) => !queued.has(id)) : this.messageUpdates;
+      this.db.persist({ sessions: this.sessions, runs: this.runs, alerts: this.alerts, repos: this.extraRepos, digest: this.digest, msgSeq: this.msgSeq, messageUpdates: updates });
+      this.messageUpdates.clear();
+      if (this.writeFailing) { this.writeFailing = false; this.log('state writes work again'); }
+    } catch (err) {
+      if (!this.writeFailing) { this.writeFailing = true; this.log(`state write failed (retrying every 2 s): ${err.message}`); }
+      this.save(2000);
+    }
+  }
+
+  /** A recorded message changed after it was archived (delivered, superseded, evaluated): update both copies. */
+  noteMessage(id, fields, s = null) {
+    const m = s?.messages?.find((x) => x.id === id);
+    if (m) Object.assign(m, fields);
+    const queued = this.archiveQueue.find((x) => x.id === id);
+    if (queued) Object.assign(queued, fields);
+    this.messageUpdates.set(id, { ...(this.messageUpdates.get(id) || {}), ...fields });
+  }
+
+  /**
+   * Write queued archive rows, oldest first. A failure keeps the row and everything after it queued
+   * (in memory, uncapped), raises an alert and retries with the next flush; nothing is dropped.
+   * Returns true when the queue is empty.
+   */
+  drainArchive() {
+    while (this.archiveQueue.length) {
+      try { this.db.insertMessage(this.archiveQueue[0]); }
+      catch (err) {
+        this.archiveError = err.message;
+        if (!this.archiveFailing) {
+          this.archiveFailing = true;
+          this.log(`message archive write failed (${err.message}); ${this.archiveQueue.length} message(s) kept in memory, retrying every 2 s`);
+          this.alert({ level: 'warn', title: 'Message archive writes are failing', detail: `${err.message}. New messages are kept in memory and written once the database accepts them again; they would be lost if the hub stopped before then.`, key: `archive-fail:${now()}` });
+        }
+        this.save(2000);
+        return false;
+      }
+      this.archiveQueue.shift();
+    }
+    if (this.archiveFailing) { this.archiveFailing = false; this.archiveError = null; this.log('message archive writes work again; the queued messages were written'); }
+    return true;
+  }
+
+  /** A session the hub launched whose first (READY) turn has not ended yet: nothing may be injected into that turn. */
+  awaitingReady(s) {
+    if (!s?.launch || s.launch.ready) return false;
+    const r = this.runs[s.launch.runId];
+    return !!(r && (r.status === 'starting' || r.status === 'running'));
+  }
 
   log(text) {
     const entry = { ts: now(), text };
@@ -167,9 +260,13 @@ class Hub {
       waitingFor = run.expecting.sessionId;
       if (s.status === 'idle') status = 'waiting';
     }
+    // Every run this session took part in (ended ones too), from run_sessions; live status from memory.
+    const runs = (this.db.sessionRunsMap().get(s.id) || []).map((x) => ({ ...x, status: this.runs[x.runId]?.status || x.status }));
     return {
       ...rest,
       status, waitingFor,
+      repoKey: s.mainRoot || s.repoRoot || null, // canonical repository identity (the main checkout), never a basename
+      runs,
       messageCount: messages?.length || 0,
       pendingCount: outbox?.length || 0,
       held: this.holds.has(s.id),
@@ -198,7 +295,7 @@ class Hub {
     if (typeof input.cwd === 'string' && input.cwd && input.cwd !== s.cwd) { s.cwd = input.cwd; this.enrich(s); }
     if (input.transcript_path) s.transcriptPath = input.transcript_path;
     if (agent === 'codex' && s.transcriptPath && (!s.originator || !s.helper)) this.applyRolloutMeta(s);
-    if (input.model) s.model = input.model;
+    if (typeof input.model === 'string' && input.model && input.model !== s.model) { s.model = input.model; s.modelSource = 'hook'; s.modelObservedAt = now(); }
     if (input.permission_mode) s.permissionMode = input.permission_mode;
     if (input.hub_env) {
       const e = input.hub_env;
@@ -207,6 +304,7 @@ class Hub {
       if (e.CLAUDE_PID) s.pid = Number(e.CLAUDE_PID);
       if (e.CLAUDE_CODE_MESSAGING_SOCKET) s.sock = e.CLAUDE_CODE_MESSAGING_SOCKET;
       if (e.PPID && agent === 'codex') s.pid = Number(e.PPID);
+      if (e.AGENTHUB_REQUESTED_MODEL && !s.requestedModel) s.requestedModel = String(e.AGENTHUB_REQUESTED_MODEL).slice(0, 120);
     }
     return s;
   }
@@ -221,8 +319,67 @@ class Hub {
     } catch (err) { this.log(`enrich ${s.id}: ${err.message}`); }
   }
 
-  addMessage(s, m) {
-    const msg = { id: ++this.msgSeq, ts: now(), ...m, text: clip(m.text ?? '') };
+  /**
+   * The model the session actually runs, from its transcript (bounded read, cached by file size):
+   * hooks only carry a model at some events, and a session can switch models mid-way.
+   */
+  observeModel(s) {
+    if (!s?.transcriptPath) return false;
+    const prev = s.modelScan?.file === s.transcriptPath ? s.modelScan : null;
+    const r = observedModel(s.transcriptPath, s.agent === 'claude' ? 'claude' : 'codex', prev);
+    if (!r) return false;
+    const moved = !prev || prev.size !== r.size || prev.ino !== r.ino;
+    s.modelScan = { file: s.transcriptPath, size: r.size, ino: r.ino, model: r.model };
+    // More appended than one read covers: keep reading soon, from where this one stopped.
+    this.modelScans ||= new Set(); // sessions with a follow-up read scheduled (in memory only)
+    if (r.more && !this.modelScans.has(s.id)) { this.modelScans.add(s.id); setTimeout(() => { this.modelScans.delete(s.id); try { this.observeModel(s); } catch { /* unreadable */ } }, 250).unref(); }
+    const m = r.model;
+    if (!m || (m === s.model && s.modelSource === 'transcript')) { if (moved) this.save(); return false; }
+    s.model = m; s.modelSource = 'transcript'; s.modelObservedAt = now();
+    this.save(); this.emit('session', s);
+    return true;
+  }
+
+  /**
+   * Bring known sessions' models up to date without waiting for their next turn (a session recorded
+   * before models were observed, or one that worked while the hub was down): a stat per session,
+   * and a read only when its transcript changed since the last one. At most `limit` reads per call,
+   * rotating through the sessions so every one gets its turn.
+   */
+  observeModels({ limit = 20 } = {}) {
+    const list = Object.values(this.sessions).filter((s) => !s.helper && s.transcriptPath);
+    if (!list.length) return 0;
+    this.modelCursor = (this.modelCursor || 0) % list.length;
+    let reads = 0;
+    for (let i = 0; i < list.length && reads < limit; i += 1) {
+      const s = list[(this.modelCursor + i) % list.length];
+      if (s.modelScan?.file === s.transcriptPath) {
+        let size; try { size = fs.statSync(s.transcriptPath).size; } catch { continue; }
+        if (size === s.modelScan.size) continue;
+      } else if (!fs.existsSync(s.transcriptPath)) continue;
+      reads += 1;
+      try { this.observeModel(s); } catch { /* unreadable */ }
+      if (reads >= limit) { this.modelCursor = (this.modelCursor + i + 1) % list.length; return reads; }
+    }
+    this.modelCursor = 0;
+    return reads;
+  }
+
+  /**
+   * Record a message: the full text goes to the archive first (it survives clipping, window
+   * eviction and forgetting the session), then the clipped copy joins the in-memory window.
+   * `archiveMeta` is extra metadata kept only in the archive (a tool call's full input).
+   */
+  addMessage(s, m, { archiveMeta = null } = {}) {
+    const full = asText(m.text ?? '');
+    const msg = { id: ++this.msgSeq, ts: now(), ...m, text: clip(full) };
+    if (full.length > MAX_TEXT) msg.fullChars = full.length;
+    const bound = s.runId && this.runs[s.runId] && (this.runs[s.runId].status === 'running' || this.runs[s.runId].status === 'starting') ? s.runId : null;
+    const runId = (typeof m.meta?.runId === 'string' && m.meta.runId) || bound;
+    const run = runId ? this.runs[runId] : null;
+    this.archiveQueue.push({ ...msg, text: full, meta: archiveMeta ? { ...(msg.meta || {}), ...archiveMeta } : msg.meta, sessionId: s.id, runId, runRole: run ? this.flows.roleOf(run, s.id) : null, source: msg.direction === 'in' ? 'hub' : 'hook' });
+    this.drainArchive();
+    if (runId) this.summaries.onArchived({ id: msg.id, run_id: runId, kind: msg.kind, text: full, meta: msg.meta }); // queued only; never waits for the model
     s.messages.push(msg);
     while (s.messages.length > MAX_MESSAGES) {
       // Evict tool/event chatter first so the conversation (prompts, answers, relayed instructions) survives longer.
@@ -243,7 +400,7 @@ class Hub {
     if (!s.outbox?.length || (s.muted && !transport)) return null; // muted: nothing is injected until unmuted
     const items = s.outbox.splice(0, s.outbox.length);
     const t = now();
-    for (const it of items) { const m = s.messages.find((x) => x.id === it.id); if (m) { m.deliveredAt = t; m.transport = transport || it.transport || 'outbox'; } }
+    for (const it of items) this.noteMessage(it.id, { deliveredAt: t, transport: transport || it.transport || 'outbox' }, s);
     this.save();
     const joined = items.map((it) => it.text).join('\n\n');
     return joined.length > MAX_DELIVERY_TEXT ? `${joined.slice(0, MAX_DELIVERY_TEXT)}\n\n[agenthub: ${joined.length - MAX_DELIVERY_TEXT} more characters were cut; open the hub for the full text]` : joined;
@@ -275,12 +432,59 @@ class Hub {
       if (!s.outbox?.length) continue;
       const keep = [];
       for (const it of s.outbox) {
-        if (it.runId === runId && it.type !== 'final') { const m = s.messages.find((x) => x.id === it.id); if (m) m.transport = 'cancelled'; n += 1; } else keep.push(it);
+        if (it.runId === runId && it.type !== 'final') { this.noteMessage(it.id, { transport: 'cancelled' }, s); n += 1; } else keep.push(it);
       }
       if (keep.length !== s.outbox.length) { s.outbox = keep; this.emit('session', s); }
     }
     if (n) { this.save(); this.log(`run ${runId}: dropped ${n} queued message(s)`); }
     return n;
+  }
+
+  // ------------------------------------------------------------------ run archive: transcript cache
+  /**
+   * A bound session ended a turn: keep its final message as a cache entry now (the transcript file
+   * is often flushed after the Stop hook fires), then read the transcript a few times as it settles.
+   */
+  captureStop(s, msg, text) {
+    const run = this.flows.runOf(s.id);
+    if (!run) return;
+    try { recordStopEntry(this.db, s, { messageId: msg.id, text, runId: run.id, role: this.flows.roleOf(run, s.id) }); }
+    catch (err) { this.log(`run ${run.id}: could not cache the final message of ${s.id}: ${err.message}`); }
+    this.scheduleCapture(s.id, run.id, CAPTURE_DELAYS_MS);
+  }
+
+  scheduleCapture(sessionId, runId, delays) {
+    for (const ms of delays) {
+      if (!ms) { this.captureTranscript(sessionId, runId); continue; }
+      setTimeout(() => this.captureTranscript(sessionId, runId), ms).unref();
+    }
+  }
+
+  /**
+   * Copy new transcript entries of one session into the run archive (idempotent; see ingestTranscript).
+   * `runId` only says which run asked (for the log): entries go to the run whose binding interval
+   * contains them, so a delayed pass of an ended run never takes a later run's entries.
+   */
+  captureTranscript(sessionId, runId) {
+    const s = this.sessions[sessionId];
+    if (!s) return null;
+    try {
+      const r = ingestTranscript(this.db, s);
+      if (r.error) { if (this.captureErrors.get(sessionId) !== r.error) { this.captureErrors.set(sessionId, r.error); this.log(`run ${runId}: transcript of ${sessionId} not cached yet (${r.error})`); } }
+      else this.captureErrors.delete(sessionId);
+      if (r.rotated) this.log(`transcript of ${sessionId} was replaced or truncated; re-read from the top (duplicates skipped)`);
+      for (const [rid, added] of Object.entries(r.byRun || {})) this.emit('archive', { runId: rid, sessionId, added });
+      return r;
+    } catch (err) { this.log(`run ${runId}: transcript capture for ${sessionId} failed: ${err.message}`); return null; }
+  }
+
+  /** Every bound session now; with `final`, a couple of delayed passes for late flushes. */
+  captureRunTranscripts(run, { final = false } = {}) {
+    for (const sid of new Set(Object.values(run.bindings || {}))) {
+      if (!sid) continue;
+      this.captureTranscript(sid, run.id);
+      if (final) this.scheduleCapture(sid, run.id, [2000, 10000]);
+    }
   }
 
   /** After an unmute (or when a push path appears): push what is queued to an idle session now. */
@@ -305,11 +509,12 @@ class Hub {
       // A newer step instruction from the run supersedes an older queued one (never a manual note).
       const dropped = s.outbox.filter((it) => it.runId === meta.runId && stepLike(it.type));
       s.outbox = s.outbox.filter((it) => !(it.runId === meta.runId && stepLike(it.type)));
-      for (const it of dropped) { const old = s.messages.find((x) => x.id === it.id); if (old) old.transport = 'superseded'; }
+      for (const it of dropped) this.noteMessage(it.id, { transport: 'superseded' }, s);
       if (dropped.length) this.log(`${sessionId}: dropped ${dropped.length} superseded run message(s)`);
     }
     const m = this.addMessage(s, { kind, text, meta, direction: 'in' });
-    const done = (transport) => { m.transport = transport; m.deliveredAt = now(); this.save(); this.emit('session', s); this.log(`→ ${sessionId} via ${transport}: ${preview(text, 80)}`); return transport; };
+    const done = (transport) => { const f = { transport, deliveredAt: now() }; Object.assign(m, f); this.noteMessage(m.id, f); this.save(); this.emit('session', s); this.log(`→ ${sessionId} via ${transport}: ${preview(text, 80)}`); return transport; };
+    const notYet = this.awaitingReady(s); // a launched session's READY turn: queue for its Stop, never wake or push
 
     const item = { id: m.id, text, runId: meta.runId, type: meta.type || kind };
     if (s.muted) {
@@ -325,12 +530,12 @@ class Hub {
       else { hold.resolve({ decision: 'block', reason: clip(text, MAX_DELIVERY_TEXT) }); return done('stop-hook'); }
     }
 
-    if (!meta.passive) {
+    if (!meta.passive && !notYet) {
       const mb = this.mailboxes.get(sessionId);
       if (mb && s.status === 'idle' && !this.stopping.has(sessionId)) { mb.resolve({ id: m.id, text: clip(text, MAX_DELIVERY_TEXT) }); this.setStatus(s, 'working'); return done('mailbox'); }
     }
 
-    if (s.status === 'working' || s.status === 'waiting' || this.stopping.has(sessionId)) {
+    if (s.status === 'working' || s.status === 'waiting' || this.stopping.has(sessionId) || notYet) {
       s.outbox.push({ ...item, transport: 'outbox-at-stop' });
       this.save(); this.emit('session', s);
       this.log(`→ ${sessionId} queued (session is ${s.status}); injected when its turn ends`);
@@ -393,6 +598,10 @@ class Hub {
     this.recent.set(s.id, { key: dedupKey, at: now(), warnedAt: prev?.warnedAt || 0 });
     s.lastEventAt = now(); s.lastEvent = ev; s.hookSeen = true; s.statusSource = 'hook';
     if (s.status === 'ended' && ev !== 'SessionEnd') { s.endedAt = null; s.endReason = null; } // any later event revives it
+    // The first hook of a session the hub launched for a flow role binds it (and starts the run once every role is in).
+    if (!s.launch && ev !== 'SessionEnd') {
+      try { await this.flows.claimLaunch(s, input); } catch (err) { this.log(`launch claim for ${s.id}: ${err.message}`); }
+    }
 
     switch (ev) {
       case 'SessionStart': {
@@ -402,8 +611,8 @@ class Hub {
         this.addMessage(s, { kind: 'event', text: `session start (${input.source || 'startup'})` });
         const ctx = [];
         const run = this.flows.runOf(s.id);
-        if (run) ctx.push(`[agenthub] This session takes part in flow run ${run.id} ("${run.flow.name}") as ${this.flows.roleOf(run, s.id).toUpperCase()}. Instructions from the hub arrive prefixed with [agent-hub]; your final message of each turn is relayed according to the flow.`);
-        const pending = this.takeOutbox(s);
+        if (run) ctx.push(`[agenthub] This session takes part in flow run ${run.id} ("${run.flow.name}") as ${String(this.flows.roleOf(run, s.id) || 'a role').toUpperCase()}. Instructions from the hub arrive prefixed with [agent-hub]; your final message of each turn is relayed according to the flow.`);
+        const pending = this.awaitingReady(s) ? null : this.takeOutbox(s);
         if (pending) ctx.push(pending);
         this.save();
         return ctx.length ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: ctx.join('\n\n') } } : {};
@@ -417,7 +626,7 @@ class Hub {
           this.markHelper(s, 'app helper', { name: 'app helper (suggested next message)' });
           this.emit('state', {}); // the UI already saw its SessionStart: make it reload the filtered list
         }
-        const pending = this.takeOutbox(s);
+        const pending = this.awaitingReady(s) ? null : this.takeOutbox(s);
         return pending ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: pending } } : {};
       }
       case 'PreToolUse':
@@ -425,7 +634,11 @@ class Hub {
         s.attention = null;
         if (ev === 'PostToolUse') {
           s.toolCalls += 1;
-          this.addMessage(s, { kind: 'tool', text: `${input.tool_name}: ${summarizeToolInput(input.tool_name, input.tool_input)}`, meta: { tool: input.tool_name, id: input.tool_use_id } });
+          // The window shows a one-line summary; the archive keeps the hook's full tool input and response.
+          const archiveMeta = {};
+          if (input.tool_input != null) archiveMeta.input = asText(input.tool_input);
+          if (input.tool_response != null) archiveMeta.response = asText(input.tool_response);
+          this.addMessage(s, { kind: 'tool', text: `${input.tool_name}: ${summarizeToolInput(input.tool_name, input.tool_input)}`, meta: { tool: input.tool_name, id: input.tool_use_id } }, { archiveMeta: Object.keys(archiveMeta).length ? archiveMeta : null });
         }
         this.setStatus(s, 'working');
         return {};
@@ -433,26 +646,34 @@ class Hub {
       case 'Stop': {
         const text = input.last_assistant_message || '';
         s.attention = null;
-        this.addMessage(s, { kind: 'assistant', text, meta: { stopHookActive: !!input.stop_hook_active, turnId: input.turn_id } });
+        // A launched session's first turn only answers the READY prompt: it never advances the flow.
+        const readyTurn = this.awaitingReady(s);
+        if (s.launch && !s.launch.ready) { s.launch.ready = true; s.launch.readyAt = now(); const lr = this.runs[s.launch.runId]; const L = lr?.launch?.[s.launch.role]; if (L) L.readyAt = s.launch.readyAt; }
+        const msg = this.addMessage(s, { kind: 'assistant', text, meta: { stopHookActive: !!input.stop_hook_active, turnId: input.turn_id, ...(readyTurn ? { launchReady: true } : {}) } });
         this.setStatus(s, 'idle');
         this.brain.onTurn(s);
+        for (const ms of [0, 2000]) setTimeout(() => { try { this.observeModel(s); } catch { /* unreadable transcript */ } }, ms).unref();
         if (s.mainRoot) this.scheduleRepoRefresh(s.mainRoot);
+        this.captureStop(s, msg, text);
         this.stopping.add(s.id);
         try {
           let decision = null;
           let relay = null;
           const run = this.flows.runOf(s.id);
+          const held = run ? this.flows.holdsFor(run, s.id) : false;
           if (s.muted) this.log(`${s.id} is muted; its turn is not relayed`);
-          else if (run && !run.hold) {
+          else if (readyTurn) { this.log(`${s.id} finished its READY turn${run?.status === 'starting' ? ' (run still starting)' : ''}; not routed`); if (run) this.flows.touch(run); }
+          else if (run?.status === 'running' && !held) {
             // No hold: answer the hook now; checks and routing go on in the background so the agent is not frozen.
             const routed = this.flows.onStop(s, text).catch((err) => { this.log(`flow error on ${s.id}: ${err.message}`); return null; });
             await Promise.race([routed, new Promise((r) => setTimeout(r, 50))]); // the synchronous part (busy-target guard) has run by then
-          } else if (run) {
+          } else if (run?.status === 'running') {
             try { relay = await this.flows.onStop(s, text); } catch (err) { this.log(`flow error on ${s.id}: ${err.message}`); }
           }
           const pending = this.takeOutbox(s);
           if (pending) decision = { decision: 'block', reason: pending };
-          else if (relay?.hold) {
+          else if (!s.muted && (relay?.hold || this.flows.idleHold(this.flows.runOf(s.id), s.id))) {
+            // Held: the partner's answer (or, for a launched one-shot CLI, its next step) arrives through this hook.
             this.setStatus(s, 'waiting');
             this.log(`holding ${s.id} until its partner answers`);
             const got = await this.waitForHold(s.id, req, res);
@@ -476,6 +697,7 @@ class Hub {
         this.setStatus(s, 'ended');
         this.releaseHold(s.id, null, { gone: true });
         const run = this.flows.runOf(s.id);
+        if (run) this.scheduleCapture(s.id, run.id, [0, 2000]);
         if (run && s.endReason !== 'clear' && s.endReason !== 'resume') this.alert({ level: 'warn', sessionId: s.id, runId: run.id, title: `${s.agent} session in run ${run.id} ended`, detail: `role ${this.flows.roleOf(run, s.id)}; the run cannot continue until it is resumed or rebound`, key: `ended:${s.id}:${run.id}` });
         this.save();
         return {};
@@ -537,6 +759,7 @@ class Hub {
       if (!s.transcriptPath) { s.transcriptPath = t.file; changed = true; }
       if (t.subagent && this.markHelper(s, t.subagentKind ? `${t.subagentKind} sub-agent` : 'sub-agent', { parent: t.parentThreadId })) changed = true;
       if (t.name && !s.name) { s.name = t.name; s.nameSource = 'index'; changed = true; }
+      if (!s.helper && (!s.model || s.modelSeenAt !== t.lastActivityAt)) { s.modelSeenAt = t.lastActivityAt; try { if (this.observeModel(s)) changed = true; } catch { /* unreadable */ } }
       // Activity without hooks (hooks not trusted yet, or an older thread resumed): keep it from going stale.
       if (!s.hookSeen && t.lastActivityAt > (s.lastEventAt || 0)) {
         s.lastEventAt = t.lastActivityAt;
@@ -615,7 +838,7 @@ class Hub {
   stateView() {
     const sessions = Object.values(this.sessions).filter((s) => !s.helper).map((s) => this.publicSession(s)).sort((a, b) => (b.lastEventAt || 0) - (a.lastEventAt || 0));
     return {
-      hub: { version: VERSION, startedAt: this.startedAt, home: HOME, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status() },
+      hub: { version: VERSION, startedAt: this.startedAt, home: HOME, archivePending: this.archiveQueue.length, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], liveStreams: this.sse.size, hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status() },
       sessions,
       runs: Object.values(this.runs).map((r) => this.flows.publicRun(r)).sort((a, b) => b.createdAt - a.createdAt),
       flows: this.flows.list(),
@@ -643,7 +866,8 @@ function readBody(req, limit = 8 * 1024 * 1024) {
     req.on('error', reject);
   });
 }
-const json = async (req) => JSON.parse((await readBody(req)) || '{}');
+const json = async (req, limit) => JSON.parse((await readBody(req, limit)) || '{}');
+const HOOK_BODY_LIMIT = 64 * 1024 * 1024; // a hook carries the full tool input/response, which the archive keeps
 
 function authorized(req, url) {
   if (!TOKEN) return true;
@@ -694,7 +918,7 @@ const server = http.createServer(async (req, res) => {
 
     // ---- hooks
     if ((m = p.match(/^\/hook\/(claude|codex)$/)) && req.method === 'POST') {
-      const input = await json(req);
+      const input = await json(req, HOOK_BODY_LIMIT);
       if (!input || typeof input !== 'object' || Array.isArray(input)) return send(res, 400, { error: 'hook input must be a JSON object' });
       const out = await hub.handleHook(m[1], input, req, res);
       if (out === null) return;
@@ -743,8 +967,27 @@ const server = http.createServer(async (req, res) => {
     // ---- sessions
     if ((m = p.match(/^\/api\/sessions\/([^/]+)$/))) {
       const s = sessionById(res, m[1]); if (!s) return;
-      if (req.method === 'GET') return send(res, 200, { ...hub.publicSession(s), messages: s.messages, outbox: s.outbox, runDetail: s.runId ? hub.flows.publicRun(hub.runs[s.runId]) : null });
-      if (req.method === 'DELETE') { const run = hub.flows.runOf(s.id); if (run) hub.flows.stop(run.id, 'session forgotten'); hub.releaseHold(s.id); delete hub.sessions[s.id]; hub.save(); hub.emit('state', {}); return send(res, 200, { ok: true }); }
+      if (req.method === 'GET') return send(res, 200, { ...hub.publicSession(s), messages: s.messages, outbox: s.outbox, archive: { total: hub.db.sessionMessageCount(s.id) }, runDetail: s.runId && hub.runs[s.runId] ? hub.flows.publicRun(hub.runs[s.runId]) : null });
+      if (req.method === 'DELETE') {
+        // Forget hides the session; its archived messages and cached transcript stay (run history keeps working).
+        const run = hub.flows.runOf(s.id); if (run) hub.flows.stop(run.id, 'session forgotten');
+        hub.releaseHold(s.id); hub.flush(); hub.db.forgetSession(s.id); delete hub.sessions[s.id];
+        hub.log(`${s.id} forgotten (archive kept)`); hub.emit('state', {});
+        return send(res, 200, { ok: true });
+      }
+    }
+    if ((m = p.match(/^\/api\/sessions\/([^/]+)\/messages$/)) && req.method === 'GET') {
+      const s = sessionById(res, m[1]); if (!s) return;
+      return send(res, 200, hub.db.messages({ sessionId: s.id, before: url.searchParams.get('before'), after: url.searchParams.get('after'), limit: url.searchParams.get('limit') }));
+    }
+    if ((m = p.match(/^\/api\/messages\/(\d+)$/)) && req.method === 'GET') {
+      const msg = hub.db.message(m[1]);
+      if (msg) { const sum = hub.db.summary('message', msg.id); if (sum) msg.summary = sum; }
+      return msg ? send(res, 200, msg) : send(res, 404, { error: 'unknown message' });
+    }
+    if ((m = p.match(/^\/api\/messages\/(\d+)\/summary$/)) && req.method === 'POST') {
+      const r = hub.summaries.request(Number(m[1]));
+      return r.error ? send(res, r.status, { error: r.error }) : send(res, 200, r);
     }
     if ((m = p.match(/^\/api\/sessions\/([^/]+)\/transcript$/)) && req.method === 'GET') {
       const s = sessionById(res, m[1]); if (!s) return;
@@ -778,6 +1021,22 @@ const server = http.createServer(async (req, res) => {
       hub.save(); hub.emit('session', s);
       return send(res, 200, { ok: true, muted: s.muted, flushed });
     }
+    if ((m = p.match(/^\/api\/sessions\/([^/]+)\/topic$/)) && req.method === 'POST') {
+      const s = sessionById(res, m[1]); if (!s) return;
+      const body = await json(req);
+      if (body.refresh) {
+        if (!hub.llm.enabled) return send(res, 409, { error: `llm disabled: ${hub.llm.reason}` });
+        s.topicState = null;
+        const queued = hub.brain.queueTopic(s, { force: true });
+        return send(res, 200, { queued, topic: s.topic || null, topicState: s.topicState || null });
+      }
+      const label = typeof body.label === 'string' ? body.label.replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+      // A new revision: a generation queued or running before this edit is discarded when it lands.
+      s.topicRev = (s.topicRev || 0) + 1;
+      s.topic = label ? { label, source: 'user', ts: now() } : null; s.topicState = null;
+      hub.save(); hub.emit('session', s);
+      return send(res, 200, { topic: s.topic });
+    }
     if ((m = p.match(/^\/api\/sessions\/([^/]+)\/summarize$/)) && req.method === 'POST') {
       const s = sessionById(res, m[1]); if (!s) return;
       if (!hub.llm.enabled) return send(res, 409, { error: `llm disabled: ${hub.llm.reason}` });
@@ -794,7 +1053,55 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/runs' && req.method === 'GET') return send(res, 200, Object.values(hub.runs).map((r) => hub.flows.publicRun(r)).sort((a, b) => b.createdAt - a.createdAt));
     if (p === '/api/runs' && req.method === 'POST') { const run = await hub.flows.start(await json(req)); return send(res, 200, hub.flows.publicRun(run)); }
-    if ((m = p.match(/^\/api\/runs\/([\w-]+)$/)) && req.method === 'GET') { const r = hub.runs[m[1]]; return r ? send(res, 200, { ...hub.flows.publicRun(r), flow: r.flow }) : send(res, 404, { error: 'unknown run' }); }
+    if (p === '/api/launch/providers' && req.method === 'GET') return send(res, 200, launchProviders({ home: os.homedir() }));
+    if (p === '/api/launch/models' && req.method === 'GET') {
+      const seen = { claude: [], codex: [] };
+      for (const s of Object.values(hub.sessions)) if (!s.helper && s.model && s.modelSource && seen[s.agent] && !seen[s.agent].includes(s.model)) seen[s.agent].push(s.model);
+      return send(res, 200, await modelCatalog({ home: os.homedir(), claudeBin: which('claude'), seen }));
+    }
+    if (p === '/api/runs/plan-workspace' && req.method === 'POST') {
+      const body = await json(req);
+      const flow = hub.flows.get(body.flowId);
+      if (!flow) return send(res, 404, { error: 'unknown flow' });
+      const roles = Array.isArray(body.roles) ? body.roles.filter((r) => typeof r === 'string' && Object.hasOwn(flow.roles, r)) : Object.keys(flow.roles);
+      return send(res, 200, (await hub.flows.planWorkspace(flow, body.workspace, roles)) || { mode: 'folder', errors: [], trees: [] });
+    }
+    if (p === '/api/topics/generate' && req.method === 'POST') {
+      if (!hub.llm.enabled) return send(res, 409, { error: `llm disabled: ${hub.llm.reason}` });
+      const body = await json(req);
+      const limit = Math.max(1, Math.min(100, Number(body.limit) || 25));
+      const ids = Array.isArray(body.ids) ? new Set(body.ids) : null;
+      const open = Object.values(hub.sessions).filter((s) => !s.helper && !s.topic?.label && (!ids || ids.has(s.id)) && (body.retry || s.topicState?.status !== 'error'))
+        .sort((a, b) => (b.lastEventAt || 0) - (a.lastEventAt || 0));
+      let queued = 0;
+      for (const s of open) {
+        if (queued >= limit) break;
+        if (body.retry && s.topicState?.status !== 'pending') s.topicState = null;
+        if (hub.brain.queueTopic(s)) queued += 1;
+      }
+      return send(res, 200, { queued, remaining: Math.max(0, open.filter((s) => s.topicState?.status !== 'pending').length) });
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)$/)) && req.method === 'GET') { const r = hub.flows.run(m[1]); return r ? send(res, 200, { ...hub.flows.publicRun(r), flow: r.flow, bindingHistory: hub.db.runSessions(r.id), archive: { messages: hub.db.messages({ runId: r.id, limit: 1 }).total } }) : send(res, 404, { error: 'unknown run' }); }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/summaries$/)) && req.method === 'GET') {
+      if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });
+      return send(res, 200, hub.db.summariesSince(m[1], { since: url.searchParams.get('since'), sinceId: url.searchParams.get('sinceId'), limit: url.searchParams.get('limit') }));
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/transcript\/(\d+)$/)) && req.method === 'GET') {
+      const e = hub.db.transcriptEntry(m[2]);
+      return e && e.runId === m[1] ? send(res, 200, e) : send(res, 404, { error: 'unknown transcript entry' });
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/(messages|transcript)$/)) && req.method === 'GET') {
+      // The run archive survives forgetting its sessions and deleting the run from the list (soft delete).
+      const id = m[1]; const row = hub.db.runRow(id);
+      if (!row) return send(res, 404, { error: 'unknown run' });
+      const q = (k) => url.searchParams.get(k);
+      const page = m[2] === 'messages'
+        ? hub.db.messages({ runId: id, before: q('before'), after: q('after'), limit: q('limit'), decorate: (rows) => hub.summaries.decorator(rows) })
+        : hub.db.transcript({ runId: id, before: q('before'), after: q('after'), limit: q('limit'), includeMatched: q('includeMatched') === '1' });
+      const sessions = {};
+      for (const it of page.items) if (!sessions[it.sessionId]) { const s = hub.sessions[it.sessionId]; sessions[it.sessionId] = s ? { agent: s.agent, name: s.name, status: s.status, forgotten: false } : { agent: it.sessionId.split(':')[0], name: null, status: null, forgotten: true }; }
+      return send(res, 200, { ...page, sessions, run: { id, status: row.status, deleted: !!row.deleted_at } });
+    }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/(stop|advance|swap|retry-checks|message|delete)$/)) && req.method === 'POST') {
       const [, id, action] = m; const body = await json(req);
       if (!hub.runs[id]) return send(res, 404, { error: 'unknown run' });
@@ -803,7 +1110,7 @@ const server = http.createServer(async (req, res) => {
       if (action === 'swap') return send(res, 200, hub.flows.publicRun(hub.flows.swap(id, body.a, body.b)));
       if (action === 'retry-checks') return send(res, 200, { checks: await hub.flows.retryChecks(id) });
       if (action === 'message') return send(res, 200, await hub.flows.message(id, body.role, body.text));
-      hub.flows.stop(id, 'deleted'); delete hub.runs[id]; hub.save(); hub.emit('state', {}); return send(res, 200, { ok: true });
+      hub.flows.stop(id, 'deleted'); hub.flush(); hub.db.deleteRun(id); delete hub.runs[id]; hub.emit('state', {}); return send(res, 200, { ok: true });
     }
 
     // ---- repos / worktrees / spawn
@@ -856,7 +1163,8 @@ const server = http.createServer(async (req, res) => {
       }
       if (!cwd || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) return send(res, 400, { error: `cwd is not a directory: ${cwd}` });
       if (path.resolve(cwd) === os.homedir() || path.resolve(cwd) === '/') return send(res, 400, { error: 'refusing to start an agent in the home or root directory' });
-      const hookClient = [path.join(HOME, 'hooks', 'hook-client.mjs'), path.join(ROOT, 'hooks', 'hook-client.mjs')].find((f) => fs.existsSync(f)) || null;
+      // This checkout's hook client first (like launched roles): it forwards AGENTHUB_REQUESTED_MODEL; an older installed copy may not.
+      const hookClient = [path.join(ROOT, 'hooks', 'hook-client.mjs'), path.join(HOME, 'hooks', 'hook-client.mjs')].find((f) => fs.existsSync(f)) || null;
       const mailboxScript = hookClient ? path.join(path.dirname(hookClient), 'mailbox.mjs') : null;
       if (body.agent === 'claude' && body.background !== false && !claudeTrusts(cwd)) return send(res, 400, { error: `Claude Code will not start a background session in ${cwd}: that folder's trust prompt was never accepted. Run claude there once and accept it, or pass background:false for a one-shot session.` });
       let info = null;
@@ -866,11 +1174,13 @@ const server = http.createServer(async (req, res) => {
         hub.log(`spawned ${body.agent} (pid ${info?.pid}) exited with ${code ?? signal} after ${(ms / 1000).toFixed(1)} s: ${tail.split('\n')[0] || 'no output'}`);
         hub.alert({ level: 'warn', title: `Spawned ${body.agent} session exited after ${(ms / 1000).toFixed(0)} s (${code ?? signal})`, detail: tail || `no output; see ${logFile}`, key: `spawn-exit:${info?.pid}` });
       };
-      info = await spawnSession({ agent: body.agent, cwd, prompt: String(body.prompt), model: body.model, background: body.background, logDir: path.join(HOME, 'spawned'), hookClient, mailboxScript: mailboxScript && fs.existsSync(mailboxScript) ? mailboxScript : null, hubUrl: `http://${HOST}:${PORT}`, onExit });
+      const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : null;
+      if (model && !/^[\w.:/@[\]-]{1,120}$/.test(model)) return send(res, 400, { error: 'model name has unexpected characters' });
+      info = await spawnSession({ agent: body.agent, cwd, prompt: String(body.prompt), model, background: body.background, logDir: path.join(HOME, 'spawned'), hookClient, mailboxScript: mailboxScript && fs.existsSync(mailboxScript) ? mailboxScript : null, hubUrl: `http://${HOST}:${PORT}`, onExit });
       const r = info;
       hub.log(`spawn uses inline hooks: ${r.hooksInline}`);
       hub.log(`spawned ${body.agent} (pid ${r.pid}) in ${cwd}: ${r.command.slice(0, 160)}`);
-      return send(res, 200, { ...r, cwd });
+      return send(res, 200, { ...r, cwd, model });
     }
 
     // ---- llm / digest / alerts
@@ -891,13 +1201,16 @@ const server = http.createServer(async (req, res) => {
 });
 
 // A bad request or a lost child process must never take the hub down with every session's state in flight.
-process.on('unhandledRejection', (err) => { hub.log(`unhandled rejection: ${err?.stack || err}`); try { hub.store.flush(); } catch { /* best effort */ } });
-process.on('uncaughtException', (err) => { hub.log(`uncaught exception: ${err?.stack || err}`); try { hub.store.flush(); } catch { /* best effort */ } });
+process.on('unhandledRejection', (err) => { hub.log(`unhandled rejection: ${err?.stack || err}`); try { hub.flush(); } catch { /* best effort */ } });
+process.on('uncaughtException', (err) => { hub.log(`uncaught exception: ${err?.stack || err}`); try { hub.flush(); } catch { /* best effort */ } });
 
 server.listen(PORT, HOST, async () => {
-  hub.log(`agenthub ${VERSION} listening on http://${HOST}:${PORT} (state in ${HOME})`);
+  hub.log(`agenthub ${VERSION} listening on http://${HOST}:${PORT} (state in ${path.join(HOME, 'state.db')})`);
+  hub.reportStartup();
   hub.syncRegistry();
   setInterval(() => hub.syncRegistry(), 5000).unref();
+  hub.observeModels({ limit: 200 }); // sessions known before this start: their models without a new turn
+  setInterval(() => hub.observeModels({ limit: 20 }), 5000).unref();
   hub.syncCodexThreads();
   setInterval(() => hub.syncCodexThreads(), 30_000).unref();
   setInterval(() => hub.checkStalls(), 60_000).unref();
@@ -907,4 +1220,8 @@ server.listen(PORT, HOST, async () => {
   setInterval(() => hub.refreshRepos().catch(() => {}), REPO_REFRESH_MS).unref();
 });
 
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { hub.store.flush(); process.exit(0); });
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {
+  hub.flush();
+  if (hub.archiveQueue.length) hub.log(`stopping with ${hub.archiveQueue.length} message(s) that could not be written to the archive: ${hub.archiveError}`);
+  hub.db.close(); process.exit(0);
+});

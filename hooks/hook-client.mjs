@@ -37,7 +37,9 @@ try { input = raw.trim() ? JSON.parse(raw) : {}; } catch { input = { raw }; }
 
 // A few environment facts the hooks' JSON does not carry.
 const env = {};
-for (const k of ['CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_HOST_SESSION_ID', 'CLAUDE_PID', 'CLAUDE_CODE_MESSAGING_SOCKET', 'TERM_PROGRAM', 'TMUX']) {
+// AGENTHUB_LAUNCH_ID: set by the hub on sessions it launched for a flow role (it identifies the launch).
+// AGENTHUB_REQUESTED_MODEL: the model the hub asked for when it started this session.
+for (const k of ['CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_HOST_SESSION_ID', 'CLAUDE_PID', 'CLAUDE_CODE_MESSAGING_SOCKET', 'TERM_PROGRAM', 'TMUX', 'AGENTHUB_LAUNCH_ID', 'AGENTHUB_REQUESTED_MODEL']) {
   if (process.env[k]) env[k] = process.env[k];
 }
 if (process.ppid) env.PPID = String(process.ppid);

@@ -256,3 +256,31 @@ re-verified against the code and, where cheap, reproduced before the fix. What c
   `{"subagent":{"other":"guardian"}}` for a Guardian auto-review, with a `parent_thread_id`. The
   hub treats any `subagent` source or parent thread as a helper (hidden), at discovery, at the first
   hook (the hook input carries `transcript_path`), and for persisted sessions at load.
+
+## 14. SQLite state, run archive, launched roles (2026-10-23, branch codex/sqlite-flow-sessions)
+
+* **State** moved from `state.json` to `state.db` (`node:sqlite`, WAL). The first start imports
+  `state.json` once (keyed by its SHA-256) and keeps it as `state.json.imported-<time>.bak`; a
+  corrupt or later-changed `state.json` is left in place and alerted on. See docs/api.md → Storage.
+* **Archive**: hook messages are written in full at the moment they are recorded; the 400-message
+  window and the 40k clip are UI-only now. Flow-bound sessions also get a transcript cache with a
+  Stop-hook copy of each final message for the case where the CLI flushes the transcript after the
+  hook (seen with both CLIs). Completeness and limits: docs/api.md → Run archive.
+* **Launched roles**: `claude -p --session-id <uuid>` and `codex exec --json` are one-shot, so the
+  hub holds their Stop hook between steps (block + reason = next instruction; both CLIs honour it,
+  §2). The READY turn is excluded from routing. Startup failure/timeout kills the process group.
+* **Desktop apps** ⚠️ assisted: both vendors document deep links that open a new task with a folder
+  and a prefilled prompt — `codex://threads/new?path=<abs>&prompt=<text>`
+  (learn.chatgpt.com/docs/reference/commands#deep-links) and `claude://code/new?folder=<abs>&q=<text>`
+  (support.claude.com article 14729294). Both only prefill; the user must press Send (Claude also
+  confirms the folder). The hub uses them as an assisted launch: the prompt carries a startup token
+  and the role binds when a UserPromptSubmit hook carries it. `codex app <path>` only opens a
+  workspace; Codex app-server `thread/start`/`turn/start` through the app's daemon was not tried.
+* **Dogfood finding fixed**: a reviewer started as `codex exec` and bound with `hold: true` exited
+  right after its READY turn, because the Stop of a role the run was not waiting on was answered at
+  once. Launched roles are now held whenever idle while the run is active, and hold runs also hold a
+  bound role that is not the expected one, so every role survives until its first assignment.
+* **Not verified in this round** (the implementing sandbox could not run node, npm, claude or codex):
+  the test suite, the real `claude -p` / `codex exec` command lines (only exercised through
+  `test/fake-agent.mjs`), `codex exec --sandbox` / `--dangerously-bypass-hook-trust` against the
+  installed Codex version, and the deep links in the real apps (only their URL shape is tested).

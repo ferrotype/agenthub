@@ -1,0 +1,498 @@
+/**
+ * SQLite persistence (node:sqlite, WAL) — the hub's primary state store, `<AGENTHUB_HOME>/state.db`.
+ *
+ * The hub keeps live objects in memory (sessions, runs, alerts) and writes them here in one
+ * transaction per debounced flush. The message archive is append-only and written as each message
+ * is recorded, before the in-memory window clips or evicts anything, so it holds every hook message
+ * in full. Flow definitions stay JSON files (flows/, ~/.agenthub/flows/); each run stores an
+ * immutable snapshot of the definition it started with.
+ *
+ * Schema changes are numbered migrations tracked in PRAGMA user_version. The first start on a home
+ * that still has state.json imports it once (idempotent: keyed by the file's SHA-256) and renames it
+ * to state.json.imported-<time>.bak. A state.json that cannot be parsed is never discarded: it is
+ * left in place untouched and reported until someone fixes or moves it.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+
+const MIGRATIONS = [
+  // 1: initial schema
+  `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+   CREATE TABLE sessions (
+     id TEXT PRIMARY KEY, agent TEXT NOT NULL, session_id TEXT NOT NULL, cwd TEXT, status TEXT,
+     created_at INTEGER, last_event_at INTEGER, forgotten_at INTEGER, data TEXT NOT NULL);
+   CREATE TABLE runs (
+     id TEXT PRIMARY KEY, flow_id TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL,
+     ended_at INTEGER, deleted_at INTEGER, flow_snapshot TEXT NOT NULL, data TEXT NOT NULL);
+   CREATE TRIGGER runs_flow_snapshot_immutable BEFORE UPDATE OF flow_snapshot ON runs
+     WHEN NEW.flow_snapshot IS NOT OLD.flow_snapshot
+     BEGIN SELECT RAISE(ABORT, 'a run''s flow snapshot is immutable'); END;
+   CREATE TABLE run_sessions (
+     run_id TEXT NOT NULL, role TEXT NOT NULL, session_id TEXT NOT NULL, bound_at INTEGER NOT NULL,
+     unbound_at INTEGER, launched INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (run_id, role, session_id, bound_at));
+   CREATE INDEX run_sessions_session ON run_sessions(session_id);
+   CREATE TABLE messages (
+     id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, run_id TEXT, run_role TEXT, ts INTEGER NOT NULL,
+     kind TEXT NOT NULL, direction TEXT, text TEXT NOT NULL, text_chars INTEGER NOT NULL, meta TEXT,
+     transport TEXT, delivered_at INTEGER, eval TEXT, source TEXT NOT NULL);
+   CREATE INDEX messages_session ON messages(session_id, id);
+   CREATE INDEX messages_run ON messages(run_id, id);
+   CREATE TABLE transcript_entries (
+     id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, agent TEXT NOT NULL, run_id TEXT, run_role TEXT,
+     source TEXT NOT NULL, file TEXT, line_pos INTEGER, dedup_key TEXT NOT NULL, ts INTEGER, captured_at INTEGER NOT NULL,
+     entry_role TEXT, kind TEXT, tool TEXT, text TEXT NOT NULL, text_chars INTEGER NOT NULL, is_error INTEGER NOT NULL DEFAULT 0,
+     matched_entry_id INTEGER, UNIQUE (session_id, dedup_key));
+   CREATE INDEX transcript_run ON transcript_entries(run_id, id);
+   CREATE INDEX transcript_session ON transcript_entries(session_id, id);
+   CREATE TABLE transcript_cursors (
+     session_id TEXT NOT NULL, file TEXT NOT NULL, pos INTEGER NOT NULL, size INTEGER NOT NULL, ino TEXT,
+     head_len INTEGER NOT NULL DEFAULT 0, head_hash TEXT, last_sig TEXT, updated_at INTEGER NOT NULL,
+     PRIMARY KEY (session_id, file));
+   CREATE TABLE alerts (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, data TEXT NOT NULL);`,
+  // 2: Stop-hook entries are matched per turn; each transcript entry stands in for at most one of them
+  `CREATE INDEX transcript_matched ON transcript_entries(matched_entry_id);
+   CREATE INDEX transcript_session_source ON transcript_entries(session_id, source, ts);`,
+  // 3: hub summaries of archived messages, kept beside (never instead of) the original text.
+  //    `source` types the reference: 'message' = messages.id (transcript entries would be 'transcript').
+  `CREATE TABLE message_summaries (
+     source TEXT NOT NULL, ref_id INTEGER NOT NULL, status TEXT NOT NULL, summary TEXT, model TEXT, error TEXT,
+     source_chars INTEGER, attempts INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+     PRIMARY KEY (source, ref_id));
+   CREATE INDEX message_summaries_updated ON message_summaries(updated_at);`,
+  // 4: a tool call and its result share the agent's own call id (Claude tool_use.id / tool_use_id, Codex call_id)
+  `ALTER TABLE transcript_entries ADD COLUMN call_id TEXT;
+   CREATE INDEX transcript_call ON transcript_entries(session_id, call_id);`,
+];
+export const SCHEMA_VERSION = MIGRATIONS.length;
+const LISTING_META_CHARS = 4000;
+
+const n = (v) => (v === undefined || v === null || Number.isNaN(v) ? null : typeof v === 'boolean' ? Number(v) : v);
+const j = (v) => (v === undefined || v === null ? null : JSON.stringify(v));
+const parse = (text, fallback = null) => { if (text == null) return fallback; try { return JSON.parse(text); } catch { return fallback; } };
+const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+const stamp = () => new Date().toISOString().replace(/[:.]/g, '-');
+
+export class Db {
+  constructor(file) {
+    this.file = file;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    this.db = new DatabaseSync(file);
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
+    this.inTx = false;
+    this.afterCommit = []; // cache updates of the open transaction: applied on COMMIT, dropped on ROLLBACK
+    this.migrate();
+    this.cache = { sessions: new Map(), runs: new Map(), alerts: null, meta: new Map() };
+    const q = (sql) => this.db.prepare(sql);
+    this.q = {
+      metaGet: q('SELECT value FROM meta WHERE key = ?'),
+      metaSet: q('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'),
+      sessionUpsert: q(`INSERT INTO sessions (id, agent, session_id, cwd, status, created_at, last_event_at, forgotten_at, data) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
+        ON CONFLICT(id) DO UPDATE SET agent = excluded.agent, session_id = excluded.session_id, cwd = excluded.cwd, status = excluded.status,
+          last_event_at = excluded.last_event_at, forgotten_at = NULL, data = excluded.data`),
+      sessionInsertIfNew: q('INSERT INTO sessions (id, agent, session_id, cwd, status, created_at, last_event_at, forgotten_at, data) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?) ON CONFLICT(id) DO NOTHING'),
+      sessionForget: q('UPDATE sessions SET forgotten_at = ? WHERE id = ?'),
+      sessionsLive: q('SELECT id, data FROM sessions WHERE forgotten_at IS NULL'),
+      runUpsert: q(`INSERT INTO runs (id, flow_id, status, created_at, ended_at, deleted_at, flow_snapshot, data) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET status = excluded.status, ended_at = excluded.ended_at, data = excluded.data`),
+      runInsertIfNew: q('INSERT INTO runs (id, flow_id, status, created_at, ended_at, deleted_at, flow_snapshot, data) VALUES (?, ?, ?, ?, ?, NULL, ?, ?) ON CONFLICT(id) DO NOTHING'),
+      runDelete: q('UPDATE runs SET deleted_at = ? WHERE id = ?'),
+      runsLive: q('SELECT id, flow_snapshot, data FROM runs WHERE deleted_at IS NULL'),
+      runGet: q('SELECT id, flow_id, status, created_at, ended_at, deleted_at FROM runs WHERE id = ?'),
+      bind: q('INSERT OR IGNORE INTO run_sessions (run_id, role, session_id, bound_at, unbound_at, launched) VALUES (?, ?, ?, ?, NULL, ?)'),
+      unbind: q('UPDATE run_sessions SET unbound_at = ? WHERE run_id = ? AND session_id = ? AND unbound_at IS NULL'),
+      unbindRun: q('UPDATE run_sessions SET unbound_at = ? WHERE run_id = ? AND unbound_at IS NULL'),
+      unbindRole: q('UPDATE run_sessions SET unbound_at = ? WHERE run_id = ? AND role = ? AND unbound_at IS NULL'),
+      runSessions: q('SELECT run_id AS runId, role, session_id AS sessionId, bound_at AS boundAt, unbound_at AS unboundAt, launched FROM run_sessions WHERE run_id = ? ORDER BY bound_at'),
+      msgInsert: q(`INSERT INTO messages (id, session_id, run_id, run_role, ts, kind, direction, text, text_chars, meta, transport, delivered_at, eval, source)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      msgUpdate: q('UPDATE messages SET transport = coalesce(?, transport), delivered_at = coalesce(?, delivered_at), eval = coalesce(?, eval) WHERE id = ?'),
+      msgMaxId: q('SELECT max(id) AS id FROM messages'),
+      msgWindow: q('SELECT * FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT ?'),
+      msgGet: q('SELECT * FROM messages WHERE id = ?'),
+      msgCountSession: q('SELECT count(*) AS c FROM messages WHERE session_id = ?'),
+      msgCountRun: q('SELECT count(*) AS c FROM messages WHERE run_id = ?'),
+      teInsert: q(`INSERT OR IGNORE INTO transcript_entries (session_id, agent, run_id, run_role, source, file, line_pos, dedup_key, ts, captured_at, entry_role, kind, tool, text, text_chars, is_error, call_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      // The transcript copy of one Stop entry: same session and run, same text, written during that
+      // turn (after the previous Stop of the session, at most 5 s after this one), not yet claimed.
+      teStopsUnmatched: q("SELECT id, run_id, ts, text FROM transcript_entries WHERE session_id = ? AND source = 'stop-hook' AND matched_entry_id IS NULL ORDER BY ts, id"),
+      tePrevStop: q("SELECT max(ts) AS ts FROM transcript_entries WHERE session_id = ? AND source = 'stop-hook' AND (ts < ? OR (ts = ? AND id < ?))"),
+      teCandidate: q(`SELECT t.id FROM transcript_entries t WHERE t.session_id = ? AND t.run_id IS ? AND t.source = 'transcript'
+          AND t.entry_role = 'assistant' AND t.kind = 'text' AND trim(t.text) = trim(?)
+          AND (t.ts IS NULL OR (t.ts > ? AND t.ts <= ?))
+          AND NOT EXISTS (SELECT 1 FROM transcript_entries u WHERE u.matched_entry_id = t.id)
+        ORDER BY t.ts DESC, t.id DESC LIMIT 1`),
+      teSetMatch: q('UPDATE transcript_entries SET matched_entry_id = ? WHERE id = ?'),
+      sessionBindings: q('SELECT run_id AS runId, role, bound_at AS boundAt, unbound_at AS unboundAt FROM run_sessions WHERE session_id = ? ORDER BY bound_at'),
+      teCountRun: q('SELECT count(*) AS c FROM transcript_entries WHERE run_id = ?'),
+      cursorGet: q('SELECT * FROM transcript_cursors WHERE session_id = ? AND file = ?'),
+      cursorSet: q(`INSERT INTO transcript_cursors (session_id, file, pos, size, ino, head_len, head_hash, last_sig, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(session_id, file) DO UPDATE SET pos = excluded.pos, size = excluded.size, ino = excluded.ino, head_len = excluded.head_len,
+          head_hash = excluded.head_hash, last_sig = excluded.last_sig, updated_at = excluded.updated_at`),
+      alertsAll: q('SELECT data FROM alerts ORDER BY ts DESC'),
+      alertsClear: q('DELETE FROM alerts'),
+      alertInsert: q('INSERT OR REPLACE INTO alerts (id, ts, data) VALUES (?, ?, ?)'),
+      // Run membership of every session (ended runs included, deleted runs not), for grouping.
+      sessionRunsAll: q(`SELECT rs.session_id AS sessionId, rs.run_id AS runId, rs.role, rs.bound_at AS boundAt, rs.unbound_at AS unboundAt, rs.launched,
+          r.flow_id AS flowId, r.status, r.created_at AS createdAt FROM run_sessions rs JOIN runs r ON r.id = rs.run_id WHERE r.deleted_at IS NULL ORDER BY rs.bound_at`),
+      firstPrompts: q("SELECT text FROM messages WHERE session_id = ? AND kind = 'user' ORDER BY id LIMIT ?"),
+      sumGet: q('SELECT * FROM message_summaries WHERE source = ? AND ref_id = ?'),
+      sumUpsert: q(`INSERT INTO message_summaries (source, ref_id, status, summary, model, error, source_chars, attempts, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source, ref_id) DO UPDATE SET status = excluded.status, summary = excluded.summary, model = excluded.model, error = excluded.error,
+          source_chars = excluded.source_chars, attempts = excluded.attempts, updated_at = excluded.updated_at`),
+      // Catch-up cursor (updated_at, ref_id): strictly after it, in that order; ties on the time are broken by the id.
+      sumSinceRun: q(`SELECT s.*, m.session_id AS session_id FROM message_summaries s JOIN messages m ON s.source = 'message' AND m.id = s.ref_id
+        WHERE m.run_id = ? AND (s.updated_at > ? OR (s.updated_at = ? AND s.ref_id > ?)) ORDER BY s.updated_at, s.ref_id LIMIT ?`),
+      sumMaxUpdated: q('SELECT max(updated_at) AS t FROM message_summaries'),
+    };
+    this.sessionRunsDirty = true; this.sessionRunsCache = new Map();
+    this.lastSummaryAt = this.q.sumMaxUpdated.get().t || 0;
+  }
+
+  close() { try { this.db.close(); } catch { /* already closed */ } }
+
+  /** Run fn inside one transaction (nested calls join the outer one). */
+  tx(fn) {
+    if (this.inTx) return fn();
+    this.db.exec('BEGIN IMMEDIATE');
+    this.inTx = true; this.afterCommit = [];
+    let committed = false;
+    try { const r = fn(); this.db.exec('COMMIT'); committed = true; return r; }
+    catch (err) { try { this.db.exec('ROLLBACK'); } catch { /* nothing to roll back */ } throw err; }
+    finally {
+      this.inTx = false;
+      const done = this.afterCommit; this.afterCommit = [];
+      if (committed) for (const f of done) f();
+    }
+  }
+
+  /**
+   * Remember that a row now holds `value` (the flush skips unchanged rows). Inside a transaction
+   * this only takes effect once it commits: after a rollback the row is written again next time.
+   */
+  remember(map, key, value) {
+    const apply = map instanceof Map ? () => (value === undefined ? map.delete(key) : map.set(key, value)) : () => { map[key] = value ?? null; };
+    if (this.inTx) this.afterCommit.push(apply); else apply();
+  }
+
+  migrate() {
+    const v = this.db.prepare('PRAGMA user_version').get().user_version;
+    if (v > SCHEMA_VERSION) throw new Error(`${this.file} has schema version ${v}, newer than this hub understands (${SCHEMA_VERSION}); refusing to open it`);
+    for (let i = v; i < MIGRATIONS.length; i += 1) {
+      this.tx(() => { this.db.exec(MIGRATIONS[i]); this.db.exec(`PRAGMA user_version = ${i + 1}`); });
+    }
+  }
+
+  getMeta(key) { return parse(this.q.metaGet.get(key)?.value ?? null); }
+  setMeta(key, value) { this.q.metaSet.run(key, JSON.stringify(value)); this.remember(this.cache.meta, key, JSON.stringify(value)); }
+
+  // ------------------------------------------------------------ state.json import
+  /**
+   * Import a v1 state.json once. Returns { status, note } for the hub to log/alert:
+   *   none | imported | already-imported | changed-after-import | corrupt
+   */
+  importStateJson(file) {
+    let raw;
+    try { raw = fs.readFileSync(file); } catch (err) { if (err.code === 'ENOENT') return { status: 'none' }; return { status: 'corrupt', note: `could not read ${file}: ${err.message}; it was left in place` }; }
+    const sha = sha256(raw);
+    const prior = this.getMeta('import.state_json');
+    if (prior?.sha === sha) {
+      const backup = this.backupImported(file);
+      return { status: 'already-imported', note: `${file} was imported on ${new Date(prior.at).toISOString()}${backup ? `; moved to ${backup}` : ''}` };
+    }
+    if (prior) return { status: 'changed-after-import', note: `${file} changed after it was imported on ${new Date(prior.at).toISOString()} (an older hub version may have run). It was NOT imported again and was left in place; state now lives in ${this.file}.` };
+    let data;
+    try { data = JSON.parse(raw.toString('utf8')); } catch (err) { return { status: 'corrupt', note: `${file} is not valid JSON (${err.message}). It was left in place untouched; the hub started without it. Fix or move the file and restart to import it.` }; }
+    if (!data || typeof data !== 'object' || Array.isArray(data) || (data.sessions != null && (typeof data.sessions !== 'object' || Array.isArray(data.sessions)))) {
+      return { status: 'corrupt', note: `${file} does not look like agenthub state (no sessions object). It was left in place untouched.` };
+    }
+    const counts = { sessions: 0, messages: 0, runs: 0, alerts: 0, rejected: [], remapped: 0, merged: 0, duplicates: 0, conflicts: [] };
+    this.tx(() => {
+      // Message ids are global. A hub that ran before this import (e.g. while the file was corrupt)
+      // has used ids that the file uses too: such messages get fresh ids above everything in use.
+      let legacyMax = 0;
+      for (const x of Object.values(data.sessions || {})) for (const m of Array.isArray(x?.messages) ? x.messages : []) if (Number.isInteger(m?.id) && m.id > legacyMax) legacyMax = m.id;
+      let seq = Math.max(Number(this.getMeta('msgSeq')) || 0, Number(data.msgSeq) || 0, this.q.msgMaxId.get().id || 0, legacyMax);
+      const seen = new Set();
+      for (const [id, s] of Object.entries(data.sessions || {})) {
+        if (!s || typeof s !== 'object' || typeof s.agent !== 'string' || typeof s.sessionId !== 'string') { counts.rejected.push(`session ${id}`); continue; }
+        const { messages, ...rest } = s;
+        const remap = new Map();
+        const rows = [];
+        for (const m of Array.isArray(messages) ? messages : []) {
+          if (!m || typeof m !== 'object' || !Number.isInteger(m.id)) { counts.rejected.push(`message in ${id}`); continue; }
+          const text = typeof m.text === 'string' ? m.text : m.text == null ? '' : JSON.stringify(m.text);
+          const have = this.q.msgGet.get(m.id);
+          if (have && have.session_id === id && have.text === text && have.ts === (n(m.ts) ?? have.ts) && have.source === 'import') { counts.duplicates += 1; continue; }
+          let mid = m.id;
+          if (have || seen.has(m.id)) { mid = ++seq; remap.set(m.id, mid); counts.remapped += 1; }
+          seen.add(mid);
+          rows.push({ ...m, id: mid, meta: remap.has(m.id) ? { ...(m.meta || {}), importedId: m.id } : m.meta, sessionId: id, runId: m.meta?.runId || null, runRole: null, source: 'import' });
+        }
+        if (Array.isArray(rest.outbox)) rest.outbox = rest.outbox.map((it) => (it && remap.has(it.id) ? { ...it, id: remap.get(it.id) } : it));
+        const r = this.q.sessionInsertIfNew.run(id, s.agent, s.sessionId, n(s.cwd), n(s.status), n(s.createdAt), n(s.lastEventAt), JSON.stringify({ ...rest, id }));
+        if (Number(r.changes) === 0) counts.merged += 1; // the hub already knows this session: its newer row is kept, the old messages are added
+        counts.sessions += 1;
+        for (const row of rows) { this.insertMessage(row); counts.messages += 1; }
+      }
+      for (const [id, r] of Object.entries(data.runs || {})) {
+        if (!r || typeof r !== 'object' || typeof r.flowId !== 'string') { counts.rejected.push(`run ${id}`); continue; }
+        const { flow, ...rest } = r;
+        const res = this.q.runInsertIfNew.run(id, r.flowId, String(r.status || 'stopped'), n(r.createdAt) ?? Date.now(), n(r.endedAt), JSON.stringify(flow || { id: r.flowId, missing: true }), JSON.stringify({ ...rest, id }));
+        if (Number(res.changes) === 0) { counts.conflicts.push(`run ${id}`); continue; } // a different run already has this id
+        for (const [role, sid] of Object.entries(r.bindings || {})) if (typeof sid === 'string') this.q.bind.run(id, role, sid, n(r.createdAt) ?? Date.now(), 0);
+        if (r.status !== 'running') this.q.unbindRun.run(n(r.endedAt) ?? Date.now(), id);
+        counts.runs += 1;
+      }
+      for (const a of Array.isArray(data.alerts) ? data.alerts : []) {
+        if (!a || typeof a !== 'object' || !a.id) { counts.rejected.push('alert'); continue; }
+        this.q.alertInsert.run(String(a.id), n(a.ts) ?? Date.now(), JSON.stringify(a)); counts.alerts += 1;
+      }
+      if (Array.isArray(data.repos)) { const known = this.getMeta('repos') || []; this.setMeta('repos', [...new Set([...known, ...data.repos.filter((x) => typeof x === 'string')])]); }
+      if (data.digest && !this.getMeta('digest')) this.setMeta('digest', data.digest);
+      this.setMeta('msgSeq', Math.max(seq, this.q.msgMaxId.get().id || 0));
+      this.setMeta('import.state_json', { sha, at: Date.now(), file, counts: { ...counts, rejected: counts.rejected.length, conflicts: counts.conflicts.length } });
+    });
+    const backup = this.backupImported(file);
+    const kinds = (list) => [...new Set(list.map((r) => r.split(' ')[0]))].join(', ');
+    const rej = counts.rejected.length ? `; ${counts.rejected.length} malformed entr${counts.rejected.length === 1 ? 'y was' : 'ies were'} not imported (${kinds(counts.rejected)}) and remain in the backup` : '';
+    const conf = counts.conflicts.length ? `; ${counts.conflicts.length} entr${counts.conflicts.length === 1 ? 'y' : 'ies'} not imported because the database already has a different one with the same id (${counts.conflicts.join(', ')}); they remain in the backup` : '';
+    const remapped = counts.remapped ? `; ${counts.remapped} message id(s) were already used by this hub and were renumbered (the old id is kept as meta.importedId)` : '';
+    const merged = counts.merged ? `; ${counts.merged} session(s) already existed and kept their current details (their old messages were added)` : '';
+    const problems = counts.rejected.length + counts.conflicts.length;
+    return { status: 'imported', rejected: problems, note: `imported ${file}: ${counts.sessions} sessions, ${counts.messages} messages, ${counts.runs} runs, ${counts.alerts} alerts${rej}${conf}${remapped}${merged}; backup kept at ${backup || file}` };
+  }
+
+  backupImported(file) {
+    const target = `${file}.imported-${stamp()}.bak`;
+    try { fs.renameSync(file, target); const prior = this.getMeta('import.state_json'); if (prior) this.setMeta('import.state_json', { ...prior, backup: target }); return target; } catch { return null; }
+  }
+
+  // ------------------------------------------------------------ load
+  /** Everything the hub keeps in memory. `problems` lists rows that could not be parsed (they stay in the database). */
+  load({ messageWindow = 400, clipText = (t) => t } = {}) {
+    const problems = [];
+    const sessions = {};
+    for (const row of this.q.sessionsLive.all()) {
+      const s = parse(row.data);
+      if (!s || typeof s !== 'object') { problems.push(`session ${row.id}: stored data is not valid JSON; kept in the database, not loaded`); continue; }
+      s.id = row.id;
+      s.messages = this.q.msgWindow.all(row.id, messageWindow).reverse().map((m) => this.toMessage(m, clipText));
+      sessions[row.id] = s;
+      this.cache.sessions.set(row.id, row.data);
+    }
+    const runs = {};
+    for (const row of this.q.runsLive.all()) {
+      const r = parse(row.data); const flow = parse(row.flow_snapshot);
+      if (!r || typeof r !== 'object' || !flow) { problems.push(`run ${row.id}: stored data is not valid JSON; kept in the database, not loaded`); continue; }
+      r.id = row.id; r.flow = flow;
+      runs[row.id] = r;
+      this.cache.runs.set(row.id, row.data);
+    }
+    const alerts = [];
+    for (const row of this.q.alertsAll.all()) { const a = parse(row.data); if (a && a.id) alerts.push(a); }
+    this.cache.alerts = JSON.stringify(alerts);
+    const msgSeq = Math.max(Number(this.getMeta('msgSeq')) || 0, this.q.msgMaxId.get().id || 0);
+    return { sessions, runs, alerts, repos: this.getMeta('repos') || [], digest: this.getMeta('digest'), msgSeq, problems };
+  }
+
+  toMessage(row, clipText = (t) => t) {
+    const m = { id: row.id, ts: row.ts, kind: row.kind, text: clipText(row.text) };
+    if (m.text !== row.text) m.fullChars = row.text_chars; // clipped for the window; the archive has it all
+    const meta = parse(row.meta); if (meta) m.meta = meta;
+    if (row.direction) m.direction = row.direction;
+    if (row.transport) m.transport = row.transport;
+    if (row.delivered_at) m.deliveredAt = row.delivered_at;
+    const ev = parse(row.eval); if (ev) m.eval = ev;
+    return m;
+  }
+
+  // ------------------------------------------------------------ writes
+  /** Debounced full flush: only rows whose JSON changed are written. */
+  persist({ sessions, runs, alerts, repos, digest, msgSeq, messageUpdates }) {
+    this.tx(() => {
+      for (const s of Object.values(sessions)) {
+        const { messages, ...rest } = s;
+        const data = JSON.stringify(rest);
+        if (this.cache.sessions.get(s.id) === data) continue;
+        this.q.sessionUpsert.run(s.id, s.agent, s.sessionId, n(s.cwd), n(s.status), n(s.createdAt), n(s.lastEventAt), data);
+        this.remember(this.cache.sessions, s.id, data);
+      }
+      for (const r of Object.values(runs)) {
+        const { flow, ...rest } = r;
+        const data = JSON.stringify(rest);
+        if (this.cache.runs.get(r.id) === data) continue;
+        this.q.runUpsert.run(r.id, r.flowId, r.status, r.createdAt, n(r.endedAt), JSON.stringify(flow || { id: r.flowId, missing: true }), data);
+        this.remember(this.cache.runs, r.id, data);
+      }
+      const a = JSON.stringify(alerts);
+      if (this.cache.alerts !== a) { this.q.alertsClear.run(); for (const x of alerts) this.q.alertInsert.run(String(x.id), x.ts, JSON.stringify(x)); this.remember(this.cache, 'alerts', a); }
+      for (const [key, value] of [['repos', repos], ['digest', digest ?? null], ['msgSeq', msgSeq]]) {
+        const v = JSON.stringify(value);
+        if (this.cache.meta.get(key) !== v) { this.q.metaSet.run(key, v); this.remember(this.cache.meta, key, v); }
+      }
+      for (const [id, u] of messageUpdates || []) this.q.msgUpdate.run(n(u.transport), n(u.deliveredAt), j(u.eval), id);
+    });
+  }
+
+  /** The archive copy of one message, full text. A message id is never reused: a conflict throws. */
+  insertMessage(m) {
+    const text = typeof m.text === 'string' ? m.text : m.text == null ? '' : JSON.stringify(m.text);
+    this.q.msgInsert.run(m.id, m.sessionId, n(m.runId), n(m.runRole), n(m.ts) ?? Date.now(), String(m.kind || 'event'), n(m.direction), text, text.length,
+      j(m.meta && Object.keys(m.meta).length ? m.meta : null), n(m.transport), n(m.deliveredAt), j(m.eval), m.source || 'hook');
+  }
+
+  forgetSession(id) { this.q.sessionForget.run(Date.now(), id); this.remember(this.cache.sessions, id, undefined); }
+  deleteRun(id) { this.q.runDelete.run(Date.now(), id); this.remember(this.cache.runs, id, undefined); this.sessionRunsDirty = true; }
+  /** Write a run row now (start, startup failure): a crash before the next flush must not lose it. */
+  saveRun(r) { this.sessionRunsDirty = true; const { flow, ...rest } = r; const data = JSON.stringify(rest); this.q.runUpsert.run(r.id, r.flowId, r.status, r.createdAt, n(r.endedAt), JSON.stringify(flow), data); this.remember(this.cache.runs, r.id, data); }
+
+  bind(runId, role, sessionId, { launched = false, at = Date.now() } = {}) { this.q.bind.run(runId, role, sessionId, at, launched ? 1 : 0); this.sessionRunsDirty = true; }
+  unbind(runId, sessionId, at = Date.now()) { this.q.unbind.run(at, runId, sessionId); this.sessionRunsDirty = true; }
+  unbindRole(runId, role, at = Date.now()) { this.q.unbindRole.run(at, runId, role); this.sessionRunsDirty = true; }
+  unbindRun(runId, at = Date.now()) { this.q.unbindRun.run(at, runId); this.sessionRunsDirty = true; }
+
+  /**
+   * sessionId -> the runs it took part in, oldest first: [{ runId, flowId, roles, role, status, boundAt, unboundAt, launched }].
+   * A session bound to several runs lists each once (`role` is its latest role there; `roles` all of them).
+   * Recomputed after bindings change (one query), so publishing a session stays cheap.
+   */
+  sessionRunsMap() {
+    if (!this.sessionRunsDirty) return this.sessionRunsCache;
+    const map = new Map();
+    for (const r of this.q.sessionRunsAll.all()) {
+      const list = map.get(r.sessionId) || []; map.set(r.sessionId, list);
+      let e = list.find((x) => x.runId === r.runId);
+      if (!e) { e = { runId: r.runId, flowId: r.flowId, roles: [], role: null, status: r.status, createdAt: r.createdAt, boundAt: r.boundAt, unboundAt: r.unboundAt, launched: !!r.launched }; list.push(e); }
+      if (!e.roles.includes(r.role)) e.roles.push(r.role);
+      e.role = r.role; e.unboundAt = r.unboundAt; e.launched ||= !!r.launched;
+    }
+    this.sessionRunsCache = map; this.sessionRunsDirty = false;
+    return map;
+  }
+  /** A run's status changed (the join reads it): recompute on next use. */
+  touchSessionRuns() { this.sessionRunsDirty = true; }
+  firstPrompts(sessionId, n = 3) { return this.q.firstPrompts.all(sessionId, n).map((r) => r.text); }
+
+  // ------------------------------------------------------------ hub summaries (typed source references)
+  summary(source, refId) { const r = this.q.sumGet.get(source, Number(refId)); return r ? this.summaryItem(r) : null; }
+  summaryRow(source, refId) { return this.q.sumGet.get(source, Number(refId)) || null; }
+  setSummary(source, refId, { status, summary = null, model = null, error = null, sourceChars = null, attempts = 0 }) {
+    // Strictly increasing write times (one writer): a catch-up cursor never misses a write made in the same millisecond.
+    const t = Math.max(Date.now(), this.lastSummaryAt + 1); this.lastSummaryAt = t;
+    const prev = this.q.sumGet.get(source, Number(refId));
+    this.q.sumUpsert.run(source, Number(refId), status, n(summary), n(model), n(error), n(sourceChars), attempts, prev?.created_at ?? t, t);
+    return this.summary(source, refId);
+  }
+  /**
+   * Summaries of a run's messages written after the cursor (`since` ms, `sinceId` message id), oldest
+   * write first, at most `limit`: lets a client catch up on updates to older messages. `next` is the
+   * cursor to pass back (unchanged when nothing is new); `hasMore` says another page is ready now.
+   */
+  summariesSince(runId, { since = 0, sinceId = 0, limit = 500 } = {}) {
+    const lim = Math.max(1, Math.min(500, Number(limit) || 500));
+    const t = Number(since) || 0; const id = Number(sinceId) || 0;
+    const rows = this.q.sumSinceRun.all(runId, t, t, id, lim + 1);
+    const hasMore = rows.length > lim; if (hasMore) rows.length = lim;
+    const last = rows[rows.length - 1];
+    return { items: rows.map((r) => ({ id: r.ref_id, sessionId: r.session_id, summary: this.summaryItem(r) })), hasMore, next: last ? { since: last.updated_at, sinceId: last.ref_id } : { since: t, sinceId: id } };
+  }
+  summariesFor(source, ids) {
+    const out = new Map(); const list = [...new Set(ids.map(Number).filter(Number.isFinite))];
+    for (let i = 0; i < list.length; i += 400) {
+      const chunk = list.slice(i, i + 400);
+      for (const r of this.db.prepare(`SELECT * FROM message_summaries WHERE source = ? AND ref_id IN (${chunk.map(() => '?').join(',')})`).all(source, ...chunk)) out.set(r.ref_id, r);
+    }
+    return out;
+  }
+  summaryItem(r) { return { status: r.status, text: r.summary || undefined, model: r.model || undefined, error: r.error || undefined, attempts: r.attempts, ts: r.updated_at }; }
+  runSessions(runId) { return this.q.runSessions.all(runId).map((r) => ({ ...r, launched: !!r.launched })); }
+  runRow(runId) { return this.q.runGet.get(runId) || null; }
+
+  // ------------------------------------------------------------ archive reads (paginated)
+  /** Messages by session or run, newest page first by default; `before` / `after` are message ids. `decorate(rows)` returns (item, row) => void to add fields (hub summaries). */
+  messages({ sessionId = null, runId = null, before = null, after = null, limit = 100, decorate = null }) {
+    const lim = Math.max(1, Math.min(500, Number(limit) || 100));
+    const where = []; const args = [];
+    if (sessionId) { where.push('session_id = ?'); args.push(sessionId); }
+    if (runId) { where.push('run_id = ?'); args.push(runId); }
+    const num = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+    if (num(before)) { where.push('id < ?'); args.push(Number(before)); }
+    if (num(after)) { where.push('id > ?'); args.push(Number(after)); }
+    const asc = num(after);
+    const rows = this.db.prepare(`SELECT * FROM messages WHERE ${where.join(' AND ') || '1'} ORDER BY id ${asc ? 'ASC' : 'DESC'} LIMIT ?`).all(...args, lim + 1);
+    const hasMore = rows.length > lim; if (hasMore) rows.length = lim;
+    if (!asc) rows.reverse();
+    const total = sessionId && !runId ? this.q.msgCountSession.get(sessionId).c : runId ? this.q.msgCountRun.get(runId).c : null;
+    const items = rows.map((r) => this.archiveMessage(r, { listing: true }));
+    if (decorate) { const fn = decorate(rows); rows.forEach((r, i) => fn(items[i], r)); }
+    return { items, hasMore, total };
+  }
+
+  message(id) { const r = this.q.msgGet.get(Number(id)); return r ? this.archiveMessage(r) : null; }
+  messageRow(id) { return this.q.msgGet.get(Number(id)) || null; }
+  sessionMessageCount(sessionId) { return this.q.msgCountSession.get(sessionId).c; }
+
+  /** In a listing a tool call's archived input/response is shortened (`meta.inputChars` / `meta.responseChars` give the full length); GET /api/messages/:id has them whole. */
+  archiveMessage(r, { listing = false } = {}) {
+    const meta = parse(r.meta) || undefined;
+    if (listing && meta) {
+      for (const k of ['input', 'response']) {
+        if (typeof meta[k] === 'string' && meta[k].length > LISTING_META_CHARS) { meta[`${k}Chars`] = meta[k].length; meta[k] = meta[k].slice(0, LISTING_META_CHARS); }
+      }
+    }
+    return { id: r.id, sessionId: r.session_id, runId: r.run_id, role: r.run_role, ts: r.ts, kind: r.kind, direction: r.direction || undefined, text: r.text, chars: r.text_chars, meta, transport: r.transport || undefined, deliveredAt: r.delivered_at || undefined, eval: parse(r.eval) || undefined, source: r.source };
+  }
+
+  /** Cache entries by run or session, newest page first; `before` / `after` are entry ids (like messages()). */
+  transcript({ runId = null, sessionId = null, before = null, after = null, limit = 100, includeMatched = false }) {
+    const lim = Math.max(1, Math.min(500, Number(limit) || 100));
+    const where = []; const args = [];
+    const num = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+    if (runId) { where.push('run_id = ?'); args.push(runId); }
+    if (sessionId) { where.push('session_id = ?'); args.push(sessionId); }
+    if (!includeMatched) where.push('NOT (source = \'stop-hook\' AND matched_entry_id IS NOT NULL)');
+    if (num(before)) { where.push('id < ?'); args.push(Number(before)); }
+    const asc = num(after);
+    if (asc) { where.push('id > ?'); args.push(Number(after)); }
+    const rows = this.db.prepare(`SELECT * FROM transcript_entries WHERE ${where.join(' AND ') || '1'} ORDER BY id ${asc ? 'ASC' : 'DESC'} LIMIT ?`).all(...args, lim + 1);
+    const hasMore = rows.length > lim; if (hasMore) rows.length = lim;
+    if (!asc) rows.reverse();
+    // Paging forwards: Stop copies (possibly already shown) that an entry after the cursor now stands in for.
+    const hidden = asc && !includeMatched
+      ? this.db.prepare(`SELECT s.id FROM transcript_entries s JOIN transcript_entries t ON s.matched_entry_id = t.id
+          WHERE s.source = 'stop-hook' AND t.id > ?${runId ? ' AND s.run_id = ?' : ''}${sessionId ? ' AND s.session_id = ?' : ''}`).all(Number(after), ...(runId ? [runId] : []), ...(sessionId ? [sessionId] : [])).map((r) => r.id)
+      : [];
+    return {
+      hidden,
+      items: rows.map((r) => this.transcriptItem(r)),
+      hasMore,
+      total: runId ? this.q.teCountRun.get(runId).c : null,
+    };
+  }
+
+  transcriptItem(r) { return { id: r.id, sessionId: r.session_id, agent: r.agent, runId: r.run_id, role: r.run_role, source: r.source, file: r.file, pos: r.line_pos, ts: r.ts, capturedAt: r.captured_at, entryRole: r.entry_role, kind: r.kind, tool: r.tool || undefined, callId: r.call_id || undefined, text: r.text, chars: r.text_chars, isError: !!r.is_error, matchedEntryId: r.matched_entry_id || undefined }; }
+  transcriptEntry(id) { const r = this.db.prepare('SELECT * FROM transcript_entries WHERE id = ?').get(Number(id)); return r ? this.transcriptItem(r) : null; }
+
+  // ------------------------------------------------------------ transcript cache
+  cursor(sessionId, file) { return this.q.cursorGet.get(sessionId, file) || null; }
+  setCursor(c) { this.q.cursorSet.run(c.sessionId, c.file, c.pos, c.size, n(c.ino), c.headLen || 0, n(c.headHash), n(c.lastSig), Date.now()); }
+  /** Returns true when the entry was new (dedup on session + dedup_key). */
+  insertTranscriptEntry(e) {
+    const r = this.q.teInsert.run(e.sessionId, e.agent, n(e.runId), n(e.runRole), e.source, n(e.file), n(e.pos), e.dedupKey, n(e.ts), Date.now(), n(e.entryRole), n(e.kind), n(e.tool), e.text, e.chars ?? e.text.length, e.isError ? 1 : 0, n(e.callId));
+    return Number(r.changes) > 0;
+  }
+  matchStopEntries(sessionId) {
+    this.tx(() => {
+      for (const st of this.q.teStopsUnmatched.all(sessionId)) {
+        const prev = this.q.tePrevStop.get(sessionId, st.ts, st.ts, st.id).ts ?? -1;
+        const c = this.q.teCandidate.get(sessionId, st.run_id, st.text, prev, st.ts + 5000);
+        if (c) this.q.teSetMatch.run(c.id, st.id);
+      }
+    });
+  }
+  /** Every run/role this session held, with its interval (unboundAt null while still bound). */
+  sessionBindings(sessionId) { return this.q.sessionBindings.all(sessionId); }
+}

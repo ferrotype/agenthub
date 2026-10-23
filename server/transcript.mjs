@@ -7,11 +7,22 @@
  *               `type: "user" | "assistant"`, Anthropic message content blocks)
  *  Codex:       ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl    (`type: "response_item" |
  *               "event_msg" | "session_meta"`, payload per type) — explicitly not a stable format.
+ *
+ * readTranscript() reads the tail of the live file for the UI drawer. ingestTranscript() copies
+ * the entries of a flow-bound session into the hub's own database (see docs/api.md → Run archive):
+ * incremental by byte cursor, deduplicated by line hash, restarted from the top when the file is
+ * truncated or replaced, with provenance (session, agent, run, role, timestamps, file, offset).
  */
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 
 const MAX_TEXT = 4000;
 const clip = (s, n = MAX_TEXT) => (typeof s === 'string' && s.length > n ? `${s.slice(0, n)}… [${s.length - n} more chars]` : s);
+// Per-kind display limits for the live drawer only; the run cache keeps every entry in full.
+const VIEW_CAPS = { text: MAX_TEXT, tool_use: 1200, tool_result: 1200, thinking: 800, event: 600, meta: MAX_TEXT };
+export const INGEST_CHUNK_BYTES = 8 * 1024 * 1024; // bytes read per pass; a pass that ends mid-file continues on the next one
+export const MAX_LINE_BYTES = 256 * 1024 * 1024;   // a single JSONL line above this is not cached (an entry records the skip)
+const HEAD_BYTES = 4096;
 
 function readLines(file, maxBytes = 8 * 1024 * 1024) {
   const stat = fs.statSync(file);
@@ -27,69 +38,236 @@ function readLines(file, maxBytes = 8 * 1024 * 1024) {
   } finally { fs.closeSync(fd); }
 }
 
-function claudeEntries(lines) {
+const str = (v) => (typeof v === 'string' ? v : JSON.stringify(v ?? ''));
+
+/** One parsed transcript line → entries (full text, no clipping). */
+export function lineEntries(agent, d) {
   const out = [];
-  for (const line of lines) {
-    let d; try { d = JSON.parse(line); } catch { continue; }
-    if (d.type !== 'user' && d.type !== 'assistant') continue;
-    if (d.isSidechain) continue;
+  if (!d || typeof d !== 'object') return out;
+  if (agent === 'claude') {
+    if (d.type !== 'user' && d.type !== 'assistant') return out;
+    if (d.isSidechain) return out;
     const msg = d.message || {};
     const content = Array.isArray(msg.content) ? msg.content : (typeof msg.content === 'string' ? [{ type: 'text', text: msg.content }] : []);
     for (const block of content) {
-      if (block.type === 'text' && block.text?.trim()) {
-        out.push({ ts: d.timestamp, role: d.type, kind: 'text', text: clip(block.text) });
-      } else if (block.type === 'tool_use') {
-        out.push({ ts: d.timestamp, role: 'assistant', kind: 'tool_use', tool: block.name, text: clip(JSON.stringify(block.input), 1200) });
-      } else if (block.type === 'tool_result') {
-        const t = Array.isArray(block.content) ? block.content.map((c) => c.text || '').join('\n') : String(block.content ?? '');
-        out.push({ ts: d.timestamp, role: 'tool', kind: 'tool_result', text: clip(t, 1200), isError: !!block.is_error });
-      } else if (block.type === 'thinking' && block.thinking?.trim()) {
-        out.push({ ts: d.timestamp, role: 'assistant', kind: 'thinking', text: clip(block.thinking, 800) });
-      }
+      if (!block || typeof block !== 'object') continue;
+      if (block.type === 'text' && block.text?.trim()) out.push({ ts: d.timestamp, role: d.type, kind: 'text', text: block.text });
+      else if (block.type === 'tool_use') out.push({ ts: d.timestamp, role: 'assistant', kind: 'tool_use', tool: block.name, callId: block.id || undefined, text: JSON.stringify(block.input) ?? '' });
+      else if (block.type === 'tool_result') {
+        const t = Array.isArray(block.content) ? block.content.map((c) => c?.text || '').join('\n') : String(block.content ?? '');
+        out.push({ ts: d.timestamp, role: 'tool', kind: 'tool_result', callId: block.tool_use_id || undefined, text: t, isError: !!block.is_error });
+      } else if (block.type === 'thinking' && block.thinking?.trim()) out.push({ ts: d.timestamp, role: 'assistant', kind: 'thinking', text: block.thinking });
     }
+    return out;
+  }
+  const p = d.payload || {};
+  if (d.type === 'session_meta') {
+    out.push({ ts: d.timestamp, role: 'system', kind: 'meta', text: `session ${p.id || p.session_id} cwd=${p.cwd} source=${typeof p.source === 'string' ? p.source : p.originator || ''}` });
+  } else if (d.type === 'response_item') {
+    if (p.type === 'message') {
+      const text = (p.content || []).map((c) => c?.text || c?.input_text || c?.output_text || '').join('\n');
+      if (text.trim()) out.push({ ts: d.timestamp, role: p.role === 'user' ? 'user' : 'assistant', kind: 'text', text });
+    } else if (p.type === 'function_call' || p.type === 'custom_tool_call' || p.type === 'local_shell_call') {
+      out.push({ ts: d.timestamp, role: 'assistant', kind: 'tool_use', tool: p.name || p.type, callId: p.call_id || undefined, text: typeof p.arguments === 'string' ? p.arguments : str(p.arguments ?? p.input ?? p.action ?? {}) });
+    } else if (p.type === 'function_call_output' || p.type === 'custom_tool_call_output' || p.type === 'local_shell_call_output') {
+      out.push({ ts: d.timestamp, role: 'tool', kind: 'tool_result', callId: p.call_id || undefined, text: typeof p.output === 'string' ? p.output : str(p.output ?? '') });
+    } else if (p.type === 'reasoning') {
+      const s = (p.summary || []).map((x) => x?.text || '').join('\n');
+      if (s.trim()) out.push({ ts: d.timestamp, role: 'assistant', kind: 'thinking', text: s });
+    }
+  } else if (d.type === 'event_msg') {
+    if (p.type === 'user_message' && p.message) out.push({ ts: d.timestamp, role: 'user', kind: 'text', text: str(p.message) });
+    else if (p.type === 'agent_message' && p.message) out.push({ ts: d.timestamp, role: 'assistant', kind: 'text', text: str(p.message) });
+    else if (p.type === 'task_complete') out.push({ ts: d.timestamp, role: 'system', kind: 'event', text: `turn complete${p.last_agent_message ? `: ${str(p.last_agent_message)}` : ''}` });
+    else if (p.type === 'turn_aborted') out.push({ ts: d.timestamp, role: 'system', kind: 'event', text: 'turn aborted' });
   }
   return out;
 }
 
-function codexEntries(lines) {
+/**
+ * Codex writes each chat message twice — as a `response_item` message and as an `event_msg`
+ * user_message/agent_message — one right after the other. Only that pair is collapsed: a text entry
+ * equal to the previous text entry but from the other record type. Tool calls and results are
+ * never collapsed (two calls may well return the same output).
+ */
+const twinKey = (e) => (e.kind === 'text' ? `${e.role}|${crypto.createHash('sha1').update(e.text).digest('hex')}` : null);
+const isTwin = (prev, rec, e) => { const k = twinKey(e); return !!(k && prev && prev.key === k && prev.rec !== rec); };
+
+function viewEntries(agent, lines) {
   const out = [];
+  let prev = null;
   for (const line of lines) {
     let d; try { d = JSON.parse(line); } catch { continue; }
-    const p = d.payload || {};
-    if (d.type === 'session_meta') {
-      out.push({ ts: d.timestamp, role: 'system', kind: 'meta', text: `session ${p.id || p.session_id} cwd=${p.cwd} source=${p.source || p.originator || ''}` });
-    } else if (d.type === 'response_item') {
-      if (p.type === 'message') {
-        const text = (p.content || []).map((c) => c.text || c.input_text || c.output_text || '').join('\n');
-        if (text.trim()) out.push({ ts: d.timestamp, role: p.role === 'user' ? 'user' : 'assistant', kind: 'text', text: clip(text) });
-      } else if (p.type === 'function_call' || p.type === 'custom_tool_call' || p.type === 'local_shell_call') {
-        out.push({ ts: d.timestamp, role: 'assistant', kind: 'tool_use', tool: p.name || p.type, text: clip(typeof p.arguments === 'string' ? p.arguments : JSON.stringify(p.arguments ?? p.action ?? {}), 1200) });
-      } else if (p.type === 'function_call_output' || p.type === 'custom_tool_call_output') {
-        const o = typeof p.output === 'string' ? p.output : JSON.stringify(p.output ?? '');
-        out.push({ ts: d.timestamp, role: 'tool', kind: 'tool_result', text: clip(o, 1200) });
-      } else if (p.type === 'reasoning') {
-        const s = (p.summary || []).map((x) => x.text || '').join('\n');
-        if (s.trim()) out.push({ ts: d.timestamp, role: 'assistant', kind: 'thinking', text: clip(s, 800) });
-      }
-    } else if (d.type === 'event_msg') {
-      if (p.type === 'user_message' && p.message) out.push({ ts: d.timestamp, role: 'user', kind: 'text', text: clip(p.message) });
-      else if (p.type === 'agent_message' && p.message) out.push({ ts: d.timestamp, role: 'assistant', kind: 'text', text: clip(p.message) });
-      else if (p.type === 'task_complete') out.push({ ts: d.timestamp, role: 'system', kind: 'event', text: `turn complete${p.last_agent_message ? `: ${clip(p.last_agent_message, 600)}` : ''}` });
-      else if (p.type === 'turn_aborted') out.push({ ts: d.timestamp, role: 'system', kind: 'event', text: 'turn aborted' });
+    for (const e of lineEntries(agent, d)) {
+      if (agent === 'codex') { if (isTwin(prev, d.type, e)) continue; prev = twinKey(e) ? { key: twinKey(e), rec: d.type } : null; }
+      out.push({ ...e, text: clip(e.text, VIEW_CAPS[e.kind] || MAX_TEXT) });
     }
   }
-  // Codex writes the same message both as response_item and event_msg; drop adjacent duplicates.
-  return out.filter((e, i) => !(i > 0 && out[i - 1].role === e.role && out[i - 1].kind === e.kind && out[i - 1].text === e.text));
+  return out;
 }
 
 export function readTranscript(session, { limit = 300 } = {}) {
   const file = session.transcriptPath;
   if (!file || !fs.existsSync(file)) return { entries: [], error: 'transcript not found' };
   try {
-    const lines = readLines(file);
-    const entries = session.agent === 'claude' ? claudeEntries(lines) : codexEntries(lines);
+    const entries = viewEntries(session.agent === 'claude' ? 'claude' : 'codex', readLines(file));
     return { entries: entries.slice(-limit), total: entries.length, file };
   } catch (err) {
     return { entries: [], error: err.message };
   }
+}
+
+// ---------------------------------------------------------------- incremental cache
+function headHash(fd, len) {
+  if (!len) return null;
+  const buf = Buffer.alloc(len);
+  const got = fs.readSync(fd, buf, 0, len, 0);
+  return crypto.createHash('sha1').update(buf.subarray(0, got)).digest('hex');
+}
+
+/** Byte offset of the next newline at or after `from` (scanning in chunks), or -1 before EOF. */
+function findNewline(fd, from, size) {
+  const buf = Buffer.alloc(1024 * 1024);
+  for (let at = from; at < size;) {
+    const got = fs.readSync(fd, buf, 0, Math.min(buf.length, size - at), at);
+    if (got <= 0) break;
+    const i = buf.subarray(0, got).indexOf(0x0a);
+    if (i >= 0) return at + i;
+    at += got;
+  }
+  return -1;
+}
+
+/**
+ * Complete lines appended since `cursor` ({ pos, size, ino, headLen, headHash } or null), at most
+ * about INGEST_CHUNK_BYTES per call (`more` says the file has more). A line longer than a chunk
+ * is read whole (up to MAX_LINE_BYTES; a longer one is returned as { skipped: bytes } so the cursor
+ * moves past it instead of stalling). A file that shrank, changed inode, or whose first bytes
+ * changed was replaced: read it from the top again (dedup keeps already-cached lines out). A
+ * trailing line without its newline is left for the next call — the writer may still be flushing it.
+ */
+export function readAppended(file, cursor, { chunkBytes = INGEST_CHUNK_BYTES, maxLineBytes = MAX_LINE_BYTES } = {}) {
+  const st = fs.statSync(file);
+  const ino = String(st.ino);
+  const fd = fs.openSync(file, 'r');
+  try {
+    let pos = cursor?.pos || 0;
+    let rotated = false;
+    if (cursor) {
+      const sameHead = !cursor.head_len || (st.size >= cursor.head_len && headHash(fd, cursor.head_len) === cursor.head_hash);
+      if (cursor.ino !== ino || st.size < cursor.pos || !sameHead) { pos = 0; rotated = true; }
+    }
+    const headLen = Math.min(HEAD_BYTES, st.size);
+    const head = headHash(fd, headLen);
+    const lines = [];
+    if (st.size > pos) {
+      const len = Math.min(st.size - pos, chunkBytes);
+      const buf = Buffer.alloc(len);
+      const got = fs.readSync(fd, buf, 0, len, pos);
+      let start = 0;
+      for (;;) {
+        const nl = buf.indexOf(0x0a, start);
+        if (nl < 0 || nl >= got) break;
+        const text = buf.toString('utf8', start, nl);
+        if (text.trim()) lines.push({ pos: pos + start, text });
+        start = nl + 1;
+      }
+      if (start === 0 && got === len && pos + len < st.size) {
+        // One line is longer than the chunk: find its end and take it whole, or step over it.
+        const nl = findNewline(fd, pos + len, st.size);
+        if (nl >= 0) {
+          const bytes = nl - pos;
+          if (bytes <= maxLineBytes) {
+            const big = Buffer.alloc(bytes);
+            fs.readSync(fd, big, 0, bytes, pos);
+            lines.push({ pos, text: big.toString('utf8') });
+          } else lines.push({ pos, skipped: bytes });
+          start = bytes + 1;
+        }
+      }
+      pos += start;
+    }
+    return { lines, pos, size: st.size, ino, headLen, headHash: head, rotated, more: pos < st.size && lines.length > 0 };
+  } finally { fs.closeSync(fd); }
+}
+
+export const BIND_GRACE_MS = 2000; // clock skew between the CLI's timestamps and the hub's binding times
+
+/**
+ * Which run/role an entry belongs to: the binding interval [boundAt, unboundAt) of this session
+ * that contains its timestamp (entries without one use the capture time), else the nearest
+ * interval within BIND_GRACE_MS, else none (the session was not in a run then: not cached).
+ */
+export function attributor(bindings, now = Date.now()) {
+  return (ts) => {
+    const t = ts ?? now;
+    let best = null; let bestD = Infinity;
+    for (const b of bindings) {
+      const end = b.unboundAt ?? Infinity;
+      if (t >= b.boundAt && t < end) return b;
+      const d = t < b.boundAt ? b.boundAt - t : t - end;
+      if (d <= BIND_GRACE_MS && d < bestD) { best = b; bestD = d; }
+    }
+    return best;
+  };
+}
+
+/**
+ * Copy new transcript entries of one session into the database. The cursor is per session and
+ * file, so every pass serves every run the session was in: each entry is attributed by its
+ * timestamp to the run/role binding interval it falls in (run_sessions, including swaps and
+ * unbinds), never to whichever run happened to trigger the pass. Returns { added, byRun, rotated }
+ * or { error }.
+ */
+export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = INGEST_CHUNK_BYTES, maxLineBytes = MAX_LINE_BYTES } = {}) {
+  const file = session.transcriptPath;
+  if (!file) return { added: 0, error: 'no transcript path yet' };
+  if (!fs.existsSync(file)) return { added: 0, error: 'transcript not found' };
+  const agent = session.agent === 'claude' ? 'claude' : 'codex';
+  const owner = attributor(db.sessionBindings(session.id));
+  const byRun = {};
+  let added = 0; let rotated = false; let more = false;
+  const put = (b, e) => { if (db.insertTranscriptEntry({ sessionId: session.id, agent, runId: b.runId, runRole: b.role, source: 'transcript', file, ...e })) { added += 1; byRun[b.runId] = (byRun[b.runId] || 0) + 1; } };
+  // One transaction per chunk: a large backlog is copied in bounded steps, each with its cursor.
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    more = db.tx(() => {
+      const cursor = db.cursor(session.id, file);
+      const r = readAppended(file, cursor, { chunkBytes, maxLineBytes });
+      if (r.rotated) rotated = true;
+      // The previous text entry (record type + key) survives between passes in the cursor, so a twin split across passes is still collapsed.
+      let prev = null;
+      if (!r.rotated && cursor?.last_sig) { const i = cursor.last_sig.indexOf('\u0000'); if (i > 0) prev = { rec: cursor.last_sig.slice(0, i), key: cursor.last_sig.slice(i + 1) }; }
+      for (const line of r.lines) {
+        if (line.skipped) {
+          const b = owner(null);
+          if (b) put(b, { pos: line.pos, dedupKey: `skip:${line.pos}:${line.skipped}`, ts: null, entryRole: 'system', kind: 'event', text: `[agenthub: a ${line.skipped}-byte transcript line at offset ${line.pos} is larger than ${maxLineBytes} bytes and was not cached; it is only in ${file}]`, chars: 0 });
+          continue;
+        }
+        let d; try { d = JSON.parse(line.text); } catch { continue; }
+        const hash = crypto.createHash('sha1').update(line.text).digest('hex');
+        const entries = lineEntries(agent, d);
+        for (let i = 0; i < entries.length; i += 1) {
+          const e = entries[i];
+          const ts = Date.parse(e.ts || '') || null;
+          if (agent === 'codex') { if (isTwin(prev, d.type, e)) continue; prev = twinKey(e) ? { key: twinKey(e), rec: d.type } : null; }
+          const b = owner(ts);
+          if (!b) continue; // written while the session was in no run
+          put(b, { pos: line.pos, dedupKey: `${hash}:${i}`, ts, entryRole: e.role, kind: e.kind, tool: e.tool, callId: e.callId, text: e.text, chars: e.text.length, isError: e.isError });
+        }
+      }
+      db.setCursor({ sessionId: session.id, file, pos: r.pos, size: r.size, ino: r.ino, headLen: r.headLen, headHash: r.headHash, lastSig: prev ? `${prev.rec}\u0000${prev.key}` : null });
+      if (added) db.matchStopEntries(session.id);
+      return r.more;
+    });
+    if (!more) break;
+  }
+  return { added, byRun, rotated, more };
+}
+
+/** The Stop hook's final message as a cache entry, in full: present even when the transcript never flushes it. */
+export function recordStopEntry(db, session, { messageId, text, runId = null, role = null }) {
+  if (!text) return false;
+  const added = db.insertTranscriptEntry({ sessionId: session.id, agent: session.agent, runId, runRole: role, source: 'stop-hook', file: null, pos: null, dedupKey: `stop:${messageId}`, ts: Date.now(), entryRole: 'assistant', kind: 'text', text, chars: text.length });
+  if (added) db.matchStopEntries(session.id);
+  return added;
 }

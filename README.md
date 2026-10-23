@@ -36,12 +36,21 @@ implementer / reviewer loops between two sessions across the two tools.
   (`openai-codex/gpt-5.6-luna` through your ChatGPT plan by default, or an AI gateway model via
   `AGENTHUB_MODEL`) writes a gist/state for the turn, keeps a rolling summary per session, refreshes
   a cross-session digest ("what is everyone doing, who needs me"), judges `llm` checks, routes
-  `llm` routes, and answers questions about the current state.
+  `llm` routes, and answers questions about the current state. The same model gives each session a
+  stable **topic** (once, from its first prompts; renameable) and writes a 1–3 sentence **hub
+  summary** above long run messages (the original stays whole, one call per message, generated on
+  demand for older history). Without an LLM, topics stay *Uncategorized* and nothing is invented.
+* **Organizes sessions**: group the Sessions list by project, repository (the main checkout, so
+  worktrees of one repo group together and two repos with the same folder name do not), full
+  folder, topic, flow run (every run a session served, ended ones included), agent, model or status,
+  then by a second and third level; groups collapse, and the choice is kept in the browser. Each
+  session shows the model it reports (from hooks or its transcript), or the one it was started with.
 * **Knows git**: repos and worktrees (which agent works in which worktree), dirty/ahead/behind,
   recent commits, open PR via `gh`; creates/removes worktrees and spawns agents into them.
 * **Alerts**: permission prompts, failed checks, sessions that look blocked, runs that end.
 * **Delivers** a message into a session through the best available path, in this order:
-  1. *held Stop hook* — only when a run was started with *hold*: the session's Stop hook is kept
+  1. *held Stop hook* — for fresh CLI roles the hub launched (always), and for bound sessions when the
+     run was started with *hold*: the session's Stop hook is kept
      open and answered with `{"decision":"block","reason":<message>}`, which both tools treat as
      the next instruction;
   2. *mailbox* — an idle Claude session is woken by its background `asyncRewake` hook;
@@ -49,12 +58,42 @@ implementer / reviewer loops between two sessions across the two tools.
   4. *outbox* — injected as `additionalContext` at the session's next prompt (or as a `block` at
      its next Stop if it is working right now). When a run message ends up here the hub raises an
      alert, because the flow is now waiting for a human to type.
-  By default runs do **not** hold: sessions go idle between turns (you can keep typing in them)
-  and show as *waiting for partner* in the UI while their run expects the other session.
+  Fresh CLI roles are held by default (a one-shot `claude -p` / `codex exec` would exit between
+  steps otherwise). Bound existing sessions and assisted desktop roles are **not** held unless the
+  run sets *hold* (desktop roles never are): they go idle between turns (you can keep typing in
+  them) and show as *waiting for partner* in the UI while their run expects the other session.
 * **Mute** a session (conversation header or `POST /api/sessions/:id/mute`): its turn-final
   messages are not relayed into flows and hub deliveries wait in its outbox; unmuting flushes
   them through the mailbox or Codex queue.
-* **Spawns** new sessions on request (`codex exec --json`, `claude -p`, `claude --bg`).
+* **Spawns** new sessions on request (`codex exec --json`, `claude -p`, `claude --bg`), with a model
+  picker per tool: your configured default, the models known on this machine (Claude's aliases from
+  `claude --help`, Codex's local model cache) or any model ID.
+* **Launches a fresh session per flow role** (the run wizard's default): the hub starts `claude -p`
+  or `codex exec` in the folder you pick, binds each session when its first hook arrives, keeps it
+  alive between steps by holding its Stop hook, and starts the flow only when every role has
+  registered — the launched session's startup turn (it only replies READY) never advances the flow. A process that
+  cannot start, exits early or stays silent fails the run visibly and every process the run launched
+  is stopped. Claude gets `--permission-mode auto` by default (classifier-reviewed; never `bypassPermissions`); Codex keeps
+  your configured sandbox or gets `workspace-write` (never `danger-full-access`). Existing live
+  sessions can still be bound per role. Fresh roles can share the folder you pick (default), share
+  one **new worktree** (recommended for implement/review: both see each other's changes), or get
+  **a worktree each** (isolated: work reaches another role only when you merge or cherry-pick its commits into that role's branch, or hand it over). The wizard
+  shows the repository, base, branches and paths before launch; the hub validates them first and
+  never removes or merges a run's worktrees.
+* **Keeps its own archive** in SQLite (`~/.agenthub/state.db`): every hook message in full (the UI
+  shows the latest 400 per session, clipped at 40k characters; older ones and full texts load on
+  demand), plus a cache of the transcripts of flow-bound sessions. Both survive forgetting the
+  session, deleting the run and the CLIs pruning their own logs. Each run's page shows its full
+  message history and cached transcript, paginated. Exact guarantees and limits:
+  [docs/api.md → Run archive](docs/api.md#run-archive-what-is-complete-and-what-is-not).
+
+Desktop apps (assisted): a role can also start in the ChatGPT/Codex app or Claude desktop. The run
+page gives you the app's documented deep link (`codex://threads/new?path=…&prompt=…`,
+`claude://code/new?folder=…&q=…`) with the folder and the hub's startup prompt prefilled, including
+a startup token. You press Send (Claude also asks you to confirm the folder); the role registers
+when that prompt reaches the hub through the app's hooks. The apps keep their own model and
+permission/sandbox settings, and the hub cannot stop their threads. The CLI providers remain the
+automatic default.
 
 Nothing here uses undocumented APIs. Everything goes through hooks, public CLI commands and git.
 
@@ -112,8 +151,11 @@ lives. `node install.mjs --uninstall` removes exactly the entries it added.
 1. Start a Codex session and a Claude session (any way you like: the Claude desktop app, `claude`,
    `codex`, or a local thread in the ChatGPT app).
    Both appear in the UI with status.
-2. In **Flows**, pick a flow (e.g. *Implement → review loop*), bind each role to a live session,
-   fill the parameters (task, test command, max rounds) and start the run.
+2. In **Flows**, pick a flow (e.g. *Implement → review loop*). Each role defaults to a **fresh
+   session** (Claude Code CLI / Codex CLI, alternating, in the working directory you set); switch a
+   role to **Existing session** to bind a live one instead. Fill the parameters (task, test
+   command, max rounds) and start the run. With fresh roles the run shows *starting* until every
+   launched session has registered; its log file, pid and resume command are on the run page.
 3. When the implementer ends its turn, the hub runs the checks, then the reviewer receives the
    review request (it arrives in the reviewer's terminal as a `[agent-hub] …` instruction). The
    implementer shows *waiting for partner* until the review is back. Fixes and re-reviews loop
@@ -130,7 +172,9 @@ The old `AGENT_HUB_*` spellings are still honoured; the first start after the re
 | Env var | Default | Meaning |
 | --- | --- | --- |
 | `AGENTHUB_PORT` | `4777` | HTTP port (loopback only) |
-| `AGENTHUB_HOME` | `~/.agenthub` | state file, hook scripts, spawned-session logs, user flows |
+| `AGENTHUB_HOME` | `~/.agenthub` | `state.db` (SQLite state and archive), hook scripts, spawned/launched-session logs, user flows |
+| `AGENTHUB_LAUNCH_TIMEOUT_SECONDS` | `120` | a session launched for a flow role must send its first hook within this, or the run fails and its processes are stopped |
+| `AGENTHUB_ASSISTED_LAUNCH_TIMEOUT_SECONDS` | `900` | the same for runs with a desktop (assisted) role, where a person has to open the link and press Send |
 | `AGENTHUB_TOKEN` | *(none)* | if set, hooks/UI must send `Authorization: Bearer` (`AGENTHUB_TOKEN` env for the hooks, `?token=` for the UI) |
 | `AGENTHUB_HOLD_SECONDS` | `3300` | max time a held Stop hook is kept open (hook `timeout` is 3600) |
 | `AGENTHUB_HOLD_ALERT_MINUTES` | `20` | alert when a run has waited this long for one session |
@@ -154,9 +198,10 @@ for both. Run `npm run llm:smoke` to verify a real gateway completion.
 ## HTTP API
 
 The full contract (objects, SSE events, every endpoint) is in [docs/api.md](docs/api.md). In short:
-`/hook/{claude,codex}`, `/api/state`, `/api/sessions/:id` (+ `/transcript`, `/send`, `/release`,
-`/summarize`), `/api/flows`, `/api/runs` (+ `/stop`, `/advance`, `/swap`, `/retry-checks`,
-`/message`), `/api/repos` (+ `/worktrees`), `/api/spawn`, `/api/llm/ask`, `/api/digest/refresh`,
+`/hook/{claude,codex}`, `/api/state`, `/api/sessions/:id` (+ `/messages`, `/transcript`, `/send`,
+`/release`, `/summarize`), `/api/messages/:id`, `/api/flows`, `/api/runs` (+ `/messages`,
+`/transcript`, `/stop`, `/advance`, `/swap`, `/retry-checks`, `/message`), `/api/launch/providers`,
+`/api/repos` (+ `/worktrees`), `/api/spawn`, `/api/llm/ask`, `/api/digest/refresh`,
 `/api/alerts/:id/ack`, `/mailbox/:id`, `/events`.
 
 Session ids are `claude:<session_id>` and `codex:<thread_id>` — the ids the tools themselves use
@@ -166,13 +211,16 @@ Session ids are `claude:<session_id>` and `codex:<thread_id>` — the ids the to
 
 ```
 server/hub.mjs        HTTP server, hook handling, delivery, holds, SSE, registry sync, repos, alerts
-server/flows.mjs      runbook engine: steps, checks, routing, holds
+server/flows.mjs      runbook engine: steps, checks, routing, holds, launched-role startup
 server/brain.mjs      LLM evaluation, summaries, digest, llm checks/routing, ask
 server/llm.mjs        pi-ai model registry (OAuth plan providers + API keys)
+server/summaries.mjs  hub summaries of run messages (bounded queue, stored beside the originals)
+server/models.mjs     session models from transcripts; local launch model choices
 server/git.mjs        worktrees, status, PRs, create/remove worktree
 server/adapters.mjs   git info per cwd, Claude registry, Codex names, codex queue, spawn
-server/transcript.mjs on-disk transcript readers (Claude jsonl, Codex rollout)
-server/store.mjs      JSON state file
+server/transcript.mjs on-disk transcript readers (Claude jsonl, Codex rollout) and the run transcript cache
+server/db.mjs         SQLite state + archive (node:sqlite), migrations, one-time state.json import
+server/launch.mjs     fresh sessions for flow roles: providers, command lines, sandbox policy, process cleanup
 flows/*.json          built-in flow definitions
 hooks/hook-client.mjs the command hook both tools run (stdin → hub → stdout)
 hooks/mailbox.mjs     Claude asyncRewake poller (wakes an idle session)
@@ -190,7 +238,8 @@ docs/findings.md      what was researched, what works, what does not
 npm test                                   # backend + UI: isolated hubs exercised through the hook endpoints
                                            # (lifecycle, every delivery path, holds, flows, repos, transcripts,
                                            # registry, SSE, auth, restart, migration, mute, dedup, hook client,
-                                           # mailbox poller, installer) and Chromium-driven UI checks on the mock
+                                           # mailbox poller, installer, SQLite import/archive/transcript cache,
+                                           # launched roles via test/fake-agent.mjs) and Chromium-driven UI checks on the mock
 npm run test:backend                       # without the browser
 npm run test:ui                            # browser only (needs playwright-core's cached Chromium; skipped otherwise)
 node server/hub.mjs &                      # then, against a running hub:

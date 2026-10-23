@@ -14,8 +14,8 @@ export function freePort() {
   return new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
 }
 
-export async function startHub({ env = {}, home, noHomeEnv = false } = {}) {
-  const port = await freePort();
+export async function startHub({ env = {}, home, noHomeEnv = false, port: fixedPort } = {}) {
+  const port = fixedPort || await freePort();
   const tmp = home || fs.mkdtempSync(path.join(os.tmpdir(), 'agent-hub-test-'));
   const fakeHome = path.join(tmp, 'HOME');
   fs.mkdirSync(path.join(fakeHome, '.claude', 'sessions'), { recursive: true });

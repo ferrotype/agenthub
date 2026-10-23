@@ -112,7 +112,7 @@ export function sessionCard(s) {
   return html`<article class="${cls('scard', `st-${k}`)}" data-key="${s.id}" data-act="open-session" data-id="${s.id}" tabindex="0" role="link" aria-label="${`${title}, ${F.agentLabel(s.agent)}, ${F.STATUS[k].label}`}">
     <header class="scard-top">${agentBadge(s.agent)}${unreadBadge(s.id)}<span class="grow"></span>${statusPill(s)}</header>
     <h3 class="scard-title">${title}</h3>
-    <div class="scard-where">${whereLine(s)}</div>
+    <div class="scard-where">${whereLine(s)}${modelInfo(s, { compact: true })}</div>
     ${s.attention ? html`<p class="scard-attn">${icon('alert', 14)}<span>${s.attention.message || F.humanize(s.attention.type)}</span></p>` : ''}
     ${sum?.headline ? html`<div class="scard-sum"><p class="scard-headline">${sum.headline}</p>${sum.state ? chip(sum.state, sum.needsHuman ? 'attn' : 'state', sum.needsHuman ? 'The summary says a human is needed' : 'State from the LLM summary') : ''}</div>` : ''}
     ${lm?.preview ? html`<p class="scard-last"><span class="scard-kind">${F.KIND_LABEL[lm.kind] || lm.kind}</span>${F.plain(lm.preview)}</p>` : html`<p class="scard-last scard-last-none">No messages yet</p>`}
@@ -130,5 +130,29 @@ export function field(label, control, { hint = null, error = null, id = null, re
 }
 
 export function sessionOptions(list, selected, { placeholder = 'Choose a session' } = {}) {
-  return html`<option value=""${attr('selected', !selected)}>${placeholder}</option>${list.map((s) => html`<option value="${s.id}"${attr('selected', s.id === selected)}>${F.agentLabel(s.agent)} · ${F.sessionTitle(s)} (${F.STATUS[F.statusKey(s)].label.toLowerCase()})</option>`)}`;
+  return html`<option value=""${attr('selected', !selected)}>${placeholder}</option>${list.map((s) => html`<option value="${s.id}"${attr('selected', s.id === selected)}>${F.agentLabel(s.agent)} · ${F.sessionTitle(s)} (${F.STATUS[F.statusKey(s)].label.toLowerCase()}) · ${modelText(s)}</option>`)}`;
+}
+
+/**
+ * The model a session runs, as the session reports it (hook or transcript); else what it was
+ * started with ("requested"); else "model not reported yet". Never the hub's own summarizer model.
+ */
+export function modelState(s, requested) {
+  const observed = s?.model || null;
+  const req = requested === undefined ? s?.requestedModel || null : requested;
+  return { observed, requested: req, source: s?.modelSource || null };
+}
+export function modelText(s, requested) {
+  const m = modelState(s, requested);
+  return m.observed ? m.observed : m.requested ? `${m.requested} (requested)` : 'model not reported yet';
+}
+export function modelInfo(s, { requested, compact = false } = {}) {
+  const m = modelState(s, requested);
+  const src = m.source === 'transcript' ? 'from its transcript' : m.source === 'hook' ? 'reported by its hooks' : 'reported by the session';
+  if (m.observed) {
+    const differs = m.requested && m.requested !== m.observed;
+    return html`<span class="model" title="${`Model ${src}${m.requested ? `; requested at start: ${m.requested}` : ''}`}">${icon('model', 13)}<span class="mono">${m.observed}</span>${differs && !compact ? html`<span class="dim">requested ${m.requested}</span>` : ''}</span>`;
+  }
+  if (m.requested) return html`<span class="model model-req" title="Requested when the hub started it; the session has not reported its model yet">${icon('model', 13)}<span class="mono">${m.requested}</span><span class="dim">requested</span></span>`;
+  return html`<span class="model model-unknown dim" title="The session has not reported its model yet (it appears after its first turn)">${icon('model', 13)}${compact ? 'unknown' : 'model not reported yet'}</span>`;
 }

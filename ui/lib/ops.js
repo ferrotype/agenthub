@@ -2,7 +2,7 @@
  * Data access: state loading (debounced on SSE), per-session / per-run detail caches,
  * the live event stream with reconnect, and a helper that turns failures into toasts.
  */
-import { api, enc, eventsUrl } from './api.js';
+import { api, enc, eventsUrl, token } from './api.js';
 import { st, invalidate, toast, savePref, sessionById, setBusy } from './store.js';
 import { arr, obj, oneLine, sessionTitle, toMs } from './format.js';
 
@@ -178,6 +178,180 @@ export async function loadTranscript(id, limit = 300) {
   }
 }
 
+// ------------------------------------------------------------------ archive (full history kept by the hub)
+/**
+ * Archived messages of a session that the hub's 400-message window does not hold. The window is
+ * sparse (tool/event chatter is evicted first, early prompts may stay) and keeps moving, so the
+ * archive is paged backwards on its own cursor — from the newest message down — and every fetched
+ * message is kept (`older`), whether or not the current window also has it: a later window that
+ * no longer holds it still shows it. When the archive has more than what is loaded (new messages
+ * were evicted since), paging restarts from the newest message; pages with nothing new are skipped
+ * within one click.
+ */
+export function archiveLeft(cur) {
+  const total = Number(cur?.data?.summary?.archive?.total) || 0;
+  const ids = new Set([...arr(cur?.older), ...arr(cur?.data?.messages)].map((m) => m.id));
+  return total - ids.size;
+}
+
+export async function loadOlderMessages(id) {
+  const cur = st.details[id];
+  if (!cur?.data || cur.olderLoading) return;
+  if (cur.olderDone) { if (archiveLeft(cur) <= 0) return; cur.olderDone = false; cur.olderBefore = null; } // the window moved on: rescan
+  cur.olderLoading = true; invalidate();
+  try {
+    let added = 0;
+    for (let pages = 0; pages < 20 && !added && !cur.olderDone; pages += 1) {
+      const shown = new Set([...arr(cur.older), ...arr(cur.data.messages)].map((m) => m.id));
+      const have = new Set(arr(cur.older).map((m) => m.id));
+      const qs = new URLSearchParams({ limit: '200' });
+      if (cur.olderBefore != null) qs.set('before', String(cur.olderBefore));
+      const page = obj(await api(`/api/sessions/${enc(id)}/messages?${qs}`));
+      const items = arr(page.items);
+      added += items.filter((m) => !shown.has(m.id)).length;
+      cur.older = [...arr(cur.older), ...items.filter((m) => !have.has(m.id))].sort((a, b) => a.id - b.id);
+      if (items.length) cur.olderBefore = items[0].id;
+      cur.olderDone = !page.hasMore || !items.length;
+    }
+    cur.olderError = null;
+  } catch (err) { cur.olderError = err.message; }
+  finally { cur.olderLoading = false; invalidate(); }
+}
+
+/** The full text of one archived message (the conversation window clips long messages). */
+export async function loadFullMessage(sessionId, messageId) {
+  const cur = st.details[sessionId];
+  try {
+    const m = obj(await api(`/api/messages/${enc(messageId)}`));
+    if (cur?.data) for (const list of [cur.data.messages, arr(cur.older)]) { const x = list.find((y) => y.id === m.id); if (x) { x.text = m.text; delete x.fullChars; } }
+  } catch (err) { toast(err.message, { kind: 'error', title: "Couldn't load the full message" }); }
+  invalidate();
+}
+
+/**
+ * One whole archived message (a tool call's full input and result), fetched once and cached in
+ * st.full. `kind` 'message' reads /api/messages/:id, 'transcript' a run's cached transcript entry;
+ * the two id spaces never mix (the cache key carries the kind).
+ */
+export function fullKey(kind, id) { return `${kind}:${id}`; }
+export async function loadFull(kind, id, runId = null) {
+  const k = fullKey(kind, id);
+  const cur = st.full[k];
+  if (cur?.loading || cur?.data) return cur;
+  st.full[k] = { loading: true, data: null, error: null };
+  invalidate();
+  try {
+    const path = kind === 'transcript' ? `/api/runs/${enc(runId)}/transcript/${enc(id)}` : `/api/messages/${enc(id)}`;
+    st.full[k] = { loading: false, data: obj(await api(path)), error: null };
+  } catch (err) { st.full[k] = { loading: false, data: null, error: err.message }; }
+  invalidate();
+  return st.full[k];
+}
+
+export async function loadModels() {
+  try { st.models = obj(await api('/api/launch/models')); }
+  catch { st.models = {}; } // older hub: the pickers offer the default and a custom id only
+  invalidate();
+}
+
+const emptyPage = () => ({ items: [], hasMore: false, loading: false, error: null, total: null, sessions: {}, loaded: false });
+export function runArchive(runId) {
+  return st.runArchive[runId] || (st.runArchive[runId] = { tab: 'messages', messages: emptyPage(), transcript: emptyPage(), open: {}, summaryCursor: { since: 0, sinceId: 0 } });
+}
+
+/** Apply a changed archived message (eval, summary, delivery) to every cache that holds it. */
+function patchArchive(id, fields) {
+  for (const a of Object.values(st.runArchive)) {
+    const it = a.messages.items.find((x) => x.id === id);
+    if (it) Object.assign(it, fields);
+  }
+}
+
+/**
+ * Hub summaries that changed since the last catch-up (after a reconnect): forward paging only
+ * fetches new ids, so a summary added to an older message would otherwise never arrive.
+ */
+export async function catchUpSummaries(runId) {
+  const a = st.runArchive[runId];
+  if (!a?.messages.loaded || a.catchingUp) return;
+  a.catchingUp = true;
+  try {
+    // Page on the hub's cursor (write time, then id) until it says there is no more.
+    for (let i = 0; i < 50; i += 1) {
+      const c = a.summaryCursor || { since: 0, sinceId: 0 };
+      const d = obj(await api(`/api/runs/${enc(runId)}/summaries?since=${enc(c.since)}&sinceId=${enc(c.sinceId)}&limit=500`));
+      for (const x of arr(d.items)) applySummary({ id: x.id, runId, sessionId: x.sessionId, summary: x.summary });
+      if (d.next) a.summaryCursor = { since: Number(d.next.since) || 0, sinceId: Number(d.next.sinceId) || 0 };
+      if (!d.hasMore) break;
+    }
+    invalidate();
+  } catch { /* older hub: no catch-up */ } finally { a.catchingUp = false; }
+}
+
+export async function requestSummary(id) {
+  const r = await attempt('Summarize', () => api(`/api/messages/${enc(id)}/summary`, { method: 'POST' }));
+  // The hub says what happened: pending, or deferred when its queue is full.
+  if (r.ok && r.value?.summary) { patchArchive(id, { summary: r.value.summary }); invalidate(); }
+}
+
+/**
+ * A run's archive tab. First load: the newest page. `older`: the page before the oldest loaded item.
+ * Refresh: every item after the newest loaded one, page by page on the `after` cursor, so a burst
+ * of arrivals (or a reconnect) never leaves a gap; after too many pages it starts over from the
+ * newest page (contiguous, with "Load older" working backwards from there).
+ */
+export async function loadRunArchive(runId, tab, { older = false } = {}) {
+  const a = runArchive(runId);
+  const page = a[tab];
+  if (page.loading) { if (!older) page.again = true; return; } // a refresh asked mid-load runs after it (it may want newer items)
+  page.loading = true; page.again = false; invalidate();
+  const get = async (q) => obj(await api(`/api/runs/${enc(runId)}/${tab}?${new URLSearchParams({ limit: '200', ...q })}`));
+  const take = (d) => { page.total = d.total ?? page.total; page.sessions = { ...page.sessions, ...obj(d.sessions) }; };
+  try {
+    if (older && page.items.length) {
+      const d = await get({ before: String(page.items[0].id) });
+      const known = new Set(page.items.map((x) => x.id));
+      page.items = [...arr(d.items).filter((x) => !known.has(x.id)), ...page.items];
+      page.hasMore = !!d.hasMore; take(d);
+    } else if (!page.loaded || !page.items.length) {
+      const d = await get({});
+      page.items = arr(d.items); page.hasMore = !!d.hasMore; take(d);
+    } else {
+      let items = page.items; let restart = true;
+      for (let i = 0; i < 25; i += 1) {
+        const d = await get({ after: String(items[items.length - 1].id) });
+        const known = new Set(items.map((x) => x.id));
+        const gone = new Set(arr(d.hidden)); // Stop copies that a newer transcript entry now stands in for
+        items = [...items.filter((x) => !gone.has(x.id)), ...arr(d.items).filter((x) => !known.has(x.id))];
+        take(d);
+        if (!d.hasMore || !arr(d.items).length) { restart = false; break; }
+      }
+      if (restart) { const d = await get({}); items = arr(d.items); page.hasMore = !!d.hasMore; take(d); }
+      page.items = items;
+    }
+    page.loaded = true;
+    page.error = null;
+  } catch (err) { page.error = err.message; }
+  finally {
+    page.loading = false; invalidate();
+    if (page.again) { page.again = false; loadRunArchive(runId, tab); }
+  }
+}
+
+const archiveTimers = {};
+function refreshArchiveSoon(runId) {
+  const a = st.runArchive[runId];
+  if (!a) return;
+  clearTimeout(archiveTimers[runId]);
+  archiveTimers[runId] = setTimeout(() => { if (a[a.tab].loaded) loadRunArchive(runId, a.tab); }, 600);
+}
+
+export async function loadProviders() {
+  try { st.providers = arr(await api('/api/launch/providers')); }
+  catch { st.providers = []; } // older hub: the wizard falls back to existing sessions only
+  invalidate();
+}
+
 // ------------------------------------------------------------------ actions helper
 /** Run an async action; failures become an error toast titled "<label> failed". */
 export async function attempt(label, fn, { ok = null, busy = null } = {}) {
@@ -195,7 +369,7 @@ export async function attempt(label, fn, { ok = null, busy = null } = {}) {
 }
 
 // ------------------------------------------------------------------ live events
-let es = null;
+let es = null; // this tab's own EventSource (fallback mode only)
 let retry = 0;
 let retryTimer = null;
 let everOpen = false;
@@ -229,12 +403,34 @@ function onSession(s) {
   refreshSoon();
 }
 
+const seenIds = new Map(); // sessionId -> highest message id this page has seen live (ids are global and increasing)
+
+/**
+ * A message event is either a new message or an update of one already recorded (the hub
+ * re-sends a message when its turn evaluation, delivery or summary lands). Updates are merged
+ * into every cache that holds the message; only new messages count and mark a session unread.
+ */
 function onMessage(d) {
   const sessionId = d?.sessionId;
   const m = d?.message;
   if (!sessionId || !m) return;
-  const det = st.details[sessionId]?.data;
-  if (det && !det.messages.some((x) => x.id === m.id)) {
+  const entry = st.details[sessionId];
+  const det = entry?.data;
+  const lists = det ? [det.messages, arr(entry.older)] : [];
+  const known = lists.map((l) => l.find((x) => x.id === m.id)).find(Boolean);
+  const update = !!(d.update || known || (typeof m.id === 'number' && m.id <= (seenIds.get(sessionId) || 0)));
+  if (typeof m.id === 'number' && m.id > (seenIds.get(sessionId) || 0)) seenIds.set(sessionId, m.id);
+  if (update) {
+    for (const l of lists) { const x = l.find((y) => y.id === m.id); if (x) Object.assign(x, m); }
+    const fields = {};
+    for (const k of ['eval', 'transport', 'deliveredAt']) if (m[k] !== undefined) fields[k] = m[k];
+    if (Object.keys(fields).length) patchArchive(m.id, fields);
+    invalidate();
+    return;
+  }
+  if (m.meta?.runId) refreshArchiveSoon(m.meta.runId);
+  else { const sum = sessionById(sessionId); if (sum?.run?.id) refreshArchiveSoon(sum.run.id); }
+  if (det) {
     det.messages.push(m);
     if (det.messages.length > 3000) det.messages.splice(0, det.messages.length - 3000);
   }
@@ -251,6 +447,15 @@ function onMessage(d) {
   invalidate();
 }
 
+/** A hub summary of an archived message changed (pending → done | error): never a new message. */
+function applySummary(d) {
+  if (!d?.id || !d.summary) return;
+  patchArchive(d.id, { summary: d.summary });
+  const entry = d.sessionId ? st.details[d.sessionId] : null;
+  if (entry?.data) for (const l of [entry.data.messages, arr(entry.older)]) { const x = l.find((y) => y.id === d.id); if (x) x.summary = d.summary; }
+}
+function onSummary(d) { applySummary(d); invalidate(); }
+
 function onRun(run) {
   if (!run?.id) return;
   const { flow, ...summary } = run;
@@ -263,9 +468,12 @@ function onRun(run) {
   for (const det of Object.values(st.details)) {
     if (det.data?.runFull?.id === run.id) det.data.runFull = { ...det.data.runFull, ...run, flow: flow || det.data.runFull.flow };
   }
+  refreshArchiveSoon(run.id);
   invalidate();
   refreshSoon();
 }
+
+function onArchive(d) { if (d?.runId) refreshArchiveSoon(d.runId); }
 
 function onRepo(repo) {
   if (!repo?.root) return;
@@ -299,20 +507,125 @@ function resync() {
   const r = st.route;
   if (r.view === 'conversations' && r.id) loadSession(r.id);
   if (r.view === 'runs' && r.id) loadRun(r.id);
+  // Events missed while disconnected: archive pages refresh forward from their newest item (older pages
+  // stay loaded), summaries of older messages catch up, and an open transcript reloads at its size.
+  for (const [id, a] of Object.entries(st.runArchive)) {
+    for (const tab of ['messages', 'transcript']) if (a[tab].loaded) loadRunArchive(id, tab);
+    catchUpSummaries(id);
+  }
+  if (st.transcript?.id) loadTranscript(st.transcript.id, st.transcript.limit || 300);
+}
+
+// One hub stream per browser and token: tabs share it through a SharedWorker (live-worker.js), so a
+// handful of open tabs no longer use up the browser's ~6 HTTP/1.1 connections per host. Without
+// SharedWorker (or crypto.subtle to name a token's group, or EventSource inside workers) a tab opens
+// its own EventSource and releases it while hidden, resyncing when shown again.
+const LIVE_EVENTS = {
+  session: onSession, message: onMessage, run: onRun, archive: onArchive, summary: onSummary, repo: onRepo,
+  digest: onDigest, alert: onAlert, log: onLog, state: () => refreshSoon(), pair: () => refreshSoon(),
+};
+const WORKER_URL = new URL('./live-worker.js?v=1', import.meta.url); // bump v when the port protocol changes
+let mode = typeof SharedWorker === 'function' ? 'shared' : 'direct';
+let shared = null; // { port } while attached to the shared worker
+let sharedEpoch = 0; // the worker's stream epoch this tab last saw live
+let attachSeq = 0;
+let groupName = null;
+
+function dispatch(type, raw) {
+  const fn = LIVE_EVENTS[type];
+  if (!fn) return;
+  let data = null;
+  try { data = raw ? JSON.parse(raw) : null; } catch { return; }
+  try { fn(data); } catch (err) { console.error(`event ${type} failed`, err); }
+}
+
+/**
+ * A stream opened (first time or again): refetch, since nothing that happened before this moment
+ * (including between the boot load and the stream opening) arrives as an event.
+ */
+function streamOpened() {
+  everOpen = true;
+  retry = 0;
+  st.conn = 'live';
+  invalidate();
+  resync();
+}
+
+function setConnecting() {
+  if (everOpen || st.conn === 'paused') st.conn = 'connecting';
+  invalidate();
+}
+
+/** The worker name: tabs share a worker only when their tokens match; the token itself never goes in the name. */
+async function workerName() {
+  if (groupName) return groupName;
+  if (!token) return (groupName = 'agenthub-live');
+  if (!globalThis.crypto?.subtle) return null; // not a secure context: no way to name the group without the token
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  return (groupName = `agenthub-live:${[...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')}`);
+}
+
+function fallBack(reason) {
+  if (mode === 'direct') return;
+  console.warn(`agenthub: shared live stream unavailable (${reason}); this tab uses its own connection`);
+  mode = 'direct';
+  detachShared();
+  connectDirect();
+}
+
+async function attachShared() {
+  const seq = ++attachSeq;
+  setConnecting();
+  let name;
+  try { name = await workerName(); } catch { name = null; }
+  if (seq !== attachSeq || mode !== 'shared') return;
+  if (!name) { fallBack('no crypto.subtle'); return; }
+  let worker;
+  try { worker = new SharedWorker(WORKER_URL, { name }); } catch (err) { fallBack(err?.message || 'SharedWorker failed'); return; }
+  const port = worker.port;
+  shared = { port };
+  sharedEpoch = 0;
+  worker.onerror = () => { if (shared?.port === port) fallBack('worker error'); };
+  port.onmessage = (ev) => {
+    if (shared?.port !== port) return;
+    const m = ev.data || {};
+    if (m.type === 'event') dispatch(m.event, m.data);
+    else if (m.type === 'refused') fallBack(m.reason || 'refused');
+    else if (m.type === 'status') {
+      if (m.conn === 'live') {
+        if (m.epoch !== sharedEpoch) { sharedEpoch = m.epoch; streamOpened(); }
+      } else if (m.conn === 'down') { st.conn = 'down'; invalidate(); }
+      else setConnecting();
+    }
+  };
+  port.start();
+  port.postMessage({ type: 'hello', token, events: Object.keys(LIVE_EVENTS) });
+}
+
+function detachShared() {
+  attachSeq += 1;
+  if (!shared) return;
+  try { shared.port.postMessage({ type: 'bye' }); shared.port.close(); } catch { /* gone */ }
+  shared = null;
 }
 
 function scheduleReconnect() {
   clearTimeout(retryTimer);
   const delay = Math.min(15000, 1000 * 2 ** retry);
   retry += 1;
-  retryTimer = setTimeout(connectLive, delay);
+  retryTimer = setTimeout(connectDirect, delay);
 }
 
-export function connectLive() {
+function closeDirect() {
   clearTimeout(retryTimer);
   try { es?.close(); } catch { /* already closed */ }
-  st.conn = everOpen ? 'connecting' : st.conn;
-  invalidate();
+  es = null;
+}
+
+function connectDirect() {
+  closeDirect();
+  if (document.visibilityState === 'hidden') { st.conn = 'paused'; invalidate(); return; } // reconnects when shown
+  setConnecting();
   let source;
   try {
     source = new EventSource(eventsUrl());
@@ -322,36 +635,37 @@ export function connectLive() {
     return;
   }
   es = source;
-  source.onopen = () => {
-    const reopened = everOpen;
-    everOpen = true;
-    retry = 0;
-    st.conn = 'live';
-    invalidate();
-    if (reopened || !st.booted || st.loadError) resync();
-  };
+  source.onopen = () => { if (es === source) streamOpened(); };
   source.onerror = () => {
+    if (es !== source) return;
     if (source.readyState === EventSource.CLOSED) {
       st.conn = 'down';
       invalidate();
       scheduleReconnect();
     } else {
-      st.conn = 'connecting';
-      invalidate();
+      setConnecting();
     }
   };
-  const on = (type, fn) => source.addEventListener(type, (ev) => {
-    let data = null;
-    try { data = ev.data ? JSON.parse(ev.data) : null; } catch { return; }
-    try { fn(data); } catch (err) { console.error(`event ${type} failed`, err); }
-  });
-  on('session', onSession);
-  on('message', onMessage);
-  on('run', onRun);
-  on('repo', onRepo);
-  on('digest', onDigest);
-  on('alert', onAlert);
-  on('log', onLog);
-  on('state', () => refreshSoon());
-  on('pair', () => refreshSoon());
+  for (const type of Object.keys(LIVE_EVENTS)) source.addEventListener(type, (ev) => { if (es === source) dispatch(type, ev.data); });
+}
+
+/** Start (or nudge) the live stream: attach to the shared worker, or open this tab's own EventSource. */
+export function connectLive() {
+  if (mode === 'direct') { connectDirect(); return; }
+  if (shared) { shared.port.postMessage({ type: 'reconnect' }); return; }
+  attachShared();
+}
+
+/** The page is going away (unload or the back/forward cache): give its connection back. */
+export function releaseLive() {
+  detachShared();
+  closeDirect();
+  st.conn = 'paused';
+}
+
+/** Hidden tabs keep a shared stream (it costs no extra connection) but drop their own EventSource. */
+export function liveVisibilityChanged() {
+  if (mode !== 'direct') { if (document.visibilityState === 'visible' && st.conn === 'down') connectLive(); return; }
+  if (document.visibilityState === 'hidden') { closeDirect(); st.conn = 'paused'; invalidate(); }
+  else if (!es || st.conn === 'down') connectDirect();
 }

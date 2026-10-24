@@ -203,6 +203,8 @@ test('review findings: the final JSON block decides; a shell block before it doe
   const tilde = extractJson('~~~json\n{"t": 1}\n~~~');
   assert.equal(tilde.value.t, 1);
   assert.equal(extractJson('```js\nconst x = 1;\n```'), null, 'a block tagged with another language is not an artifact');
+  assert.equal(extractJson('```json\n{"ok": 1}\n``` (turn 1)').value.ok, 1, 'separated trailing text after the closing fence still closes it');
+  assert.ok(extractJson('```json\n{"ok": 1}\n```json\n{"x": 2}')?.error, 'an attached info string never closes a block');
 });
 
 test('review round two: an unclosed final fence is an error; the repair step\'s plain verdict works; repair never spends a round twice, and a corrected rejection respects the round budget', async () => {

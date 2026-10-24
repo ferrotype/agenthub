@@ -90,12 +90,16 @@ export function consistency(kind, v) {
   return errs;
 }
 
-/** Fenced blocks of a message, in order, with their info string: an opening fence may carry a language, a closing fence is bare. */
+/**
+ * Fenced blocks of a message, in order, with their info string. An opening fence may carry a
+ * language attached to it (```json); a closing fence is bare, or followed by separated trailing
+ * text (``` (end)), which some tools append after the block — an attached info string never closes.
+ */
 export function fencedBlocks(text) {
   const out = [];
   let open = null;
   for (const line of String(text || '').split(/\r?\n/)) {
-    const m = line.match(/^\s*(`{3,}|~{3,})\s*(\S*)\s*$/);
+    const m = line.match(/^\s*(`{3,}|~{3,})(\S*)(?:\s+(.*))?\s*$/);
     if (!open) { if (m) open = { fence: m[1][0], len: m[1].length, lang: (m[2] || '').toLowerCase(), lines: [] }; continue; }
     if (m && m[1][0] === open.fence && m[1].length >= open.len && !m[2]) { out.push({ lang: open.lang, body: open.lines.join('\n').trim() }); open = null; }
     else open.lines.push(line);

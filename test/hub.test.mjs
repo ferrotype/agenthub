@@ -241,7 +241,7 @@ test('run controls: advance, swap, message, retry-checks, delete', async () => {
   r = await H.api(`/api/runs/${run.id}/swap`, { a: 'implementer', b: 'reviewer' });
   assert.equal(r.body.bindings.implementer, `codex:${B}`); assert.equal(r.body.expecting.sessionId, `claude:${A}`, 'expecting follows the role');
   r = await H.api(`/api/runs/${run.id}/retry-checks`, {});
-  assert.equal(r.status, 200); assert.equal(r.body.checks[0].id, 'verdict-present');
+  assert.equal(r.status, 200); assert.equal(r.body.checks[0].id, 'review-schema');
   assert.equal((await H.api(`/api/runs/${run.id}/swap`, { a: 'x', b: 'y' })).status, 400);
   assert.equal((await H.api(`/api/runs/nope/stop`, {})).status, 404);
   assert.equal((await H.api(`/api/runs/${run.id}/delete`, {})).status, 200);

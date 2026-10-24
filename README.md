@@ -29,9 +29,21 @@ implementer / reviewer loops between two sessions across the two tools.
   `~/.agenthub/flows/`): steps bound to roles, prompts as templates, **checks** after each step
   (shell command such as the test suite, regex on the message, an LLM judgement, git-clean) and
   **routing** by speaker, verdict regex, check results, an LLM router, or a default — with bounded
-  loops. Built in: `implement-review` (implementer / reviewer until `APPROVED`, optional
-  `gh pr review`), `plan-implement-review`, `ping-pong` (roles alternate every turn), `relay`,
-  `review-only`. Roles can be swapped mid-run; a run can be advanced to any step by hand.
+  loops. Built in: `design-review` (an architect writes a solution design, the reviewer
+  challenges it until it approves), `plan-implement-review` (a structured plan, reviewed by the
+  reviewer against the repository before the implementer executes it, then reviewed increments),
+  `implement-review` (implementer / reviewer until approved, optional `gh pr review`), `ping-pong`
+  (roles alternate every turn), `relay`, `review-only`. Roles can be swapped mid-run; a run can be
+  advanced to any step by hand.
+* **Structured artifacts.** Plans, reviews and designs are JSON blocks that follow a schema
+  (`flows/schemas/plan.v1.json`, `review.v1.json`, `design.v1.json`); the prompt carries the
+  format guide (`flows/blueprints/*.md`, injected as `{{blueprint.plan}}` …). A `schema` check
+  validates the block and keeps the artifact on the run (`run.artifacts`, rendered on the run
+  page and available to later prompts as `{{artifacts.plan}}`, `{{artifacts.review}}`,
+  `{{artifacts.design}}`); `route.field` routes on a field of it, e.g. the review `verdict`
+  (`approve` / `changes_requested` / `blocked`). A malformed block loops back to a short
+  "fix the format" step with the validator's itemised errors; no model judges content, and the
+  hub's own model is never asked whether a plan or a review is good.
 * **Thinks with an LLM** (pi-ai, `@earendil-works/pi-ai`): after every turn a cheap model
   (`openai-codex/gpt-5.6-luna` through your ChatGPT plan by default, or an AI gateway model via
   `AGENTHUB_MODEL`) writes a gist/state for the turn, keeps a rolling summary per session, refreshes

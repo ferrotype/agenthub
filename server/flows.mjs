@@ -16,7 +16,11 @@ import { normalizeLaunch, launchCommand, readyPrompt, startProcess, newLaunchId,
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUILTIN_DIR = path.join(__dirname, '..', 'flows');
-const CHECK_TYPES = ['shell', 'regex', 'llm', 'git-clean'];
+import { loadSchemas, loadBlueprints, validate as validateArtifact, extractJson, consistency, renderArtifact } from './schema.mjs';
+
+const CHECK_TYPES = ['shell', 'regex', 'llm', 'git-clean', 'schema'];
+export const SCHEMAS = loadSchemas();
+export const BLUEPRINTS = loadBlueprints();
 
 // ---------------------------------------------------------------- templating
 function lookup(ctx, p) { return p.split('.').reduce((o, k) => (o == null ? undefined : o[k]), ctx); }
@@ -87,15 +91,17 @@ export function validateFlow(flow) {
     if (r.checks !== undefined && (typeof r.checks !== 'object' || Array.isArray(r.checks))) errors.push(`step ${s.id}: route.checks must be an object`);
     if (r.bySpeaker !== undefined && (typeof r.bySpeaker !== 'object' || Array.isArray(r.bySpeaker))) errors.push(`step ${s.id}: route.bySpeaker must be an object`);
     if (r.llm !== undefined && (typeof r.llm !== 'object' || typeof r.llm.options !== 'object')) errors.push(`step ${s.id}: route.llm needs an options object`);
+    if (r.field !== undefined && (typeof r.field !== 'object' || typeof r.field.path !== 'string' || !r.field.map || typeof r.field.map !== 'object')) errors.push(`step ${s.id}: route.field needs { path, map }`);
     if (s.listen !== undefined && !Array.isArray(s.listen)) errors.push(`step ${s.id}: listen must be an array of roles`);
     if (s.checks !== undefined && !Array.isArray(s.checks)) errors.push(`step ${s.id}: checks must be an array of check ids`);
-    const targets = [s.next, s.onExhausted, r.default, r.checks?.all_pass, r.checks?.any_fail, ...(Array.isArray(r.verdict) ? r.verdict : []).map((v) => v.to), ...Object.values(r.bySpeaker && typeof r.bySpeaker === 'object' ? r.bySpeaker : {}), ...Object.keys(r.llm?.options && typeof r.llm.options === 'object' ? r.llm.options : {})].filter(Boolean);
+    const targets = [s.next, s.onExhausted, r.default, r.checks?.all_pass, r.checks?.any_fail, ...(Array.isArray(r.verdict) ? r.verdict : []).map((v) => v.to), ...Object.values(r.bySpeaker && typeof r.bySpeaker === 'object' ? r.bySpeaker : {}), ...Object.keys(r.llm?.options && typeof r.llm.options === 'object' ? r.llm.options : {}), ...Object.values(r.field?.map && typeof r.field.map === 'object' ? r.field.map : {})].filter(Boolean);
     for (const t of targets) if (!ids.has(t)) errors.push(`step ${s.id}: route target ${t} does not exist`);
     if (!s.terminal && !targets.length) errors.push(`step ${s.id}: no next/route and not terminal`);
   }
   for (const [id, c] of Object.entries(flow.checks || {})) {
     if (!c || !CHECK_TYPES.includes(c.type)) { errors.push(`check ${id}: type must be one of ${CHECK_TYPES.join(', ')}`); continue; }
     if (c.type === 'regex') { try { new RegExp(String(c.pattern), c.flags || ''); } catch (e) { errors.push(`check ${id}: bad regex: ${e.message}`); } }
+    if (c.type === 'schema' && !SCHEMAS.has(c.schema)) errors.push(`check ${id}: unknown schema "${c.schema}" (known: ${[...SCHEMAS.keys()].join(', ')})`);
   }
   return errors;
 }
@@ -256,6 +262,7 @@ export class FlowEngine {
       id, flowId, flow: structuredClone(snapshot), status: freshRoles.length ? 'starting' : 'running', outcome: null,
       bindings: { ...bindings }, params: p, step: null, expecting: null, visits: {},
       createdAt: Date.now(), endedAt: null, hold: hold ?? flow.hold === true, history: [], lastMessage: '', lastChecks: null,
+      artifacts: { plan: null, design: null, reviews: [] }, lastArtifact: null,
       launch: freshRoles.length ? {} : null,
       workspace: ws ? { mode: ws.mode, root: ws.root, repoName: ws.repoName, base: ws.base, baseCommit: ws.baseCommit, branch: ws.branch, trees: ws.trees.map((t) => ({ roles: t.roles, branch: t.branch, path: t.path, state: 'planned' })) } : null,
     };
@@ -463,7 +470,31 @@ export class FlowEngine {
       run: { id: run.id, round: run.visits[step.id] || 0, fromRound: extra.fromStep ? (run.visits[extra.fromStep] || 0) : 0, exchanges: run.history.filter((h) => h.event === 'message').length, step: step.id },
       step: { id: step.id, label: step.label }, flow: { id: run.flow.id, name: run.flow.name },
       message: extra.message || '', checks: extra.checksText || '',
+      artifacts: this.artifactsCtx(run), artifact: run.lastArtifact ? renderArtifact(run.lastArtifact.kind, run.lastArtifact.value) : '',
+      blueprint: BLUEPRINTS,
     };
+  }
+
+  /** Latest artifact of each kind, rendered as markdown for prompts ({{artifacts.plan}} …). */
+  artifactsCtx(run) {
+    const a = run.artifacts || {};
+    const last = Array.isArray(a.reviews) && a.reviews.length ? a.reviews[a.reviews.length - 1] : null;
+    return {
+      plan: a.plan ? renderArtifact('plan', a.plan.value) : '',
+      design: a.design ? renderArtifact('design', a.design.value) : '',
+      review: last ? renderArtifact('review', last.value) : '',
+    };
+  }
+
+  /** A validated artifact from this turn: stored on the run (plans and designs replace, reviews accumulate) and in the history. */
+  storeArtifact(run, step, session, kind, value) {
+    run.artifacts ||= { plan: null, design: null, reviews: [] };
+    const entry = { kind, step: step.id, role: this.roleOf(run, session.id), sessionId: session.id, round: run.visits[step.id] || 0, ts: Date.now(), value };
+    if (kind === 'review') { run.artifacts.reviews.push({ ...entry, subject: value.subject || null, verdict: value.verdict, items: Array.isArray(value.items) ? value.items.length : 0 }); if (run.artifacts.reviews.length > 50) run.artifacts.reviews.splice(0, run.artifacts.reviews.length - 50); }
+    else run.artifacts[kind] = entry;
+    run.lastArtifact = { kind, step: step.id, value };
+    const summary = kind === 'review' ? `${value.verdict} with ${Array.isArray(value.items) ? value.items.length : 0} item(s)` : kind === 'plan' ? `${(value.steps || []).length} step(s): ${value.title || ''}` : `${value.title || ''}: ${value.decision?.option || ''}`;
+    this.history(run, { step: step.id, role: entry.role, sessionId: session.id, event: 'artifact', kind, note: summary });
   }
 
   history(run, entry) {
@@ -566,6 +597,7 @@ export class FlowEngine {
     if (this.routing.has(run.id)) { this.hub.log(`run ${run.id}: a turn is already being routed; ignoring a second Stop from ${session.id}`); return null; }
     const step = this.stepOf(run, run.expecting.stepId);
     const gen = this.genOf(run);
+    if (run.lastArtifact && run.lastArtifact.step !== step.id) run.lastArtifact = null;
     this.routing.add(run.id); this.busy(run.id);
     try {
       run.lastMessage = message;
@@ -613,6 +645,18 @@ export class FlowEngine {
             if (r.skipped || typeof r.pass !== 'boolean') { res.skipped = true; res.pass = null; res.detail = r.reason || 'no boolean verdict from the model'; }
             else { res.pass = r.pass; res.detail = r.reason || ''; }
           } catch (err) { res.skipped = true; res.pass = null; res.detail = `llm error: ${err.message}`; }
+        } else if (def.type === 'schema') {
+          const schema = SCHEMAS.get(def.schema);
+          const ex = extractJson(message);
+          if (!schema) { res.skipped = true; res.detail = `unknown schema ${def.schema}`; }
+          else if (!ex) {
+            if (def.strict === false) { res.skipped = true; res.detail = `no \`\`\`json block in the message (lenient: not required)`; }
+            else { res.pass = false; res.detail = `no \`\`\`json block found. End the message with one fenced json block that follows ${def.schema}.`; }
+          } else {
+            const errs = [...validateArtifact(schema, ex.value), ...consistency(schema.kind, ex.value)];
+            if (errs.length) { res.pass = false; res.detail = `${def.schema}: ${errs.length} problem(s)\n${errs.map((e) => `${e.path}: ${e.message}`).join('\n')}`; }
+            else { res.pass = true; this.storeArtifact(run, step, session, schema.kind, ex.value); res.detail = `${def.schema} ok${schema.kind === 'review' ? ` — ${ex.value.verdict}, ${(ex.value.items || []).length} item(s)` : schema.kind === 'plan' ? ` — ${(ex.value.steps || []).length} step(s)` : ''}`; }
+          }
         } else if (def.type === 'git-clean') {
           const cwd = render(def.cwd || '', ctx) || session.cwd;
           if (!cwd || !fs.existsSync(cwd)) { res.pass = false; res.detail = `cwd missing: ${cwd}`; }
@@ -638,6 +682,11 @@ export class FlowEngine {
     const maxVisits = Number(render(String(step.maxVisits ?? ''), ctx)) || 0;
     let d = null;
     if (r.bySpeaker) { const role = this.roleOf(run, speaker.id); if (role && r.bySpeaker[role]) d = { to: r.bySpeaker[role], by: 'speaker', reason: `${role} spoke` }; }
+    if (!d && r.field && run.lastArtifact && run.lastArtifact.step === step.id) {
+      const v = lookup(run.lastArtifact.value, r.field.path);
+      const to = v !== undefined && v !== null ? r.field.map[String(v)] : undefined;
+      if (to) d = { to, by: 'field', reason: `${r.field.path} = ${JSON.stringify(v)}` };
+    }
     if (!d && Array.isArray(r.verdict)) {
       for (const v of r.verdict) if (new RegExp(v.pattern, v.flags || 'i').test(text.slice(0, 400))) { d = { to: v.to, by: 'verdict', reason: `matched /${v.pattern}/` }; break; }
     }

@@ -1,0 +1,124 @@
+{
+  "$id": "review.v1",
+  "kind": "review",
+  "title": "Structured review",
+  "type": "object",
+  "required": [
+    "schema",
+    "verdict",
+    "summary",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "review.v1"
+    },
+    "subject": {
+      "type": "string",
+      "enum": [
+        "plan",
+        "code",
+        "design"
+      ]
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "approve",
+        "changes_requested",
+        "blocked"
+      ]
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 5
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "severity",
+          "kind",
+          "title",
+          "detail"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,32}$"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "blocker",
+              "major",
+              "minor",
+              "nit"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "bug",
+              "missing-test",
+              "design",
+              "security",
+              "performance",
+              "correctness",
+              "clarity",
+              "scope",
+              "question",
+              "other"
+            ]
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lines": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "minItems": 1,
+            "maxItems": 2
+          },
+          "step": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 3
+          },
+          "detail": {
+            "type": "string",
+            "minLength": 3
+          },
+          "suggestion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "notes": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

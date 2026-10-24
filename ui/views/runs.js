@@ -186,6 +186,42 @@ function checkResult(c, key) {
   </li>`;
 }
 
+const sevChip = (s) => html`<span class="${cls('chip', `chip-sev-${s || 'nit'}`)}">${s || '?'}</span>`;
+const whereOf = (it) => (it.file ? `${it.file}${Array.isArray(it.lines) && it.lines.length ? `:${it.lines.join('-')}` : ''}` : it.step ? `step ${it.step}` : '');
+function reviewItems(items) {
+  const list = F.arr(items);
+  if (!list.length) return html`<p class="dim">No items.</p>`;
+  return html`<ol class="art-items">${list.map((it) => html`<li class="art-item"><div class="art-head">${sevChip(it.severity)}<span class="chip">${it.kind || 'other'}</span>${whereOf(it) ? html`<span class="mono art-where">${whereOf(it)}</span>` : ''}<strong>${it.title || it.id}</strong><span class="dim mono">${it.id}</span></div>${it.detail ? html`<div class="md art-detail">${raw(md(String(it.detail)))}</div>` : ''}${it.suggestion ? html`<p class="art-sugg"><span class="dim">Suggestion:</span> ${it.suggestion}</p>` : ''}</li>`)}</ol>`;
+}
+function planView(p) {
+  return html`<p class="art-goal">${p.goal || ''}</p>
+    <ol class="art-steps">${F.arr(p.steps).map((s) => html`<li class="art-step"><div class="art-head"><strong>${s.title || s.id}</strong><span class="dim mono">${s.id}</span>${F.arr(s.dependsOn).length ? html`<span class="chip" title="Depends on">after ${s.dependsOn.join(', ')}</span>` : ''}</div>${F.arr(s.files).length ? html`<ul class="art-files">${s.files.map((f) => html`<li><span class="mono">${f.path}</span> — ${f.change}</li>`)}</ul>` : ''}${s.details ? html`<p>${s.details}</p>` : ''}<p class="dim">Verify: <span class="mono">${s.verify || '—'}</span></p></li>`)}</ol>
+    ${F.arr(p.verification).length ? html`<p><span class="dim">Verification:</span> ${p.verification.join(' · ')}</p>` : ''}
+    ${F.arr(p.risks).length ? html`<ul class="art-risks">${p.risks.map((r) => html`<li>${r.risk}${r.mitigation ? html` <span class="dim">— ${r.mitigation}</span>` : ''}</li>`)}</ul>` : ''}
+    ${F.arr(p.openQuestions).length ? html`<p><span class="dim">Open questions:</span> ${p.openQuestions.join(' · ')}</p>` : ''}`;
+}
+function designView(d) {
+  return html`<p class="art-goal">${d.problem || ''}</p>
+    ${F.arr(d.options).length ? html`<p class="dim">Options considered</p><ul>${d.options.map((o) => html`<li><strong>${o.name}</strong>: ${o.summary}</li>`)}</ul>` : ''}
+    <p><span class="dim">Decision:</span> <strong>${d.decision?.option || ''}</strong> — ${d.decision?.rationale || ''}</p>
+    ${F.arr(d.components).length ? html`<ul class="art-files">${d.components.map((c) => html`<li><strong>${c.name}</strong>: ${c.responsibility}${F.arr(c.files).length ? html` <span class="mono dim">${c.files.join(', ')}</span>` : ''}</li>`)}</ul>` : ''}
+    ${F.arr(d.acceptance).length ? html`<p><span class="dim">Acceptance:</span> ${d.acceptance.join(' · ')}</p>` : ''}
+    ${F.arr(d.openQuestions).length ? html`<p><span class="dim">Open questions:</span> ${d.openQuestions.join(' · ')}</p>` : ''}`;
+}
+/** Structured artifacts (plan, design, latest review) when the flow uses schema checks. */
+function artifactsSection(run) {
+  const a = run.artifacts;
+  const reviews = F.arr(a?.reviews);
+  if (!a || (!a.plan && !a.design && !reviews.length)) return '';
+  const last = reviews.at(-1);
+  return html`<section class="run-artifacts">
+    ${secHead('Artifacts', { level: 3, meta: reviews.length ? F.plural(reviews.length, 'review') : null })}
+    ${a.design?.value ? html`<details class="art" open><summary>Design: ${a.design.value.title || ''}</summary>${designView(a.design.value)}</details>` : ''}
+    ${a.plan?.value ? html`<details class="art" open><summary>Plan: ${a.plan.value.title || ''} <span class="dim">(${F.plural(F.arr(a.plan.value.steps).length, 'step')})</span></summary>${planView(a.plan.value)}</details>` : ''}
+    ${last?.value ? html`<details class="art" open><summary>Review${last.subject ? ` of the ${last.subject}` : ''} round ${last.round}: <strong>${String(last.verdict || '').replace('_', ' ')}</strong> <span class="dim">(${F.plural(F.arr(last.value.items).length, 'item')})</span></summary><p>${last.value.summary || ''}</p>${reviewItems(last.value.items)}</details>` : ''}
+  </section>`;
+}
+
 function checksSection(run, flow) {
   const by = latestChecksByStep(run);
   const steps = F.arr(flow?.steps).filter((s) => F.arr(s.checks).length || by.has(s.id));
@@ -590,6 +626,7 @@ function paramsPanel(run, flow) {
 function flowPanel(run, flow) {
   return html`${flow ? html`<div class="run-strip">${pipelineStrip(flow, run)}</div><div class="panel panel-flush">${flowDiagram(flow, { run, key: `run-${run.id}` })}</div>
       <details class="disclosure"><summary>Steps and routes as text</summary>${routesText(flow)}</details>` : empty(`Flow “${run.flowId}” is not available.`, 'The run continues; only the picture is missing.')}
+    ${artifactsSection(run)}
     ${checksSection(run, flow) || html`<section>${secHead('Checks', { level: 3 })}<p class="dim">This flow has no checks.</p></section>`}`;
 }
 

@@ -334,6 +334,17 @@ function seedRuns() {
     params: { task: TASK_R2, testCommand: 'pnpm test checkout', maxRounds: 4, postToGithub: false },
     step: 'finish', expecting: null, visits: { implement: 1, review: 2, fix: 1, finish: 1 },
     createdAt: ago(190), endedAt: ago(100), outcome: 'approved',
+    artifacts: {
+      plan: null, design: null,
+      reviews: [
+        { kind: 'review', step: 'review', role: 'reviewer', round: 1, ts: Date.now() - 50 * 60000, subject: 'code', verdict: 'changes_requested', items: 2,
+          value: { schema: 'review.v1', subject: 'code', verdict: 'changes_requested', summary: 'The limiter works but one path bypasses it and bursts are untested.',
+            items: [
+              { id: 'r1', severity: 'major', kind: 'bug', file: 'server/hub.mjs', lines: [412, 418], step: null, title: 'Mailbox posts skip the bucket', detail: 'handleMailbox calls addMessage directly, so a runaway poller is not limited.', suggestion: 'Route it through the bucket check.' },
+              { id: 'r2', severity: 'minor', kind: 'missing-test', file: 'test/hub.test.mjs', lines: null, step: null, title: 'No burst test', detail: 'Nothing exercises the 429 path.', suggestion: 'Post 100 events and assert the tail gets 429.' } ], notes: null } },
+        { kind: 'review', step: 'review', role: 'reviewer', round: 2, ts: Date.now() - 20 * 60000, subject: 'code', verdict: 'approve', items: 1,
+          value: { schema: 'review.v1', subject: 'code', verdict: 'approve', summary: 'Both items addressed; the burst test covers the limit.',
+            items: [ { id: 'r3', severity: 'nit', kind: 'clarity', file: 'server/hub.mjs', lines: [401], step: null, title: 'Name the constant', detail: 'BUCKET_SIZE reads better than 60.', suggestion: null } ], notes: null } } ] },
     history: [
       { ts: ago(190), step: 'implement', role: 'implementer', sessionId: S4, event: 'started' },
       { ts: ago(190), step: 'implement', role: 'implementer', sessionId: S4, event: 'delivered', message: TASK_R2, transport: 'codex-queue' },

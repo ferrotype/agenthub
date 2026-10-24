@@ -42,9 +42,31 @@
       "default": 4
     },
     "humanReview": {
-      "type": "text",
-      "label": "Pause for your review: off, plan (plan reviews only) or all (every review)",
-      "default": "off"
+      "type": "select",
+      "label": "Pause for your review",
+      "default": "off",
+      "options": [
+        {
+          "value": "off",
+          "label": "off"
+        },
+        {
+          "value": "plan-findings",
+          "label": "plan reviews with findings"
+        },
+        {
+          "value": "plan-all",
+          "label": "every plan review"
+        },
+        {
+          "value": "findings",
+          "label": "plan and code reviews with findings"
+        },
+        {
+          "value": "all",
+          "label": "every review"
+        }
+      ]
     }
   },
   "hold": false,
@@ -135,7 +157,9 @@
       "gate": {
         "param": "humanReview",
         "values": [
-          "plan",
+          "plan-findings",
+          "plan-all",
+          "findings",
           "all"
         ]
       }
@@ -172,7 +196,9 @@
       "gate": {
         "param": "humanReview",
         "values": [
-          "plan",
+          "plan-findings",
+          "plan-all",
+          "findings",
           "all"
         ]
       }
@@ -206,7 +232,7 @@
       "id": "review",
       "role": "reviewer",
       "label": "Review code",
-      "prompt": "[agent-hub] You are the REVIEWER in flow run {{run.id}} (code review round {{run.round}} of {{params.maxRounds}}). Task: {{params.task}}\nThe agreed plan:\n\n{{artifacts.plan}}\n\nThe implementer ({{roles.implementer.agent}}) reported:\n---\n{{message}}\n---\n{{#if checks}}Hub checks on that tree:\n{{checks}}\n\n{{/if}}Review the real changes in {{roles.implementer.cwd}}: run `git -C \"{{roles.implementer.cwd}}\" status --short`, `git -C \"{{roles.implementer.cwd}}\" diff` (and `diff --cached`, `log -n 5`), read the touched files. Look for bugs, missing or weak tests, regressions, deviations from the plan. Do NOT edit files there. Give file paths and line numbers; set \"subject\" to \"code\".\n\n{{blueprint.review}}",
+      "prompt": "[agent-hub] You are the REVIEWER in flow run {{run.id}} (code review round {{run.round}} of {{params.maxRounds}}). Task: {{params.task}}\nThe agreed plan:\n\n{{artifacts.plan}}\n\nThe implementer ({{roles.implementer.agent}}) reported:\n---\n{{message}}\n---\n{{#if checks}}Hub checks on that tree:\n{{checks}}\n\n{{/if}}Review the real changes in {{roles.implementer.cwd}}: run `git -C \"{{roles.implementer.cwd}}\" status --short`, `git -C \"{{roles.implementer.cwd}}\" diff` (and `diff --cached`, `log -n 5`), read the touched files. Look for bugs, missing or weak tests, regressions, deviations from the plan. For code findings, make file paths relative to the implementer workspace {{roles.implementer.cwd}}, including when it is a repository subdirectory; use null file/lines when there is no source location. Do NOT edit files there. Give file paths and line numbers; set \"subject\" to \"code\".\n\n{{blueprint.review}}",
       "checks": [
         "review-schema"
       ],
@@ -232,6 +258,7 @@
       "gate": {
         "param": "humanReview",
         "values": [
+          "findings",
           "all"
         ]
       }
@@ -267,6 +294,7 @@
       "gate": {
         "param": "humanReview",
         "values": [
+          "findings",
           "all"
         ]
       }

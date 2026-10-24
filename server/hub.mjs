@@ -25,6 +25,7 @@ import { observedModel, modelCatalog } from './models.mjs';
 import { readTranscript, ingestTranscript, recordStopEntry } from './transcript.mjs';
 import { providers as launchProviders, which } from './launch.mjs';
 import { gitInfo, readClaudeRegistry, readCodexSessionNames, codexQueue, spawnSession, claudeTrusts, readCodexThreads, readRolloutMeta } from './adapters.mjs';
+import { reviewContext } from './review-context.mjs';
 import { repoInfo, createWorktree, removeWorktree, repoRootOf, mainRootOf } from './git.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -79,6 +80,11 @@ const clip = (s, n = MAX_TEXT) => { const t = asText(s); return t.length > n ? `
 const preview = (s, n = 140) => asText(s).replace(/\s+/g, ' ').trim().slice(0, n);
 const HELPER_PROMPT = /^\s*This is an app-generated request/i; // ChatGPT app helper forks (suggested next message etc.)
 const MAX_DELIVERY_TEXT = 40_000; // one hook answer or mailbox wake: pipes and prompts have limits
+const promptHash = (text) => crypto.createHash('sha256').update(text).digest('hex');
+const outboxText = (items) => {
+  const joined = items.map((it) => it.text).join('\n\n');
+  return joined.length > MAX_DELIVERY_TEXT ? `${joined.slice(0, MAX_DELIVERY_TEXT)}\n\n[agenthub: ${joined.length - MAX_DELIVERY_TEXT} more characters were cut; open the hub for the full text]` : joined;
+};
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const safeId = (v) => typeof v === 'string' && ID_RE.test(v) && !/(^|:)(__proto__|constructor|prototype)$/.test(v);
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -202,6 +208,7 @@ class Hub {
     const queued = this.archiveQueue.find((x) => x.id === id);
     if (queued) Object.assign(queued, fields);
     this.messageUpdates.set(id, { ...(this.messageUpdates.get(id) || {}), ...fields });
+    if (s) this.emit('message', { sessionId: s.id, message: m || { id, ...fields }, update: true });
   }
 
   /**
@@ -418,14 +425,29 @@ class Hub {
     this.emit('session', s);
   }
 
-  takeOutbox(s, transport = null) {
-    if (!s.outbox?.length || (s.muted && !transport)) return null; // muted: nothing is injected until unmuted
-    const items = s.outbox.splice(0, s.outbox.length);
+  takeOutbox(s, transport = null, items = s.outbox) {
+    if (!items?.length || (s.muted && !transport)) return null; // muted: nothing is injected until unmuted
+    const ids = new Set(items.map((it) => it.id));
+    s.outbox = s.outbox.filter((it) => !ids.has(it.id));
+    const text = outboxText(items);
     const t = now();
-    for (const it of items) this.noteMessage(it.id, { deliveredAt: t, transport: transport || it.transport || 'outbox' }, s);
+    let offset = 0;
+    for (const it of items) {
+      this.noteMessage(it.id, { deliveredAt: t, transport: transport || it.transport || 'outbox' }, s);
+      // An instruction entirely beyond the delivery cap cannot own a reply.
+      if (offset < MAX_DELIVERY_TEXT) this.expectCompletionReply(s, it, text);
+      offset += it.text.length + 2;
+    }
     this.save();
-    const joined = items.map((it) => it.text).join('\n\n');
-    return joined.length > MAX_DELIVERY_TEXT ? `${joined.slice(0, MAX_DELIVERY_TEXT)}\n\n[agenthub: ${joined.length - MAX_DELIVERY_TEXT} more characters were cut; open the hub for the full text]` : joined;
+    return text;
+  }
+
+  /** Only an actually delivered terminal prompt owns the next Stop, even after unbinding. */
+  expectCompletionReply(s, item, deliveredText) {
+    delete s.completionReply;
+    // Fingerprint the exact transport payload, including batching and truncation, without
+    // duplicating up to 40k of prompt text in every public session/state update.
+    if (item.type === 'final' && this.runs[item.runId]) s.completionReply = { runId: item.runId, messageId: item.id, promptHash: promptHash(deliveredText) };
   }
 
   /** Hide a session that is not a conversation of its own: an app helper fork or a sub-agent thread (Guardian review, spawned sub-thread, compaction). */
@@ -468,7 +490,7 @@ class Hub {
    * is often flushed after the Stop hook fires), then read the transcript a few times as it settles.
    */
   captureStop(s, msg, text) {
-    const run = this.flows.runOf(s.id);
+    const run = (msg.meta?.completionPromptId && this.runs[msg.meta.runId]) || this.flows.runOf(s.id);
     if (!run) return;
     try { recordStopEntry(this.db, s, { messageId: msg.id, text, runId: run.id, role: this.flows.roleOf(run, s.id) }); }
     catch (err) { this.log(`run ${run.id}: could not cache the final message of ${s.id}: ${err.message}`); }
@@ -515,9 +537,10 @@ class Hub {
     const mb = this.mailboxes.get(s.id);
     if (mb) { const text = this.takeOutbox(s, 'mailbox'); mb.resolve({ id: 0, text }); this.setStatus(s, 'working'); this.log(`→ ${s.id} flushed ${text.length} chars via mailbox`); return 'mailbox'; }
     if (s.agent === 'codex' && s.status !== 'ended') {
-      const text = s.outbox.map((it) => it.text).join('\n\n');
+      const items = [...s.outbox];
+      const text = outboxText(items);
       const r = await codexQueue(s.sessionId, text);
-      if (r.ok) { this.takeOutbox(s, 'codex-queue'); this.log(`→ ${s.id} flushed via codex queue`); return 'codex-queue'; }
+      if (r.ok) { this.takeOutbox(s, 'codex-queue', items); this.log(`→ ${s.id} flushed via codex queue`); return 'codex-queue'; }
     }
     return null;
   }
@@ -535,7 +558,9 @@ class Hub {
       if (dropped.length) this.log(`${sessionId}: dropped ${dropped.length} superseded run message(s)`);
     }
     const m = this.addMessage(s, { kind, text, meta, direction: 'in' });
-    const done = (transport) => { const f = { transport, deliveredAt: now() }; Object.assign(m, f); this.noteMessage(m.id, f); this.save(); this.emit('session', s); this.log(`→ ${sessionId} via ${transport}: ${preview(text, 80)}`); return transport; };
+    const deliveredText = clip(text, MAX_DELIVERY_TEXT);
+    const done = (transport) => { const f = { transport, deliveredAt: now() }; this.noteMessage(m.id, f, s); this.expectCompletionReply(s, { id: m.id, ...meta }, deliveredText); this.save(); this.emit('session', s); this.log(`→ ${sessionId} via ${transport}: ${preview(text, 80)}`); return transport; };
+    const queued = (transport) => { this.noteMessage(m.id, { transport }, s); return transport; };
     const notYet = this.awaitingReady(s); // a launched session's READY turn: queue for its Stop, never wake or push
 
     const item = { id: m.id, text, runId: meta.runId, type: meta.type || kind };
@@ -543,29 +568,29 @@ class Hub {
       s.outbox.push({ ...item, transport: 'outbox-muted' });
       this.save(); this.emit('session', s);
       this.log(`→ ${sessionId} queued (muted); delivered when unmuted`);
-      return 'muted';
+      return queued('muted');
     }
 
     const hold = this.holds.get(sessionId);
     if (hold) {
       if (hold.dead()) { this.log(`${sessionId}: its held Stop hook is gone (client left); not using it`); hold.resolve(undefined); }
-      else { hold.resolve({ decision: 'block', reason: clip(text, MAX_DELIVERY_TEXT) }); return done('stop-hook'); }
+      else { hold.resolve({ decision: 'block', reason: deliveredText }); return done('stop-hook'); }
     }
 
     if (!meta.passive && !notYet) {
       const mb = this.mailboxes.get(sessionId);
-      if (mb && s.status === 'idle' && !this.stopping.has(sessionId)) { mb.resolve({ id: m.id, text: clip(text, MAX_DELIVERY_TEXT) }); this.setStatus(s, 'working'); return done('mailbox'); }
+      if (mb && s.status === 'idle' && !this.stopping.has(sessionId)) { mb.resolve({ id: m.id, text: deliveredText }); this.setStatus(s, 'working'); return done('mailbox'); }
     }
 
     if (s.status === 'working' || s.status === 'waiting' || this.stopping.has(sessionId) || notYet) {
       s.outbox.push({ ...item, transport: 'outbox-at-stop' });
       this.save(); this.emit('session', s);
       this.log(`→ ${sessionId} queued (session is ${s.status}); injected when its turn ends`);
-      return 'outbox-at-stop';
+      return queued('outbox-at-stop');
     }
 
     if (!meta.passive && s.status !== 'ended' && s.agent === 'codex') {
-      const r = await codexQueue(s.sessionId, clip(text, MAX_DELIVERY_TEXT));
+      const r = await codexQueue(s.sessionId, deliveredText);
       if (r.ok) return done('codex-queue');
       this.log(`codex queue failed for ${sessionId}: ${r.error}`);
     }
@@ -577,7 +602,7 @@ class Hub {
       const inactive = s.status === 'ended';
       this.alert({ level: 'warn', sessionId, runId: meta.runId, title: `${s.agent} "${s.name || s.project || s.sessionId.slice(0, 8)}" ${inactive ? 'is inactive' : 'cannot be reached'} — run ${meta.runId} waits for its next prompt`, detail: inactive ? 'Resume this session with the same session ID to receive the queued message.' : s.agent === 'codex' ? `No Codex process has this thread loaded (codex queue found nothing). Open it in the ChatGPT app or with \`codex resume ${s.sessionId}\` and the message is injected at its next prompt.` : 'No mailbox poller answered. Type anything in that session, or install the hooks user-level so idle sessions can be woken.', key: `unreachable:${sessionId}:${m.id}` });
     }
-    return 'outbox-next-prompt';
+    return queued('outbox-next-prompt');
   }
 
   waitForHold(sessionId, req, res) {
@@ -619,6 +644,12 @@ class Hub {
       return {};
     }
     this.recent.set(s.id, { key: dedupKey, at: now(), warnedAt: prev?.warnedAt || 0 });
+    // A new human turn, interruption or session restart must not inherit an old completion.
+    // Codex queue may report the delivered instruction itself as UserPromptSubmit.
+    if (s.completionReply && (['sessionstart', 'interrupt', 'sessionend'].includes(key)
+      || (key === 'userpromptsubmit' && (s.completionReply.promptHash
+        ? promptHash(input.prompt || '') !== s.completionReply.promptHash
+        : input.prompt !== this.db.message(s.completionReply.messageId)?.text)))) delete s.completionReply;
     s.lastEventAt = now(); s.lastEvent = ev; s.hookSeen = true; s.statusSource = 'hook';
     if (s.status === 'ended' && key !== 'sessionend') { s.endedAt = null; s.endReason = null; } // any later event revives it
     // The first hook of a session the hub launched for a flow role binds it (and starts the run once every role is in).
@@ -643,7 +674,8 @@ class Hub {
       case 'userpromptsubmit': {
         s.turns += 1; s.attention = null;
         this.setStatus(s, 'working');
-        this.addMessage(s, { kind: 'user', text: input.prompt || '' });
+        const meta = this.awaitingReady(s) ? { launchPrompt: true, runId: s.launch.runId, role: s.launch.role } : null;
+        this.addMessage(s, { kind: 'user', text: input.prompt || '', ...(meta ? { meta } : {}) });
         if (!s.helper && HELPER_PROMPT.test(input.prompt || '')) {
           // The ChatGPT app forks a short helper thread per turn ("suggest a next message"); it is not a conversation.
           this.markHelper(s, 'app helper', { name: 'app helper (suggested next message)' });
@@ -668,11 +700,15 @@ class Hub {
       }
       case 'stop': {
         const text = input.last_assistant_message || '';
+        const completion = s.completionReply;
+        delete s.completionReply; // one delivered instruction, at most one final reply
+        const completionMeta = completion && !this.flows.runOf(s.id) && this.runs[completion.runId]?.status === 'done'
+          ? { runId: completion.runId, completionPromptId: completion.messageId } : {};
         s.attention = null;
         // A launched session's first turn only answers the READY prompt: it never advances the flow.
         const readyTurn = this.awaitingReady(s);
         if (s.launch && !s.launch.ready) { s.launch.ready = true; s.launch.readyAt = now(); const lr = this.runs[s.launch.runId]; const L = lr?.launch?.[s.launch.role]; if (L) L.readyAt = s.launch.readyAt; }
-        const msg = this.addMessage(s, { kind: 'assistant', text, meta: { stopHookActive: !!input.stop_hook_active, turnId: input.turn_id, ...(readyTurn ? { launchReady: true } : {}) } });
+        const msg = this.addMessage(s, { kind: 'assistant', text, meta: { stopHookActive: !!input.stop_hook_active, turnId: input.turn_id, ...completionMeta, ...(readyTurn ? { launchReady: true } : {}) } });
         this.setStatus(s, 'idle');
         this.brain.onTurn(s);
         for (const ms of [0, 2000]) setTimeout(() => { try { this.observeModel(s); } catch { /* unreadable transcript */ } }, ms).unref();
@@ -1117,6 +1153,12 @@ const server = http.createServer(async (req, res) => {
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/transcript\/(\d+)$/)) && req.method === 'GET') {
       const e = hub.db.transcriptEntry(m[2]);
       return e && e.runId === m[1] ? send(res, 200, e) : send(res, 404, { error: 'unknown transcript entry' });
+    }
+    // ---- the code a review talks about: an excerpt of a file in a role's working tree, and the tree's diff (both stay inside that tree)
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/(code|diff)$/)) && req.method === 'GET') {
+      const run = hub.flows.run(m[1]); if (!run) return send(res, 404, { error: 'unknown run' });
+      const result = await reviewContext(hub, run, m[2], url.searchParams);
+      return send(res, result.status, result.body);
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/(messages|transcript)$/)) && req.method === 'GET') {
       // The run archive survives forgetting its sessions and deleting the run from the list (soft delete).

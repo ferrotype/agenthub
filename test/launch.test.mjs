@@ -141,6 +141,11 @@ test('fresh Claude + Codex roles: registered from their first hook, READY not ro
   assert.ok(!alive(cl.pid) && !alive(cx.pid));
   // archive: both sessions' messages (READY included, flagged), and the cached transcripts
   const msgs = (await H.api(`/api/runs/${run.id}/messages?limit=500`)).body;
+  for (const role of ['implementer', 'reviewer']) {
+    const startup = msgs.items.find((m) => m.sessionId === R.bindings[role] && m.kind === 'user');
+    assert.deepEqual(startup.meta, { launchPrompt: true, runId: run.id, role }, 'launcher prompt has explicit provenance, for both agents');
+    assert.ok(msgs.items.some((m) => m.sessionId === R.bindings[role] && m.kind === 'user' && !m.meta?.launchPrompt), 'later prompts are not labelled as launcher instructions');
+  }
   assert.ok(msgs.items.some((m) => m.sessionId === R.bindings.implementer && m.meta?.launchReady && m.text === 'READY'), 'READY turn archived and flagged');
   assert.ok(msgs.items.some((m) => m.sessionId === R.bindings.reviewer && /^APPROVED/.test(m.text)));
   const tr = (await H.api(`/api/runs/${run.id}/transcript?limit=500`)).body;
@@ -160,7 +165,9 @@ test('a launch that exits before registering fails the run, with its output, and
   assert.equal(R.launch.reviewer.state, 'failed');
   const st = (await H.api('/api/state')).body;
   assert.ok(st.alerts.some((a) => a.runId === run.id && /could not start/.test(a.title)));
-  const cl = argsOf(dir, 'claude');
+  // A sibling can fail before this fake process writes its args file. The launch record is authoritative.
+  const cl = { pid: R.launch.implementer.pid, sessionId: R.launch.implementer.sessionUuid };
+  assert.ok(cl.pid, 'the launch recorded a process to stop');
   assert.ok(await waitFor(() => !alive(cl.pid), 8000), 'the claude process the run launched was stopped');
   const claudeSession = st.sessions.find((s) => s.id === `claude:${cl.sessionId}`);
   assert.ok(!claudeSession || claudeSession.status === 'ended', 'no launched session is left live and unbound');

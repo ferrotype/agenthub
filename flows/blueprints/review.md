@@ -7,7 +7,8 @@ Fields:
 - `summary`: two or three sentences
 - `items`: one entry per finding, each `{ "id", "severity", "kind", "file", "lines", "step", "title", "detail", "suggestion" }`
   - `severity`: "blocker" | "major" | "minor" | "nit"; `kind`: "bug" | "missing-test" | "design" | "security" | "performance" | "correctness" | "clarity" | "scope" | "question" | "other"
-  - for code: `file` (repo-relative path) and `lines` ([start] or [start, end]); for a plan or design: `step` (the plan step id, or the section) and `file`/`lines` null
+  - for code: `file` is relative to the implementer's workspace directory named in the review prompt, even when that directory is a repository subdirectory; `lines` is [start] or [start, end]. For example, workspace `/repo/packages/api` and file `/repo/packages/api/src/a.js` mean `file: "src/a.js"`, not `"packages/api/src/a.js"`. Do not use absolute paths or `..`; a finding without a source location has `file`/`lines` null.
+  - for a plan or design: `step` is the plan step id or section, and `file`/`lines` are null
   - `detail`: what is wrong and why it matters; `suggestion`: the concrete change you want (or null)
 - `notes`: anything that is not a finding (or null)
 

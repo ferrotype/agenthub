@@ -28,7 +28,7 @@ after(async () => { await H.stop(); });
 
 test('launched roles: the held reviewer survives the pause, a returned review reaches it, approval ends the run and the processes exit', async () => {
   const dir = workdir({ claude: { reply: 'implemented via cli' }, codex: { reply: REVIEW } });
-  const res = await H.api('/api/runs', { flowId: 'implement-review', params: { task: 'T', maxRounds: 3, humanReview: true }, launch: { implementer: { provider: 'claude-cli', cwd: dir }, reviewer: { provider: 'codex-cli', cwd: dir } } });
+  const res = await H.api('/api/runs', { flowId: 'implement-review', params: { task: 'T', maxRounds: 3, humanReview: 'all' }, launch: { implementer: { provider: 'claude-cli', cwd: dir }, reviewer: { provider: 'codex-cli', cwd: dir } } });
   assert.equal(res.status, 200, JSON.stringify(res.body));
   const id = res.body.id;
   let st = await H.until((s) => runOf(s, id)?.status === 'paused', 25000);

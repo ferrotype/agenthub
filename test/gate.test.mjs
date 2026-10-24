@@ -22,18 +22,21 @@ test('gate: pass with edits, owner approval, stop while paused', async () => {
   try {
     const I = 'g-i', R = 'g-r';
     await H.hook('claude', I, 'SessionStart', { source: 'startup' }); await H.hook('codex', R, 'SessionStart', { source: 'startup' });
-    const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', maxRounds: 4, humanReview: true } })).body;
+    const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', maxRounds: 4, humanReview: 'all' } })).body;
     await toReview(H, run, I, R, 'i1', 'first increment');
     await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('changes_requested', [item('r1', 'major', 'Null check missing'), item('r2', 'minor', 'Rename helper')])) });
     let st = await H.until((s) => runOf(s, run.id)?.status === 'paused');
     let R0 = runOf(st, run.id);
     assert.equal(R0.gate.step, 'review'); assert.equal(R0.gate.review.items.length, 2); assert.equal(R0.expecting, null);
+    const stale = await H.api(`/api/runs/${run.id}/gate`, { action: 'approve', since: R0.gate.since - 1 });
+    assert.equal(stale.status, 409, 'a decision for an older pause cannot approve this review');
+    assert.equal((await H.api(`/api/runs/${run.id}`)).body.gate.since, R0.gate.since);
     assert.ok(!pending(st, `claude:${I}`), 'nothing reaches the implementer while paused');
     assert.ok(st.alerts.some((a) => a.runId === run.id && /waits for your review/.test(a.title)));
     assert.equal((await H.api(`/api/sessions/claude:${I}/send`, { text: 'still fine' })).status, 200, 'ad-hoc messages still work');
     // the owner amends r1, drops r2 and adds a note
     const edited = { ...R0.gate.review, items: [{ ...R0.gate.review.items[0], title: 'Null check missing in parse()', severity: 'blocker' }, { ...R0.gate.review.items[1], dropped: true }] };
-    const resumed = await H.api(`/api/runs/${run.id}/gate`, { action: 'pass', review: edited, note: 'r2 can wait' });
+    const resumed = await H.api(`/api/runs/${run.id}/gate`, { action: 'pass', review: edited, note: 'r2 can wait', since: R0.gate.since });
     assert.equal(resumed.status, 200, JSON.stringify(resumed.body)); assert.equal(resumed.body.status, 'running'); assert.equal(resumed.body.step, 'fix');
     st = await H.until((s) => pending(s, `claude:${I}`));
     const r = await H.hook('claude', I, 'UserPromptSubmit', { prompt: 'i2' });
@@ -55,7 +58,7 @@ test('gate: pass with edits, owner approval, stop while paused', async () => {
     // a second run: stop while paused, bad actions refused
     const I2 = 'g-i2', R2 = 'g-r2';
     await H.hook('claude', I2, 'SessionStart', { source: 'startup' }); await H.hook('codex', R2, 'SessionStart', { source: 'startup' });
-    const run2 = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I2}`, reviewer: `codex:${R2}` }, params: { task: 'T2', humanReview: true } })).body;
+    const run2 = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I2}`, reviewer: `codex:${R2}` }, params: { task: 'T2', humanReview: 'all' } })).body;
     await toReview(H, run2, I2, R2, 'j1', 'done');
     await H.hook('codex', R2, 'Stop', { last_assistant_message: block(review('changes_requested', [item('q1', 'major', 'Something')])) });
     await H.until((s) => runOf(s, run2.id)?.status === 'paused');
@@ -71,7 +74,7 @@ test('gate: return sends the owner note to the reviewer and waits at the same st
   try {
     const I = 'gr-i', R = 'gr-r';
     await H.hook('claude', I, 'SessionStart', { source: 'startup' }); await H.hook('codex', R, 'SessionStart', { source: 'startup' });
-    const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', humanReview: true } })).body;
+    const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', humanReview: 'all' } })).body;
     await toReview(H, run, I, R, 'i1', 'increment');
     await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('changes_requested', [item('r1', 'major', 'Vague finding')])) });
     let st = await H.until((s) => runOf(s, run.id)?.status === 'paused');
@@ -96,7 +99,7 @@ test('gate: plan-implement-review with humanReview=plan pauses plan reviews only
     const P = 'gp-p', I = 'gp-i', R = 'gp-r';
     for (const [a, id] of [['claude', P], ['claude', I], ['codex', R]]) await H.hook(a, id, 'SessionStart', { source: 'startup' });
     const plan = { schema: 'plan.v1', title: 'Gate plan', goal: 'Verify the gate on plan reviews.', assumptions: [], steps: [{ id: 's1', title: 'Only step', files: [{ path: 'a.js', change: 'edit' }], details: 'd', verify: 'npm test', dependsOn: [] }], verification: ['npm test'], risks: [], openQuestions: [] };
-    const run = (await H.api('/api/runs', { flowId: 'plan-implement-review', bindings: { planner: `claude:${P}`, implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', humanReview: 'plan' } })).body;
+    const run = (await H.api('/api/runs', { flowId: 'plan-implement-review', bindings: { planner: `claude:${P}`, implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', humanReview: 'plan-all' } })).body;
     await H.hook('claude', P, 'UserPromptSubmit', { prompt: 'p1' });
     await H.hook('claude', P, 'Stop', { last_assistant_message: `Plan:\n\`\`\`json\n${JSON.stringify(plan)}\n\`\`\`` });
     await H.until((s) => runOf(s, run.id)?.step === 'plan-review' && pending(s, `codex:${R}`));
@@ -126,7 +129,7 @@ test('gate review: bindings stay reserved while paused; a bad advance keeps the 
   try {
     const I = 'gb-i', R = 'gb-r';
     await H.hook('claude', I, 'SessionStart', { source: 'startup' }); await H.hook('codex', R, 'SessionStart', { source: 'startup' });
-    const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', maxRounds: 1, humanReview: true } })).body;
+    const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', maxRounds: 1, humanReview: 'all' } })).body;
     await toReview(H, run, I, R, 'i1', 'increment');
     await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('changes_requested', [item('r1', 'major', 'Needs work')])) });
     let st = await H.until((s) => runOf(s, run.id)?.status === 'paused');
@@ -163,7 +166,7 @@ test('gate review: a hub restart while paused keeps the run paused and its sessi
   let run;
   try {
     await H.hook('claude', I, 'SessionStart', { source: 'startup' }); await H.hook('codex', R, 'SessionStart', { source: 'startup' });
-    run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', maxRounds: 3, humanReview: true } })).body;
+    run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', maxRounds: 3, humanReview: 'all' } })).body;
     await toReview(H, run, I, R, 'i1', 'increment');
     await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('changes_requested', [item('r1', 'major', 'Needs work')])) });
     await H.until((s) => runOf(s, run.id)?.status === 'paused');
@@ -184,5 +187,31 @@ test('gate review: a hub restart while paused keeps the run paused and its sessi
     await H.until((s) => runOf(s, run.id)?.step === 'review');
     const msgs = JSON.stringify((await H.api(`/api/runs/${run.id}/messages`)).body);
     assert.ok(msgs.includes('after the restart') && msgs.includes('fixed after the restart'), 'messages after the resume belong to the run');
+  } finally { await H.stop(); }
+});
+
+test('gate modes: "findings" pauses only when the review has something to act on; select params are validated', async () => {
+  const H = await startHub();
+  try {
+    const I = 'gm-i', R = 'gm-r';
+    await H.hook('claude', I, 'SessionStart', { source: 'startup' }); await H.hook('codex', R, 'SessionStart', { source: 'startup' });
+    const bad = await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', humanReview: 'sometimes' } });
+    assert.equal(bad.status, 400); assert.match(bad.body.error, /humanReview must be one of off, findings, all/);
+    const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', maxRounds: 3, humanReview: 'findings' } })).body;
+    assert.equal(run.params.humanReview, 'findings');
+    await toReview(H, run, I, R, 'i1', 'increment one');
+    // an approval without items does not pause: the run finishes
+    await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('approve', [])) });
+    let st = await H.until((s) => runOf(s, run.id)?.status === 'done');
+    assert.equal(runOf(st, run.id).outcome, 'approved');
+    // a review with findings pauses
+    const I2 = 'gm-i2', R2 = 'gm-r2';
+    await H.hook('claude', I2, 'SessionStart', { source: 'startup' }); await H.hook('codex', R2, 'SessionStart', { source: 'startup' });
+    const run2 = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I2}`, reviewer: `codex:${R2}` }, params: { task: 'T2', maxRounds: 3, humanReview: 'findings' } })).body;
+    await toReview(H, run2, I2, R2, 'j1', 'increment');
+    await H.hook('codex', R2, 'Stop', { last_assistant_message: block(review('changes_requested', [item('f1', 'minor', 'Small thing')])) });
+    st = await H.until((s) => runOf(s, run2.id)?.status === 'paused');
+    assert.equal(runOf(st, run2.id).gate.review.items.length, 1);
+    await H.api(`/api/runs/${run2.id}/stop`, {});
   } finally { await H.stop(); }
 });

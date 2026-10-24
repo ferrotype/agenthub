@@ -7,6 +7,7 @@
  * regex, by check results, by an LLM router, or a default. Loops are bounded by maxVisits.
  */
 import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -110,6 +111,9 @@ export function validateFlow(flow) {
     const targets = [s.next, s.onExhausted, r.default, r.checks?.all_pass, r.checks?.any_fail, ...(Array.isArray(s.progress) ? s.progress : []), ...(Array.isArray(r.verdict) ? r.verdict : []).map((v) => v.to), ...Object.values(r.bySpeaker && typeof r.bySpeaker === 'object' ? r.bySpeaker : {}), ...Object.keys(r.llm?.options && typeof r.llm.options === 'object' ? r.llm.options : {}), ...Object.values(r.field?.map && typeof r.field.map === 'object' ? r.field.map : {})].filter(Boolean);
     for (const t of targets) if (!ids.has(t)) errors.push(`step ${s.id}: route target ${t} does not exist`);
     if (!s.terminal && !targets.length) errors.push(`step ${s.id}: no next/route and not terminal`);
+  }
+  for (const [k, def] of Object.entries(flow.params || {})) {
+    if (def?.type === 'select' && !(Array.isArray(def.options) && def.options.length && def.options.every((o) => typeof o === 'string' || (o && typeof o.value === 'string')))) errors.push(`param ${k}: a select needs an options array of strings or { value, label }`);
   }
   for (const [id, c] of Object.entries(flow.checks || {})) {
     if (!c || !CHECK_TYPES.includes(c.type)) { errors.push(`check ${id}: type must be one of ${CHECK_TYPES.join(', ')}`); continue; }
@@ -270,6 +274,10 @@ export class FlowEngine {
       const v = params?.[k];
       p[k] = v === undefined || v === null || v === '' ? (def.default ?? '') : (def.type === 'number' ? Number(v) : def.type === 'boolean' ? (v === true || v === 'true') : String(v));
       if (def.type === 'number' && !(Number.isFinite(p[k]) && p[k] >= 0)) throw Object.assign(new Error(`param ${k} must be a non-negative number`), { status: 400 });
+      if (def.type === 'select') {
+        const allowed = (def.options || []).map((o) => (typeof o === 'string' ? o : o?.value));
+        if (!allowed.includes(p[k])) throw Object.assign(new Error(`param ${k} must be one of ${allowed.join(', ')}`), { status: 400 });
+      }
       if (def.required && !truthy(p[k])) throw Object.assign(new Error(`param ${k} is required`), { status: 400 });
     }
     bindings = clean;
@@ -295,7 +303,7 @@ export class FlowEngine {
       for (const [role, sid] of Object.entries(bindings)) this.hub.db.bind(run.id, role, sid);
     });
     this.runs[run.id] = run;
-    for (const sid of Object.values(bindings)) { const s = this.hub.sessions[sid]; if (s) s.runId = run.id; }
+    for (const sid of Object.values(bindings)) { const s = this.hub.sessions[sid]; if (s) { s.runId = run.id; delete s.completionReply; } }
     const cast = [...Object.entries(bindings).map(([r, s]) => `${r}=${s}`), ...freshRoles.map((r) => `${r}=fresh ${fresh[r].provider}`)].join(', ');
     if (!freshRoles.length) {
       this.hub.log(`run ${run.id}: ${flowId} started with ${cast}`);
@@ -664,7 +672,7 @@ export class FlowEngine {
         if (this.endBlocked(run, null)) { this.checkGate(run, null, { message, checksText: formatChecks(checks), fromSession: session.id, fromStep: step.id }); return { hold: false }; }
         this.finishDone(run, step.id); return { hold: false };
       }
-      if (run.lastArtifact?.kind === 'review' && run.lastArtifact.step === step.id && this.gateActive(run, step)) return this.pause(run, step, session, route, message, checks);
+      if (run.lastArtifact?.kind === 'review' && run.lastArtifact.step === step.id && this.gateActive(run, step, run.lastArtifact.value)) return this.pause(run, step, session, route, message, checks);
       this.history(run, { step: step.id, event: 'routed', route });
       this.hub.log(`run ${run.id}: "${step.id}" → "${route.to}" by ${route.by}${route.reason ? ` (${route.reason})` : ''}`);
       await this.enter(run, route.to, { message, checksText: formatChecks(checks), fromSession: session.id, fromStep: step.id });
@@ -677,12 +685,15 @@ export class FlowEngine {
 
   // ------------------------------------------------------------------ human gate
   /** A step's gate is on when its param has one of the listed values (or is truthy when no list is given). */
-  gateActive(run, step) {
+  gateActive(run, step, artifact = null) {
     const g = step.gate; if (!g) return false;
     if (g === true) return true;
     const v = run.params?.[g.param];
-    if (Array.isArray(g.values)) return g.values.includes(String(v));
-    return v === true || v === 'true' || v === 'on' || v === 'all' || v === 'yes';
+    const on = Array.isArray(g.values) ? g.values.includes(String(v)) : (v === true || v === 'true' || v === 'on' || v === 'all' || v === 'yes' || v === 'findings');
+    if (!on) return false;
+    // "findings" modes pause only when there is something to act on: a non-approving verdict or at least one item.
+    if (/findings$/.test(String(v)) && artifact) return artifact.verdict !== 'approve' || (Array.isArray(artifact.items) && artifact.items.length > 0);
+    return true;
   }
 
   /** Hold the run at a validated review so the owner can amend, drop or add items before anything is passed on. */
@@ -749,9 +760,10 @@ export class FlowEngine {
   }
 
   /** pass: the edited review goes on as if the reviewer had sent it; approve: verdict set to approve; return: back to the reviewer with a note; continue: a check gate's pending step. */
-  async resolveGate(id, { action = 'pass', review = null, note = '' } = {}) {
+  async resolveGate(id, { action = 'pass', review = null, note = '', since = null } = {}) {
     const run = this.run(id); if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
     if (run.status !== 'paused' || !run.gate) throw Object.assign(new Error('run is not paused at a review'), { status: 409 });
+    if (since !== null && since !== run.gate.since) throw conflict('this review pause has changed; refresh before submitting');
     this.notRetrying(run);
     if (run.gate.kind === 'checks') {
       if (action !== 'continue') throw badRequest('the run waits for failed checks: retry them or waive them, then continue');
@@ -788,7 +800,7 @@ export class FlowEngine {
     if (noteText) value.notes = `${value.notes ? `${value.notes}\n\n` : ''}Owner note: ${noteText}`;
     const byId = (arr) => new Map((Array.isArray(arr) ? arr : []).map((it) => [it.id, it]));
     const o = byId(g.original.items), e = byId(value.items);
-    const edits = { removed: [...o.keys()].filter((k) => !e.has(k)).length, added: [...e.keys()].filter((k) => !o.has(k)).length, changed: [...e.keys()].filter((k) => o.has(k) && JSON.stringify(o.get(k)) !== JSON.stringify(e.get(k))).length };
+    const edits = { removed: [...o.keys()].filter((k) => !e.has(k)).length, added: [...e.keys()].filter((k) => !o.has(k)).length, changed: [...e.keys()].filter((k) => o.has(k) && !isDeepStrictEqual(o.get(k), e.get(k))).length };
     run.gate = null; run.status = 'running'; this.bump(run);
     run.lastArtifact = { kind: 'review', step: step.id, value };
     const last = run.artifacts?.reviews?.at(-1);

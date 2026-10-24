@@ -393,7 +393,7 @@ function seedEdgeRuns() {
   runs.set('r5', {
     id: 'r5', flowId: 'implement-review', flow: structuredClone(ir), status: 'paused', hold: false,
     bindings: { implementer: S3, reviewer: 'codex:019a0000-dead-7000-8000-00000000beef' },
-    params: { task: 'Rate-limit the hook endpoint', testCommand: '', maxRounds: 4, humanReview: true },
+    params: { task: 'Rate-limit the hook endpoint', testCommand: '', maxRounds: 4, humanReview: 'all' },
     step: 'review', expecting: null, visits: { implement: 1, review: 1 }, createdAt: ago(12), endedAt: null, outcome: null,
     artifacts: { plan: null, design: null, reviews: [ { kind: 'review', step: 'review', role: 'reviewer', round: 1, ts: ago(2), subject: 'code', verdict: 'changes_requested', items: 2,
       value: { schema: 'review.v1', subject: 'code', verdict: 'changes_requested', summary: 'The limiter works but one path bypasses it and bursts are untested.',
@@ -1129,6 +1129,16 @@ async function route(req, res, url) {
   if (p === '/api/launch/providers' && M === 'GET') return send(res, 200, PROVIDERS);
   if (p === '/api/launch/models' && M === 'GET') return send(res, 200, MODELS);
   if (p === '/api/runs/plan-workspace' && M === 'POST') { const body = await readJson(req); return send(res, 200, planWorkspace(body.flowId, body.workspace, body.roles)); }
+  if ((m = p.match(/^\/api\/runs\/([^/]+)\/(code|diff)$/)) && M === 'GET') {
+    const run = getRun(m[1]), role = url.searchParams.get('role') || 'implementer';
+    const sessionId = run.bindings[role], cwd = sessions.get(sessionId)?.cwd || '/mock/workspace';
+    const meta = { role, sessionId, cwd, repo: true, branch: 'mock-review' };
+    if (m[2] === 'diff') return send(res, 200, { ...meta, base: 'HEAD', diff: 'diff --git a/server/hub.mjs b/server/hub.mjs\n--- a/server/hub.mjs\n+++ b/server/hub.mjs\n@@ -1 +1 @@\n-mailbox.post(event);\n+bucket.check(event);\n', stat: '', files: ['server/hub.mjs'], untracked: [], truncated: false });
+    const from = Number(url.searchParams.get('from')) || 1, to = Number(url.searchParams.get('to')) || from;
+    const start = Math.max(1, from - 2), end = to + 2;
+    return send(res, 200, { ...meta, path: url.searchParams.get('path'), from, to, start, end, total: end + 10, truncated: false,
+      lines: Array.from({ length: end - start + 1 }, (_, i) => ({ n: start + i, text: start + i === from ? '  mailbox.post(event); // mock source' : '  // mock context', hit: start + i >= from && start + i <= to })) });
+  }
   if ((m = p.match(/^\/api\/runs\/([^/]+)\/task-summary$/)) && M === 'POST') { const body = await readJson(req); return send(res, 200, requestTaskSummary(getRun(m[1]), !!body.retry)); }
   if ((m = p.match(/^\/api\/runs\/([^/]+)\/summaries$/)) && M === 'GET') { getRun(m[1]); return send(res, 200, { items: [], hasMore: false, next: { since: Number(url.searchParams.get('since')) || 0, sinceId: Number(url.searchParams.get('sinceId')) || 0 } }); }
   if ((m = p.match(/^\/api\/messages\/(\d+)$/)) && M === 'GET') {

@@ -91,6 +91,7 @@ function defaultParams(flow) {
   const out = {};
   for (const [k, p] of Object.entries(F.obj(flow?.params))) {
     if (p?.default !== undefined) out[k] = p.default;
+    else if (p?.type === 'select') { const first = Array.isArray(p.options) ? p.options[0] : null; out[k] = p.default ?? (typeof first === 'string' ? first : first?.value) ?? ''; }
     else out[k] = p?.type === 'boolean' ? false : '';
   }
   return out;
@@ -270,7 +271,8 @@ function paramField(key, spec, value) {
     return html`<div class="field field-wide"><label class="check"><input id="${id}" type="checkbox" ${bind} data-rerender${value ? raw(' checked') : ''}><span>${label}</span></label>${spec?.hint ? html`<p class="field-hint">${spec.hint}</p>` : ''}</div>`;
   }
   if (options) {
-    return field(label, html`<select id="${id}" class="input" ${bind}>${options.map((o) => html`<option value="${o}"${String(value) === String(o) ? raw(' selected') : ''}>${o}</option>`)}</select>`, { id, required: !!spec?.required, hint: spec?.hint });
+    const opt = (o) => (typeof o === 'string' ? { value: o, label: o } : { value: String(o?.value ?? ''), label: o?.label || String(o?.value ?? '') });
+    return field(label, html`<select id="${id}" class="input" ${bind}>${options.map(opt).map((o) => html`<option value="${o.value}"${String(value) === o.value ? raw(' selected') : ''}>${o.label}</option>`)}</select>`, { id, required: !!spec?.required, hint: spec?.hint });
   }
   if (type === 'number') {
     return field(label, html`<input id="${id}" class="input" type="number" ${bind} value="${value ?? ''}"${attr('min', spec?.min)}${attr('max', spec?.max)} inputmode="numeric">`, { id, required: !!spec?.required, hint: spec?.hint });

@@ -138,11 +138,17 @@ class Hub {
       // Launched sessions use this checkout's hook client: it forwards AGENTHUB_LAUNCH_ID, an older installed copy may not.
       launch: { hookClient: path.join(ROOT, 'hooks', 'hook-client.mjs'), hubUrl: `http://${HOST}:${PORT}`, logDir: path.join(HOME, 'spawned'), timeoutMs: LAUNCH_TIMEOUT_MS, assistedTimeoutMs: ASSISTED_LAUNCH_TIMEOUT_MS, home: os.homedir() },
     });
+    let repairedEnds = 0;
     for (const s of Object.values(this.sessions)) {
       if (s.status === 'waiting') s.status = 'idle';
       s.outbox ||= []; s.messages ||= []; s.muted = !!s.muted;
       delete s.pairId;
       if (s.topicState?.status === 'pending') s.topicState = null; // its job died with the previous process
+      // Before hook events were matched case-insensitively a camelCase `sessionEnd` left the session idle: end it as of that event.
+      if (s.status !== 'ended' && typeof s.lastEvent === 'string' && s.lastEvent !== 'SessionEnd' && s.lastEvent.toLowerCase() === 'sessionend') {
+        s.status = 'ended'; s.statusAt = s.lastEventAt; s.endedAt = s.lastEventAt; s.endReason ||= 'other';
+        repairedEnds += 1;
+      }
     }
     this.flows.recoverAfterRestart(); // runs that were still starting cannot continue
     for (const s of Object.values(this.sessions)) {
@@ -153,6 +159,7 @@ class Hub {
     this.startupNotes = [];
     if (imported.note) this.startupNotes.push({ level: imported.status === 'imported' && !imported.rejected ? 'info' : imported.status === 'already-imported' ? null : 'warn', text: imported.note, key: `import:${imported.status}` });
     for (const p of d.problems) this.startupNotes.push({ level: 'warn', text: p, key: `load:${p}` });
+    if (repairedEnds) { this.startupNotes.push({ level: null, text: `marked ${repairedEnds} session(s) ended whose last hook was a non-canonical SessionEnd spelling` }); this.save(); }
   }
 
   /** Log what loading the state found; called once the hub is listening (alerts need the logger). */
@@ -585,28 +592,29 @@ class Hub {
   async handleHook(agent, input, req, res) {
     const ev = input.hook_event_name;
     if (!safeId(input.session_id) || typeof ev !== 'string' || ev.length > 64) return { error: 'invalid hook input' };
+    const key = ev.toLowerCase(); // some hook senders spell events in camelCase (sessionEnd): dispatch on any casing, keep `ev` as sent
     for (const k of ['prompt', 'last_assistant_message', 'message']) if (input[k] != null && typeof input[k] !== 'string') input[k] = asText(input[k]);
     const s = this.upsert(agent, input);
     // A new prompt, a (re)start, an interrupt or the session's end proves that an older held Stop hook is gone.
-    if (this.holds.has(s.id) && ['UserPromptSubmit', 'SessionStart', 'Interrupt', 'SessionEnd'].includes(ev)) { this.log(`${s.id}: ${ev} arrived while a Stop hook was held; releasing the stale hold`); this.releaseHold(s.id, null); }
+    if (this.holds.has(s.id) && ['userpromptsubmit', 'sessionstart', 'interrupt', 'sessionend'].includes(key)) { this.log(`${s.id}: ${ev} arrived while a Stop hook was held; releasing the stale hold`); this.releaseHold(s.id, null); }
     // Hooks installed both user- and project-level fire twice for the same event: keep the first.
-    const dedupKey = `${ev}|${input.turn_id || ''}|${input.prompt_id || ''}|${input.tool_use_id || ''}|${input.stop_hook_active ? 1 : 0}|${String(input.prompt ?? input.last_assistant_message ?? '').slice(0, 2000)}`;
+    const dedupKey = `${key}|${input.turn_id || ''}|${input.prompt_id || ''}|${input.tool_use_id || ''}|${input.stop_hook_active ? 1 : 0}|${String(input.prompt ?? input.last_assistant_message ?? '').slice(0, 2000)}`;
     const prev = this.recent.get(s.id);
-    if (prev && prev.key === dedupKey && now() - prev.at < DEDUP_MS && ev !== 'Notification') {
+    if (prev && prev.key === dedupKey && now() - prev.at < DEDUP_MS && key !== 'notification') {
       s.duplicates = (s.duplicates || 0) + 1;
       if (!prev.warnedAt || now() - prev.warnedAt > 60_000) { prev.warnedAt = now(); this.log(`${s.id}: duplicate ${ev} ignored (${s.duplicates} so far — hooks installed twice? user-level and project-level both fire)`); }
       return {};
     }
     this.recent.set(s.id, { key: dedupKey, at: now(), warnedAt: prev?.warnedAt || 0 });
     s.lastEventAt = now(); s.lastEvent = ev; s.hookSeen = true; s.statusSource = 'hook';
-    if (s.status === 'ended' && ev !== 'SessionEnd') { s.endedAt = null; s.endReason = null; } // any later event revives it
+    if (s.status === 'ended' && key !== 'sessionend') { s.endedAt = null; s.endReason = null; } // any later event revives it
     // The first hook of a session the hub launched for a flow role binds it (and starts the run once every role is in).
-    if (!s.launch && ev !== 'SessionEnd') {
+    if (!s.launch && key !== 'sessionend') {
       try { await this.flows.claimLaunch(s, input); } catch (err) { this.log(`launch claim for ${s.id}: ${err.message}`); }
     }
 
-    switch (ev) {
-      case 'SessionStart': {
+    switch (key) {
+      case 'sessionstart': {
         s.endedAt = null; s.endReason = null; s.source = input.source;
         if (input.session_title) s.name = input.session_title;
         this.setStatus(s, 'idle');
@@ -619,7 +627,7 @@ class Hub {
         this.save();
         return ctx.length ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: ctx.join('\n\n') } } : {};
       }
-      case 'UserPromptSubmit': {
+      case 'userpromptsubmit': {
         s.turns += 1; s.attention = null;
         this.setStatus(s, 'working');
         this.addMessage(s, { kind: 'user', text: input.prompt || '' });
@@ -631,10 +639,10 @@ class Hub {
         const pending = this.awaitingReady(s) ? null : this.takeOutbox(s);
         return pending ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: pending } } : {};
       }
-      case 'PreToolUse':
-      case 'PostToolUse': {
+      case 'pretooluse':
+      case 'posttooluse': {
         s.attention = null;
-        if (ev === 'PostToolUse') {
+        if (key === 'posttooluse') {
           s.toolCalls += 1;
           // The window shows a one-line summary; the archive keeps the hook's full tool input and response.
           const archiveMeta = {};
@@ -645,7 +653,7 @@ class Hub {
         this.setStatus(s, 'working');
         return {};
       }
-      case 'Stop': {
+      case 'stop': {
         const text = input.last_assistant_message || '';
         s.attention = null;
         // A launched session's first turn only answers the READY prompt: it never advances the flow.
@@ -687,13 +695,13 @@ class Hub {
           return decision || {};
         } finally { this.stopping.delete(s.id); }
       }
-      case 'Interrupt': {
+      case 'interrupt': {
         this.addMessage(s, { kind: 'event', text: 'turn interrupted' });
         this.setStatus(s, 'idle');
         this.flushOutbox(s).catch((err) => this.log(`flush ${s.id}: ${err.message}`));
         return {};
       }
-      case 'SessionEnd': {
+      case 'sessionend': {
         s.endedAt = now(); s.endReason = input.reason || 'other';
         this.addMessage(s, { kind: 'event', text: `session end (${s.endReason})` });
         this.setStatus(s, 'ended');
@@ -704,7 +712,7 @@ class Hub {
         this.save();
         return {};
       }
-      case 'Notification': {
+      case 'notification': {
         const t = input.notification_type || 'notification';
         this.addMessage(s, { kind: 'event', text: `${t}: ${input.message || ''}` });
         if (['permission_prompt', 'elicitation_dialog'].includes(t)) { // idle_prompt only means "idle for a minute": not an alert
@@ -714,7 +722,7 @@ class Hub {
         }
         return {};
       }
-      case 'SubagentStart': case 'SubagentStop': case 'PreCompact': case 'PostCompact': case 'TaskCreated': case 'TaskCompleted': {
+      case 'subagentstart': case 'subagentstop': case 'precompact': case 'postcompact': case 'taskcreated': case 'taskcompleted': {
         this.addMessage(s, { kind: 'event', text: `${ev}${input.agent_type ? ` (${input.agent_type})` : ''}${input.task_subject ? `: ${input.task_subject}` : ''}` });
         return {};
       }

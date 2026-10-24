@@ -237,6 +237,7 @@ test/sim-run.mjs      simulated two-session implement→review run against a run
 test/sim-main-vs-codex.mjs  simulated implementer paired with a REAL Codex reviewer (see docs/findings.md)
 test/llm-smoke.mjs    one LLM call through pi-ai; test/llm-probe-models.mjs lists which plan models answer
 docs/findings.md      what was researched, what works, what does not
+docs/todo.md          open items, most useful first (re-checked 2026-10-24)
 ```
 
 ## Tests

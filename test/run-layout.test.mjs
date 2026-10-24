@@ -258,7 +258,7 @@ test('task tab: AI summary with provenance, the whole original prompt (formatted
   await page.locator('#runtab-params').click();
   await page.locator('.params-kv').waitFor();
   const labels = await page.locator('.params-kv dt .param-l').allInnerTexts();
-  assert.deepEqual(labels, ['Test command', 'Max rounds', 'Post review', 'Human review']);
+  assert.deepEqual(labels, ['Test command', 'Max rounds', 'Post review']);
   assert.doesNotMatch(await page.locator('.run-params').innerText(), /token-bucket/);
   const help = page.locator('.params-kv .kv-row', { hasText: 'Max rounds' }).locator('.help-btn');
   assert.equal(await help.getAttribute('aria-expanded'), 'false');

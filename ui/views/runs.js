@@ -9,6 +9,7 @@ import { md } from '../lib/md.js';
 import * as F from '../lib/format.js';
 import { selectTask, paramLabel } from '../lib/task.js';
 import { retrySummary } from '../lib/retry.js';
+import { messagePresentation, senderRole } from '../lib/message.js';
 import { st, invalidate, sessionById, runById, flowForRun, toast, isBusy, savePref } from '../lib/store.js';
 import { api, enc, token as apiToken } from '../lib/api.js';
 import { attempt, loadRun, refreshSoon, runArchive, loadRunArchive, requestSummary, requestTaskSummary } from '../lib/ops.js';
@@ -25,7 +26,7 @@ const PROVIDER = { 'claude-cli': 'Claude CLI', 'codex-cli': 'Codex CLI', 'codex-
 const ACTIVE = new Set(['starting', 'running', 'paused']);
 const FINISHED = new Set(['done', 'failed', 'stopped']);
 export const isActiveRun = (r) => ACTIVE.has(r?.status);
-const TABS = [['messages', 'Messages'], ['roles', 'Roles'], ['task', 'Task'], ['params', 'Parameters'], ['history', 'History'], ['flow', 'Flow']];
+const TABS = [['messages', 'Messages', 'conversations'], ['roles', 'Roles', 'user'], ['task', 'Task', 'file'], ['params', 'Parameters', 'code'], ['history', 'History', 'clock'], ['flow', 'Flow', 'flows']];
 const TAB_IDS = TABS.map(([v]) => v);
 const domId = (...parts) => parts.join('-').replace(/[^\w-]/g, '_');
 
@@ -512,11 +513,30 @@ function summaryBlock(it) {
     const tip = helpTip(`summary-${it.id}`, `Summary by the hub's model${s.model ? ` (${s.model})` : ''}; the original message is kept below.`, { label: 'message summary provenance' });
     return html`<div class="hubsum"><p class="hubsum-text">${s.text} ${tip.button}</p>${tip.text}</div>`;
   }
-  if (s.status === 'pending') return html`<p class="hubsum hubsum-state dim">${icon('refresh', 14, 'spin')} Hub summary pending…</p>`;
-  if (s.status === 'deferred') return html`<p class="hubsum hubsum-state dim">${icon('clock', 14)} Hub summary waits: the hub has many queued. It is asked for again when this page reloads.</p>`;
-  if (s.status === 'error') return html`<p class="hubsum hubsum-state"><span class="err-text">${icon('alert', 14)} Hub summary failed${s.error ? `: ${s.error}` : ''}.</span> <button type="button" class="linkbtn" data-act="summary-retry" data-id="${it.id}">Retry</button></p>`;
-  if (s.status === 'unavailable') return html`<p class="hubsum hubsum-state dim" title="${s.error || ''}">${icon('info', 14)} No hub summary: the hub's LLM is off.</p>`;
-  return '';
+  const states = { pending: ['refresh', 'Summarizing', 'The hub is summarizing this message.'], deferred: ['clock', 'Summary deferred', 'The summary queue is full. Ask again to retry.'], error: ['alert', 'Summary failed', s.error || 'The summary request failed.'], unavailable: ['info', 'Summary off', s.error || "The hub's summary model is off."] };
+  const state = states[s.status];
+  if (!state) return '';
+  const tip = helpTip(`summary-${it.id}`, state[2], { label: 'summary status' });
+  return html`<div class="hubsum hubsum-state dim">${icon(state[0], 14, s.status === 'pending' ? 'spin' : '')}<span>${state[1]}</span>${tip.button}${tip.text}${['error', 'deferred'].includes(s.status) ? html`<button type="button" class="linkbtn" data-act="summary-retry" data-id="${it.id}">${s.status === 'error' ? 'Retry' : 'Ask again'}</button>` : ''}</div>`;
+}
+
+function messageHeading(it, run, who) {
+  const p = messagePresentation(it);
+  const flow = flowForRun(run);
+  const from = senderRole(it, run);
+  const recipient = it.role ? roleLabel(flow, it.role) : F.agentLabel(String(it.sessionId || '').split(':')[0]);
+  const detail = [p.automatic ? 'Automatic flow instruction.' : p.manual ? 'Manually sent by a coordinator; not an automatic flow step.' : it.meta?.launchPrompt ? 'Launcher startup instruction; awaiting the READY reply.' : it.kind === 'user' ? 'Submitted prompt; the hook does not identify its author.' : null,
+    `Source: ${it.source || 'unknown'}.`, it.meta?.runId ? `Run: ${it.meta.runId}.` : null,
+    it.meta?.type ? `Type: ${it.meta.type}.` : null, it.meta?.step ? `Step: ${it.meta.step}.` : null,
+    it.meta?.from ? `From: ${it.meta.from}.` : null, `Session: ${it.sessionId}.`,
+    it.transport ? `Transport: ${it.transport}.` : null,
+    p.delivery === 'delivered' ? `Delivered ${F.stamp(it.deliveredAt)}.` : p.delivery === 'queued' ? 'Waiting for delivery; not injected yet.' : p.delivery ? 'Not delivered.' : null,
+    it.meta?.completionPromptId ? `Reply to completion prompt ${it.meta.completionPromptId}.` : null,
+    it.kind === 'assistant' && !it.text?.trim() ? 'The Stop hook supplied no final text. Check Transcript; no intermediate text is substituted.' : null,
+  ].filter(Boolean).join(' ');
+  const tip = helpTip(`message-${it.id}`, detail, { label: 'message provenance' });
+  const step = flow?.steps?.find((s) => s.id === it.meta?.step);
+  return html`${p.hub || it.kind === 'user' ? '' : who}<span class="arch-kind">${icon(p.icon, 14)}${p.label}</span>${p.automatic && it.meta?.step ? chip(step?.label || it.meta.step, 'muted') : ''}${p.hub || it.kind === 'user' ? html`<span class="arch-route">${from ? `${roleLabel(flow, from)} → ` : '→ '}${recipient}</span>` : ''}${p.delivery ? chip(F.humanize(p.delivery), p.delivery === 'queued' ? 'queued' : 'muted') : ''}${tip.button}${tip.text}`;
 }
 
 function archiveItem(it, page, tab, a, runId) {
@@ -530,23 +550,25 @@ function archiveItem(it, page, tab, a, runId) {
   const text = fullText.length > SHOW ? fullText.slice(0, SHOW) : fullText;
   const lines = text.split('\n').length;
   const hasSummary = it.summary?.status === 'done';
-  // With a hub summary on top, the original shows as a short preview; without one, long texts still fold.
+  const automatic = tab === 'messages' && messagePresentation(it).automatic;
+  const preview = hasSummary || automatic;
+  // Summarized messages and automatic flow originals always start as two-line previews.
   // Even a short original can wrap past two lines in a narrow card; always let a summarized
   // message expand instead of guessing whether the CSS preview clipped it from character count.
-  const long = hasSummary || text.length > 1200 || lines > 16;
+  const long = preview || text.length > 1200 || lines > 16;
   const who = html`${agentMark(agent)}<span class="strong">${it.role ? roleLabel(null, it.role) : F.agentLabel(agent)}</span>${sess.forgotten ? chip('forgotten session', 'muted') : sess.name ? html`<span class="dim">${F.clip(sess.name, 40)}</span>` : ''}`;
   const tag = tab === 'messages'
-    ? html`${chip(F.KIND_LABEL[it.kind] || it.kind, 'muted')}${it.transport ? transportChip(it.transport, { queued: F.isQueuedTransport(it.transport) }) : ''}${it.meta?.launchReady ? chip('startup turn, not routed', 'muted') : ''}${it.meta?.from && it.kind === 'partner' ? chip('relayed turn', 'muted', 'This step prompt carries another role’s message; its hub summary is on the original') : ''}`
+    ? messageHeading(it, runById(runId), who)
     : html`${chip(`${it.entryRole || ''} ${it.kind || ''}`.trim(), 'muted')}${it.source === 'stop-hook' ? chip('from Stop hook', 'state', 'The transcript file did not (yet) contain this final message; the hub kept the Stop hook text') : ''}${it.isError ? chip('error', 'attn') : ''}`;
   // A plain link sends no Authorization header: carry the page's token (the hub also accepts ?token=).
   const href = `${tab === 'messages' ? `/api/messages/${it.id}` : `/api/runs/${encodeURIComponent(runId)}/transcript/${it.id}`}${apiToken ? `?token=${encodeURIComponent(apiToken)}` : ''}`;
   const truncated = fullText.length > text.length ? html`<p class="dim">Showing ${F.num(text.length)} of ${F.num(fullText.length)} characters. <a href="${href}" target="_blank" rel="noopener">Open the full entry</a></p>` : '';
   const body = conversational
-    ? html`<div class="${cls('hist-msg', 'md', long && !open && (hasSummary ? 'is-preview' : 'is-clamped'))}"${hasSummary ? raw(' aria-label="Original message"') : ''}>${raw(md(text))}</div>`
+    ? html`<div class="${cls('hist-msg', 'md', long && !open && (preview ? 'is-preview' : 'is-clamped'))}"${preview ? raw(' aria-label="Original message"') : ''}>${raw(md(text))}</div>`
     : html`<pre class="${cls('arch-pre', long && !open && 'is-clamped')}">${text}</pre>`;
-  const label = hasSummary ? (open ? 'Hide original' : 'Show original') : (open ? 'Show less' : 'Show everything');
-  return html`<li class="${cls('arch-item', `arch-${it.kind}`, `arch-agent-${F.agentKey(agent)}`)}" data-key="${key}">
-    <p class="arch-head">${who}${tag}<span class="grow"></span><time title="${F.stamp(it.ts)}">${F.clock(it.ts)}</time></p>
+  const label = preview ? (open ? 'Hide original' : 'Show original') : (open ? 'Show less' : 'Show everything');
+  return html`<li class="${cls('arch-item', `arch-${it.kind}`, `arch-agent-${F.agentKey(agent)}`, automatic && 'arch-flow')}" data-key="${key}" id="${`archive-${tab}-${it.id}`}" tabindex="-1">
+    <div class="arch-head">${tab === 'messages' ? '' : who}${tag}<span class="grow"></span><time title="${F.stamp(it.ts)}">${F.clock(it.ts)}</time></div>
     ${summaryBlock(it)}
     ${body}${truncated}
     ${long ? html`<button type="button" class="linkbtn" data-act="arch-toggle" data-run="${runId}" data-k="${key}" aria-expanded="${open ? 'true' : 'false'}">${label}</button>` : ''}
@@ -570,9 +592,10 @@ function archiveSection(run) {
   const a = st.runArchive[run.id];
   const tab = a?.tab || 'messages';
   const page = a?.[tab];
+  const latest = tab === 'messages' ? page?.items.findLast((it) => it.kind === 'assistant' && it.text?.trim() && !it.meta?.launchReady) : null;
   const tabBtn = (v, label, ic) => html`<button type="button" class="${cls('seg-btn', tab === v && 'is-on')}" data-act="arch-tab" data-run="${run.id}" data-v="${v}" aria-pressed="${tab === v ? 'true' : 'false'}">${icon(ic, 15)}${label}</button>`;
   const hint = tab === 'messages'
-    ? "Prompts, replies, tool calls and hub deliveries of the bound sessions, from the hub's own archive. Long messages show the hub's summary first; the original is kept underneath."
+    ? "Final assistant replies, submitted prompts and flow instructions from the hub's archive. Tools fold by default; intermediate commentary and thinking are in Transcript. Summarized messages and flow instructions show a two-line original preview; expand to read the full original. Delivery state distinguishes queued instructions from delivered ones."
     : "Text and tool entries copied from the sessions' transcripts while they were in this run; a final message the transcript had not written yet comes from the Stop hook.";
   let body;
   if (!page || (!page.loaded && !page.error)) body = skeleton(3);
@@ -585,7 +608,7 @@ function archiveSection(run) {
     <ol class="archlist">${archiveList(run, a, tab, page)}</ol>`;
   }
   return html`<section class="run-archive">
-    <div class="arch-bar"><div class="seg arch-seg" role="group" aria-label="Archive view">${tabBtn('messages', 'Messages', 'conversations')}${tabBtn('transcript', 'Transcript', 'file')}</div>${helpTip(`archive-${run.id}`, hint, { label: 'archive views' }).button}${helpTip(`archive-${run.id}`, hint, { label: 'archive views' }).text}${toolSwitches()}<span class="grow"></span>${page?.loading ? html`<span class="dim">${icon('refresh', 14, 'spin')} loading</span>` : ''}</div>
+    <div class="arch-bar"><div class="seg arch-seg" role="group" aria-label="Archive view">${tabBtn('messages', 'Messages', 'conversations')}${tabBtn('transcript', 'Transcript', 'file')}</div>${helpTip(`archive-${run.id}`, hint, { label: 'archive views' }).button}${helpTip(`archive-${run.id}`, hint, { label: 'archive views' }).text}${latest ? btn('Latest reply', { act: 'arch-latest', data: { id: latest.id }, ic: 'chevD', size: 'sm', variant: 'ghost' }) : ''}${toolSwitches()}<span class="grow"></span>${page?.loading ? html`<span class="dim">${icon('refresh', 14, 'spin')} loading</span>` : ''}</div>
     ${body}
   </section>`;
 }
@@ -795,7 +818,7 @@ function runDetail(run) {
     params: Object.keys(F.obj(run.params)).filter((k) => k !== t?.key).length,
     history: Array.isArray(run.history) ? history.length : null,
   };
-  const tabBtn = ([v, label]) => html`<button type="button" role="tab" id="${`runtab-${v}`}" class="${cls('tab', tab === v && 'is-on')}" data-act="run-tab" data-v="${v}" aria-selected="${tab === v ? 'true' : 'false'}" aria-controls="run-tabpanel" tabindex="${tab === v ? '0' : '-1'}">${label}${counts[v] != null ? html` <span class="count">${counts[v]}</span>` : ''}${v === 'flow' && failed ? html` <span class="count count-hot" title="${F.plural(failed, 'failed check')}"><span aria-hidden="true">${failed}</span><span class="sr-only">${F.plural(failed, 'failed check')}</span></span>` : ''}</button>`;
+  const tabBtn = ([v, label, ic]) => html`<button type="button" role="tab" id="${`runtab-${v}`}" class="${cls('tab', tab === v && 'is-on')}" data-act="run-tab" data-v="${v}" aria-selected="${tab === v ? 'true' : 'false'}" aria-controls="run-tabpanel" tabindex="${tab === v ? '0' : '-1'}">${icon(ic, 15)}${label}${counts[v] != null ? html` <span class="count">${counts[v]}</span>` : ''}${v === 'flow' && failed ? html` <span class="count count-hot" title="${F.plural(failed, 'failed check')}"><span aria-hidden="true">${failed}</span><span class="sr-only">${F.plural(failed, 'failed check')}</span></span>` : ''}</button>`;
   let panel;
   if (tab === 'roles') panel = rolesPanel(run, flow);
   else if (tab === 'task') panel = taskPanel(run);
@@ -974,6 +997,7 @@ export const runsActions = {
   'arch-reload': (el) => { const a = runArchive(el.dataset.run); loadRunArchive(el.dataset.run, a.tab); },
   'arch-toggle': (el) => { const a = runArchive(el.dataset.run); a.open[el.dataset.k] = !a.open[el.dataset.k]; invalidate(); },
   'summary-retry': (el) => requestSummary(Number(el.dataset.id)),
+  'arch-latest': (el) => { const item = document.getElementById(`archive-messages-${el.dataset.id}`); item?.focus({ preventScroll: true }); item?.scrollIntoView({ block: 'center', behavior: 'instant' }); },
   'toggle-check': (el) => { const k = el.dataset.k; st.ui.runs.open[k] = !st.ui.runs.open[k]; invalidate(); },
   'run-reload': (el) => loadRun(el.dataset.id),
   'run-stop': (el) => {

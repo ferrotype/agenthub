@@ -184,6 +184,12 @@ lives. `node install.mjs --uninstall` removes exactly the entries it added.
    Messages, Roles, Task (the hub's summary of the task and the whole original prompt),
    Parameters, History and Flow. The runs list folds away on its own (*Hide runs*), and each run
    in it expands to its agents.
+   **Messages** marks final assistant replies and offers **Latest reply** to jump past folded
+   tools. Intermediate commentary and thinking stay in **Transcript**. Flow prompts, handoffs
+   and completion instructions show their step, recipient and delivery state, with expandable
+   two-line originals. Coordinator messages and launcher startup prompts are separate; other
+   hook prompts use a neutral label because hooks do not identify their author. Summary provenance and technical details are behind keyboard-accessible
+   help buttons, with full originals available beneath the summaries.
 3. When the implementer ends its turn, the hub runs the checks, then the reviewer receives the
    review request (it arrives in the reviewer's terminal as a `[agent-hub] …` instruction). The
    implementer shows *waiting for partner* until the review is back. Fixes and re-reviews loop

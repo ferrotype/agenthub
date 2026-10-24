@@ -303,7 +303,7 @@ export class FlowEngine {
       for (const [role, sid] of Object.entries(bindings)) this.hub.db.bind(run.id, role, sid);
     });
     this.runs[run.id] = run;
-    for (const sid of Object.values(bindings)) { const s = this.hub.sessions[sid]; if (s) s.runId = run.id; }
+    for (const sid of Object.values(bindings)) { const s = this.hub.sessions[sid]; if (s) { s.runId = run.id; delete s.completionReply; } }
     const cast = [...Object.entries(bindings).map(([r, s]) => `${r}=${s}`), ...freshRoles.map((r) => `${r}=fresh ${fresh[r].provider}`)].join(', ');
     if (!freshRoles.length) {
       this.hub.log(`run ${run.id}: ${flowId} started with ${cast}`);

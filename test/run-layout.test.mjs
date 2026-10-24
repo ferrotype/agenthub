@@ -59,6 +59,134 @@ async function openRun(page, id) {
 }
 const selectedTab = (page) => page.locator('.run-tabs [role=tab][aria-selected=true]').getAttribute('data-v');
 
+test('navigation: badges fit 1, 12 and 99+ in both rail modes; all six tabs keep an unclipped keyboard ring', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
+  for (const width of [1440, 1024, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const collapsed of [false, true]) {
+      await page.evaluate(async (mini) => { const { st, invalidate } = await import('/ui/lib/store.js'); st.ui.rail.collapsed = mini; st.ui.rail.peek = !mini; invalidate(); }, collapsed);
+      await page.waitForFunction((mini) => document.querySelector('.app').classList.contains('rail-mini') === mini, collapsed);
+      for (const count of [1, 12, 120]) {
+        await page.evaluate(async (n) => { const { st, invalidate } = await import('/ui/lib/store.js'); st.unread = { fixture: n }; invalidate(); }, count);
+        const nav = page.locator('.nav-item[href="#/conversations"]');
+        await page.waitForFunction((text) => document.querySelector('.nav-badge-unread')?.textContent === text, count > 99 ? '99+' : String(count));
+        await nav.focus(); await page.keyboard.press('Shift');
+        const fit = await nav.evaluate((el) => {
+          const badge = el.querySelector('.nav-badge'), kbd = el.querySelector('.nav-kbd');
+          const b = badge.getBoundingClientRect(), n = el.getBoundingClientRect(), k = kbd.getBoundingClientRect();
+          const range = document.createRange(); range.selectNodeContents(badge); const text = range.getBoundingClientRect();
+          return { textFits: text.left >= b.left && text.right <= b.right && text.top >= b.top && text.bottom <= b.bottom,
+            contained: b.left >= n.left && b.right <= n.right, noOverlap: !k.width || k.right <= b.left,
+            hintAbsolute: getComputedStyle(kbd).position === 'absolute' };
+        });
+        assert.deepEqual(fit, { textFits: true, contained: true, noOverlap: true, hintAbsolute: true }, `${width}px, mini=${collapsed}, badge=${count}`);
+      }
+      // The phone's expanded rail is an overlay; close it before exercising the run behind it.
+      if (width === 390 && !collapsed) continue;
+      assert.equal(await page.locator('.run-tabs [role=tab] > svg').count(), 6);
+      await page.locator('#runtab-messages').focus(); await page.keyboard.press('Home');
+      for (const id of ['roles', 'task', 'params', 'history', 'flow', 'messages']) {
+        await page.keyboard.press('ArrowRight');
+        await page.waitForFunction((v) => document.activeElement?.id === `runtab-${v}`, id);
+        const ring = await page.locator(`#runtab-${id}`).evaluate((el) => {
+          const s = getComputedStyle(el), b = el.getBoundingClientRect(), clip = el.parentElement.getBoundingClientRect();
+          return { keyboard: el.matches(':focus-visible'), width: s.outlineWidth, offset: s.outlineOffset,
+            contained: b.left >= clip.left - 1 && b.right <= clip.right + 1 && b.top >= clip.top - 1 && b.bottom <= clip.bottom + 1 };
+        });
+        assert.deepEqual(ring, { keyboard: true, width: '2px', offset: '-3px', contained: true }, `${width}px ${id}`);
+      }
+      assert.ok(await overflowX(page) <= 1, `no page overflow at ${width}px`);
+    }
+  }
+}));
+
+test('Messages: flow provenance, final replies outside folded tools, compact summary states and exact originals', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
+  await page.locator('.archlist').waitFor();
+  const originals = await page.evaluate(async () => {
+    const { st, invalidate, runById } = await import('/ui/lib/store.js');
+    const run = runById('r1'), sid = run.bindings.implementer, from = run.bindings.reviewer;
+    const base = { sessionId: sid, role: 'implementer', ts: Date.now(), source: 'hook' };
+    const handoff = 'Flow handoff original. ' + 'Preserve the detailed handoff. '.repeat(60);
+    const completion = 'Completion instruction\n\nReady for handoff.\n\nArchive retained.';
+    const items = [
+      { ...base, id: 90001, kind: 'user', text: '[agent-hub] is a prefix I am quoting.' },
+      { ...base, id: 90005, kind: 'user', text: 'Reply READY', meta: { launchPrompt: true, runId: 'r1', role: 'implementer' } },
+      { ...base, id: 90002, kind: 'partner', source: 'hub', text: 'Flow kickoff original', meta: { runId: 'r1', type: 'step', step: 'implement' } },
+      { ...base, id: 90003, kind: 'partner', source: 'hub', text: handoff, meta: { runId: 'r1', type: 'step', step: 'fix', from }, deliveredAt: Date.now(), transport: 'outbox-at-stop' },
+      { ...base, id: 90004, kind: 'hub', source: 'hub', text: 'Manual original', meta: { runId: 'r1', type: 'manual' }, transport: 'cancelled' },
+      ...Array.from({ length: 60 }, (_, i) => ({ ...base, id: 90100 + i, kind: 'tool', text: 'Bash: npm test', meta: { tool: 'Bash' } })),
+      { ...base, id: 90200, kind: 'assistant', text: 'EXACT ORIGINAL ' + 'Full original content. '.repeat(60), summary: { status: 'done', text: 'Concise final reply summary.', model: 'test/provenance' } },
+      { ...base, id: 90201, kind: 'partner', source: 'hub', text: completion, meta: { runId: 'r1', type: 'final', step: 'finish' }, transport: 'superseded' },
+      ...['pending', 'deferred', 'error', 'unavailable'].map((status, i) => ({ ...base, id: 90300 + i, kind: 'user', text: `Prompt ${status}`, summary: { status, error: 'Technical error detail belongs in help, never in a repeated paragraph.' } })),
+    ];
+    st.runArchive.r1.messages = { items, hasMore: false, loaded: true, total: items.length, sessions: {} };
+    st.ui.conv.showTools = false; st.ui.conv.showEvents = false; invalidate();
+    return { handoff, completion };
+  });
+  const item = (id) => page.locator(`#archive-messages-${id}`);
+  await item(90001).waitFor();
+  assert.equal(await item(90001).locator('.arch-kind').innerText(), 'Prompt');
+  assert.doesNotMatch(await item(90001).innerText(), /Human prompt|Flow prompt|Startup prompt/);
+  assert.equal(await item(90005).locator('.arch-kind').innerText(), 'Startup prompt');
+  assert.match(await item(90002).innerText(), /Flow prompt[\s\S]*Implementer[\s\S]*Queued/);
+  assert.match(await item(90003).innerText(), /Flow handoff[\s\S]*Reviewer → Implementer[\s\S]*Delivered/);
+  assert.match(await item(90004).innerText(), /Coordinator message[\s\S]*Cancelled/);
+  assert.match(await item(90201).innerText(), /Flow completion[\s\S]*Superseded/);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const [id, original] of [[90003, originals.handoff], [90201, originals.completion]]) {
+      const card = item(id), body = card.locator('.hist-msg'), toggle = card.getByRole('button', { name: 'Show original', exact: true });
+      assert.equal(await card.locator('.hubsum').count(), 0, 'flow originals are previewed without synthesizing a summary');
+      assert.equal(await body.evaluate((el) => getComputedStyle(el).webkitLineClamp), '2');
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+      await toggle.focus(); await page.keyboard.press('Enter');
+      await card.locator('[data-act="arch-toggle"][aria-expanded="true"]').waitFor();
+      assert.equal((await body.innerText()).trim(), original.trim(), 'keyboard expansion preserves the exact original');
+      assert.equal(await body.evaluate((el) => el.scrollHeight <= el.clientHeight + 1), true, 'expanded original is not clamped');
+      await page.keyboard.press('Enter');
+      await card.locator('[data-act="arch-toggle"][aria-expanded="false"]').waitFor();
+      assert.equal(await body.evaluate((el) => getComputedStyle(el).webkitLineClamp), '2');
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  assert.equal(await page.locator('.archlist .tgroup').count(), 1);
+  assert.match(await page.locator('.archlist .tgroup-btn').innerText(), /60 tool calls/);
+  assert.equal(await page.locator('.archlist .tgroup .arch-assistant').count(), 0);
+  assert.match(await item(90200).innerText(), /Final reply/);
+  assert.doesNotMatch(await item(90200).innerText(), /Hub summary|AI summary|test\/provenance|Original message/);
+  assert.equal(await item(90200).locator('.hubsum').evaluate((el) => getComputedStyle(el).borderLeftWidth), '0px');
+  assert.equal(await item(90200).locator('.hist-msg').evaluate((el) => getComputedStyle(el).webkitLineClamp), '2');
+  await page.getByRole('button', { name: 'Latest reply', exact: true }).click();
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'archive-messages-90200');
+  await item(90200).getByRole('button', { name: 'About message summary provenance' }).click();
+  await item(90200).locator('#help-summary-90200').waitFor({ state: 'visible' });
+  assert.match(await item(90200).innerText(), /Summary by the hub's model \(test\/provenance\)/);
+  await item(90200).getByRole('button', { name: 'Show original', exact: true }).click();
+  assert.equal((await item(90200).locator('.hist-msg').innerText()).trim(), ('EXACT ORIGINAL ' + 'Full original content. '.repeat(60)).trim());
+  assert.doesNotMatch(await item(90302).innerText(), /Technical error detail/);
+  await item(90302).getByRole('button', { name: 'About summary status' }).focus(); await page.keyboard.press('Enter');
+  await item(90302).locator('#help-summary-90302').waitFor({ state: 'visible' });
+  assert.match(await item(90302).innerText(), /Technical error detail/);
+  assert.equal(await item(90302).getByRole('button', { name: 'Retry', exact: true }).count(), 1);
+  assert.equal(await item(90301).getByRole('button', { name: 'Ask again', exact: true }).count(), 1);
+  await item(90003).getByRole('button', { name: 'About message provenance' }).click();
+  await item(90003).locator('#help-message-90003').waitFor({ state: 'visible' });
+  assert.match(await item(90003).innerText(), /Source: hub.*Run: r1.*Type: step.*Transport: outbox-at-stop.*Delivered/);
+  if (process.env.AGENTHUB_ARCHIVE_EVIDENCE) {
+    await item(90200).getByRole('button', { name: 'About message summary provenance' }).click();
+    await item(90200).locator('#help-summary-90200').waitFor({ state: 'hidden' });
+    await item(90200).getByRole('button', { name: 'Hide original', exact: true }).click();
+    await item(90200).locator('[data-act="arch-toggle"][aria-expanded="false"]').waitFor();
+    await page.getByRole('button', { name: 'Latest reply', exact: true }).click();
+    await page.screenshot({ path: path.join(process.env.AGENTHUB_ARCHIVE_EVIDENCE, 'messages.png') });
+    await page.setViewportSize({ width: 390, height: 900 });
+    await page.locator('#runtab-messages').focus(); await page.keyboard.press('ArrowRight');
+    await page.waitForFunction(() => document.activeElement?.id === 'runtab-roles');
+    await page.keyboard.press('ArrowRight');
+    await page.waitForFunction(() => document.activeElement?.id === 'runtab-task');
+    await page.screenshot({ path: path.join(process.env.AGENTHUB_ARCHIVE_EVIDENCE, 'narrow-task-focus.png') });
+  }
+}));
+
 // ------------------------------------------------------------------ header and default visibility
 test('run header: compact, the observed model and state of every role visible, no paths or diagnostics above the tabs', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
   await page.locator('.run-detail .detail-title', { hasText: 'Implement → review loop' }).waitFor();

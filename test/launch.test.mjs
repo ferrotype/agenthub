@@ -141,6 +141,11 @@ test('fresh Claude + Codex roles: registered from their first hook, READY not ro
   assert.ok(!alive(cl.pid) && !alive(cx.pid));
   // archive: both sessions' messages (READY included, flagged), and the cached transcripts
   const msgs = (await H.api(`/api/runs/${run.id}/messages?limit=500`)).body;
+  for (const role of ['implementer', 'reviewer']) {
+    const startup = msgs.items.find((m) => m.sessionId === R.bindings[role] && m.kind === 'user');
+    assert.deepEqual(startup.meta, { launchPrompt: true, runId: run.id, role }, 'launcher prompt has explicit provenance, for both agents');
+    assert.ok(msgs.items.some((m) => m.sessionId === R.bindings[role] && m.kind === 'user' && !m.meta?.launchPrompt), 'later prompts are not labelled as launcher instructions');
+  }
   assert.ok(msgs.items.some((m) => m.sessionId === R.bindings.implementer && m.meta?.launchReady && m.text === 'READY'), 'READY turn archived and flagged');
   assert.ok(msgs.items.some((m) => m.sessionId === R.bindings.reviewer && /^APPROVED/.test(m.text)));
   const tr = (await H.api(`/api/runs/${run.id}/transcript?limit=500`)).body;

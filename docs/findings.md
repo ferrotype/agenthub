@@ -314,5 +314,8 @@ re-verified against the code and, where cheap, reproduced before the fix. What c
   `plan-implement-review`'s `design` parameter.
 * Same-session transitions (planner → plan-format) ride back in the speaker's own Stop response as
   a block decision; cross-session ones go through the outbox/mailbox as before. Tests cover both.
-* Next: the human gate (pause a run at a review so the owner can amend or drop items before they
-  are passed on).
+* Human gate (same day): a step's `gate` pauses the run after a valid review when the run's
+  `humanReview` parameter enables it; the owner edits the items on the run page and passes them
+  on, approves, or returns the review with a note (`POST /api/runs/:id/gate`). The reviewer's
+  original and the owner's edits are both kept on the run; `stop`/`advance` still work while
+  paused; a paused run never counts as stalled. Tests: `test/gate.test.mjs`.

@@ -153,7 +153,7 @@ class Hub {
     this.flows.recoverAfterRestart(); // runs that were still starting cannot continue
     for (const s of Object.values(this.sessions)) {
       const r = s.runId ? this.runs[s.runId] : null;
-      if (s.runId && (!r || r.status !== 'running')) s.runId = null;
+      if (s.runId && (!r || (r.status !== 'running' && r.status !== 'paused'))) s.runId = null;
     }
     for (const r of Object.values(this.runs)) if (r.status === 'running' && !r.expecting) { r.status = 'stopped'; r.outcome = 'stopped'; }
     this.startupNotes = [];
@@ -231,7 +231,7 @@ class Hub {
   awaitingReady(s) {
     if (!s?.launch || s.launch.ready) return false;
     const r = this.runs[s.launch.runId];
-    return !!(r && (r.status === 'starting' || r.status === 'running'));
+    return !!(r && (r.status === 'starting' || r.status === 'running' || r.status === 'paused'));
   }
 
   log(text) {
@@ -383,7 +383,7 @@ class Hub {
     const full = asText(m.text ?? '');
     const msg = { id: ++this.msgSeq, ts: now(), ...m, text: clip(full) };
     if (full.length > MAX_TEXT) msg.fullChars = full.length;
-    const bound = s.runId && this.runs[s.runId] && (this.runs[s.runId].status === 'running' || this.runs[s.runId].status === 'starting') ? s.runId : null;
+    const bound = s.runId && this.runs[s.runId] && ['running', 'starting', 'paused'].includes(this.runs[s.runId].status) ? s.runId : null;
     const runId = (typeof m.meta?.runId === 'string' && m.meta.runId) || bound;
     const run = runId ? this.runs[runId] : null;
     this.archiveQueue.push({ ...msg, text: full, meta: archiveMeta ? { ...(msg.meta || {}), ...archiveMeta } : msg.meta, sessionId: s.id, runId, runRole: run ? this.flows.roleOf(run, s.id) : null, source: msg.direction === 'in' ? 'hub' : 'hook' });
@@ -1117,7 +1117,7 @@ const server = http.createServer(async (req, res) => {
       for (const it of page.items) if (!sessions[it.sessionId]) { const s = hub.sessions[it.sessionId]; sessions[it.sessionId] = s ? { agent: s.agent, name: s.name, status: s.status, forgotten: false } : { agent: it.sessionId.split(':')[0], name: null, status: null, forgotten: true }; }
       return send(res, 200, { ...page, sessions, run: { id, status: row.status, deleted: !!row.deleted_at } });
     }
-    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/(stop|advance|swap|retry-checks|message|delete)$/)) && req.method === 'POST') {
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/(stop|advance|swap|retry-checks|message|gate|delete)$/)) && req.method === 'POST') {
       const [, id, action] = m; const body = await json(req);
       if (!hub.runs[id]) return send(res, 404, { error: 'unknown run' });
       if (action === 'stop') return send(res, 200, hub.flows.publicRun(hub.flows.stop(id)));
@@ -1125,6 +1125,7 @@ const server = http.createServer(async (req, res) => {
       if (action === 'swap') return send(res, 200, hub.flows.publicRun(hub.flows.swap(id, body.a, body.b)));
       if (action === 'retry-checks') return send(res, 200, { checks: await hub.flows.retryChecks(id) });
       if (action === 'message') return send(res, 200, await hub.flows.message(id, body.role, body.text));
+      if (action === 'gate') return send(res, 200, hub.flows.publicRun(await hub.flows.resolveGate(id, body)));
       hub.flows.stop(id, 'deleted'); hub.flush(); hub.db.deleteRun(id); delete hub.runs[id]; hub.emit('state', {}); return send(res, 200, { ok: true });
     }
 

@@ -40,6 +40,11 @@
       "type": "number",
       "label": "Max code review rounds",
       "default": 4
+    },
+    "humanReview": {
+      "type": "text",
+      "label": "Pause for your review: off, plan (plan reviews only) or all (every review)",
+      "default": "off"
     }
   },
   "hold": false,
@@ -126,7 +131,14 @@
       "progress": [
         "implement",
         "plan-review-format"
-      ]
+      ],
+      "gate": {
+        "param": "humanReview",
+        "values": [
+          "plan",
+          "all"
+        ]
+      }
     },
     {
       "id": "plan-review-format",
@@ -156,7 +168,14 @@
         "implement",
         "replan"
       ],
-      "budgetOf": "plan-review"
+      "budgetOf": "plan-review",
+      "gate": {
+        "param": "humanReview",
+        "values": [
+          "plan",
+          "all"
+        ]
+      }
     },
     {
       "id": "replan",
@@ -209,7 +228,13 @@
       "onExhausted": "exhausted",
       "progress": [
         "review-format"
-      ]
+      ],
+      "gate": {
+        "param": "humanReview",
+        "values": [
+          "all"
+        ]
+      }
     },
     {
       "id": "review-format",
@@ -238,7 +263,13 @@
       "progress": [
         "fix"
       ],
-      "budgetOf": "review"
+      "budgetOf": "review",
+      "gate": {
+        "param": "humanReview",
+        "values": [
+          "all"
+        ]
+      }
     },
     {
       "id": "fix",

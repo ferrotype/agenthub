@@ -408,7 +408,7 @@ test('real hub: an archived run is summarized only when opened (after a restart 
       assert.equal(await page.locator('.task-plain').evaluate((el) => el.textContent), LONG_TASK);
       await page.locator('#runtab-params').click();
       await page.locator('.params-kv').waitFor();
-      assert.deepEqual(await page.locator('.params-kv dt .param-l').allInnerTexts(), ['Test command', 'Max rounds', 'Post review']);
+      assert.deepEqual(await page.locator('.params-kv dt .param-l').allInnerTexts(), ['Test command', 'Max rounds', 'Post review', 'Human review']);
       assert.match(await page.locator('.params-kv .kv-row', { hasText: 'Max rounds' }).innerText(), /\b0\b/);
       assert.match(await page.locator('.params-kv .kv-row', { hasText: 'Post review' }).innerText(), /\bno\b/);
     });

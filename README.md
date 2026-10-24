@@ -44,6 +44,13 @@ implementer / reviewer loops between two sessions across the two tools.
   (`approve` / `changes_requested` / `blocked`). A malformed block loops back to a short
   "fix the format" step with the validator's itemised errors; no model judges content, and the
   hub's own model is never asked whether a plan or a review is good.
+* **Human gate.** With the `humanReview` run parameter (`plan-implement-review`: off / plan / all;
+  `design-review`: off / all; `implement-review`: on / off) a run pauses at each structured review
+  instead of passing it on: the run page shows the items as an editable list where you amend
+  severity, text and location, drop items or add your own, write a note, and then either pass the
+  edited review to the next role, approve outright, or return it to the reviewer with your note.
+  The reviewer's original stays in the run next to what you passed on; a paused run never raises a
+  stall alert, and stop / advance still work on it.
 * **Thinks with an LLM** (pi-ai, `@earendil-works/pi-ai`): after every turn a cheap model
   (`openai-codex/gpt-5.6-luna` through your ChatGPT plan by default, or an AI gateway model via
   `AGENTHUB_MODEL`) writes a gist/state for the turn, keeps a rolling summary per session, refreshes

@@ -32,6 +32,11 @@
       "type": "boolean",
       "label": "Ask the reviewer to post the review on the PR (gh)",
       "default": false
+    },
+    "humanReview": {
+      "type": "boolean",
+      "label": "Pause each review for you to amend before it reaches the implementer",
+      "default": false
     }
   },
   "hold": false,
@@ -106,7 +111,10 @@
       },
       "progress": [
         "review-format"
-      ]
+      ],
+      "gate": {
+        "param": "humanReview"
+      }
     },
     {
       "id": "review-format",
@@ -145,7 +153,10 @@
       "progress": [
         "fix"
       ],
-      "budgetOf": "review"
+      "budgetOf": "review",
+      "gate": {
+        "param": "humanReview"
+      }
     },
     {
       "id": "fix",

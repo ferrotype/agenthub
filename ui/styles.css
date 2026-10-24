@@ -1232,3 +1232,16 @@ a.rkid-name:hover .rkid-sess { text-decoration: underline; }
 .chip-sev-major{border-color:#d35400;color:#e67e22}
 .chip-sev-minor{border-color:#2980b9;color:#3498db}
 .chip-sev-nit{opacity:.7}
+
+/* human gate on a paused run */
+.gate{margin:.6rem 0 1rem;padding:.6rem .8rem;border:1px solid var(--line,#333);border-left:4px solid #e67e22;border-radius:8px}
+.gate-lead{margin:.2rem 0 .6rem;opacity:.85}
+.gate-items{list-style:none;padding:0;margin:.4rem 0}
+.gate-item{display:grid;gap:.3rem;padding:.5rem;margin:.4rem 0;border:1px solid var(--line,#333);border-radius:6px}
+.gate-item.is-dropped{opacity:.45}
+.gate-item-head{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap}
+.gate-file{min-width:10rem;flex:1}
+.gate-lines{width:6rem}
+.gate-drop{margin-left:auto;display:flex;gap:.3rem;align-items:center}
+.gate-tools{display:flex;gap:.8rem;align-items:center;margin:.3rem 0 .6rem}
+.gate-actions{margin-top:.6rem}

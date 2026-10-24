@@ -20,7 +20,7 @@ const RUN_LAMP = { starting: 'waiting', running: 'working', done: 'done', failed
 const LAUNCH_CHIP = { pending: ['queued', 'muted'], launching: ['launching', 'live'], 'awaiting-user': ['waiting for you', 'attn'], registered: ['registered', 'done'], failed: ['failed', 'attn'], cancelled: ['cancelled', 'muted'] };
 const APP_NAME = { 'codex-app': 'ChatGPT / Codex app', 'claude-desktop': 'Claude desktop' };
 const PROVIDER = { 'claude-cli': 'Claude CLI', 'codex-cli': 'Codex CLI', 'codex-app': 'Codex app', 'claude-desktop': 'Claude desktop' };
-const ACTIVE = new Set(['starting', 'running']);
+const ACTIVE = new Set(['starting', 'running', 'paused']);
 const FINISHED = new Set(['done', 'failed', 'stopped']);
 export const isActiveRun = (r) => ACTIVE.has(r?.status);
 const TABS = [['messages', 'Messages'], ['roles', 'Roles'], ['task', 'Task'], ['params', 'Parameters'], ['history', 'History'], ['flow', 'Flow']];
@@ -65,6 +65,7 @@ export function runRepo(r) {
 function statusChip(r) {
   if (r.status === 'starting') return chip('starting', 'live');
   if (r.status === 'running') return chip('running', 'live');
+  if (r.status === 'paused') return chip('needs you', 'attn', 'Paused at a review: amend, drop or add items, then pass them on');
   if (r.status === 'done') return chip(r.outcome || 'done', 'done');
   if (r.status === 'failed') return chip(r.outcome || 'failed', 'attn');
   return chip(r.outcome || r.status || 'stopped', 'muted');
@@ -208,6 +209,55 @@ function designView(d) {
     ${F.arr(d.acceptance).length ? html`<p><span class="dim">Acceptance:</span> ${d.acceptance.join(' · ')}</p>` : ''}
     ${F.arr(d.openQuestions).length ? html`<p><span class="dim">Open questions:</span> ${d.openQuestions.join(' · ')}</p>` : ''}`;
 }
+const SEVERITIES = ['blocker', 'major', 'minor', 'nit'];
+const KINDS = ['bug', 'missing-test', 'design', 'security', 'performance', 'correctness', 'clarity', 'scope', 'question', 'other'];
+/** The owner's editable copy of a paused review; reset whenever a new pause starts. */
+export function gateDraft(run) {
+  const all = st.ui.runs.gate || (st.ui.runs.gate = {});
+  const g = run.gate;
+  let d = all[run.id];
+  if (!d || d.since !== g.since) {
+    d = all[run.id] = { since: g.since, note: '', summary: g.review.summary || '', items: F.arr(g.review.items).map((it) => ({ ...it, lines: Array.isArray(it.lines) ? it.lines.join('-') : '', dropped: false })) };
+  }
+  return d;
+}
+const linesOf = (s) => { const n = String(s || '').split(/\s*-\s*/).map(Number).filter((x) => Number.isInteger(x) && x > 0); return n.length ? n.slice(0, 2) : null; };
+function gateSection(run, flow) {
+  if (run.status !== 'paused' || !run.gate) return '';
+  const g = run.gate; const d = gateDraft(run);
+  const step = F.arr(flow?.steps).find((s) => s.id === g.step);
+  const map = step?.route?.field?.map || {};
+  const stepName = (id) => F.arr(flow?.steps).find((s) => s.id === id)?.label || id || '?';
+  const kept = d.items.filter((it) => !it.dropped).length;
+  const b = `ui.runs.gate.${run.id}`;
+  const verdict = String(g.review.verdict || '').replace('_', ' ');
+  return html`<section class="gate">
+    ${secHead('Your review', { level: 3, meta: html`${sessionChip(g.sessionId)} said <strong>${verdict}</strong> on <strong>${step?.label || g.step}</strong> · ${timeAgo(g.since)}` })}
+    <p class="gate-lead">Amend or drop items, add your own, then pass them on: the next role sees exactly what you leave here. The reviewer's original stays in the run.</p>
+    <label class="field"><span class="field-label">Summary</span><textarea class="input" rows="2" data-bind="${`${b}.summary`}">${d.summary}</textarea></label>
+    <ol class="gate-items">${d.items.map((it, i) => html`<li class="${cls('gate-item', it.dropped && 'is-dropped')}">
+      <div class="gate-item-head">
+        <select class="input input-sm" data-bind="${`${b}.items.${i}.severity`}" aria-label="Severity">${SEVERITIES.map((s) => html`<option value="${s}"${s === it.severity ? ' selected' : ''}>${s}</option>`)}</select>
+        <select class="input input-sm" data-bind="${`${b}.items.${i}.kind`}" aria-label="Kind">${KINDS.map((k) => html`<option value="${k}"${k === it.kind ? ' selected' : ''}>${k}</option>`)}</select>
+        <input class="input input-sm gate-file" data-bind="${`${b}.items.${i}.file`}" value="${it.file || ''}" placeholder="file" aria-label="File">
+        <input class="input input-sm gate-lines" data-bind="${`${b}.items.${i}.lines`}" value="${it.lines || ''}" placeholder="lines" aria-label="Lines">
+        <span class="dim mono">${it.id}</span>
+        <label class="gate-drop"><input type="checkbox" data-bind="${`${b}.items.${i}.dropped`}" data-rerender${it.dropped ? ' checked' : ''}> drop</label>
+      </div>
+      <input class="input" data-bind="${`${b}.items.${i}.title`}" value="${it.title || ''}" placeholder="title" aria-label="Title">
+      <textarea class="input" rows="2" data-bind="${`${b}.items.${i}.detail`}" placeholder="detail" aria-label="Detail">${it.detail || ''}</textarea>
+      <input class="input" data-bind="${`${b}.items.${i}.suggestion`}" value="${it.suggestion || ''}" placeholder="suggestion" aria-label="Suggestion">
+    </li>`)}</ol>
+    <div class="gate-tools">${btn('Add an item', { act: 'gate-add-item', data: { id: run.id }, ic: 'plus', size: 'sm' })}<span class="dim">${kept} of ${d.items.length} item${d.items.length === 1 ? '' : 's'} will be passed on</span></div>
+    <label class="field"><span class="field-label">Note to the next role (optional)</span><textarea class="input" rows="2" data-bind="${`${b}.note`}" placeholder="Context, priorities, what to skip…">${d.note}</textarea></label>
+    <div class="run-actions gate-actions">
+      ${btn(`Pass on → ${stepName(map[g.review.verdict])}`, { act: 'gate-pass', data: { id: run.id }, variant: 'primary', size: 'sm', busyKey: `gate:${run.id}` })}
+      ${map.approve ? btn(`Approve → ${stepName(map.approve)}`, { act: 'gate-approve', data: { id: run.id }, size: 'sm', busyKey: `gate:${run.id}` }) : ''}
+      ${btn('Return to reviewer', { act: 'gate-return', data: { id: run.id }, size: 'sm', busyKey: `gate:${run.id}` })}
+    </div>
+  </section>`;
+}
+
 /** Structured artifacts (plan, design, latest review) when the flow uses schema checks. */
 function artifactsSection(run) {
   const a = run.artifacts;
@@ -451,14 +501,14 @@ function archiveSection(run) {
 // ------------------------------------------------------------------ actions bar + composer
 function runActions(run, flow) {
   if (run.status === 'starting') return html`<div class="run-actions">${btn('Stop run', { act: 'run-stop', data: { id: run.id }, ic: 'stop', size: 'sm', variant: 'danger', busyKey: `stop:${run.id}`, title: 'Stops the run and the sessions it launched' })}</div>`;
-  if (run.status !== 'running') return '';
+  if (run.status !== 'running' && run.status !== 'paused') return '';
   const roles = Object.keys(F.obj(run.bindings));
   const steps = F.arr(flow?.steps);
   const u = st.ui.runs;
   const advanceTo = steps.some((s) => s.id === u.advanceTo) ? u.advanceTo : '';
   return html`<div class="run-actions">
     ${btn('Stop run', { act: 'run-stop', data: { id: run.id }, ic: 'stop', size: 'sm', variant: 'danger', busyKey: `stop:${run.id}` })}
-    ${roles.length === 2 ? btn('Swap roles', { act: 'run-swap', data: { id: run.id, a: roles[0], b: roles[1] }, ic: 'swap', size: 'sm', title: `${roleLabel(flow, roles[0])} ↔ ${roleLabel(flow, roles[1])}`, busyKey: `swap:${run.id}` }) : roles.length > 2 ? html`<span class="inline-form">
+    ${roles.length === 2 && run.status === 'running' ? btn('Swap roles', { act: 'run-swap', data: { id: run.id, a: roles[0], b: roles[1] }, ic: 'swap', size: 'sm', title: `${roleLabel(flow, roles[0])} ↔ ${roleLabel(flow, roles[1])}`, busyKey: `swap:${run.id}` }) : roles.length > 2 ? html`<span class="inline-form">
       <select class="input input-sm" aria-label="First role" data-bind="ui.runs.swapA">${roles.map((r) => html`<option value="${r}"${u.swapA === r ? raw(' selected') : ''}>${roleLabel(flow, r)}</option>`)}</select>
       <span class="dim">↔</span>
       <select class="input input-sm" aria-label="Second role" data-bind="ui.runs.swapB">${roles.map((r) => html`<option value="${r}"${(u.swapB || roles[1]) === r ? raw(' selected') : ''}>${roleLabel(flow, r)}</option>`)}</select>
@@ -550,6 +600,7 @@ function statusLine(run, flow) {
   const step = F.arr(flow?.steps).find((s) => s.id === run.step);
   const ended = F.toMs(run.endedAt);
   if (run.status === 'starting') return html`Launching ${F.plural(Object.keys(F.obj(run.launch)).length, 'fresh session')}: ${Object.values(F.obj(run.launch)).filter((L) => L.state === 'registered').length} registered so far. The first step starts once every role has registered.`;
+  if (run.status === 'paused') return html`Paused at <strong>${step?.label || run.step || '?'}</strong>, waiting for your review ${timeAgo(run.gate?.since)}`;
   if (run.status === 'running') return html`At <strong>${step?.label || run.step || '?'}</strong>${run.expecting?.sessionId ? html`, waiting on ${sessionChip(run.expecting.sessionId, { showStatus: false })}` : ''}. Started ${timeAgo(run.createdAt)}${Date.now() - (F.toMs(run.createdAt) || Date.now()) > 60e3 ? `, running for ${F.since(run.createdAt)}` : ''}.`;
   return html`${run.step ? html`Ended at <strong>${step?.label || run.step}</strong>` : 'Ended before its first step'}${run.outcome ? html` with outcome <strong>${run.outcome}</strong>` : ''}${ended ? html` ${timeAgo(ended)} after ${F.duration(ended - (F.toMs(run.createdAt) || ended))}` : ''}.`;
 }
@@ -664,7 +715,7 @@ function runDetail(run) {
   else if (tab === 'params') panel = paramsPanel(run, flow);
   else if (tab === 'history') panel = historyPanel(run, flow, entry);
   else if (tab === 'flow') panel = flowPanel(run, flow);
-  else panel = html`${archiveSection(run)}${run.status === 'running' ? messageRole(run, flow) : ''}`;
+  else panel = html`${archiveSection(run)}${run.status === 'running' || run.status === 'paused' ? messageRole(run, flow) : ''}`;
   return html`<section class="run-detail" aria-labelledby="run-title">
     <header class="detail-head">
       <div class="detail-id"><h2 id="run-title" class="detail-title">${flow?.name || run.flowId}</h2><span class="mono dim">${run.id}</span>${statusChip(run)}</div>
@@ -673,6 +724,7 @@ function runDetail(run) {
     <p class="detail-desc">${statusLine(run, flow)}</p>
     ${startFailed ? startFailedBanner(run, flow) : ''}
     ${runAlerts(run, flow, { startFailed })}
+    ${gateSection(run, flow)}
     ${roleStrip(run, flow)}
     ${taskLine(run)}
     <div class="tabs run-tabs" role="tablist" aria-label="Run">${TABS.map(tabBtn)}</div>
@@ -731,6 +783,17 @@ export function renderRuns() {
 }
 
 // ------------------------------------------------------------------ actions
+/** Send the owner's decision on a paused review; the edited items replace the reviewer's for the next role. */
+async function gateSubmit(id, action) {
+  const run = runById(id); if (!run?.gate) return;
+  const d = gateDraft(run);
+  const items = d.items.map(({ dropped, lines, ...it }) => ({ ...it, file: it.file || null, lines: linesOf(lines), suggestion: it.suggestion || null, dropped: !!dropped }));
+  const review = { ...run.gate.review, summary: d.summary, items };
+  const labels = { pass: 'Pass on', approve: 'Approve', return: 'Return to reviewer' };
+  const r = await attempt(labels[action], () => api(`/api/runs/${enc(id)}/gate`, { method: 'POST', body: { action, review, note: d.note } }), { busy: `gate:${id}`, ok: action === 'return' ? 'Returned to the reviewer' : 'Passed on' });
+  if (r.ok) { delete st.ui.runs.gate[id]; if (r.value?.id === id) { const cur = st.runDetails[id] || (st.runDetails[id] = { data: null, loading: false, error: null }); cur.data = { ...(cur.data || {}), ...r.value }; } loadRun(id); refreshSoon(); invalidate(); }
+}
+
 async function runPost(id, action, body, label, busyKey, ok) {
   const r = await attempt(label, () => api(`/api/runs/${enc(id)}/${action}`, { method: 'POST', body: body || {} }), { busy: busyKey, ok });
   if (r.ok) {
@@ -836,6 +899,15 @@ export const runsActions = {
     if (r.ok) st.ui.runs.advanceTo = '';
     return r.ok;
   },
+  'gate-add-item': (el) => {
+    const run = runById(el.dataset.id); if (!run?.gate) return;
+    const d = gateDraft(run);
+    d.items.push({ id: `o${d.items.length + 1}`, severity: 'minor', kind: 'other', file: '', lines: '', step: null, title: '', detail: '', suggestion: '', dropped: false });
+    invalidate();
+  },
+  'gate-pass': (el) => gateSubmit(el.dataset.id, 'pass'),
+  'gate-approve': (el) => gateSubmit(el.dataset.id, 'approve'),
+  'gate-return': (el) => gateSubmit(el.dataset.id, 'return'),
   'run-retry': async (el) => { await runPost(el.dataset.id, 'retry-checks', {}, 'Retry checks', `retry:${el.dataset.id}`, 'Checks re-run'); },
   'run-message': async (form) => {
     const id = form.dataset.id;

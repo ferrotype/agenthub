@@ -13,7 +13,7 @@ import { runItem } from './runs.js';
 
 
 function tabs() {
-  const active = st.runs.filter((r) => r.status === 'running' || r.status === 'starting').length;
+  const active = st.runs.filter((r) => r.status === 'running' || r.status === 'starting' || r.status === 'paused').length;
   return html`<div class="view-head">
     <p class="dim">${F.plural(st.flows.length, 'flow definition')}</p>
     <span class="grow"></span>

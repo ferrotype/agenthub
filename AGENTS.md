@@ -16,9 +16,6 @@ skill. Mention what works only when it is technically relevant and specific.
 
 ## Live AgentHub data
 
-- Read any local data policy in `info/agenthub-local.md` under the Git common
-  directory (`git rev-parse --git-common-dir`). That optional file is local to the
-  checkout and is not committed or shared with other machines.
 - Test migrations with disposable fixtures and verify the intended changes after
   applying them. Use transactions for database migrations.
 

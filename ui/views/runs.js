@@ -20,7 +20,7 @@ const RUN_LAMP = { starting: 'waiting', running: 'working', done: 'done', failed
 const LAUNCH_CHIP = { pending: ['queued', 'muted'], launching: ['launching', 'live'], 'awaiting-user': ['waiting for you', 'attn'], registered: ['registered', 'done'], failed: ['failed', 'attn'], cancelled: ['cancelled', 'muted'] };
 const APP_NAME = { 'codex-app': 'ChatGPT / Codex app', 'claude-desktop': 'Claude desktop' };
 const PROVIDER = { 'claude-cli': 'Claude CLI', 'codex-cli': 'Codex CLI', 'codex-app': 'Codex app', 'claude-desktop': 'Claude desktop' };
-const ACTIVE = new Set(['starting', 'running']);
+const ACTIVE = new Set(['starting', 'running', 'paused']);
 const FINISHED = new Set(['done', 'failed', 'stopped']);
 export const isActiveRun = (r) => ACTIVE.has(r?.status);
 const TABS = [['messages', 'Messages'], ['roles', 'Roles'], ['task', 'Task'], ['params', 'Parameters'], ['history', 'History'], ['flow', 'Flow']];
@@ -501,14 +501,14 @@ function archiveSection(run) {
 // ------------------------------------------------------------------ actions bar + composer
 function runActions(run, flow) {
   if (run.status === 'starting') return html`<div class="run-actions">${btn('Stop run', { act: 'run-stop', data: { id: run.id }, ic: 'stop', size: 'sm', variant: 'danger', busyKey: `stop:${run.id}`, title: 'Stops the run and the sessions it launched' })}</div>`;
-  if (run.status !== 'running') return '';
+  if (run.status !== 'running' && run.status !== 'paused') return '';
   const roles = Object.keys(F.obj(run.bindings));
   const steps = F.arr(flow?.steps);
   const u = st.ui.runs;
   const advanceTo = steps.some((s) => s.id === u.advanceTo) ? u.advanceTo : '';
   return html`<div class="run-actions">
     ${btn('Stop run', { act: 'run-stop', data: { id: run.id }, ic: 'stop', size: 'sm', variant: 'danger', busyKey: `stop:${run.id}` })}
-    ${roles.length === 2 ? btn('Swap roles', { act: 'run-swap', data: { id: run.id, a: roles[0], b: roles[1] }, ic: 'swap', size: 'sm', title: `${roleLabel(flow, roles[0])} ↔ ${roleLabel(flow, roles[1])}`, busyKey: `swap:${run.id}` }) : roles.length > 2 ? html`<span class="inline-form">
+    ${roles.length === 2 && run.status === 'running' ? btn('Swap roles', { act: 'run-swap', data: { id: run.id, a: roles[0], b: roles[1] }, ic: 'swap', size: 'sm', title: `${roleLabel(flow, roles[0])} ↔ ${roleLabel(flow, roles[1])}`, busyKey: `swap:${run.id}` }) : roles.length > 2 ? html`<span class="inline-form">
       <select class="input input-sm" aria-label="First role" data-bind="ui.runs.swapA">${roles.map((r) => html`<option value="${r}"${u.swapA === r ? raw(' selected') : ''}>${roleLabel(flow, r)}</option>`)}</select>
       <span class="dim">↔</span>
       <select class="input input-sm" aria-label="Second role" data-bind="ui.runs.swapB">${roles.map((r) => html`<option value="${r}"${(u.swapB || roles[1]) === r ? raw(' selected') : ''}>${roleLabel(flow, r)}</option>`)}</select>
@@ -600,6 +600,7 @@ function statusLine(run, flow) {
   const step = F.arr(flow?.steps).find((s) => s.id === run.step);
   const ended = F.toMs(run.endedAt);
   if (run.status === 'starting') return html`Launching ${F.plural(Object.keys(F.obj(run.launch)).length, 'fresh session')}: ${Object.values(F.obj(run.launch)).filter((L) => L.state === 'registered').length} registered so far. The first step starts once every role has registered.`;
+  if (run.status === 'paused') return html`Paused at <strong>${step?.label || run.step || '?'}</strong>, waiting for your review ${timeAgo(run.gate?.since)}`;
   if (run.status === 'running') return html`At <strong>${step?.label || run.step || '?'}</strong>${run.expecting?.sessionId ? html`, waiting on ${sessionChip(run.expecting.sessionId, { showStatus: false })}` : ''}. Started ${timeAgo(run.createdAt)}${Date.now() - (F.toMs(run.createdAt) || Date.now()) > 60e3 ? `, running for ${F.since(run.createdAt)}` : ''}.`;
   return html`${run.step ? html`Ended at <strong>${step?.label || run.step}</strong>` : 'Ended before its first step'}${run.outcome ? html` with outcome <strong>${run.outcome}</strong>` : ''}${ended ? html` ${timeAgo(ended)} after ${F.duration(ended - (F.toMs(run.createdAt) || ended))}` : ''}.`;
 }
@@ -676,7 +677,6 @@ function paramsPanel(run, flow) {
 function flowPanel(run, flow) {
   return html`${flow ? html`<div class="run-strip">${pipelineStrip(flow, run)}</div><div class="panel panel-flush">${flowDiagram(flow, { run, key: `run-${run.id}` })}</div>
       <details class="disclosure"><summary>Steps and routes as text</summary>${routesText(flow)}</details>` : empty(`Flow “${run.flowId}” is not available.`, 'The run continues; only the picture is missing.')}
-    ${gateSection(run, flow)}
     ${artifactsSection(run)}
     ${checksSection(run, flow) || html`<section>${secHead('Checks', { level: 3 })}<p class="dim">This flow has no checks.</p></section>`}`;
 }
@@ -715,7 +715,7 @@ function runDetail(run) {
   else if (tab === 'params') panel = paramsPanel(run, flow);
   else if (tab === 'history') panel = historyPanel(run, flow, entry);
   else if (tab === 'flow') panel = flowPanel(run, flow);
-  else panel = html`${archiveSection(run)}${run.status === 'running' ? messageRole(run, flow) : ''}`;
+  else panel = html`${archiveSection(run)}${run.status === 'running' || run.status === 'paused' ? messageRole(run, flow) : ''}`;
   return html`<section class="run-detail" aria-labelledby="run-title">
     <header class="detail-head">
       <div class="detail-id"><h2 id="run-title" class="detail-title">${flow?.name || run.flowId}</h2><span class="mono dim">${run.id}</span>${statusChip(run)}</div>
@@ -724,6 +724,7 @@ function runDetail(run) {
     <p class="detail-desc">${statusLine(run, flow)}</p>
     ${startFailed ? startFailedBanner(run, flow) : ''}
     ${runAlerts(run, flow, { startFailed })}
+    ${gateSection(run, flow)}
     ${roleStrip(run, flow)}
     ${taskLine(run)}
     <div class="tabs run-tabs" role="tablist" aria-label="Run">${TABS.map(tabBtn)}</div>

@@ -187,7 +187,8 @@ export class FlowEngine {
   run(id) { return typeof id === 'string' && Object.hasOwn(this.runs, id) ? this.runs[id] : undefined; }
 
   /** The active (starting or running) run a session is bound to. */
-  runOf(sessionId) { return Object.values(this.runs).find((r) => (r.status === 'running' || r.status === 'starting') && Object.values(r.bindings).includes(sessionId)) || null; }
+  /** The run that owns a session: starting, running or paused at a gate (a pause never releases its bindings). */
+  runOf(sessionId) { return Object.values(this.runs).find((r) => (r.status === 'running' || r.status === 'starting' || r.status === 'paused') && Object.values(r.bindings).includes(sessionId)) || null; }
   roleOf(run, sessionId) { return Object.entries(run.bindings).find(([, sid]) => sid === sessionId)?.[0] || null; }
   stepOf(run, id) { return run.flow.steps.find((s) => s.id === id) || null; }
   /** The launch record of a session the hub started for this run (follows the session across swaps). */
@@ -195,7 +196,7 @@ export class FlowEngine {
   /** Is this session's Stop hook held between steps? (the run's hold, or a launched role's own hold) */
   holdsFor(run, sessionId) { return !!(run.hold || this.launchOf(run, sessionId)?.hold); }
   /** A launched, held session waits in its Stop hook whenever it is idle and the run is active (a one-shot CLI exits otherwise). */
-  launchHold(run, sessionId) { return !!(run && (run.status === 'starting' || run.status === 'running') && this.launchOf(run, sessionId)?.hold); }
+  launchHold(run, sessionId) { return !!(run && (run.status === 'starting' || run.status === 'running' || run.status === 'paused') && this.launchOf(run, sessionId)?.hold); }
   /**
    * Hold a Stop hook that routing did not hold: a launched held role whenever it is idle (so it
    * survives until its first assignment), and in a hold run any bound session that is not the one
@@ -642,11 +643,11 @@ export class FlowEngine {
     const art = run.lastArtifact.value;
     const items = Array.isArray(art.items) ? art.items.length : 0;
     run.status = 'paused'; run.expecting = null;
-    run.gate = { step: step.id, sessionId: session.id, role: this.roleOf(run, session.id), since: Date.now(), route, message: (message || '').slice(0, 20_000), checksText: formatChecks(checks), original: structuredClone(art), review: structuredClone(art) };
+    run.gate = { step: step.id, sessionId: session.id, role: this.roleOf(run, session.id), since: Date.now(), route, message: (message || '').slice(0, 20_000), checks: Array.isArray(checks) ? checks : [], checksText: formatChecks(checks), original: structuredClone(art), review: structuredClone(art) };
     this.bump(run);
     this.history(run, { step: step.id, role: run.gate.role, sessionId: session.id, event: 'paused', note: `waiting for the owner: ${art.verdict} with ${items} item(s)` });
     this.hub.log(`run ${run.id}: paused at "${step.id}" for the owner's review`);
-    this.hub.alert({ level: 'info', runId: run.id, sessionId: session.id, title: `Run ${run.id} waits for your review`, detail: `${step.label || step.id}: ${String(art.verdict).replace('_', ' ')} with ${items} item(s). Amend, drop or add items, then pass them on, approve, or return the review to the reviewer.`, key: `gate:${run.id}` });
+    this.hub.alert({ level: 'info', runId: run.id, sessionId: session.id, title: `Run ${run.id} waits for your review`, detail: `${step.label || step.id}: ${String(art.verdict).replace('_', ' ')} with ${items} item(s). Amend, drop or add items, then pass them on, approve, or return the review to the reviewer.`, key: `gate:${run.id}:${run.gate.since}` }); // one alert per pause: an acknowledged earlier one must not swallow the next
     this.touch(run);
     return { hold: false };
   }
@@ -683,12 +684,13 @@ export class FlowEngine {
     const last = run.artifacts?.reviews?.at(-1);
     if (last && last.step === step.id) Object.assign(last, { original: g.original, value, verdict: value.verdict, items: value.items.length, edits, editedBy: 'owner' });
     this.history(run, { step: step.id, event: 'resumed', note: `${action}: ${edits.removed} removed, ${edits.changed} changed, ${edits.added} added${noteText ? '; note added' : ''}` });
-    const to = step.route?.field?.map?.[String(value.verdict)] || g.route?.to;
-    if (!to) throw Object.assign(new Error(`no step for verdict ${value.verdict}`), { status: 409 });
-    const route = { to, by: 'owner', reason: `${action}: verdict ${value.verdict}` };
+    // Routed exactly as the reviewer's turn would be (field map, visit and round budgets): the owner amends the review, never its limits.
+    const computed = await this.route(run, step, g.message, Array.isArray(g.checks) ? g.checks : [], { id: g.sessionId });
+    if (!computed) throw Object.assign(new Error(`no route from ${step.id} for verdict ${value.verdict}`), { status: 409 });
+    const route = { ...computed, by: 'owner', reason: `${action}: ${computed.by}${computed.reason ? ` (${computed.reason})` : ''}` };
     this.history(run, { step: step.id, event: 'routed', route });
-    this.hub.log(`run ${run.id}: owner ${action} at "${step.id}" → "${to}"`);
-    await this.enter(run, to, { message: g.message, checksText: g.checksText, fromSession: g.sessionId, fromStep: step.id });
+    this.hub.log(`run ${run.id}: owner ${action} at "${step.id}" → "${route.to}"`);
+    await this.enter(run, route.to, { message: g.message, checksText: g.checksText, fromSession: g.sessionId, fromStep: step.id });
     this.touch(run); return run;
   }
 
@@ -813,8 +815,8 @@ export class FlowEngine {
   async advance(id, stepId) {
     const run = this.run(id); if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
     if (run.status !== 'running' && run.status !== 'paused') throw Object.assign(new Error('run is not running'), { status: 409 });
-    if (run.status === 'paused') { run.gate = null; run.status = 'running'; }
     const step = this.stepOf(run, stepId); if (!step) throw Object.assign(new Error('unknown step'), { status: 400 });
+    if (run.status === 'paused') { run.gate = null; run.status = 'running'; }
     const target = run.bindings[this.resolveRole(run, step, { fromSession: run.expecting?.sessionId })];
     for (const sid of Object.values(run.bindings)) if (sid !== target) this.hub.releaseHold(sid, null);
     this.bump(run);

@@ -153,7 +153,7 @@ class Hub {
     this.flows.recoverAfterRestart(); // runs that were still starting cannot continue
     for (const s of Object.values(this.sessions)) {
       const r = s.runId ? this.runs[s.runId] : null;
-      if (s.runId && (!r || r.status !== 'running')) s.runId = null;
+      if (s.runId && (!r || (r.status !== 'running' && r.status !== 'paused'))) s.runId = null;
     }
     for (const r of Object.values(this.runs)) if (r.status === 'running' && !r.expecting) { r.status = 'stopped'; r.outcome = 'stopped'; }
     this.startupNotes = [];
@@ -231,7 +231,7 @@ class Hub {
   awaitingReady(s) {
     if (!s?.launch || s.launch.ready) return false;
     const r = this.runs[s.launch.runId];
-    return !!(r && (r.status === 'starting' || r.status === 'running'));
+    return !!(r && (r.status === 'starting' || r.status === 'running' || r.status === 'paused'));
   }
 
   log(text) {
@@ -383,7 +383,7 @@ class Hub {
     const full = asText(m.text ?? '');
     const msg = { id: ++this.msgSeq, ts: now(), ...m, text: clip(full) };
     if (full.length > MAX_TEXT) msg.fullChars = full.length;
-    const bound = s.runId && this.runs[s.runId] && (this.runs[s.runId].status === 'running' || this.runs[s.runId].status === 'starting') ? s.runId : null;
+    const bound = s.runId && this.runs[s.runId] && ['running', 'starting', 'paused'].includes(this.runs[s.runId].status) ? s.runId : null;
     const runId = (typeof m.meta?.runId === 'string' && m.meta.runId) || bound;
     const run = runId ? this.runs[runId] : null;
     this.archiveQueue.push({ ...msg, text: full, meta: archiveMeta ? { ...(msg.meta || {}), ...archiveMeta } : msg.meta, sessionId: s.id, runId, runRole: run ? this.flows.roleOf(run, s.id) : null, source: msg.direction === 'in' ? 'hub' : 'hook' });

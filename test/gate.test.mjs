@@ -115,3 +115,74 @@ test('gate: plan-implement-review with humanReview=plan pauses plan reviews only
     assert.equal(runOf(st, run.id).outcome, 'approved', 'code reviews are not gated with humanReview=plan');
   } finally { await H.stop(); }
 });
+
+// ---- findings from the review of PR #8
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+test('gate review: bindings stay reserved while paused; a bad advance keeps the gate; each pause raises its own alert; pass routes under the round budget', async () => {
+  const H = await startHub();
+  try {
+    const I = 'gb-i', R = 'gb-r';
+    await H.hook('claude', I, 'SessionStart', { source: 'startup' }); await H.hook('codex', R, 'SessionStart', { source: 'startup' });
+    const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', maxRounds: 1, humanReview: true } })).body;
+    await toReview(H, run, I, R, 'i1', 'increment');
+    await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('changes_requested', [item('r1', 'major', 'Needs work')])) });
+    let st = await H.until((s) => runOf(s, run.id)?.status === 'paused');
+    // the paused run still owns its sessions
+    const dup = await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T2' } });
+    assert.equal(dup.status, 409, 'sessions of a paused run cannot be bound again');
+    assert.equal(st.sessions.find((x) => x.id === `claude:${I}`).runId, run.id);
+    // an advance to an unknown step is refused and leaves the gate in place
+    assert.equal((await H.api(`/api/runs/${run.id}/advance`, { stepId: 'nope' })).status, 400);
+    st = (await H.api('/api/state')).body; assert.equal(runOf(st, run.id).status, 'paused'); assert.ok(runOf(st, run.id).gate, 'gate kept');
+    // acknowledge the alert, return the review; the revised review must raise a fresh alert
+    const first = st.alerts.find((a) => a.runId === run.id && /waits for your review/.test(a.title)); assert.ok(first, 'first gate alert');
+    assert.equal((await H.api(`/api/alerts/${first.id}/ack`, {})).status, 200);
+    assert.equal((await H.api(`/api/runs/${run.id}/gate`, { action: 'return', note: 'name the function' })).status, 200);
+    await H.until((s) => pending(s, `codex:${R}`));
+    await H.hook('codex', R, 'UserPromptSubmit', { prompt: 'r2' });
+    await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('changes_requested', [item('r2', 'major', 'parse() lacks a null check')])) });
+    st = await H.until((s) => runOf(s, run.id)?.status === 'paused' && runOf(s, run.id).history.filter((h) => h.event === 'paused').length >= 2);
+    const gateAlerts = st.alerts.filter((a) => a.runId === run.id && /waits for your review/.test(a.title));
+    assert.equal(gateAlerts.length, 2, 'one alert per pause'); assert.ok(gateAlerts.some((a) => !a.acked), 'the new one is unacknowledged');
+    // passing a changes_requested review with maxRounds 1 ends in exhausted, like the reviewer's own turn would
+    const passed = await H.api(`/api/runs/${run.id}/gate`, { action: 'pass' });
+    assert.equal(passed.status, 200, JSON.stringify(passed.body));
+    assert.equal(passed.body.step, 'exhausted'); assert.equal(passed.body.status, 'done'); assert.equal(passed.body.outcome, 'failed');
+    const routed = passed.body.history.filter((h) => h.event === 'routed').at(-1).route;
+    assert.equal(routed.by, 'owner'); assert.match(routed.reason, /exhausted/);
+  } finally { await H.stop(); }
+});
+
+test('gate review: a hub restart while paused keeps the run paused and its sessions bound; later messages carry the run id', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-gate-restart-'));
+  const I = 'gs-i', R = 'gs-r';
+  let H = await startHub({ home });
+  let run;
+  try {
+    await H.hook('claude', I, 'SessionStart', { source: 'startup' }); await H.hook('codex', R, 'SessionStart', { source: 'startup' });
+    run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', maxRounds: 3, humanReview: true } })).body;
+    await toReview(H, run, I, R, 'i1', 'increment');
+    await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('changes_requested', [item('r1', 'major', 'Needs work')])) });
+    await H.until((s) => runOf(s, run.id)?.status === 'paused');
+    await new Promise((r) => setTimeout(r, 400)); // store debounce
+  } finally { await H.stop(); }
+  H = await startHub({ home });
+  try {
+    const st = (await H.api('/api/state')).body;
+    const R0 = runOf(st, run.id);
+    assert.equal(R0.status, 'paused'); assert.ok(R0.gate, 'gate restored');
+    assert.equal(st.sessions.find((x) => x.id === `claude:${I}`).runId, run.id, 'implementer still bound');
+    assert.equal(st.sessions.find((x) => x.id === `codex:${R}`).runId, run.id, 'reviewer still bound');
+    const passed = await H.api(`/api/runs/${run.id}/gate`, { action: 'pass', note: 'go' });
+    assert.equal(passed.status, 200, JSON.stringify(passed.body)); assert.equal(passed.body.step, 'fix');
+    await H.until((s) => pending(s, `claude:${I}`));
+    await H.hook('claude', I, 'UserPromptSubmit', { prompt: 'after the restart' });
+    await H.hook('claude', I, 'Stop', { last_assistant_message: 'fixed after the restart' });
+    await H.until((s) => runOf(s, run.id)?.step === 'review');
+    const msgs = JSON.stringify((await H.api(`/api/runs/${run.id}/messages`)).body);
+    assert.ok(msgs.includes('after the restart') && msgs.includes('fixed after the restart'), 'messages after the resume belong to the run');
+  } finally { await H.stop(); }
+});

@@ -229,6 +229,18 @@ test('field routes show up in the flow diagram and the route text on a real hub'
   } finally { await H.stop(); }
 });
 
+test('a paused run counts as active, shows its waiting state, its gate panel and its stop and advance controls', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r5', async (page) => {
+  await page.waitForSelector('main#view');
+  await sleep(300);
+  const text = await page.locator('main#view').innerText();
+  assert.match(text, /waiting for your review/i, 'header says it waits');
+  assert.match(text, /Your review/, 'gate panel present');
+  assert.ok((await page.locator('button[data-act="run-stop"]').count()) > 0, 'stop control');
+  assert.ok((await page.locator('button[data-act="run-advance"]').count()) > 0, 'advance control');
+  assert.ok((await page.locator('button[data-act="gate-pass"]').count()) > 0, 'gate action');
+  assert.equal(await page.locator('button[data-act="run-swap"]').count(), 0, 'no swap while paused');
+}));
+
 test('history paging on a real hub: a sparse 400-message window and a burst of run messages leave no gaps', { skip: skipNote }, async () => {
   const H = await startHub();
   try {

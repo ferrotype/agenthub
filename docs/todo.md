@@ -1,0 +1,49 @@
+# To do
+
+Open items, most useful first. Checked against main @ 9ced82a on 2026-10-24; the review
+round and its follow-ups are in `review-triage-2026-10-22.md`, the history in `findings.md`.
+
+## Keep the hub healthy
+
+- **Archive retention.** `state.db` keeps every message of every session for ever (48 MB after one
+  day on this machine, most of it Codex sub-agent and helper threads that are hidden anyway). Add a
+  retention policy: drop hidden helper sessions after a few days, keep ended sessions' archive for
+  a configurable period, `VACUUM` on a schedule. Report sizes in `/api/state`.
+- **Hook trace rotation.** `~/.agenthub/hooks.log` grows without bound while `hooks.debug` exists;
+  cap it (truncate at a few MB, or rotate once).
+- **Duplicate hooks on this machine.** The first scratch workspace's `.claude/settings.json` still
+  has a project-level copy of the hooks; the hub ignores the duplicates (hundreds so far).
+  `node install.mjs --project <that folder> --uninstall` removes it.
+
+## Codex integration
+
+- **Liveness of discovered threads.** A thread the ChatGPT app still has open and a dormant one look
+  the same (file age); the hub ends silent ones after `AGENTHUB_STALE_MINUTES`. Ask the app's
+  daemon which threads are loaded, or use the queue acknowledgement as a signal.
+- **Hold with an app thread.** Holds are proven with the TUI, `codex exec` and Claude; an app thread
+  whose Stop hook is held for minutes has not been tried.
+- **Terminal TUI after trust.** The trust entries the app wrote should cover the TUI (same table);
+  confirm once with a real `codex` start, then drop the "Hooks need review" sentence from the README
+  if it no longer appears.
+
+## Flows
+
+- **Posting a review to GitHub.** `implement-review`'s `postToGithub` was never exercised against a
+  real pull request.
+- **Launched roles against real CLIs.** Findings §14 lists what its round could not run: the real
+  `claude -p --session-id` / `codex exec --json` command lines, `codex exec --sandbox` and
+  `--dangerously-bypass-hook-trust` on the installed version, and the desktop deep links in the real
+  apps. The suite passes (145), but those paths are covered by `test/fake-agent.mjs` only.
+
+## Security
+
+- **LAN binding without a token.** When `AGENTHUB_HOST` is not loopback the Host/Origin checks relax
+  and nothing requires `AGENTHUB_TOKEN`. Either refuse to bind beyond loopback without a token or
+  make the README say so in the configuration table.
+- **Spawn folder trust in the UI.** The hub refuses a `claude --bg` spawn into a folder whose trust
+  prompt was never accepted (400 with instructions); the dialog could list the folders Claude
+  already trusts, or default to the launched-role path which needs no trust.
+
+## Outside the project
+
+- CodexBar on this machine is at 0.42.1; 0.79.0 is available (`brew upgrade --cask codexbar`).

@@ -11,9 +11,6 @@ round and its follow-ups are in `review-triage-2026-10-22.md`, the history in `f
   a configurable period, `VACUUM` on a schedule. Report sizes in `/api/state`.
 - **Hook trace rotation.** `~/.agenthub/hooks.log` grows without bound while `hooks.debug` exists;
   cap it (truncate at a few MB, or rotate once).
-- **Duplicate hooks on this machine.** The first scratch workspace's `.claude/settings.json` still
-  has a project-level copy of the hooks; the hub ignores the duplicates (hundreds so far).
-  `node install.mjs --project <that folder> --uninstall` removes it.
 
 ## Codex integration
 

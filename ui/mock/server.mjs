@@ -393,7 +393,7 @@ function seedEdgeRuns() {
   runs.set('r5', {
     id: 'r5', flowId: 'implement-review', flow: structuredClone(ir), status: 'paused', hold: false,
     bindings: { implementer: S3, reviewer: 'codex:019a0000-dead-7000-8000-00000000beef' },
-    params: { task: 'Rate-limit the hook endpoint', testCommand: '', maxRounds: 4, humanReview: true },
+    params: { task: 'Rate-limit the hook endpoint', testCommand: '', maxRounds: 4, humanReview: 'all' },
     step: 'review', expecting: null, visits: { implement: 1, review: 1 }, createdAt: ago(12), endedAt: null, outcome: null,
     artifacts: { plan: null, design: null, reviews: [ { kind: 'review', step: 'review', role: 'reviewer', round: 1, ts: ago(2), subject: 'code', verdict: 'changes_requested', items: 2,
       value: { schema: 'review.v1', subject: 'code', verdict: 'changes_requested', summary: 'The limiter works but one path bypasses it and bursts are untested.',

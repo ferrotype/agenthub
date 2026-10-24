@@ -99,8 +99,49 @@
             "fix": "the reviewer requests changes or found blocking problems"
           }
         },
+        "default": "fix",
+        "checks": {
+          "any_fail": "review-format"
+        }
+      },
+      "progress": [
+        "review-format"
+      ]
+    },
+    {
+      "id": "review-format",
+      "role": "reviewer",
+      "label": "Fix review format",
+      "prompt": "[agent-hub] Your review did not pass the format check:\n{{checks}}\n\nResend the complete review, fixing exactly these points. If you cannot produce the block, start your first line with APPROVED or CHANGES REQUESTED and leave the block out.\n\n{{blueprint.review}}",
+      "checks": [
+        "review-schema"
+      ],
+      "route": {
+        "field": {
+          "path": "verdict",
+          "map": {
+            "approve": "finish",
+            "changes_requested": "fix",
+            "blocked": "exhausted"
+          }
+        },
+        "checks": {
+          "any_fail": "review-format"
+        },
+        "verdict": [
+          {
+            "pattern": "^\\\\s*(\\\\*\\\\*)?\\\\s*(APPROVED|LGTM)\\\\b",
+            "to": "finish"
+          },
+          {
+            "pattern": "CHANGES\\\\s+REQUESTED",
+            "to": "fix"
+          }
+        ],
         "default": "fix"
-      }
+      },
+      "maxVisits": 3,
+      "onExhausted": "exhausted"
     },
     {
       "id": "fix",

@@ -94,7 +94,8 @@ export function validateFlow(flow) {
     if (r.field !== undefined && (typeof r.field !== 'object' || typeof r.field.path !== 'string' || !r.field.map || typeof r.field.map !== 'object')) errors.push(`step ${s.id}: route.field needs { path, map }`);
     if (s.listen !== undefined && !Array.isArray(s.listen)) errors.push(`step ${s.id}: listen must be an array of roles`);
     if (s.checks !== undefined && !Array.isArray(s.checks)) errors.push(`step ${s.id}: checks must be an array of check ids`);
-    const targets = [s.next, s.onExhausted, r.default, r.checks?.all_pass, r.checks?.any_fail, ...(Array.isArray(r.verdict) ? r.verdict : []).map((v) => v.to), ...Object.values(r.bySpeaker && typeof r.bySpeaker === 'object' ? r.bySpeaker : {}), ...Object.keys(r.llm?.options && typeof r.llm.options === 'object' ? r.llm.options : {}), ...Object.values(r.field?.map && typeof r.field.map === 'object' ? r.field.map : {})].filter(Boolean);
+    if (s.progress !== undefined && !Array.isArray(s.progress)) errors.push(`step ${s.id}: progress must be an array of step ids`);
+    const targets = [s.next, s.onExhausted, r.default, r.checks?.all_pass, r.checks?.any_fail, ...(Array.isArray(s.progress) ? s.progress : []), ...(Array.isArray(r.verdict) ? r.verdict : []).map((v) => v.to), ...Object.values(r.bySpeaker && typeof r.bySpeaker === 'object' ? r.bySpeaker : {}), ...Object.keys(r.llm?.options && typeof r.llm.options === 'object' ? r.llm.options : {}), ...Object.values(r.field?.map && typeof r.field.map === 'object' ? r.field.map : {})].filter(Boolean);
     for (const t of targets) if (!ids.has(t)) errors.push(`step ${s.id}: route target ${t} does not exist`);
     if (!s.terminal && !targets.length) errors.push(`step ${s.id}: no next/route and not terminal`);
   }
@@ -470,19 +471,20 @@ export class FlowEngine {
       run: { id: run.id, round: run.visits[step.id] || 0, fromRound: extra.fromStep ? (run.visits[extra.fromStep] || 0) : 0, exchanges: run.history.filter((h) => h.event === 'message').length, step: step.id },
       step: { id: step.id, label: step.label }, flow: { id: run.flow.id, name: run.flow.name },
       message: extra.message || '', checks: extra.checksText || '',
-      artifacts: this.artifactsCtx(run), artifact: run.lastArtifact ? renderArtifact(run.lastArtifact.kind, run.lastArtifact.value) : '',
+      artifacts: this.artifactsCtx(run, extra), artifact: run.lastArtifact ? renderArtifact(run.lastArtifact.kind, run.lastArtifact.value) : '',
       blueprint: BLUEPRINTS,
     };
   }
 
   /** Latest artifact of each kind, rendered as markdown for prompts ({{artifacts.plan}} …). */
-  artifactsCtx(run) {
+  artifactsCtx(run, extra = {}) {
     const a = run.artifacts || {};
-    const last = Array.isArray(a.reviews) && a.reviews.length ? a.reviews[a.reviews.length - 1] : null;
+    // The review a prompt refers to is the one that caused this transition; a plain-text review must not resurface an older structured one.
+    const cur = run.lastArtifact && run.lastArtifact.kind === 'review' && (!extra.fromStep || run.lastArtifact.step === extra.fromStep) ? run.lastArtifact.value : null;
     return {
       plan: a.plan ? renderArtifact('plan', a.plan.value) : '',
       design: a.design ? renderArtifact('design', a.design.value) : '',
-      review: last ? renderArtifact('review', last.value) : '',
+      review: cur ? renderArtifact('review', cur) : '',
     };
   }
 
@@ -597,7 +599,7 @@ export class FlowEngine {
     if (this.routing.has(run.id)) { this.hub.log(`run ${run.id}: a turn is already being routed; ignoring a second Stop from ${session.id}`); return null; }
     const step = this.stepOf(run, run.expecting.stepId);
     const gen = this.genOf(run);
-    if (run.lastArtifact && run.lastArtifact.step !== step.id) run.lastArtifact = null;
+    run.lastArtifact = null; // every turn starts without an artifact: only this response can provide one
     this.routing.add(run.id); this.busy(run.id);
     try {
       run.lastMessage = message;
@@ -652,6 +654,8 @@ export class FlowEngine {
           else if (!ex) {
             if (def.strict === false) { res.skipped = true; res.detail = `no \`\`\`json block in the message (lenient: not required)`; }
             else { res.pass = false; res.detail = `no \`\`\`json block found. End the message with one fenced json block that follows ${def.schema}.`; }
+          } else if (ex.error) {
+            res.pass = false; res.detail = `${ex.error}. Resend the complete ${def.schema} block; it is the final fenced block that counts.`;
           } else {
             const errs = [...validateArtifact(schema, ex.value), ...consistency(schema.kind, ex.value)];
             if (errs.length) { res.pass = false; res.detail = `${def.schema}: ${errs.length} problem(s)\n${errs.map((e) => `${e.path}: ${e.message}`).join('\n')}`; }
@@ -680,6 +684,8 @@ export class FlowEngine {
     const ctx = this.ctxFor(run, step, { message: text });
     const visits = run.visits[step.id] || 0;
     const maxVisits = Number(render(String(step.maxVisits ?? ''), ctx)) || 0;
+    // An artifact was present but invalid: the format must be repaired first; a verdict regex or the LLM must not approve over it.
+    const schemaFailed = checks.some((c) => c.type === 'schema' && c.pass === false);
     let d = null;
     if (r.bySpeaker) { const role = this.roleOf(run, speaker.id); if (role && r.bySpeaker[role]) d = { to: r.bySpeaker[role], by: 'speaker', reason: `${role} spoke` }; }
     if (!d && r.field && run.lastArtifact && run.lastArtifact.step === step.id) {
@@ -687,7 +693,7 @@ export class FlowEngine {
       const to = v !== undefined && v !== null ? r.field.map[String(v)] : undefined;
       if (to) d = { to, by: 'field', reason: `${r.field.path} = ${JSON.stringify(v)}` };
     }
-    if (!d && Array.isArray(r.verdict)) {
+    if (!d && !schemaFailed && Array.isArray(r.verdict)) {
       for (const v of r.verdict) if (new RegExp(v.pattern, v.flags || 'i').test(text.slice(0, 400))) { d = { to: v.to, by: 'verdict', reason: `matched /${v.pattern}/` }; break; }
     }
     if (!d && r.checks) {
@@ -698,7 +704,7 @@ export class FlowEngine {
         else if (!failed.length && r.checks.all_pass) d = { to: r.checks.all_pass, by: 'checks', reason: 'all checks passed' };
       }
     }
-    if (!d && r.llm && this.brain?.enabled) {
+    if (!d && !schemaFailed && r.llm && this.brain?.enabled) {
       try {
         const res = await this.brain.route(r.llm.question || 'Which step should run next?', r.llm.options, `Message:\n${text}\n\nChecks:\n${formatChecks(checks) || 'none'}`);
         if (res) d = { to: res.next, by: 'llm', reason: res.reason };
@@ -707,7 +713,7 @@ export class FlowEngine {
     if (!d) { const to = r.default || step.next; if (to) d = { to, by: 'default' }; }
     if (!d) return null;
     const target = this.stepOf(run, d.to);
-    if (maxVisits && visits >= maxVisits && target && !target.terminal) {
+    if (maxVisits && visits >= maxVisits && target && !target.terminal && !(Array.isArray(step.progress) && step.progress.includes(target.id))) {
       const to = step.onExhausted || 'exhausted';
       d = { to, by: 'exhausted', reason: `"${step.id}" visited ${visits}× (max ${maxVisits})` };
       if (!this.stepOf(run, to)) { this.fail(run, d.reason); return null; }

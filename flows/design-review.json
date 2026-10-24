@@ -98,7 +98,10 @@
         "default": "redesign"
       },
       "maxVisits": "{{params.maxRounds}}",
-      "onExhausted": "exhausted"
+      "onExhausted": "exhausted",
+      "progress": [
+        "design-review-format"
+      ]
     },
     {
       "id": "design-review-format",

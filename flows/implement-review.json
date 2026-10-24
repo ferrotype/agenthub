@@ -138,11 +138,11 @@
         },
         "verdict": [
           {
-            "pattern": "^\\\\s*(\\\\*\\\\*)?\\\\s*(APPROVED|LGTM)\\\\b",
+            "pattern": "^\\s*(\\*\\*)?\\s*(APPROVED|LGTM)\\b",
             "to": "finish"
           },
           {
-            "pattern": "CHANGES\\\\s+REQUESTED",
+            "pattern": "CHANGES\\s+REQUESTED",
             "to": "fix"
           }
         ],
@@ -150,6 +150,10 @@
       },
       "maxVisits": 3,
       "onExhausted": "exhausted",
+      "progress": [
+        "fix"
+      ],
+      "budgetOf": "review",
       "gate": {
         "param": "humanReview"
       }

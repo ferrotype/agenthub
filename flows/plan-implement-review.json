@@ -99,7 +99,10 @@
         "default": "plan-review"
       },
       "maxVisits": 3,
-      "onExhausted": "stuck"
+      "onExhausted": "stuck",
+      "progress": [
+        "plan-review"
+      ]
     },
     {
       "id": "plan-review",
@@ -162,8 +165,10 @@
       "maxVisits": 3,
       "onExhausted": "stuck",
       "progress": [
-        "implement"
+        "implement",
+        "replan"
       ],
+      "budgetOf": "plan-review",
       "gate": {
         "param": "humanReview",
         "values": [
@@ -255,6 +260,10 @@
       },
       "maxVisits": 3,
       "onExhausted": "exhausted",
+      "progress": [
+        "fix"
+      ],
+      "budgetOf": "review",
       "gate": {
         "param": "humanReview",
         "values": [

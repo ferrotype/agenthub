@@ -78,7 +78,10 @@
         "default": "design-review"
       },
       "maxVisits": 3,
-      "onExhausted": "stuck"
+      "onExhausted": "stuck",
+      "progress": [
+        "design-review"
+      ]
     },
     {
       "id": "design-review",
@@ -138,6 +141,10 @@
       },
       "maxVisits": 3,
       "onExhausted": "exhausted",
+      "progress": [
+        "redesign"
+      ],
+      "budgetOf": "design-review",
       "gate": {
         "param": "humanReview",
         "values": [

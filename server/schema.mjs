@@ -100,6 +100,7 @@ export function fencedBlocks(text) {
     if (m && m[1][0] === open.fence && m[1].length >= open.len && !m[2]) { out.push({ lang: open.lang, body: open.lines.join('\n').trim() }); open = null; }
     else open.lines.push(line);
   }
+  if (open) out.push({ lang: open.lang, body: open.lines.join('\n').trim(), unterminated: true }); // a fence that never closed is still the author's last block
   return out;
 }
 
@@ -113,6 +114,7 @@ export function extractJson(text) {
   const blocks = fencedBlocks(text).filter((b) => b.lang === 'json' || b.lang === '');
   if (blocks.length) {
     const last = blocks[blocks.length - 1];
+    if (last.unterminated) return { error: 'the final ```json block is not closed (its closing ``` is missing)', raw: last.body, source: 'fence' };
     try { return { value: JSON.parse(last.body), raw: last.body, source: 'fence' }; }
     catch (err) { return { error: `the final \`\`\`json block is not valid JSON: ${err.message}`, raw: last.body, source: 'fence' }; }
   }

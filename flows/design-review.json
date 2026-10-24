@@ -27,6 +27,11 @@
       "type": "number",
       "label": "Max design review rounds",
       "default": 3
+    },
+    "humanReview": {
+      "type": "text",
+      "label": "Pause for your review of each design review: off or all",
+      "default": "off"
     }
   },
   "hold": false,
@@ -98,7 +103,13 @@
         "default": "redesign"
       },
       "maxVisits": "{{params.maxRounds}}",
-      "onExhausted": "exhausted"
+      "onExhausted": "exhausted",
+      "gate": {
+        "param": "humanReview",
+        "values": [
+          "all"
+        ]
+      }
     },
     {
       "id": "design-review-format",
@@ -123,7 +134,13 @@
         "default": "redesign"
       },
       "maxVisits": 3,
-      "onExhausted": "exhausted"
+      "onExhausted": "exhausted",
+      "gate": {
+        "param": "humanReview",
+        "values": [
+          "all"
+        ]
+      }
     },
     {
       "id": "redesign",

@@ -389,7 +389,26 @@ function seedEdgeRuns() {
     step: 'implement', expecting: null, visits: { implement: 1 }, createdAt: ago(35), endedAt: ago(33), outcome: 'stopped',
     history: [{ ts: ago(35), step: 'implement', role: 'implementer', sessionId: S3, event: 'started' }],
   });
-  runSeq = 4;
+  runs.set('r5', {
+    id: 'r5', flowId: 'implement-review', flow: structuredClone(ir), status: 'paused', hold: false,
+    bindings: { implementer: S3, reviewer: 'codex:019a0000-dead-7000-8000-00000000beef' },
+    params: { task: 'Rate-limit the hook endpoint', testCommand: '', maxRounds: 4, humanReview: true },
+    step: 'review', expecting: null, visits: { implement: 1, review: 1 }, createdAt: ago(12), endedAt: null, outcome: null,
+    artifacts: { plan: null, design: null, reviews: [ { kind: 'review', step: 'review', role: 'reviewer', round: 1, ts: ago(2), subject: 'code', verdict: 'changes_requested', items: 2,
+      value: { schema: 'review.v1', subject: 'code', verdict: 'changes_requested', summary: 'The limiter works but one path bypasses it and bursts are untested.',
+        items: [
+          { id: 'r1', severity: 'major', kind: 'bug', file: 'server/hub.mjs', lines: [412, 418], step: null, title: 'Mailbox posts skip the bucket', detail: 'handleMailbox calls addMessage directly, so a runaway poller is not limited.', suggestion: 'Route it through the bucket check.' },
+          { id: 'r2', severity: 'minor', kind: 'missing-test', file: 'test/hub.test.mjs', lines: null, step: null, title: 'No burst test', detail: 'Nothing exercises the 429 path.', suggestion: 'Post 100 events and assert the tail gets 429.' } ], notes: null } } ] },
+    gate: { step: 'review', sessionId: 'codex:019a0000-dead-7000-8000-00000000beef', role: 'reviewer', since: ago(2), route: { to: 'fix', by: 'field', reason: 'verdict = "changes_requested"' }, message: 'Review follows.', checksText: '',
+      original: { schema: 'review.v1', subject: 'code', verdict: 'changes_requested', summary: 'The limiter works but one path bypasses it and bursts are untested.', items: [ { id: 'r1', severity: 'major', kind: 'bug', file: 'server/hub.mjs', lines: [412, 418], step: null, title: 'Mailbox posts skip the bucket', detail: 'handleMailbox calls addMessage directly, so a runaway poller is not limited.', suggestion: 'Route it through the bucket check.' }, { id: 'r2', severity: 'minor', kind: 'missing-test', file: 'test/hub.test.mjs', lines: null, step: null, title: 'No burst test', detail: 'Nothing exercises the 429 path.', suggestion: 'Post 100 events and assert the tail gets 429.' } ], notes: null },
+      review: { schema: 'review.v1', subject: 'code', verdict: 'changes_requested', summary: 'The limiter works but one path bypasses it and bursts are untested.', items: [ { id: 'r1', severity: 'major', kind: 'bug', file: 'server/hub.mjs', lines: [412, 418], step: null, title: 'Mailbox posts skip the bucket', detail: 'handleMailbox calls addMessage directly, so a runaway poller is not limited.', suggestion: 'Route it through the bucket check.' }, { id: 'r2', severity: 'minor', kind: 'missing-test', file: 'test/hub.test.mjs', lines: null, step: null, title: 'No burst test', detail: 'Nothing exercises the 429 path.', suggestion: 'Post 100 events and assert the tail gets 429.' } ], notes: null } },
+    history: [
+      { ts: ago(12), step: 'implement', role: 'implementer', sessionId: S3, event: 'started' },
+      { ts: ago(3), step: 'review', role: 'reviewer', event: 'artifact', kind: 'review', note: 'changes_requested with 2 item(s)' },
+      { ts: ago(2), step: 'review', role: 'reviewer', event: 'paused', note: 'waiting for the owner: changes_requested with 2 item(s)' },
+    ],
+  });
+  runSeq = 5;
 }
 
 // ------------------------------------------------------------------ data: repos

@@ -40,6 +40,11 @@
       "type": "number",
       "label": "Max code review rounds",
       "default": 4
+    },
+    "humanReview": {
+      "type": "text",
+      "label": "Pause for your review: off, plan (plan reviews only) or all (every review)",
+      "default": "off"
     }
   },
   "hold": false,
@@ -119,7 +124,14 @@
         "default": "replan"
       },
       "maxVisits": "{{params.planRounds}}",
-      "onExhausted": "stuck"
+      "onExhausted": "stuck",
+      "gate": {
+        "param": "humanReview",
+        "values": [
+          "plan",
+          "all"
+        ]
+      }
     },
     {
       "id": "plan-review-format",
@@ -144,7 +156,14 @@
         "default": "replan"
       },
       "maxVisits": 3,
-      "onExhausted": "stuck"
+      "onExhausted": "stuck",
+      "gate": {
+        "param": "humanReview",
+        "values": [
+          "plan",
+          "all"
+        ]
+      }
     },
     {
       "id": "replan",
@@ -194,7 +213,13 @@
         "default": "fix"
       },
       "maxVisits": "{{params.maxRounds}}",
-      "onExhausted": "exhausted"
+      "onExhausted": "exhausted",
+      "gate": {
+        "param": "humanReview",
+        "values": [
+          "all"
+        ]
+      }
     },
     {
       "id": "review-format",
@@ -219,7 +244,13 @@
         "default": "fix"
       },
       "maxVisits": 3,
-      "onExhausted": "exhausted"
+      "onExhausted": "exhausted",
+      "gate": {
+        "param": "humanReview",
+        "values": [
+          "all"
+        ]
+      }
     },
     {
       "id": "fix",

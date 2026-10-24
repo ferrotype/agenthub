@@ -1117,7 +1117,7 @@ const server = http.createServer(async (req, res) => {
       for (const it of page.items) if (!sessions[it.sessionId]) { const s = hub.sessions[it.sessionId]; sessions[it.sessionId] = s ? { agent: s.agent, name: s.name, status: s.status, forgotten: false } : { agent: it.sessionId.split(':')[0], name: null, status: null, forgotten: true }; }
       return send(res, 200, { ...page, sessions, run: { id, status: row.status, deleted: !!row.deleted_at } });
     }
-    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/(stop|advance|swap|retry-checks|message|delete)$/)) && req.method === 'POST') {
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/(stop|advance|swap|retry-checks|message|gate|delete)$/)) && req.method === 'POST') {
       const [, id, action] = m; const body = await json(req);
       if (!hub.runs[id]) return send(res, 404, { error: 'unknown run' });
       if (action === 'stop') return send(res, 200, hub.flows.publicRun(hub.flows.stop(id)));
@@ -1125,6 +1125,7 @@ const server = http.createServer(async (req, res) => {
       if (action === 'swap') return send(res, 200, hub.flows.publicRun(hub.flows.swap(id, body.a, body.b)));
       if (action === 'retry-checks') return send(res, 200, { checks: await hub.flows.retryChecks(id) });
       if (action === 'message') return send(res, 200, await hub.flows.message(id, body.role, body.text));
+      if (action === 'gate') return send(res, 200, hub.flows.publicRun(await hub.flows.resolveGate(id, body)));
       hub.flows.stop(id, 'deleted'); hub.flush(); hub.db.deleteRun(id); delete hub.runs[id]; hub.emit('state', {}); return send(res, 200, { ok: true });
     }
 

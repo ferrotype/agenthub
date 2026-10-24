@@ -65,6 +65,7 @@ export function runRepo(r) {
 function statusChip(r) {
   if (r.status === 'starting') return chip('starting', 'live');
   if (r.status === 'running') return chip('running', 'live');
+  if (r.status === 'paused') return chip('needs you', 'attn', 'Paused at a review: amend, drop or add items, then pass them on');
   if (r.status === 'done') return chip(r.outcome || 'done', 'done');
   if (r.status === 'failed') return chip(r.outcome || 'failed', 'attn');
   return chip(r.outcome || r.status || 'stopped', 'muted');
@@ -208,6 +209,55 @@ function designView(d) {
     ${F.arr(d.acceptance).length ? html`<p><span class="dim">Acceptance:</span> ${d.acceptance.join(' · ')}</p>` : ''}
     ${F.arr(d.openQuestions).length ? html`<p><span class="dim">Open questions:</span> ${d.openQuestions.join(' · ')}</p>` : ''}`;
 }
+const SEVERITIES = ['blocker', 'major', 'minor', 'nit'];
+const KINDS = ['bug', 'missing-test', 'design', 'security', 'performance', 'correctness', 'clarity', 'scope', 'question', 'other'];
+/** The owner's editable copy of a paused review; reset whenever a new pause starts. */
+export function gateDraft(run) {
+  const all = st.ui.runs.gate || (st.ui.runs.gate = {});
+  const g = run.gate;
+  let d = all[run.id];
+  if (!d || d.since !== g.since) {
+    d = all[run.id] = { since: g.since, note: '', summary: g.review.summary || '', items: F.arr(g.review.items).map((it) => ({ ...it, lines: Array.isArray(it.lines) ? it.lines.join('-') : '', dropped: false })) };
+  }
+  return d;
+}
+const linesOf = (s) => { const n = String(s || '').split(/\s*-\s*/).map(Number).filter((x) => Number.isInteger(x) && x > 0); return n.length ? n.slice(0, 2) : null; };
+function gateSection(run, flow) {
+  if (run.status !== 'paused' || !run.gate) return '';
+  const g = run.gate; const d = gateDraft(run);
+  const step = F.arr(flow?.steps).find((s) => s.id === g.step);
+  const map = step?.route?.field?.map || {};
+  const stepName = (id) => F.arr(flow?.steps).find((s) => s.id === id)?.label || id || '?';
+  const kept = d.items.filter((it) => !it.dropped).length;
+  const b = `ui.runs.gate.${run.id}`;
+  const verdict = String(g.review.verdict || '').replace('_', ' ');
+  return html`<section class="gate">
+    ${secHead('Your review', { level: 3, meta: html`${sessionChip(g.sessionId)} said <strong>${verdict}</strong> on <strong>${step?.label || g.step}</strong> · ${timeAgo(g.since)}` })}
+    <p class="gate-lead">Amend or drop items, add your own, then pass them on: the next role sees exactly what you leave here. The reviewer's original stays in the run.</p>
+    <label class="field"><span class="field-label">Summary</span><textarea class="input" rows="2" data-bind="${`${b}.summary`}">${d.summary}</textarea></label>
+    <ol class="gate-items">${d.items.map((it, i) => html`<li class="${cls('gate-item', it.dropped && 'is-dropped')}">
+      <div class="gate-item-head">
+        <select class="input input-sm" data-bind="${`${b}.items.${i}.severity`}" aria-label="Severity">${SEVERITIES.map((s) => html`<option value="${s}"${s === it.severity ? ' selected' : ''}>${s}</option>`)}</select>
+        <select class="input input-sm" data-bind="${`${b}.items.${i}.kind`}" aria-label="Kind">${KINDS.map((k) => html`<option value="${k}"${k === it.kind ? ' selected' : ''}>${k}</option>`)}</select>
+        <input class="input input-sm gate-file" data-bind="${`${b}.items.${i}.file`}" value="${it.file || ''}" placeholder="file" aria-label="File">
+        <input class="input input-sm gate-lines" data-bind="${`${b}.items.${i}.lines`}" value="${it.lines || ''}" placeholder="lines" aria-label="Lines">
+        <span class="dim mono">${it.id}</span>
+        <label class="gate-drop"><input type="checkbox" data-bind="${`${b}.items.${i}.dropped`}" data-rerender${it.dropped ? ' checked' : ''}> drop</label>
+      </div>
+      <input class="input" data-bind="${`${b}.items.${i}.title`}" value="${it.title || ''}" placeholder="title" aria-label="Title">
+      <textarea class="input" rows="2" data-bind="${`${b}.items.${i}.detail`}" placeholder="detail" aria-label="Detail">${it.detail || ''}</textarea>
+      <input class="input" data-bind="${`${b}.items.${i}.suggestion`}" value="${it.suggestion || ''}" placeholder="suggestion" aria-label="Suggestion">
+    </li>`)}</ol>
+    <div class="gate-tools">${btn('Add an item', { act: 'gate-add-item', data: { id: run.id }, ic: 'plus', size: 'sm' })}<span class="dim">${kept} of ${d.items.length} item${d.items.length === 1 ? '' : 's'} will be passed on</span></div>
+    <label class="field"><span class="field-label">Note to the next role (optional)</span><textarea class="input" rows="2" data-bind="${`${b}.note`}" placeholder="Context, priorities, what to skip…">${d.note}</textarea></label>
+    <div class="run-actions gate-actions">
+      ${btn(`Pass on → ${stepName(map[g.review.verdict])}`, { act: 'gate-pass', data: { id: run.id }, variant: 'primary', size: 'sm', busyKey: `gate:${run.id}` })}
+      ${map.approve ? btn(`Approve → ${stepName(map.approve)}`, { act: 'gate-approve', data: { id: run.id }, size: 'sm', busyKey: `gate:${run.id}` }) : ''}
+      ${btn('Return to reviewer', { act: 'gate-return', data: { id: run.id }, size: 'sm', busyKey: `gate:${run.id}` })}
+    </div>
+  </section>`;
+}
+
 /** Structured artifacts (plan, design, latest review) when the flow uses schema checks. */
 function artifactsSection(run) {
   const a = run.artifacts;
@@ -626,6 +676,7 @@ function paramsPanel(run, flow) {
 function flowPanel(run, flow) {
   return html`${flow ? html`<div class="run-strip">${pipelineStrip(flow, run)}</div><div class="panel panel-flush">${flowDiagram(flow, { run, key: `run-${run.id}` })}</div>
       <details class="disclosure"><summary>Steps and routes as text</summary>${routesText(flow)}</details>` : empty(`Flow “${run.flowId}” is not available.`, 'The run continues; only the picture is missing.')}
+    ${gateSection(run, flow)}
     ${artifactsSection(run)}
     ${checksSection(run, flow) || html`<section>${secHead('Checks', { level: 3 })}<p class="dim">This flow has no checks.</p></section>`}`;
 }
@@ -731,6 +782,17 @@ export function renderRuns() {
 }
 
 // ------------------------------------------------------------------ actions
+/** Send the owner's decision on a paused review; the edited items replace the reviewer's for the next role. */
+async function gateSubmit(id, action) {
+  const run = runById(id); if (!run?.gate) return;
+  const d = gateDraft(run);
+  const items = d.items.map(({ dropped, lines, ...it }) => ({ ...it, file: it.file || null, lines: linesOf(lines), suggestion: it.suggestion || null, dropped: !!dropped }));
+  const review = { ...run.gate.review, summary: d.summary, items };
+  const labels = { pass: 'Pass on', approve: 'Approve', return: 'Return to reviewer' };
+  const r = await attempt(labels[action], () => api(`/api/runs/${enc(id)}/gate`, { method: 'POST', body: { action, review, note: d.note } }), { busy: `gate:${id}`, ok: action === 'return' ? 'Returned to the reviewer' : 'Passed on' });
+  if (r.ok) { delete st.ui.runs.gate[id]; if (r.value?.id === id) { const cur = st.runDetails[id] || (st.runDetails[id] = { data: null, loading: false, error: null }); cur.data = { ...(cur.data || {}), ...r.value }; } loadRun(id); refreshSoon(); invalidate(); }
+}
+
 async function runPost(id, action, body, label, busyKey, ok) {
   const r = await attempt(label, () => api(`/api/runs/${enc(id)}/${action}`, { method: 'POST', body: body || {} }), { busy: busyKey, ok });
   if (r.ok) {
@@ -836,6 +898,15 @@ export const runsActions = {
     if (r.ok) st.ui.runs.advanceTo = '';
     return r.ok;
   },
+  'gate-add-item': (el) => {
+    const run = runById(el.dataset.id); if (!run?.gate) return;
+    const d = gateDraft(run);
+    d.items.push({ id: `o${d.items.length + 1}`, severity: 'minor', kind: 'other', file: '', lines: '', step: null, title: '', detail: '', suggestion: '', dropped: false });
+    invalidate();
+  },
+  'gate-pass': (el) => gateSubmit(el.dataset.id, 'pass'),
+  'gate-approve': (el) => gateSubmit(el.dataset.id, 'approve'),
+  'gate-return': (el) => gateSubmit(el.dataset.id, 'return'),
   'run-retry': async (el) => { await runPost(el.dataset.id, 'retry-checks', {}, 'Retry checks', `retry:${el.dataset.id}`, 'Checks re-run'); },
   'run-message': async (form) => {
     const id = form.dataset.id;

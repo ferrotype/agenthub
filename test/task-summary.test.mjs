@@ -75,7 +75,7 @@ test('real hub: a new run is summarized once in the background; reads, repeat re
     await sleep(200);
     assert.equal(llm.calls().length, 1, 'no new model call');
     const full = (await H.api(`/api/runs/${id}`)).body;
-    assert.deepEqual(full.params, params, 'params unchanged, the task text included');
+    for (const [k, v] of Object.entries(params)) assert.deepEqual(full.params[k], v, `param ${k} unchanged, the task text included`); // flows may add defaults (humanReview)
   } finally { await H.stop(); }
   H = await startHub({ home, env: { AGENTHUB_TEST_LLM: llm.file } });
   try {

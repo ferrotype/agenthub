@@ -111,6 +111,9 @@ export function validateFlow(flow) {
     for (const t of targets) if (!ids.has(t)) errors.push(`step ${s.id}: route target ${t} does not exist`);
     if (!s.terminal && !targets.length) errors.push(`step ${s.id}: no next/route and not terminal`);
   }
+  for (const [k, def] of Object.entries(flow.params || {})) {
+    if (def?.type === 'select' && !(Array.isArray(def.options) && def.options.length && def.options.every((o) => typeof o === 'string' || (o && typeof o.value === 'string')))) errors.push(`param ${k}: a select needs an options array of strings or { value, label }`);
+  }
   for (const [id, c] of Object.entries(flow.checks || {})) {
     if (!c || !CHECK_TYPES.includes(c.type)) { errors.push(`check ${id}: type must be one of ${CHECK_TYPES.join(', ')}`); continue; }
     if (c.type === 'regex') { try { new RegExp(String(c.pattern), c.flags || ''); } catch (e) { errors.push(`check ${id}: bad regex: ${e.message}`); } }
@@ -270,6 +273,10 @@ export class FlowEngine {
       const v = params?.[k];
       p[k] = v === undefined || v === null || v === '' ? (def.default ?? '') : (def.type === 'number' ? Number(v) : def.type === 'boolean' ? (v === true || v === 'true') : String(v));
       if (def.type === 'number' && !(Number.isFinite(p[k]) && p[k] >= 0)) throw Object.assign(new Error(`param ${k} must be a non-negative number`), { status: 400 });
+      if (def.type === 'select') {
+        const allowed = (def.options || []).map((o) => (typeof o === 'string' ? o : o?.value));
+        if (!allowed.includes(p[k])) throw Object.assign(new Error(`param ${k} must be one of ${allowed.join(', ')}`), { status: 400 });
+      }
       if (def.required && !truthy(p[k])) throw Object.assign(new Error(`param ${k} is required`), { status: 400 });
     }
     bindings = clean;
@@ -664,7 +671,7 @@ export class FlowEngine {
         if (this.endBlocked(run, null)) { this.checkGate(run, null, { message, checksText: formatChecks(checks), fromSession: session.id, fromStep: step.id }); return { hold: false }; }
         this.finishDone(run, step.id); return { hold: false };
       }
-      if (run.lastArtifact?.kind === 'review' && run.lastArtifact.step === step.id && this.gateActive(run, step)) return this.pause(run, step, session, route, message, checks);
+      if (run.lastArtifact?.kind === 'review' && run.lastArtifact.step === step.id && this.gateActive(run, step, run.lastArtifact.value)) return this.pause(run, step, session, route, message, checks);
       this.history(run, { step: step.id, event: 'routed', route });
       this.hub.log(`run ${run.id}: "${step.id}" → "${route.to}" by ${route.by}${route.reason ? ` (${route.reason})` : ''}`);
       await this.enter(run, route.to, { message, checksText: formatChecks(checks), fromSession: session.id, fromStep: step.id });
@@ -677,12 +684,15 @@ export class FlowEngine {
 
   // ------------------------------------------------------------------ human gate
   /** A step's gate is on when its param has one of the listed values (or is truthy when no list is given). */
-  gateActive(run, step) {
+  gateActive(run, step, artifact = null) {
     const g = step.gate; if (!g) return false;
     if (g === true) return true;
     const v = run.params?.[g.param];
-    if (Array.isArray(g.values)) return g.values.includes(String(v));
-    return v === true || v === 'true' || v === 'on' || v === 'all' || v === 'yes';
+    const on = Array.isArray(g.values) ? g.values.includes(String(v)) : (v === true || v === 'true' || v === 'on' || v === 'all' || v === 'yes' || v === 'findings');
+    if (!on) return false;
+    // "findings" modes pause only when there is something to act on: a non-approving verdict or at least one item.
+    if (/findings$/.test(String(v)) && artifact) return artifact.verdict !== 'approve' || (Array.isArray(artifact.items) && artifact.items.length > 0);
+    return true;
   }
 
   /** Hold the run at a validated review so the owner can amend, drop or add items before anything is passed on. */

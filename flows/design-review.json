@@ -29,9 +29,23 @@
       "default": 3
     },
     "humanReview": {
-      "type": "text",
-      "label": "Pause for your review of each design review: off or all",
-      "default": "off"
+      "type": "select",
+      "label": "Pause for your review",
+      "default": "off",
+      "options": [
+        {
+          "value": "off",
+          "label": "off"
+        },
+        {
+          "value": "findings",
+          "label": "when there are findings"
+        },
+        {
+          "value": "all",
+          "label": "every review"
+        }
+      ]
     }
   },
   "hold": false,
@@ -113,6 +127,7 @@
       "gate": {
         "param": "humanReview",
         "values": [
+          "findings",
           "all"
         ]
       }
@@ -148,6 +163,7 @@
       "gate": {
         "param": "humanReview",
         "values": [
+          "findings",
           "all"
         ]
       }

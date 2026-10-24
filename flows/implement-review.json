@@ -34,9 +34,23 @@
       "default": false
     },
     "humanReview": {
-      "type": "boolean",
-      "label": "Pause each review for you to amend before it reaches the implementer",
-      "default": false
+      "type": "select",
+      "label": "Pause for your review",
+      "default": "off",
+      "options": [
+        {
+          "value": "off",
+          "label": "off — reviews go straight to the implementer"
+        },
+        {
+          "value": "findings",
+          "label": "when there are findings — pause only when the reviewer requests changes or lists items"
+        },
+        {
+          "value": "all",
+          "label": "every review — pause on approvals too"
+        }
+      ]
     }
   },
   "hold": false,
@@ -113,7 +127,11 @@
         "review-format"
       ],
       "gate": {
-        "param": "humanReview"
+        "param": "humanReview",
+        "values": [
+          "findings",
+          "all"
+        ]
       }
     },
     {
@@ -155,7 +173,11 @@
       ],
       "budgetOf": "review",
       "gate": {
-        "param": "humanReview"
+        "param": "humanReview",
+        "values": [
+          "findings",
+          "all"
+        ]
       }
     },
     {

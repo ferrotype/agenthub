@@ -186,3 +186,29 @@ test('gate review: a hub restart while paused keeps the run paused and its sessi
     assert.ok(msgs.includes('after the restart') && msgs.includes('fixed after the restart'), 'messages after the resume belong to the run');
   } finally { await H.stop(); }
 });
+
+test('gate modes: "findings" pauses only when the review has something to act on; select params are validated', async () => {
+  const H = await startHub();
+  try {
+    const I = 'gm-i', R = 'gm-r';
+    await H.hook('claude', I, 'SessionStart', { source: 'startup' }); await H.hook('codex', R, 'SessionStart', { source: 'startup' });
+    const bad = await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', humanReview: 'sometimes' } });
+    assert.equal(bad.status, 400); assert.match(bad.body.error, /humanReview must be one of off, findings, all/);
+    const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', maxRounds: 3, humanReview: 'findings' } })).body;
+    assert.equal(run.params.humanReview, 'findings');
+    await toReview(H, run, I, R, 'i1', 'increment one');
+    // an approval without items does not pause: the run finishes
+    await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('approve', [])) });
+    let st = await H.until((s) => runOf(s, run.id)?.status === 'done');
+    assert.equal(runOf(st, run.id).outcome, 'approved');
+    // a review with findings pauses
+    const I2 = 'gm-i2', R2 = 'gm-r2';
+    await H.hook('claude', I2, 'SessionStart', { source: 'startup' }); await H.hook('codex', R2, 'SessionStart', { source: 'startup' });
+    const run2 = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I2}`, reviewer: `codex:${R2}` }, params: { task: 'T2', maxRounds: 3, humanReview: 'findings' } })).body;
+    await toReview(H, run2, I2, R2, 'j1', 'increment');
+    await H.hook('codex', R2, 'Stop', { last_assistant_message: block(review('changes_requested', [item('f1', 'minor', 'Small thing')])) });
+    st = await H.until((s) => runOf(s, run2.id)?.status === 'paused');
+    assert.equal(runOf(st, run2.id).gate.review.items.length, 1);
+    await H.api(`/api/runs/${run2.id}/stop`, {});
+  } finally { await H.stop(); }
+});

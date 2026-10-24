@@ -42,9 +42,31 @@
       "default": 4
     },
     "humanReview": {
-      "type": "text",
-      "label": "Pause for your review: off, plan (plan reviews only) or all (every review)",
-      "default": "off"
+      "type": "select",
+      "label": "Pause for your review",
+      "default": "off",
+      "options": [
+        {
+          "value": "off",
+          "label": "off"
+        },
+        {
+          "value": "plan-findings",
+          "label": "plan reviews with findings"
+        },
+        {
+          "value": "plan-all",
+          "label": "every plan review"
+        },
+        {
+          "value": "findings",
+          "label": "plan and code reviews with findings"
+        },
+        {
+          "value": "all",
+          "label": "every review"
+        }
+      ]
     }
   },
   "hold": false,
@@ -135,7 +157,9 @@
       "gate": {
         "param": "humanReview",
         "values": [
-          "plan",
+          "plan-findings",
+          "plan-all",
+          "findings",
           "all"
         ]
       }
@@ -172,7 +196,9 @@
       "gate": {
         "param": "humanReview",
         "values": [
-          "plan",
+          "plan-findings",
+          "plan-all",
+          "findings",
           "all"
         ]
       }
@@ -232,6 +258,7 @@
       "gate": {
         "param": "humanReview",
         "values": [
+          "findings",
           "all"
         ]
       }
@@ -267,6 +294,7 @@
       "gate": {
         "param": "humanReview",
         "values": [
+          "findings",
           "all"
         ]
       }

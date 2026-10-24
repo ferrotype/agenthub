@@ -284,3 +284,17 @@ re-verified against the code and, where cheap, reproduced before the fix. What c
   the test suite, the real `claude -p` / `codex exec` command lines (only exercised through
   `test/fake-agent.mjs`), `codex exec --sandbox` / `--dangerously-bypass-hook-trust` against the
   installed Codex version, and the deep links in the real apps (only their URL shape is tested).
+
+## 15. Verification pass (2026-10-24, main @ 9ced82a)
+
+* `npm test`: 145 tests pass on this machine in 54 s (backend suites boot isolated hubs with their
+  own `AGENTHUB_HOME`; UI suites drive Chromium), so the §14 "could not run the suite" caveat is
+  closed; the real-CLI and deep-link caveats in §14 stay.
+* The hub runs as a launchd agent (`com.cristian.agenthub`, RunAtLoad + KeepAlive, working
+  directory the repo checkout, `node --env-file-if-exists=.env server/hub.mjs`), up since 07:33.
+* `~/.agenthub`: `state.db` 48 MB + 4 MB WAL after a day of archive; `state.json` is gone
+  (imported). Retention is the next thing to add — see docs/todo.md.
+* The ChatGPT app's hook approval wrote the six `[hooks.state]` entries keyed by
+  `~/.codex/hooks.json:<event>:0:0`, which is the table the TUI consults too; a TUI start has not
+  re-confirmed it.
+* Still duplicated: the first scratch workspace's project-level hooks (the hub ignores them).

@@ -225,3 +225,23 @@ and reports through the hooks.
 - Regression tests: `test/review-fixes.test.mjs` (11 tests), plus the relay, restart and malformed-body tests rewritten for the new semantics.
 - Found on the way: `enter()` set `run.step` before its delivery `await` and `run.expecting` after it, so a save or restart in between persisted an inconsistent run; both now change together before any await.
 - Item 20 verified by hand after the terminal login: a hub-spawned `claude --bg` session with inline hooks registered, reported its Stop and was woken through the mailbox (findings §11). Background sessions need a folder whose trust prompt was accepted; the hub now refuses the others with a 400 and alerts when a spawned process exits early.
+
+## Status 2026-10-24 (re-checked against main @ 9ced82a and this machine)
+
+The ten follow-ups listed on 2026-10-23, after the review round:
+
+| # | Item | State |
+|---|---|---|
+| 1 | Duplicate project-level hooks in the first scratch workspace | **open** — its `.claude/settings.json` still carries the six hooks; `node install.mjs --project <that folder> --uninstall` removes them |
+| 2 | Hub as a service | **done** — launchd agent `com.cristian.agenthub` (RunAtLoad, KeepAlive, logs in `~/.agenthub/service.*.log`), hub up since 07:33 today |
+| 3 | Codex TUI hook trust | **done** — the six `[hooks.state]` entries the ChatGPT app wrote are keyed by the hooks file and event, the same table the TUI reads; not re-checked with a TUI start |
+| 4 | State growth | **changed, retention still open** — state moved to SQLite with an append-only full-text archive (`state.db`, 48 MB after a day); nothing prunes ended or helper sessions or old archive rows |
+| 5 | Liveness of discovered Codex threads | **open** — still inferred from file age; `thread/*` through the app's daemon was not tried (findings §14) |
+| 6 | Untrusted folders at spawn | **open, less relevant** — launched roles now use `claude -p --session-id` / `codex exec` (findings §14), which need no folder trust; the `--bg` spawn path keeps its 400 |
+| 7 | Hook trace rotation | **open** — `hooks.log` grows while `hooks.debug` exists |
+| 8 | Posting a review to GitHub (`postToGithub`) | **open, unverified** |
+| 9 | A held run with a ChatGPT-app thread | **open, unverified** — launched roles hold by default now, app threads still only via hooks |
+| 10 | Token-less LAN binding | **open** — no token is required when `AGENTHUB_HOST` is not loopback |
+
+Also verified today: `npm test` passes on this machine, 145 tests in 54 s (the §14 round could not run
+it in its sandbox). The open items live in `docs/todo.md` from now on.

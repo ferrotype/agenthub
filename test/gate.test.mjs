@@ -28,12 +28,15 @@ test('gate: pass with edits, owner approval, stop while paused', async () => {
     let st = await H.until((s) => runOf(s, run.id)?.status === 'paused');
     let R0 = runOf(st, run.id);
     assert.equal(R0.gate.step, 'review'); assert.equal(R0.gate.review.items.length, 2); assert.equal(R0.expecting, null);
+    const stale = await H.api(`/api/runs/${run.id}/gate`, { action: 'approve', since: R0.gate.since - 1 });
+    assert.equal(stale.status, 409, 'a decision for an older pause cannot approve this review');
+    assert.equal((await H.api(`/api/runs/${run.id}`)).body.gate.since, R0.gate.since);
     assert.ok(!pending(st, `claude:${I}`), 'nothing reaches the implementer while paused');
     assert.ok(st.alerts.some((a) => a.runId === run.id && /waits for your review/.test(a.title)));
     assert.equal((await H.api(`/api/sessions/claude:${I}/send`, { text: 'still fine' })).status, 200, 'ad-hoc messages still work');
     // the owner amends r1, drops r2 and adds a note
     const edited = { ...R0.gate.review, items: [{ ...R0.gate.review.items[0], title: 'Null check missing in parse()', severity: 'blocker' }, { ...R0.gate.review.items[1], dropped: true }] };
-    const resumed = await H.api(`/api/runs/${run.id}/gate`, { action: 'pass', review: edited, note: 'r2 can wait' });
+    const resumed = await H.api(`/api/runs/${run.id}/gate`, { action: 'pass', review: edited, note: 'r2 can wait', since: R0.gate.since });
     assert.equal(resumed.status, 200, JSON.stringify(resumed.body)); assert.equal(resumed.body.status, 'running'); assert.equal(resumed.body.step, 'fix');
     st = await H.until((s) => pending(s, `claude:${I}`));
     const r = await H.hook('claude', I, 'UserPromptSubmit', { prompt: 'i2' });

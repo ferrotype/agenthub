@@ -3,9 +3,10 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
+import { StringDecoder } from 'node:string_decoder';
 
 const execFileP = promisify(execFile);
 // GIT_OPTIONAL_LOCKS=0: status/log must never take index.lock from under an agent's own git commands.
@@ -295,4 +296,75 @@ export function retainedTrees(W) {
     const r = t.residue; const parts = [r.registered ? 'registered worktree' : r.path ? 'folder' : null, r.branch ? `branch ${t.branch}` : null].filter(Boolean);
     return `${t.path}: ${parts.join(' and ')} left by the failed creation`;
   });
+}
+
+/** Bounded Git output for the review workspace. */
+// Consume bounded output directly: a large diff must not become an empty success.
+function boundedGit(args, cwd, limit) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', args, { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const chunks = []; let size = 0, truncated = false, stderr = '', timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill(); }, 30_000);
+    child.stdout.on('data', (chunk) => {
+      const remaining = limit - size;
+      if (remaining > 0) { chunks.push(chunk.subarray(0, remaining)); size += Math.min(remaining, chunk.length); }
+      if (chunk.length > remaining) { truncated = true; child.kill(); }
+    });
+    child.stderr.on('data', (c) => { stderr = (stderr + c).slice(0, 4000); });
+    child.on('error', (err) => { clearTimeout(timer); reject(err); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) return reject(new Error('Git timed out while reading the working tree'));
+      if (code !== 0 && !truncated) return reject(new Error(stderr.trim() || `Git exited with ${code}`));
+      const decoder = new StringDecoder('utf8');
+      const text = decoder.write(Buffer.concat(chunks)) + (truncated ? '' : decoder.end());
+      resolve({ text, truncated });
+    });
+  });
+}
+
+export async function workingTreeInfo(cwd) {
+  let branch;
+  try { branch = (await git(['rev-parse', '--is-inside-work-tree'], cwd)).trim(); }
+  catch (err) {
+    if (/not a git repository/i.test(err.stderr || '')) return { repo: false, branch: null };
+    throw err;
+  }
+  if (branch !== 'true') throw new Error('The workspace is not a Git working tree');
+  branch = (await git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd).catch(async () => git(['symbolic-ref', '--short', 'HEAD'], cwd))).trim();
+  return { repo: true, branch };
+}
+
+export async function workingDiff(cwd) {
+  const info = await workingTreeInfo(cwd);
+  if (!info.repo) return { cwd, ...info, diff: '', stat: '', files: [], untracked: [], truncated: false };
+  let head = true;
+  try { await git(['rev-parse', '--verify', '--quiet', 'HEAD'], cwd); } catch { head = false; }
+  // --relative + pathspec keeps subdirectory workspaces scoped, including rename sources.
+  const common = ['--no-ext-diff', '--no-textconv', '--no-renames', '--relative', '--no-color'];
+  const diffArgs = head ? ['HEAD'] : ['--cached'];
+  const read = (extra, limit, rev = diffArgs) => boundedGit(['diff', ...common, ...extra, ...rev, '--', '.'], cwd, limit);
+  const [patch, stat, names, others, unstaged, unstagedNames] = await Promise.all([
+    read([], 200_000), read(['--stat'], 20_000), read(['--name-only', '-z'], 64_000),
+    boundedGit(['ls-files', '--others', '--exclude-standard', '-z', '--', '.'], cwd, 64_000),
+    head ? null : read([], 200_000, []),
+    head ? null : read(['--name-only', '-z'], 64_000, []),
+  ]);
+  // A truncated NUL list drops its incomplete last entry; never invent a filename.
+  const list = (r) => r.text.split('\0').slice(0, -1);
+  // Unborn indexes can contain intent-to-add entries absent from --cached. Merge both lists,
+  // deduplicate files changed in both, and keep the same byte budget for the returned union.
+  const files = []; let fileBytes = 0;
+  let filesTruncated = names.truncated || !!unstagedNames?.truncated;
+  for (const name of new Set([...list(names), ...(unstagedNames ? list(unstagedNames) : [])])) {
+    const bytes = Buffer.byteLength(name) + 1;
+    if (fileBytes + bytes > 64_000) { filesTruncated = true; break; }
+    files.push(name); fileBytes += bytes;
+  }
+  const combined = Buffer.from(patch.text + (unstaged?.text || ''));
+  const diff = new StringDecoder('utf8').write(combined.subarray(0, 200_000));
+  return { cwd, ...info, base: head ? 'HEAD' : 'unborn', coverage: 'staged+unstaged; untracked listed separately; ignored excluded',
+    diff, stat: stat.text.trim(), files, untracked: list(others),
+    truncated: patch.truncated || !!unstaged?.truncated || combined.length > 200_000,
+    statTruncated: stat.truncated, filesTruncated, untrackedTruncated: others.truncated };
 }

@@ -7,6 +7,7 @@
  * regex, by check results, by an LLM router, or a default. Loops are bounded by maxVisits.
  */
 import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -759,9 +760,10 @@ export class FlowEngine {
   }
 
   /** pass: the edited review goes on as if the reviewer had sent it; approve: verdict set to approve; return: back to the reviewer with a note; continue: a check gate's pending step. */
-  async resolveGate(id, { action = 'pass', review = null, note = '' } = {}) {
+  async resolveGate(id, { action = 'pass', review = null, note = '', since = null } = {}) {
     const run = this.run(id); if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
     if (run.status !== 'paused' || !run.gate) throw Object.assign(new Error('run is not paused at a review'), { status: 409 });
+    if (since !== null && since !== run.gate.since) throw conflict('this review pause has changed; refresh before submitting');
     this.notRetrying(run);
     if (run.gate.kind === 'checks') {
       if (action !== 'continue') throw badRequest('the run waits for failed checks: retry them or waive them, then continue');
@@ -798,7 +800,7 @@ export class FlowEngine {
     if (noteText) value.notes = `${value.notes ? `${value.notes}\n\n` : ''}Owner note: ${noteText}`;
     const byId = (arr) => new Map((Array.isArray(arr) ? arr : []).map((it) => [it.id, it]));
     const o = byId(g.original.items), e = byId(value.items);
-    const edits = { removed: [...o.keys()].filter((k) => !e.has(k)).length, added: [...e.keys()].filter((k) => !o.has(k)).length, changed: [...e.keys()].filter((k) => o.has(k) && JSON.stringify(o.get(k)) !== JSON.stringify(e.get(k))).length };
+    const edits = { removed: [...o.keys()].filter((k) => !e.has(k)).length, added: [...e.keys()].filter((k) => !o.has(k)).length, changed: [...e.keys()].filter((k) => o.has(k) && !isDeepStrictEqual(o.get(k), e.get(k))).length };
     run.gate = null; run.status = 'running'; this.bump(run);
     run.lastArtifact = { kind: 'review', step: step.id, value };
     const last = run.artifacts?.reviews?.at(-1);

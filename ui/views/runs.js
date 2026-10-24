@@ -15,6 +15,7 @@ import { attempt, loadRun, refreshSoon, runArchive, loadRunArchive, requestSumma
 import { agentMark, btn, chip, empty, secHead, sessionChip, skeleton, timeAgo, lamp, transportChip, runHref, convHref, modelInfo, helpTip } from './components.js';
 import { flowDiagram, pipelineStrip, routesText, roleLabel } from './diagram.js';
 import { openDialog, openStartRun } from './dialogs.js';
+import { reviewSource } from './review-source.js';
 import { foldTools, toolFromMessage, itemsFromTranscript, toolSwitches } from './tools.js';
 
 const RUN_LAMP = { starting: 'waiting', running: 'working', done: 'done', failed: 'attention', stopped: 'ended' };
@@ -277,44 +278,62 @@ const SEVERITIES = ['blocker', 'major', 'minor', 'nit'];
 const KINDS = ['bug', 'missing-test', 'design', 'security', 'performance', 'correctness', 'clarity', 'scope', 'question', 'other'];
 /** The owner's editable copy of a paused review; reset whenever a new pause starts. */
 export function gateDraft(run) {
+  if (!run?.gate?.review) return null;
   const all = st.ui.runs.gate || (st.ui.runs.gate = {});
   const g = run.gate;
   let d = all[run.id];
   if (!d || d.since !== g.since) {
-    d = all[run.id] = { since: g.since, note: '', summary: g.review.summary || '', items: F.arr(g.review.items).map((it) => ({ ...it, lines: Array.isArray(it.lines) ? it.lines.join('-') : '', dropped: false })) };
+    d?.context?.controller?.abort();
+    d = all[run.id] = { selected: g.review.items?.[0]?.id || null, editing: {}, contextView: 'source', since: g.since, note: '', summary: g.review.summary || '', items: F.arr(g.review.items).map((it) => ({ ...it, lines: Array.isArray(it.lines) ? it.lines.join('-') : '', dropped: false })) };
   }
   return d;
 }
-const linesOf = (s) => { const n = String(s || '').split(/\s*-\s*/).map(Number).filter((x) => Number.isInteger(x) && x > 0); return n.length ? n.slice(0, 2) : null; };
+const linesOf = (s) => {
+  if (!String(s || '').trim()) return null;
+  if (!/^\d+(?:\s*-\s*\d+)?$/.test(String(s).trim())) throw new Error('Lines must be a positive line number or start-end range.');
+  const n = String(s).trim().split(/\s*-\s*/).map(Number);
+  if (n.some((v) => !Number.isSafeInteger(v) || v < 1) || n.length === 2 && n[1] < n[0]) throw new Error('Lines must be positive and the end must follow the start.');
+  return n;
+};
 function gateSection(run, flow) {
   if (run.status !== 'paused' || !run.gate) return '';
   if (run.gate.kind === 'checks') return checkGateSection(run, flow);
-  const g = run.gate; const d = gateDraft(run);
+  const g = run.gate; const d = gateDraft(run); if (!d) return;
   const step = F.arr(flow?.steps).find((s) => s.id === g.step);
   const map = step?.route?.field?.map || {};
   const stepName = (id) => F.arr(flow?.steps).find((s) => s.id === id)?.label || id || '?';
   const kept = d.items.filter((it) => !it.dropped).length;
   const b = `ui.runs.gate.${run.id}`;
+  const tip = helpTip(`review-${run.id}`, "Amend or drop findings, add your own, then pass them on. The next role sees the kept findings; the original review and owner edits stay in the run.", { label: 'review actions' });
   const verdict = String(g.review.verdict || '').replace('_', ' ');
   return html`<section class="gate">
-    ${secHead('Your review', { level: 3, meta: html`${sessionChip(g.sessionId)} said <strong>${verdict}</strong> on <strong>${step?.label || g.step}</strong> · ${timeAgo(g.since)}` })}
-    <p class="gate-lead">Amend or drop items, add your own, then pass them on: the next role sees exactly what you leave here. The reviewer's original stays in the run.</p>
-    <label class="field"><span class="field-label">Summary</span><textarea class="input" rows="2" data-bind="${`${b}.summary`}">${d.summary}</textarea></label>
-    <ol class="gate-items">${d.items.map((it, i) => html`<li class="${cls('gate-item', it.dropped && 'is-dropped')}">
-      <div class="gate-item-head">
-        <select class="input input-sm" data-bind="${`${b}.items.${i}.severity`}" aria-label="Severity">${SEVERITIES.map((s) => html`<option value="${s}"${s === it.severity ? ' selected' : ''}>${s}</option>`)}</select>
-        <select class="input input-sm" data-bind="${`${b}.items.${i}.kind`}" aria-label="Kind">${KINDS.map((k) => html`<option value="${k}"${k === it.kind ? ' selected' : ''}>${k}</option>`)}</select>
-        <input class="input input-sm gate-file" data-bind="${`${b}.items.${i}.file`}" value="${it.file || ''}" placeholder="file" aria-label="File">
-        <input class="input input-sm gate-lines" data-bind="${`${b}.items.${i}.lines`}" value="${it.lines || ''}" placeholder="lines" aria-label="Lines">
-        <span class="dim mono">${it.id}</span>
-        <label class="gate-drop"><input type="checkbox" data-bind="${`${b}.items.${i}.dropped`}" data-rerender${it.dropped ? ' checked' : ''}> drop</label>
-      </div>
-      <input class="input" data-bind="${`${b}.items.${i}.title`}" value="${it.title || ''}" placeholder="title" aria-label="Title">
-      <textarea class="input" rows="2" data-bind="${`${b}.items.${i}.detail`}" placeholder="detail" aria-label="Detail">${it.detail || ''}</textarea>
-      <input class="input" data-bind="${`${b}.items.${i}.suggestion`}" value="${it.suggestion || ''}" placeholder="suggestion" aria-label="Suggestion">
-    </li>`)}</ol>
-    <div class="gate-tools">${btn('Add an item', { act: 'gate-add-item', data: { id: run.id }, ic: 'plus', size: 'sm' })}<span class="dim">${kept} of ${d.items.length} item${d.items.length === 1 ? '' : 's'} will be passed on</span></div>
-    <label class="field"><span class="field-label">Note to the next role (optional)</span><textarea class="input" rows="2" data-bind="${`${b}.note`}" placeholder="Context, priorities, what to skip…">${d.note}</textarea></label>
+    ${secHead('Your review', { level: 3, meta: html`${sessionChip(g.sessionId)} said <strong>${verdict}</strong> on <strong>${step?.label || g.step}</strong> · ${timeAgo(g.since)} ${tip.button}${tip.text}` })}
+    <label class="field"><span class="field-label">Summary</span><textarea class="input" rows="2" aria-label="Summary" data-bind="${`${b}.summary`}">${d.summary}</textarea></label>
+    <div class="review-workspace"><div class="review-findings">
+    <ol class="gate-items">${d.items.map((it, i) => {
+      const fields = `${b}.items.${i}`, editing = d.editing[it.id];
+      const action = (act, label) => html`<button type="button" class="btn btn-sm ${act === 'gate-select' && d.selected === it.id ? 'btn-primary' : 'btn-ghost'}" data-act="${act}" data-id="${run.id}" data-item="${it.id}"${act === 'gate-select' ? raw(` aria-pressed="${d.selected === it.id}"`) : ''}${act === 'gate-edit' ? raw(` aria-expanded="${!!editing}"`) : ''}>${label}</button>`;
+      return html`<li class="${cls('gate-item', it.dropped && 'is-dropped', d.selected === it.id && 'is-selected')}" data-key="${it.id}" id="${domId('finding', run.id, it.id)}" tabindex="-1">
+        <div class="gate-item-head">${sevChip(it.severity)}<span class="dim">${it.kind}</span><span class="mono dim">${it.id}</span><span class="gate-keep-state">${it.dropped ? 'Dropped' : 'Kept'}</span></div>
+        <h4>${it.title || 'Untitled finding'}</h4>
+        ${it.file ? html`<p class="mono gate-where">${it.file}${it.lines ? `:${it.lines}` : ''}</p>` : it.step ? html`<p class="dim">Step ${it.step}</p>` : ''}
+        ${!editing ? html`${it.detail ? html`<div class="md art-detail">${raw(md(String(it.detail)))}</div>` : ''}${it.suggestion ? html`<p class="art-sugg"><span class="dim">Suggestion:</span> ${it.suggestion}</p>` : ''}` : html`
+          <div class="gate-item-head">
+            <label class="field"><span class="field-label">Severity</span><select class="input input-sm" data-bind="${fields}.severity">${SEVERITIES.map((v) => html`<option value="${v}"${v === it.severity ? ' selected' : ''}>${v}</option>`)}</select></label>
+            <label class="field"><span class="field-label">Kind</span><select class="input input-sm" data-bind="${fields}.kind">${KINDS.map((v) => html`<option value="${v}"${v === it.kind ? ' selected' : ''}>${v}</option>`)}</select></label>
+          </div>
+          <label class="field"><span class="field-label">Title</span><input class="input" data-bind="${fields}.title" value="${it.title || ''}"></label>
+          <label class="field"><span class="field-label">File</span><input class="input" data-bind="${fields}.file" value="${it.file || ''}"></label>
+          <label class="field"><span class="field-label">Lines</span><input class="input" data-bind="${fields}.lines" value="${it.lines || ''}" placeholder="12 or 12-18"></label>
+          <label class="field"><span class="field-label">Detail</span><textarea class="input" rows="3" aria-label="Detail" data-bind="${fields}.detail">${it.detail || ''}</textarea></label>
+          <label class="field"><span class="field-label">Suggestion</span><textarea class="input" rows="2" aria-label="Suggestion" data-bind="${fields}.suggestion">${it.suggestion || ''}</textarea></label>`}
+        <div class="gate-item-actions">${action('gate-select', 'Inspect')}${action('gate-toggle-item', it.dropped ? 'Keep' : 'Drop')}${action('gate-edit', editing ? 'Done editing' : 'Edit')}</div>
+      </li>`;
+    })}</ol>
+    ${d.items.length ? '' : html`<p class="dim">No findings in this review.</p>`}
+    <div class="gate-tools">${btn('Add an item', { act: 'gate-add-item', data: { id: run.id }, ic: 'plus', size: 'sm' })}<span class="dim">${kept} kept · ${d.items.length - kept} dropped</span></div>
+    </div>${reviewSource(run, d)}</div>
+    <label class="field"><span class="field-label">Note to the next role (optional)</span><textarea class="input" rows="2" aria-label="Note to the next role (optional)" data-bind="${`${b}.note`}" placeholder="Context, priorities, what to skip…">${d.note}</textarea></label>
     <div class="run-actions gate-actions">
       ${btn(`Pass on → ${stepName(map[g.review.verdict])}`, { act: 'gate-pass', data: { id: run.id }, variant: 'primary', size: 'sm', busyKey: `gate:${run.id}` })}
       ${map.approve ? btn(`Approve → ${stepName(map.approve)}`, { act: 'gate-approve', data: { id: run.id }, size: 'sm', busyKey: `gate:${run.id}` }) : ''}
@@ -485,12 +504,14 @@ function workspaceSection(run) {
 }
 
 // ------------------------------------------------------------------ messages (hook archive + transcript cache)
-const PREVIEW_LINES = 3;
 
 function summaryBlock(it) {
   const s = it.summary;
   if (!s) return '';
-  if (s.status === 'done') return html`<div class="hubsum"><p class="hubsum-head">${icon('sum', 14)}<span class="strong">Hub summary</span><span class="chip chip-ai" title="${`Written by the hub's LLM${s.model ? ` (${s.model})` : ''}, not by the agent`}">AI${s.model ? html` · ${F.modelShort(s.model)}` : ''}</span></p><p class="hubsum-text">${s.text}</p></div>`;
+  if (s.status === 'done') {
+    const tip = helpTip(`summary-${it.id}`, `Summary by the hub's model${s.model ? ` (${s.model})` : ''}; the original message is kept below.`, { label: 'message summary provenance' });
+    return html`<div class="hubsum"><p class="hubsum-text">${s.text} ${tip.button}</p>${tip.text}</div>`;
+  }
   if (s.status === 'pending') return html`<p class="hubsum hubsum-state dim">${icon('refresh', 14, 'spin')} Hub summary pending…</p>`;
   if (s.status === 'deferred') return html`<p class="hubsum hubsum-state dim">${icon('clock', 14)} Hub summary waits: the hub has many queued. It is asked for again when this page reloads.</p>`;
   if (s.status === 'error') return html`<p class="hubsum hubsum-state"><span class="err-text">${icon('alert', 14)} Hub summary failed${s.error ? `: ${s.error}` : ''}.</span> <button type="button" class="linkbtn" data-act="summary-retry" data-id="${it.id}">Retry</button></p>`;
@@ -510,7 +531,9 @@ function archiveItem(it, page, tab, a, runId) {
   const lines = text.split('\n').length;
   const hasSummary = it.summary?.status === 'done';
   // With a hub summary on top, the original shows as a short preview; without one, long texts still fold.
-  const long = hasSummary ? text.length > 320 || lines > PREVIEW_LINES : text.length > 1200 || lines > 16;
+  // Even a short original can wrap past two lines in a narrow card; always let a summarized
+  // message expand instead of guessing whether the CSS preview clipped it from character count.
+  const long = hasSummary || text.length > 1200 || lines > 16;
   const who = html`${agentMark(agent)}<span class="strong">${it.role ? roleLabel(null, it.role) : F.agentLabel(agent)}</span>${sess.forgotten ? chip('forgotten session', 'muted') : sess.name ? html`<span class="dim">${F.clip(sess.name, 40)}</span>` : ''}`;
   const tag = tab === 'messages'
     ? html`${chip(F.KIND_LABEL[it.kind] || it.kind, 'muted')}${it.transport ? transportChip(it.transport, { queued: F.isQueuedTransport(it.transport) }) : ''}${it.meta?.launchReady ? chip('startup turn, not routed', 'muted') : ''}${it.meta?.from && it.kind === 'partner' ? chip('relayed turn', 'muted', 'This step prompt carries another role’s message; its hub summary is on the original') : ''}`
@@ -521,11 +544,10 @@ function archiveItem(it, page, tab, a, runId) {
   const body = conversational
     ? html`<div class="${cls('hist-msg', 'md', long && !open && (hasSummary ? 'is-preview' : 'is-clamped'))}"${hasSummary ? raw(' aria-label="Original message"') : ''}>${raw(md(text))}</div>`
     : html`<pre class="${cls('arch-pre', long && !open && 'is-clamped')}">${text}</pre>`;
-  const label = hasSummary ? (open ? 'Collapse original' : 'Expand original') : (open ? 'Show less' : 'Show everything');
-  return html`<li class="${cls('arch-item', `arch-${it.kind}`)}" data-key="${key}">
+  const label = hasSummary ? (open ? 'Hide original' : 'Show original') : (open ? 'Show less' : 'Show everything');
+  return html`<li class="${cls('arch-item', `arch-${it.kind}`, `arch-agent-${F.agentKey(agent)}`)}" data-key="${key}">
     <p class="arch-head">${who}${tag}<span class="grow"></span><time title="${F.stamp(it.ts)}">${F.clock(it.ts)}</time></p>
     ${summaryBlock(it)}
-    ${hasSummary ? html`<p class="arch-orig-label dim">Original</p>` : ''}
     ${body}${truncated}
     ${long ? html`<button type="button" class="linkbtn" data-act="arch-toggle" data-run="${runId}" data-k="${key}" aria-expanded="${open ? 'true' : 'false'}">${label}</button>` : ''}
   </li>`;
@@ -548,7 +570,10 @@ function archiveSection(run) {
   const a = st.runArchive[run.id];
   const tab = a?.tab || 'messages';
   const page = a?.[tab];
-  const tabBtn = (v, label) => html`<button type="button" class="${cls('seg-btn', tab === v && 'is-on')}" data-act="arch-tab" data-run="${run.id}" data-v="${v}" aria-pressed="${tab === v ? 'true' : 'false'}">${label}</button>`;
+  const tabBtn = (v, label, ic) => html`<button type="button" class="${cls('seg-btn', tab === v && 'is-on')}" data-act="arch-tab" data-run="${run.id}" data-v="${v}" aria-pressed="${tab === v ? 'true' : 'false'}">${icon(ic, 15)}${label}</button>`;
+  const hint = tab === 'messages'
+    ? "Prompts, replies, tool calls and hub deliveries of the bound sessions, from the hub's own archive. Long messages show the hub's summary first; the original is kept underneath."
+    : "Text and tool entries copied from the sessions' transcripts while they were in this run; a final message the transcript had not written yet comes from the Stop hook.";
   let body;
   if (!page || (!page.loaded && !page.error)) body = skeleton(3);
   else if (page.error && !page.items.length) body = empty("Couldn't load the run archive.", page.error, btn('Try again', { act: 'arch-reload', data: { run: run.id } }));
@@ -560,8 +585,7 @@ function archiveSection(run) {
     <ol class="archlist">${archiveList(run, a, tab, page)}</ol>`;
   }
   return html`<section class="run-archive">
-    <div class="arch-bar"><div class="seg seg-sm" role="group" aria-label="Archive">${tabBtn('messages', 'Hook messages')}${tabBtn('transcript', 'Transcript')}</div>${toolSwitches()}<span class="grow"></span>${page?.loading ? html`<span class="dim">${icon('refresh', 14, 'spin')} loading</span>` : ''}</div>
-    <p class="field-hint">${tab === 'messages' ? 'Every prompt, reply, tool call and hub delivery of the bound sessions, in full, from the hub’s own archive. Long messages carry a hub summary written by the hub’s LLM; the original is always kept.' : 'Text and tool entries copied from the bound sessions’ transcripts while they were in this run. Final messages the transcript had not flushed yet are kept from the Stop hook.'}</p>
+    <div class="arch-bar"><div class="seg arch-seg" role="group" aria-label="Archive view">${tabBtn('messages', 'Messages', 'conversations')}${tabBtn('transcript', 'Transcript', 'file')}</div>${helpTip(`archive-${run.id}`, hint, { label: 'archive views' }).button}${helpTip(`archive-${run.id}`, hint, { label: 'archive views' }).text}${toolSwitches()}<span class="grow"></span>${page?.loading ? html`<span class="dim">${icon('refresh', 14, 'spin')} loading</span>` : ''}</div>
     ${body}
   </section>`;
 }
@@ -600,13 +624,14 @@ function messageRole(run, flow) {
   const c = runCompose(run.id);
   const role = roles.includes(c.role) ? c.role : roles[0];
   const busy = isBusy(`runmsg:${run.id}`);
+  const tip = helpTip(`composer-${run.id}`, "Delivered like a hub message; the run's routing is not changed.", { label: 'run messages' });
   return html`<form class="composer composer-run" data-submit="run-message" data-id="${run.id}" data-key="${`compose-${run.id}`}">
     <div class="composer-row">
       <label class="inline-field"><span>Message the</span><select class="input input-sm" data-bind="${`ui.runs.compose.${run.id}.role`}" data-rerender>${roles.map((r) => html`<option value="${r}"${r === role ? raw(' selected') : ''}>${roleLabel(flow, r)}</option>`)}</select></label>
       ${sessionChip(run.bindings[role])}<span class="dim">in run <span class="mono">${run.id}</span></span>
     </div>
     <textarea class="input composer-text" rows="2" data-bind="${`ui.runs.compose.${run.id}.text`}" data-rerender data-enter-submit placeholder="${`An ad-hoc instruction for the ${roleLabel(flow, role).toLowerCase()}, sent inside this run`}" aria-label="Message">${c.text}</textarea>
-    <div class="composer-foot"><span class="composer-note">Delivered like a hub message; the run's routing is not changed.</span><span class="grow"></span><button type="submit" class="btn btn-primary btn-sm"${busy || !c.text.trim() ? raw(' disabled') : ''}>${icon('send')}<span>${busy ? 'Sending…' : 'Send'}</span></button></div>
+    <div class="composer-foot">${tip.button}${tip.text}<span class="grow"></span><button type="submit" class="btn btn-primary btn-sm"${busy || !c.text.trim() ? raw(' disabled') : ''}>${icon('send')}<span>${busy ? 'Sending…' : 'Send'}</span></button></div>
   </form>`;
 }
 
@@ -848,12 +873,32 @@ export function renderRuns() {
 /** Send the owner's decision on a paused review; the edited items replace the reviewer's for the next role. */
 async function gateSubmit(id, action) {
   const run = runById(id); if (!run?.gate) return;
-  const d = gateDraft(run);
-  const items = d.items.map(({ dropped, lines, ...it }) => ({ ...it, file: it.file || null, lines: linesOf(lines), suggestion: it.suggestion || null, dropped: !!dropped }));
+  const d = gateDraft(run); if (!d) return;
+  let items;
+  try { items = d.items.map(({ dropped, lines, ...it }) => {
+    const original = run.gate.review.items.find((o) => o.id === it.id);
+    const out = { ...it, file: it.file || null, lines: dropped || action === 'return' ? null : linesOf(lines), suggestion: it.suggestion || null, dropped: !!dropped };
+    // An untouched optional field stays absent/null/empty exactly as the reviewer sent it.
+    for (const field of ['file', 'lines', 'suggestion']) {
+      const before = field === 'lines' ? (original?.lines?.join('-') || '') : (original?.[field] || '');
+      const after = field === 'lines' ? lines : (it[field] || '');
+      if (original && before === after) { if (Object.hasOwn(original, field)) out[field] = original[field]; else delete out[field]; }
+    }
+    return out;
+  }); }
+  catch (err) { toast(err.message, { kind: 'error', title: 'Review location' }); return; }
   const review = { ...run.gate.review, summary: d.summary, items };
   const labels = { pass: 'Pass on', approve: 'Approve', return: 'Return to reviewer' };
-  const r = await attempt(labels[action], () => api(`/api/runs/${enc(id)}/gate`, { method: 'POST', body: { action, review, note: d.note } }), { busy: `gate:${id}`, ok: action === 'return' ? 'Returned to the reviewer' : 'Passed on' });
-  if (r.ok) { delete st.ui.runs.gate[id]; if (r.value?.id === id) { const cur = st.runDetails[id] || (st.runDetails[id] = { data: null, loading: false, error: null }); cur.data = { ...(cur.data || {}), ...r.value }; } loadRun(id); refreshSoon(); invalidate(); }
+  const r = await attempt(labels[action], () => api(`/api/runs/${enc(id)}/gate`, { method: 'POST', body: { action, review, note: d.note, since: d.since } }), { busy: `gate:${id}`, ok: action === 'return' ? 'Returned to the reviewer' : 'Passed on' });
+  if (r.ok) {
+    // A fast reply may already have opened a new pause while this request was in flight.
+    if (st.ui.runs.gate[id] === d) { d.context?.controller?.abort(); delete st.ui.runs.gate[id]; }
+    if (r.value?.id === id) {
+      const cur = st.runDetails[id] || (st.runDetails[id] = { data: null, loading: false, error: null });
+      if (!cur.data?.gate || cur.data.gate.since === d.since) cur.data = { ...(cur.data || {}), ...r.value };
+    }
+    loadRun(id); refreshSoon(); invalidate();
+  }
 }
 
 async function runPost(id, action, body, label, busyKey, ok) {
@@ -963,9 +1008,32 @@ export const runsActions = {
   },
   'gate-add-item': (el) => {
     const run = runById(el.dataset.id); if (!run?.gate) return;
-    const d = gateDraft(run);
-    d.items.push({ id: `o${d.items.length + 1}`, severity: 'minor', kind: 'other', file: '', lines: '', step: null, title: '', detail: '', suggestion: '', dropped: false });
+    const d = gateDraft(run); if (!d) return;
+    let n = d.items.length + 1; while (d.items.some((it) => it.id === `o${n}`)) n++;
+    const id = `o${n}`; d.selected = id; d.editing[id] = true; d.sourceFile = null;
+    d.items.push({ id, severity: 'minor', kind: 'other', file: '', lines: '', step: null, title: '', detail: '', suggestion: '', dropped: false });
     invalidate();
+  },
+  'gate-select': (el) => {
+    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.selected = el.dataset.item; d.sourceFile = null; d.contextView = 'source';
+    if (window.matchMedia('(max-width: 1100px)').matches) st.ui.focus = `#review-source-${el.dataset.id}`;
+    invalidate();
+  },
+  'review-back': (el) => { const d = gateDraft(runById(el.dataset.id)); if (!d) return; st.ui.focus = `#${domId('finding', el.dataset.id, d.selected)}`; invalidate(); },
+  'gate-toggle-item': (el) => {
+    const d = gateDraft(runById(el.dataset.id)); if (!d) return; const it = d.items.find((it) => it.id === el.dataset.item); if (!it) return; it.dropped = !it.dropped; invalidate();
+  },
+  'gate-edit': (el) => {
+    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.editing[el.dataset.item] = !d.editing[el.dataset.item]; invalidate();
+  },
+  'review-view': (el) => {
+    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.contextView = el.dataset.v; d.sourceFile = null; invalidate();
+  },
+  'review-refresh': (el) => {
+    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.context?.controller?.abort(); d.context = null; invalidate();
+  },
+  'review-file': (el) => {
+    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.contextView = 'source'; d.sourceFile = el.dataset.file; invalidate();
   },
   'gate-pass': (el) => gateSubmit(el.dataset.id, 'pass'),
   'gate-approve': (el) => gateSubmit(el.dataset.id, 'approve'),

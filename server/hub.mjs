@@ -25,6 +25,7 @@ import { observedModel, modelCatalog } from './models.mjs';
 import { readTranscript, ingestTranscript, recordStopEntry } from './transcript.mjs';
 import { providers as launchProviders, which } from './launch.mjs';
 import { gitInfo, readClaudeRegistry, readCodexSessionNames, codexQueue, spawnSession, claudeTrusts, readCodexThreads, readRolloutMeta } from './adapters.mjs';
+import { reviewContext } from './review-context.mjs';
 import { repoInfo, createWorktree, removeWorktree, repoRootOf, mainRootOf } from './git.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1117,6 +1118,12 @@ const server = http.createServer(async (req, res) => {
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/transcript\/(\d+)$/)) && req.method === 'GET') {
       const e = hub.db.transcriptEntry(m[2]);
       return e && e.runId === m[1] ? send(res, 200, e) : send(res, 404, { error: 'unknown transcript entry' });
+    }
+    // ---- the code a review talks about: an excerpt of a file in a role's working tree, and the tree's diff (both stay inside that tree)
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/(code|diff)$/)) && req.method === 'GET') {
+      const run = hub.flows.run(m[1]); if (!run) return send(res, 404, { error: 'unknown run' });
+      const result = await reviewContext(hub, run, m[2], url.searchParams);
+      return send(res, result.status, result.body);
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/(messages|transcript)$/)) && req.method === 'GET') {
       // The run archive survives forgetting its sessions and deleting the run from the list (soft delete).

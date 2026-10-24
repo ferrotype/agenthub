@@ -44,11 +44,14 @@ implementer / reviewer loops between two sessions across the two tools.
   (`approve` / `changes_requested` / `blocked`). A malformed block loops back to a short
   "fix the format" step with the validator's itemised errors; no model judges content, and the
   hub's own model is never asked whether a plan or a review is good.
-* **Human gate.** With the `humanReview` run parameter (`plan-implement-review`: off / plan / all;
-  `design-review`: off / all; `implement-review`: on / off) a run pauses at each structured review
-  instead of passing it on: the run page shows the items as an editable list where you amend
-  severity, text and location, drop items or add your own, write a note, and then either pass the
-  edited review to the next role, approve outright, or return it to the reviewer with your note.
+* **Human gate.** The `humanReview` select offers `off`, `findings` (non-approval or any items), and
+  `all` across the three structured built-ins; `plan-implement-review` also offers `plan-findings`
+  and `plan-all`. Findings appear as readable cards with reversible Keep/Drop, on-demand Edit,
+  an owner note and Add an item. Inspect a code finding beside its numbered source excerpt, or
+  switch to the implementer's staged + unstaged Diff and untracked files. Context is live and
+  refreshed explicitly; it is not the source snapshot reviewed by the agent. Plan/design findings
+  have no automatic code excerpt. Pass on sends the kept findings, Approve selects the approval
+  route, and Return asks the reviewer to revise with your note. Approval still respects failed checks.
   The reviewer's original stays in the run next to what you passed on; a paused run never raises a
   stall alert, and stop / advance still work on it.
 * **Thinks with an LLM** (pi-ai, `@earendil-works/pi-ai`): after every turn a cheap model

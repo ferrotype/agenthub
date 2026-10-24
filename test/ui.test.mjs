@@ -465,7 +465,8 @@ test('runs: Active/Finished filters (a starting run is active, never finished), 
 test('models: the spawn picker offers the configured default, local choices and a custom id, and keeps a choice per agent', { skip: skipNote }, async () => withPage(mockBase, '#/overview', async (page) => {
   await page.locator('[data-act=open-spawn]').first().click();
   const dlg = page.locator('[role=dialog]');
-  await dlg.locator('#sp-model').waitFor();
+  // The control renders before the asynchronous local model catalog arrives.
+  await dlg.locator('#sp-model option', { hasText: 'Default — opus (from ~/.claude/settings.json)' }).waitFor({ state: 'attached' });
   assert.match(await dlg.locator('#sp-model option').first().innerText(), /Default — opus \(from ~\/\.claude\/settings\.json\)/);
   await dlg.locator('#sp-model').selectOption('sonnet');
   await dlg.locator('label:has(input[value=codex])').click(); await sleep(150);
@@ -504,10 +505,13 @@ test('real hub: hub summaries and tool calls in the run archive; an evaluated tu
     await withPage(H.base, `?token=sekret#/runs/${runId}`, async (page) => {
       const item = page.locator('.arch-item', { hasText: 'ORIGINAL-START' }).first();
       await item.locator('.hubsum-text', { hasText: 'The implementer added the limiter' }).waitFor({ timeout: 10000 });
-      assert.match(await item.locator('.hubsum-head').innerText(), /Hub summary[\s\S]*AI · fake-llm/);
+      assert.equal(await item.locator('.hubsum-head').count(), 0, 'no redundant summary heading');
+      const provenance = item.getByRole('button', { name: 'About message summary provenance' });
+      await provenance.focus(); await page.keyboard.press('Enter');
+      assert.match(await item.locator('.help-text:not([hidden])').innerText(), /hub's model \(test\/fake-llm\)/);
       assert.ok(await item.locator('.hist-msg.is-preview').count(), 'the original shows as a short preview');
-      await item.getByRole('button', { name: 'Expand original' }).click();
-      await item.getByRole('button', { name: 'Collapse original' }).waitFor();
+      await item.getByRole('button', { name: 'Show original' }).click();
+      await item.getByRole('button', { name: 'Hide original' }).waitFor();
       assert.ok(await item.getByText('ORIGINAL-END').isVisible());
       // Tool calls: one folded group, opened into labelled Input and Result, no duplicated command text.
       const group = page.locator('.tgroup', { hasText: '2 tool calls' });

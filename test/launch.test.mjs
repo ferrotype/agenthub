@@ -160,7 +160,9 @@ test('a launch that exits before registering fails the run, with its output, and
   assert.equal(R.launch.reviewer.state, 'failed');
   const st = (await H.api('/api/state')).body;
   assert.ok(st.alerts.some((a) => a.runId === run.id && /could not start/.test(a.title)));
-  const cl = argsOf(dir, 'claude');
+  // A sibling can fail before this fake process writes its args file. The launch record is authoritative.
+  const cl = { pid: R.launch.implementer.pid, sessionId: R.launch.implementer.sessionUuid };
+  assert.ok(cl.pid, 'the launch recorded a process to stop');
   assert.ok(await waitFor(() => !alive(cl.pid), 8000), 'the claude process the run launched was stopped');
   const claudeSession = st.sessions.find((s) => s.id === `claude:${cl.sessionId}`);
   assert.ok(!claudeSession || claudeSession.status === 'ended', 'no launched session is left live and unbound');

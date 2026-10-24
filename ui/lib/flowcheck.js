@@ -3,7 +3,7 @@
  * has the final say when the flow is saved (PUT /api/flows/:id).
  */
 const PARAM_TYPES = new Set(['text', 'number', 'boolean', 'select']);
-const CHECK_TYPES = new Set(['shell', 'llm', 'regex']);
+const CHECK_TYPES = new Set(['shell', 'llm', 'regex', 'git-clean', 'schema']);
 
 /** Position (line, column) of a JSON.parse error, when the engine reports one. */
 function parseErrorAt(text, err) {
@@ -52,7 +52,8 @@ export function checkFlow(flow) {
   else {
     for (const [k, c] of Object.entries(checks)) {
       if (!c || typeof c !== 'object') { errors.push(`checks.${k}: must be an object.`); continue; }
-      if (!CHECK_TYPES.has(c.type)) warnings.push(`checks.${k}.type should be "shell", "llm" or "regex".`);
+      if (!CHECK_TYPES.has(c.type)) warnings.push(`checks.${k}.type should be "shell", "llm", "regex", "git-clean" or "schema".`);
+      if (c.type === 'schema' && !c.schema) warnings.push(`checks.${k}: a schema check needs a "schema" id (plan.v1, review.v1, design.v1).`);
       if (c.type === 'regex' && !c.pattern) warnings.push(`checks.${k}: a regex check needs a "pattern".`);
       if (c.type === 'shell' && !c.command) warnings.push(`checks.${k}: a shell check needs a "command".`);
       if (c.type === 'llm' && !c.prompt) warnings.push(`checks.${k}: an llm check needs a "prompt".`);
@@ -97,6 +98,10 @@ export function checkFlow(flow) {
             if (k === 'llm' && (v.options || v.question)) {
               if (!v.question) warnings.push(`${at}: add a "question" for the LLM to answer.`);
               for (const to of Object.keys(v.options || {})) target(`${at}.options`, to);
+            } else if (k === 'field') {
+              if (typeof v.path !== 'string' || !v.path) errors.push(`${at}: needs a "path" into the artifact (e.g. "verdict").`);
+              if (!v.map || typeof v.map !== 'object') errors.push(`${at}: needs a "map" of value → step.`);
+              for (const [val, to] of Object.entries(v.map || {})) target(`${at}.map["${val}"]`, to);
             } else if (k === 'bySpeaker') {
               for (const [role, to] of Object.entries(v)) {
                 if (roles && !roles[role] && !role.startsWith('$')) warnings.push(`${at}: "${role}" is not a role.`);

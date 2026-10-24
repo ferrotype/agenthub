@@ -212,6 +212,23 @@ test('an empty real hub renders its empty states without errors', { skip: skipNo
   } finally { await H.stop(); }
 });
 
+test('field routes show up in the flow diagram and the route text on a real hub', { skip: skipNote }, async () => {
+  const H = await startHub();
+  try {
+    await withPage(H.base, '#/flows/design-review', async (page) => {
+      await page.waitForSelector('main#view');
+      await sleep(300);
+      const text = await page.locator('main#view').textContent();
+      assert.match(text, /verdict = approve/, 'the approve edge is labelled');
+      assert.match(text, /verdict = changes requested/, 'the changes-requested edge is labelled');
+      assert.match(text, /verdict = blocked/, 'the blocked edge is labelled');
+      const routes = await page.locator('.routes-text').textContent();
+      assert.match(routes, /Review design[\s\S]*→ Approved[\s\S]*verdict = approve/, 'route text lists design-review → approved');
+      assert.match(routes, /→ Not agreed[\s\S]*verdict = blocked/, 'route text lists design-review → stuck');
+    });
+  } finally { await H.stop(); }
+});
+
 test('history paging on a real hub: a sparse 400-message window and a burst of run messages leave no gaps', { skip: skipNote }, async () => {
   const H = await startHub();
   try {

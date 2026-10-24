@@ -298,3 +298,21 @@ re-verified against the code and, where cheap, reproduced before the fix. What c
   `~/.codex/hooks.json:<event>:0:0`, which is the table the TUI consults too; a TUI start has not
   re-confirmed it.
 * Still duplicated: the first scratch workspace's project-level hooks (the hub ignores them).
+
+## 16. Structured plans, reviews and designs (2026-10-24)
+
+* The plan flow used to accept a plan on a one-sentence pass/fail from the hub's summary model;
+  nobody with repository access read it. Now the reviewer role reviews the plan against the code,
+  and both plan and review are JSON artifacts validated by the hub (`server/schema.mjs`, a
+  dependency-free JSON-schema subset with cross-field rules), stored on the run and rendered for
+  the next role and the run page. Routing reads the review `verdict` (`route.field`); regex
+  verdicts remain as the fallback for plain-text reviews in `implement-review` (`strict: false`).
+* Malformed output never reaches a model judge: the `schema` check fails with itemised errors and
+  the flow loops to a "fix the format" step (bounded by `maxVisits`), then continues.
+* New `design-review` flow (architect + reviewer, `design.v1`) for the solution design that
+  precedes planning; the approved design is stored with the run and can be pasted into
+  `plan-implement-review`'s `design` parameter.
+* Same-session transitions (planner → plan-format) ride back in the speaker's own Stop response as
+  a block decision; cross-session ones go through the outbox/mailbox as before. Tests cover both.
+* Next: the human gate (pause a run at a review so the owner can amend or drop items before they
+  are passed on).

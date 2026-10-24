@@ -1,0 +1,178 @@
+{
+  "id": "design-review",
+  "name": "Design → review (solution design before any plan)",
+  "description": "An architect investigates the repository and writes a solution design (design.v1: problem, options, decision, components, data flow, risks, acceptance); the reviewer challenges it in the review schema until it approves. The approved design is stored with the run and can be pasted into plan-implement-review's design parameter.",
+  "roles": {
+    "architect": {
+      "label": "Architect",
+      "hint": "investigates and writes the design, touches no files"
+    },
+    "reviewer": {
+      "label": "Reviewer",
+      "hint": "prefer the other tool; challenges feasibility, gaps and risks"
+    }
+  },
+  "params": {
+    "task": {
+      "type": "text",
+      "label": "What to design",
+      "required": true
+    },
+    "context": {
+      "type": "text",
+      "label": "Context, constraints, prior decisions (optional)",
+      "default": ""
+    },
+    "maxRounds": {
+      "type": "number",
+      "label": "Max design review rounds",
+      "default": 3
+    }
+  },
+  "hold": false,
+  "checks": {
+    "design-schema": {
+      "type": "schema",
+      "label": "Design follows design.v1",
+      "schema": "design.v1"
+    },
+    "review-schema": {
+      "type": "schema",
+      "label": "Review follows review.v1",
+      "schema": "review.v1"
+    }
+  },
+  "steps": [
+    {
+      "id": "design",
+      "role": "architect",
+      "label": "Design",
+      "prompt": "[agent-hub] You are the ARCHITECT in flow run {{run.id}}. Design task:\n---\n{{params.task}}\n---\n{{#if params.context}}Context:\n---\n{{params.context}}\n---\n{{/if}}Investigate the repository in {{roles.architect.cwd}} (read only, change nothing) and produce the solution design: the problem, the options you weighed, the decision and why, the components with responsibilities and interfaces, the data flow, risks, open questions and acceptance criteria. A {{roles.reviewer.agent}} reviewer will challenge it before anyone plans or implements.\n\n{{blueprint.design}}",
+      "checks": [
+        "design-schema"
+      ],
+      "route": {
+        "checks": {
+          "any_fail": "design-format"
+        },
+        "default": "design-review"
+      }
+    },
+    {
+      "id": "design-format",
+      "role": "architect",
+      "label": "Fix design format",
+      "prompt": "[agent-hub] Your design did not pass the format check:\n{{checks}}\n\nResend the complete design, fixing exactly these points.\n\n{{blueprint.design}}",
+      "checks": [
+        "design-schema"
+      ],
+      "route": {
+        "checks": {
+          "any_fail": "design-format"
+        },
+        "default": "design-review"
+      },
+      "maxVisits": 3,
+      "onExhausted": "stuck",
+      "progress": [
+        "design-review"
+      ]
+    },
+    {
+      "id": "design-review",
+      "role": "reviewer",
+      "label": "Review design",
+      "prompt": "[agent-hub] You are the REVIEWER in flow run {{run.id}} (design review round {{run.round}} of {{params.maxRounds}}). Design task:\n---\n{{params.task}}\n---\nThe architect ({{roles.architect.agent}}) proposes:\n\n{{artifacts.design}}\n\nChallenge it against the real repository in {{roles.architect.cwd}} (read only): does it solve the stated problem, are the options fair, is the decision justified, do the components map onto the code that exists, what is missing, risky or over-engineered, are the acceptance criteria checkable. Refer to sections or component names in your items (field \"step\"); set \"subject\" to \"design\". Approve only a design a planner could turn into concrete steps.\n\n{{blueprint.review}}",
+      "checks": [
+        "review-schema"
+      ],
+      "route": {
+        "field": {
+          "path": "verdict",
+          "map": {
+            "approve": "approved",
+            "changes_requested": "redesign",
+            "blocked": "stuck"
+          }
+        },
+        "checks": {
+          "any_fail": "design-review-format"
+        },
+        "default": "redesign"
+      },
+      "maxVisits": "{{params.maxRounds}}",
+      "onExhausted": "exhausted",
+      "progress": [
+        "design-review-format"
+      ]
+    },
+    {
+      "id": "design-review-format",
+      "role": "reviewer",
+      "label": "Fix review format",
+      "prompt": "[agent-hub] Your review did not pass the format check:\n{{checks}}\n\nResend the complete review, fixing exactly these points.\n\n{{blueprint.review}}",
+      "checks": [
+        "review-schema"
+      ],
+      "route": {
+        "field": {
+          "path": "verdict",
+          "map": {
+            "approve": "approved",
+            "changes_requested": "redesign",
+            "blocked": "stuck"
+          }
+        },
+        "checks": {
+          "any_fail": "design-review-format"
+        },
+        "default": "redesign"
+      },
+      "maxVisits": 3,
+      "onExhausted": "exhausted",
+      "progress": [
+        "redesign"
+      ],
+      "budgetOf": "design-review"
+    },
+    {
+      "id": "redesign",
+      "role": "architect",
+      "label": "Revise design",
+      "prompt": "[agent-hub] The reviewer ({{roles.reviewer.agent}}) requested changes (round {{run.fromRound}}):\n\n{{artifacts.review}}\n\nYour current design:\n\n{{artifacts.design}}\n\nAddress every item (adopt it, or record in open questions why not) and resend the complete, updated design.\n\n{{blueprint.design}}",
+      "checks": [
+        "design-schema"
+      ],
+      "route": {
+        "checks": {
+          "any_fail": "design-format"
+        },
+        "default": "design-review"
+      }
+    },
+    {
+      "id": "approved",
+      "role": "architect",
+      "label": "Approved",
+      "terminal": true,
+      "outcome": "approved",
+      "prompt": "[agent-hub] The reviewer APPROVED the design:\n\n{{artifacts.review}}\n\nThe structured design is stored with this run. End your turn with a short summary of the decision and the first thing a planner should do."
+    },
+    {
+      "id": "exhausted",
+      "role": "architect",
+      "label": "Needs a human",
+      "terminal": true,
+      "outcome": "failed",
+      "prompt": "[agent-hub] The design review stopped without approval after {{run.fromRound}} rounds. Last review:\n\n{{artifacts.review|message}}\n\nSummarise the open disagreement for a human."
+    },
+    {
+      "id": "stuck",
+      "role": "architect",
+      "label": "Not agreed",
+      "terminal": true,
+      "outcome": "failed",
+      "prompt": "[agent-hub] The design could not be agreed or formatted within the allowed rounds. Last review:\n\n{{artifacts.review|message}}\n\nSummarise where it stands for a human."
+    }
+  ]
+}

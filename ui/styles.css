@@ -1217,3 +1217,18 @@ a.rkid-name:hover .rkid-sess { text-decoration: underline; }
 }
 /* a phone-width window: the top bar's shortcut hint gives way so the theme toggle stays on screen */
 @media (max-width: 520px) { .search-btn kbd { display: none; } }
+
+/* structured artifacts (plan / review / design) on the run page */
+.run-artifacts details.art{margin:.4rem 0;padding:.4rem .6rem;border:1px solid var(--line,#333);border-radius:8px}
+.run-artifacts summary{cursor:pointer}
+.art-items,.art-steps{padding-left:1.4rem;margin:.4rem 0}
+.art-item,.art-step{margin:.45rem 0}
+.art-head{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap}
+.art-where{opacity:.85}
+.art-detail{margin:.2rem 0}
+.art-sugg{margin:.2rem 0}
+.art-files,.art-risks{margin:.2rem 0 .2rem 1rem}
+.chip-sev-blocker{border-color:#c0392b;color:#e74c3c;font-weight:600}
+.chip-sev-major{border-color:#d35400;color:#e67e22}
+.chip-sev-minor{border-color:#2980b9;color:#3498db}
+.chip-sev-nit{opacity:.7}

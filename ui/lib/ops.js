@@ -143,6 +143,8 @@ const runTimers = {};
 
 export async function loadRun(id) {
   const cur = st.runDetails[id] || (st.runDetails[id] = { data: null, loading: false, error: null });
+  // Refreshes overlap (live events, actions): the entry is loading until the last request in flight ends.
+  cur.inflight = (cur.inflight || 0) + 1;
   cur.loading = true;
   invalidate();
   try {
@@ -152,7 +154,8 @@ export async function loadRun(id) {
   } catch (err) {
     cur.error = err.message;
   } finally {
-    cur.loading = false;
+    cur.inflight -= 1;
+    cur.loading = cur.inflight > 0;
     invalidate();
   }
 }

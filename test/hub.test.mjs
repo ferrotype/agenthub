@@ -240,8 +240,9 @@ test('run controls: advance, swap, message, retry-checks, delete', async () => {
   assert.equal((await H.api(`/api/runs/${run.id}/advance`, { stepId: 'nope' })).status, 400);
   r = await H.api(`/api/runs/${run.id}/swap`, { a: 'implementer', b: 'reviewer' });
   assert.equal(r.body.bindings.implementer, `codex:${B}`); assert.equal(r.body.expecting.sessionId, `claude:${A}`, 'expecting follows the role');
+  // retry reads the selected step's own turn: review has none yet, so its message check cannot run (nothing is recorded)
   r = await H.api(`/api/runs/${run.id}/retry-checks`, {});
-  assert.equal(r.status, 200); assert.equal(r.body.checks[0].id, 'review-schema');
+  assert.equal(r.status, 409); assert.match(r.body.error, /message of step review is no longer recorded/);
   assert.equal((await H.api(`/api/runs/${run.id}/swap`, { a: 'x', b: 'y' })).status, 400);
   assert.equal((await H.api(`/api/runs/nope/stop`, {})).status, 404);
   assert.equal((await H.api(`/api/runs/${run.id}/delete`, {})).status, 200);

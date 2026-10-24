@@ -700,6 +700,17 @@ button.tab { border-top: 0; border-left: 0; border-right: 0; background: none; f
 .cres-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cres-state { color: var(--text-3); font-size: 12px; }
 .cres-fail .cres-state { color: var(--need); }
+.cres-resolved .cres-glyph { box-shadow: inset 0 0 0 1px var(--need); color: var(--need); background: transparent; }
+.cres-resolved .cres-state { color: var(--text-3); }
+.cres-fate { margin: 0 0 4px 33px; color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }
+.checkstep-head .btn { margin-left: auto; }
+.chkopen-box { margin: 6px 0 12px; padding: 8px 10px; border: 1px solid var(--line); border-left: 3px solid var(--need); border-radius: 8px; }
+.chkopen-title { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; color: var(--need); font-size: 12.5px; font-weight: 600; }
+.chkopen-list { gap: 8px; }
+.chkopen-meta { margin: 0 0 4px 33px; color: var(--text-3); font-size: 12px; overflow-wrap: anywhere; }
+.chkopen-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-left: 33px; }
+.chkopen-reason { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 14rem; }
+.attn-resolved { display: flex; align-items: center; gap: 4px; margin-top: 2px; color: var(--text-2); font-size: 12px; }
 .cres-detail { max-height: 300px; overflow: auto; margin: 2px 0 6px 33px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-sunk); color: var(--text-2); font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .histlist { list-style: none; margin: 0; padding: 0; }
 .hist { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 10px; padding: 0 0 16px; }

@@ -28,12 +28,12 @@ function digestPanel() {
   </section>`;
 }
 
-/** Unacked alerts plus sessions that need a human but have no alert yet. */
+/** Unacked, unresolved alerts plus sessions that need a human but have no alert yet. */
 export function attentionItems() {
   const items = [];
   const alertSessions = new Set();
   for (const a of st.alerts) {
-    if (a.acked) continue;
+    if (a.acked || a.resolved) continue; // resolved: what it reported is over (e.g. the failed check passed or was waived)
     items.push({ ...a, synthetic: false });
     if (a.sessionId) alertSessions.add(a.sessionId);
   }
@@ -44,18 +44,28 @@ export function attentionItems() {
   return items.sort((a, b) => (a.level === 'warn' ? 0 : 1) - (b.level === 'warn' ? 0 : 1) || (F.toMs(b.ts) || 0) - (F.toMs(a.ts) || 0));
 }
 
+function resolvedText(r) {
+  if (r.by === 'pass') return `Resolved: the check passed again on ${r.step || 'a later step'}${r.retry ? ' (retry)' : ''}`;
+  if (r.by === 'accepted') return `Resolved: the next answer on ${r.step || 'a later step'} was plain text, which this optional format check accepts`;
+  if (r.by === 'waiver') return `Resolved: waived — ${r.reason || ''}`;
+  if (r.by === 'superseded') return 'Resolved: superseded by a newer failure of the same check';
+  if (['continued', 'advanced', 'stopped'].includes(r.by)) return `Resolved: the run was ${r.by}`;
+  return 'Resolved';
+}
+
 function alertItem(a) {
   const s = a.sessionId ? sessionById(a.sessionId) : null;
-  return html`<li class="${cls('attn-item', `lvl-${a.level || 'info'}`, a.acked && 'is-acked')}" data-key="${a.id}">
+  return html`<li class="${cls('attn-item', `lvl-${a.level || 'info'}`, (a.acked || a.resolved) && 'is-acked')}" data-key="${a.id}">
     <span class="attn-icon">${icon(a.level === 'warn' ? 'alert' : 'info', 16)}</span>
     <div class="attn-body">
       <p class="attn-title">${a.title || 'Alert'}</p>
       ${a.detail ? html`<p class="attn-detail">${a.detail}</p>` : ''}
+      ${a.resolved ? html`<p class="attn-resolved">${icon('check', 13)} ${resolvedText(a.resolved)}${a.resolved.at ? html` <span class="dim">${timeAgo(a.resolved.at)}</span>` : ''}</p>` : ''}
       <p class="attn-meta">${timeAgo(a.ts)}${s ? html`<a href="${convHref(s.id)}">${agentMark(s.agent)}${F.sessionTitle(s)}</a>` : ''}${a.runId ? html`<a href="${runHref(a.runId)}">run ${a.runId}</a>` : ''}</p>
     </div>
     <div class="attn-actions">${a.synthetic
       ? html`<a class="btn btn-sm" href="${convHref(a.sessionId)}">Open</a>`
-      : a.acked ? html`<span class="dim">acknowledged</span>` : btn('Ack', { act: 'ack-alert', data: { id: a.id }, size: 'sm', title: 'Acknowledge: hide it from this list', busyKey: `ack:${a.id}` })}</div>
+      : a.acked ? html`<span class="dim">acknowledged</span>` : a.resolved ? html`<span class="dim">resolved</span>` : btn('Ack', { act: 'ack-alert', data: { id: a.id }, size: 'sm', title: 'Acknowledge: hide it from this list', busyKey: `ack:${a.id}` })}</div>
   </li>`;
 }
 
@@ -63,10 +73,10 @@ const ALERTS_SHOWN = 4;
 
 function attentionPanel() {
   const items = attentionItems();
-  const acked = st.alerts.filter((a) => a.acked);
+  const acked = st.alerts.filter((a) => a.acked || a.resolved);
   const showAcked = st.ui.overview.showAcked;
   return html`<section class="panel attn" aria-labelledby="attn-h">
-    ${secHead('Needs you', { id: 'attn-h', count: items.length, hot: true, actions: acked.length ? html`<button type="button" class="linkbtn" data-act="toggle-acked">${showAcked ? 'Hide' : 'Show'} acknowledged (${acked.length})</button>` : null })}
+    ${secHead('Needs you', { id: 'attn-h', count: items.length, hot: true, actions: acked.length ? html`<button type="button" class="linkbtn" data-act="toggle-acked">${showAcked ? 'Hide' : 'Show'} acknowledged and resolved (${acked.length})</button>` : null })}
     ${items.length ? html`<ul class="attn-list">${(st.ui.overview.allAlerts ? items : items.slice(0, ALERTS_SHOWN)).map(alertItem)}</ul>` : html`<div class="attn-calm">${icon('check', 18)}<p>Nothing needs you right now.</p></div>`}
     ${items.length > ALERTS_SHOWN ? html`<button type="button" class="linkbtn attn-more" data-act="toggle-all-alerts">${st.ui.overview.allAlerts ? 'Show fewer' : `Show ${items.length - ALERTS_SHOWN} more`}</button>` : ''}
     ${showAcked && acked.length ? html`<ul class="attn-list attn-acked">${acked.map(alertItem)}</ul>` : ''}

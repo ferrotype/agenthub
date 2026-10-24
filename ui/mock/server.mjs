@@ -18,6 +18,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { selectTask } from '../lib/task.js';
+import { emptyCheckState, applyChecks, checkKey, waiveCheck, openFailures } from '../../server/checks.mjs';
 
 // ------------------------------------------------------------------ options
 const argv = process.argv.slice(2);
@@ -652,7 +653,13 @@ function renderTemplate(tpl, run, message = '') {
   });
 }
 
-function pushHistory(run, entry) { run.history.push({ ts: now(), ...entry }); }
+function pushHistory(run, entry) { const h = { ts: now(), ...entry }; run.history.push(h); if (h.event === 'checks') trackChecks(run, h); }
+/** The hub's current check state (server/checks.mjs); every mock check of one id runs in the same place. */
+function trackChecks(run, h) {
+  const state = run.checkState || (run.checkState = emptyCheckState());
+  h.checks = (h.checks || []).map((c) => { if (c.attempt) return c; const seq = ++state.seq; return { ...c, attempt: `a${seq}`, seq, key: checkKey(c.id, c.type || 'shell', { cwd: 'mock', command: c.id }) }; });
+  applyChecks(state, h, { retry: !!h.retry });
+}
 
 function deliverStep(run, stepId, message, { by = 'default', reason = 'next step', fromStep = null } = {}) {
   const flow = run.flow || flows.get(run.flowId);
@@ -1158,12 +1165,20 @@ async function route(req, res, url) {
     const page = older.slice(-limit);
     return send(res, 200, { items: page.map((x) => ({ ...x, sessionId: s.id, chars: String(x.text || '').length })), hasMore: older.length > page.length, total: s.messages.length });
   }
-  if ((m = p.match(/^\/api\/runs\/([^/]+)\/(stop|advance|swap|retry-checks|message)$/)) && M === 'POST') {
+  if ((m = p.match(/^\/api\/runs\/([^/]+)\/(stop|advance|swap|retry-checks|waive-check|message)$/)) && M === 'POST') {
     const run = getRun(m[1]);
     const action = m[2];
     const body = await readJson(req);
     const flow = run.flow || flows.get(run.flowId);
-    if (action !== 'message' && run.status !== 'running' && !(action === 'stop' && run.status === 'starting')) throw new HttpError(409, `run ${run.id} is ${run.status}`);
+    if (action === 'waive-check') {
+      if (!String(body.reason || '').trim()) throw new HttpError(400, 'reason required');
+      const ch = waiveCheck(run.checkState || emptyCheckState(), body.attempt, String(body.reason).trim());
+      if (!ch) throw new HttpError(409, `attempt ${body.attempt} is not an unresolved failure`);
+      pushHistory(run, { step: ch.failure.step, event: 'check-waived', checkId: ch.item.id, attempt: body.attempt, note: ch.resolution.reason });
+      emit('run', runFullView(run));
+      return send(res, 200, { waived: ch.failure, open: openFailures(run.checkState) });
+    }
+    if (action !== 'message' && action !== 'retry-checks' && run.status !== 'running' && !(action === 'stop' && run.status === 'starting')) throw new HttpError(409, `run ${run.id} is ${run.status}`);
     if (action === 'stop') {
       run.status = 'stopped'; run.outcome = 'stopped'; run.endedAt = now(); run.expecting = null;
       pushHistory(run, { step: run.step, event: 'stopped', message: 'stopped from the UI' });
@@ -1195,8 +1210,9 @@ async function route(req, res, url) {
       return send(res, 200, runFullView(run));
     }
     if (action === 'retry-checks') {
-      const st = flow.steps.find((x) => x.id === run.step);
-      const ids = st?.checks || [];
+      const st = flow.steps.find((x) => x.id === (body.step || run.step));
+      if (!st) throw new HttpError(400, 'step required');
+      const ids = (st.checks || []).filter((c) => !body.checkId || c === body.checkId);
       await sleep(900);
       const checks = ids.map((cid) => {
         const def = flow.checks?.[cid] || {};
@@ -1204,8 +1220,8 @@ async function route(req, res, url) {
         const pass = skipped ? false : Math.random() > 0.3;
         return { id: cid, label: def.label || cid, pass, skipped, ms: skipped ? 0 : 2000 + Math.round(Math.random() * 6000), detail: skipped ? 'skipped: command is empty' : pass ? `$ ${renderTemplate(def.command, run) || '(llm)'}\n\n  ok` : `$ ${renderTemplate(def.command, run) || '(llm)'}\n\n  1 failing` };
       });
-      pushHistory(run, { step: run.step, role: st?.role, sessionId: run.bindings[st?.role], event: 'checks', checks });
-      log(`run ${run.id}: re-ran ${checks.length} check(s) on ${run.step}`);
+      pushHistory(run, { step: st.id, role: st.role, sessionId: run.bindings[st.role], event: 'checks', checks, retry: true, note: 'manual retry' });
+      log(`run ${run.id}: re-ran ${checks.length} check(s) on ${st.id}`);
       emit('run', runFullView(run));
       return send(res, 200, runFullView(run));
     }
@@ -1453,6 +1469,7 @@ const server = http.createServer(async (req, res) => {
 
 if (!PROXY) {
   seed(); seedRuns(); seedEdgeRuns(); seedRepos(); seedAlerts(); seedLog();
+  for (const r of runs.values()) if (!r.checkState) for (const h of r.history) if (h.event === 'checks') trackChecks(r, h);
   digest = makeDigest();
   digest.ts = ago(2);
   if (!STILL) setInterval(simTick, TICK_MS).unref();

@@ -151,6 +151,7 @@ class Hub {
       }
     }
     this.flows.recoverAfterRestart(); // runs that were still starting cannot continue
+    this.flows.reconcileChecks(); // current check state of runs recorded before it existed; resolve alerts of failures that are over
     for (const s of Object.values(this.sessions)) {
       const r = s.runId ? this.runs[s.runId] : null;
       if (s.runId && (!r || (r.status !== 'running' && r.status !== 'paused'))) s.runId = null;
@@ -250,13 +251,25 @@ class Hub {
     for (const res of this.sse) { try { res.write(data); } catch { this.sse.delete(res); } }
   }
 
-  alert({ level = 'info', sessionId = null, runId = null, title, detail = '', key = null }) {
+  alert({ level = 'info', sessionId = null, runId = null, title, detail = '', key = null, check = null }) {
     if (key && this.alerts.some((a) => a.key === key)) return null;
-    const a = { id: crypto.randomBytes(3).toString('hex'), ts: now(), level, sessionId, runId, title, detail: String(detail).slice(0, 1000), acked: false, key };
+    const a = { id: crypto.randomBytes(3).toString('hex'), ts: now(), level, sessionId, runId, title, detail: String(detail).slice(0, 1000), acked: false, key, ...(check ? { check } : {}) };
     this.alerts.unshift(a);
     if (this.alerts.length > 100) this.alerts.length = 100;
     this.save(); this.emit('alert', a);
     return a;
+  }
+
+  /** The condition an alert reported is over (e.g. its failed check passed or was waived): keep it, marked resolved; `acked` is untouched. */
+  resolveAlerts(match, resolution) {
+    let n = 0;
+    for (const a of this.alerts) {
+      if (a.resolved || !match(a)) continue;
+      a.resolved = { ...resolution, at: now() };
+      n += 1; this.emit('alert', a);
+    }
+    if (n) this.save();
+    return n;
   }
 
   publicSession(s) {
@@ -1117,13 +1130,14 @@ const server = http.createServer(async (req, res) => {
       for (const it of page.items) if (!sessions[it.sessionId]) { const s = hub.sessions[it.sessionId]; sessions[it.sessionId] = s ? { agent: s.agent, name: s.name, status: s.status, forgotten: false } : { agent: it.sessionId.split(':')[0], name: null, status: null, forgotten: true }; }
       return send(res, 200, { ...page, sessions, run: { id, status: row.status, deleted: !!row.deleted_at } });
     }
-    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/(stop|advance|swap|retry-checks|message|gate|delete)$/)) && req.method === 'POST') {
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/(stop|advance|swap|retry-checks|waive-check|message|gate|delete)$/)) && req.method === 'POST') {
       const [, id, action] = m; const body = await json(req);
       if (!hub.runs[id]) return send(res, 404, { error: 'unknown run' });
       if (action === 'stop') return send(res, 200, hub.flows.publicRun(hub.flows.stop(id)));
       if (action === 'advance') return send(res, 200, hub.flows.publicRun(await hub.flows.advance(id, body.stepId)));
       if (action === 'swap') return send(res, 200, hub.flows.publicRun(hub.flows.swap(id, body.a, body.b)));
-      if (action === 'retry-checks') return send(res, 200, { checks: await hub.flows.retryChecks(id) });
+      if (action === 'retry-checks') return send(res, 200, await hub.flows.retryChecks(id, { step: body.step ?? body.stepId ?? null, checkId: body.checkId ?? null }));
+      if (action === 'waive-check') return send(res, 200, hub.flows.waiveCheck(id, { attempt: body.attempt, reason: body.reason }));
       if (action === 'message') return send(res, 200, await hub.flows.message(id, body.role, body.text));
       if (action === 'gate') return send(res, 200, hub.flows.publicRun(await hub.flows.resolveGate(id, body)));
       hub.flows.stop(id, 'deleted'); hub.flush(); hub.db.deleteRun(id); delete hub.runs[id]; hub.emit('state', {}); return send(res, 200, { ok: true });

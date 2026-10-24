@@ -8,6 +8,7 @@ import { icon } from '../lib/icons.js';
 import { md } from '../lib/md.js';
 import * as F from '../lib/format.js';
 import { selectTask, paramLabel } from '../lib/task.js';
+import { retrySummary } from '../lib/retry.js';
 import { st, invalidate, sessionById, runById, flowForRun, toast, isBusy, savePref } from '../lib/store.js';
 import { api, enc, token as apiToken } from '../lib/api.js';
 import { attempt, loadRun, refreshSoon, runArchive, loadRunArchive, requestSummary, requestTaskSummary } from '../lib/ops.js';
@@ -170,21 +171,84 @@ export function filteredRuns() {
 // ------------------------------------------------------------------ detail parts
 function latestChecksByStep(run) {
   const by = new Map();
-  for (const h of F.arr(run.history)) if (h?.event === 'checks' && Array.isArray(h.checks)) by.set(h.step, { ts: h.ts, checks: h.checks });
+  for (const h of F.arr(run.history)) if (h?.event === 'checks' && Array.isArray(h.checks)) by.set(h.step, { ts: h.ts, entry: h, checks: h.checks });
   return by;
 }
 
-function checkResult(c, key) {
-  const state = c.skipped ? 'skipped' : c.pass ? 'pass' : 'fail';
-  const glyph = state === 'pass' ? icon('check', 14) : state === 'fail' ? icon('x', 14) : raw('<span class="skip-dash" aria-hidden="true">–</span>');
+// The hub's current check state (run.checkState; server/checks.mjs): history keeps every attempt, this says which failures are still open.
+const checkItems = (run) => Object.values(F.obj(run?.checkState?.items)).filter((it) => it && typeof it === 'object');
+/** Unresolved failed checks, oldest first. */
+export function openChecks(run) {
+  return checkItems(run).filter((it) => it.open).map((it) => ({ key: it.key, id: it.id, label: it.label, type: it.type, context: F.obj(it.context), ...it.open })).sort((a, b) => (F.toMs(a.ts) || 0) - (F.toMs(b.ts) || 0));
+}
+const attemptOf = (h, c, i) => c?.attempt || `L${h?.ts}.${i}`;
+/** What became of one recorded attempt: open, resolved (with how), or null when the hub has no record of it. */
+function attemptFate(run, attempt) {
+  for (const it of checkItems(run)) {
+    if (it.open?.attempt === attempt) return { state: 'open' };
+    const f = F.arr(it.closed).find((x) => x.attempt === attempt);
+    if (f) return { state: 'resolved', resolution: f.resolution };
+  }
+  return null;
+}
+const stepName = (flow, id) => (id == null ? 'the end of the run' : F.arr(flow?.steps).find((s) => s.id === id)?.label || id);
+/** Waiver drafts belong to one run's attempt (attempt ids repeat across runs). */
+const waiveKey = (runId, attempt) => `${runId}:${attempt}`;
+function resolutionText(r, flow) {
+  if (!r) return 'resolved';
+  if (r.by === 'pass') return `resolved: passed again on ${stepName(flow, r.step)}${r.retry ? ' (retry)' : ''}`;
+  if (r.by === 'accepted') return `resolved: the next answer on ${stepName(flow, r.step)} was plain text, which this optional format check accepts`;
+  if (r.by === 'waiver') return `waived: ${r.reason || ''}`;
+  if (r.by === 'superseded') return `superseded by a newer failure on ${stepName(flow, r.step)}`;
+  return `resolved (${r.by || '?'})`;
+}
+
+function checkResult(c, key, { fate = null, flow = null } = {}) {
+  const verdict = c.skipped ? 'skipped' : c.pass ? 'pass' : 'fail';
+  const resolved = verdict === 'fail' && fate?.state === 'resolved';
+  const state = resolved ? 'resolved' : verdict;
+  const glyph = verdict === 'pass' ? icon('check', 14) : verdict === 'fail' ? icon('x', 14) : raw('<span class="skip-dash" aria-hidden="true">–</span>');
   const open = !!st.ui.runs.open[key];
   const did = domId('chk', key);
+  const label = verdict === 'pass' ? 'passed' : verdict === 'skipped' ? 'skipped' : resolved ? 'failed earlier' : fate?.state === 'open' ? 'failed · unresolved' : 'failed';
   return html`<li class="${cls('cres', `cres-${state}`)}" id="${did}">
     <button type="button" class="cres-btn" data-act="toggle-check" data-k="${key}" aria-expanded="${open ? 'true' : 'false'}"${c.detail ? raw(` aria-controls="${did}-detail"`) : raw(' disabled')}>
-      <span class="cres-glyph">${glyph}</span><span class="cres-label">${c.label || c.id}</span><span class="cres-state">${state === 'pass' ? 'passed' : state === 'fail' ? 'failed' : 'skipped'}</span>${c.ms ? html`<span class="dim">${F.duration(c.ms)}</span>` : ''}${c.detail ? icon(open ? 'chevD' : 'chevR', 14) : ''}
+      <span class="cres-glyph">${glyph}</span><span class="cres-label">${c.label || c.id}</span><span class="cres-state">${label}</span>${c.ms ? html`<span class="dim">${F.duration(c.ms)}</span>` : ''}${c.detail ? icon(open ? 'chevD' : 'chevR', 14) : ''}
     </button>
+    ${resolved ? html`<p class="cres-fate">${fate.resolution?.by === 'waiver' ? html`<strong>Waived</strong>: ${fate.resolution.reason || ''}` : resolutionText(fate.resolution, flow)}${fate.resolution?.ts ? html` <span class="dim">${timeAgo(fate.resolution.ts)}</span>` : ''}</p>` : ''}
     ${open && c.detail ? html`<pre class="cres-detail" id="${`${did}-detail`}">${c.detail}</pre>` : ''}
   </li>`;
+}
+
+/** Unresolved failures with what can be done about each: retry the step's check, or waive this exact attempt with a reason. */
+function openChecksList(run, flow, open) {
+  return html`<ul class="cres-list chkopen-list">${open.map((f) => {
+    const wk = waiveKey(run.id, f.attempt);
+    const reason = String(st.ui.runs.waive[wk] ?? '');
+    const rid = domId('waive', run.id, f.attempt);
+    return html`<li class="chkopen" data-key="${f.attempt}">
+      <ul class="cres-list">${checkResult({ label: f.label, id: f.id, pass: false, detail: f.detail }, `${run.id}:open:${f.attempt}`, { fate: { state: 'open' }, flow })}</ul>
+      ${f.context.unverified ? html`<p class="chkopen-meta err-text">Recorded before the hub kept where checks ran: ${f.type === 'shell' || f.type === 'git-clean' ? 'its folder or command' : 'the role it judged'} could not be recovered, so no later result (a retry included) can resolve it. Waive it with a reason once you have checked it yourself.</p>` : ''}
+      <p class="chkopen-meta">on <strong>${stepName(flow, f.step)}</strong> ${timeAgo(f.ts)}${f.retry ? ' (retry)' : ''} · attempt <span class="mono">${f.attempt}</span>${f.context.cwd ? html` · <span class="mono" title="${f.context.cwd}">${F.basename(f.context.cwd)}</span>` : ''}${f.context.command ? html` · <code>${F.clip(f.context.command, 80)}</code>` : ''}${f.context.role ? html` · ${roleLabel(flow, f.context.role)}` : ''}</p>
+      <div class="chkopen-actions">
+        ${btn('Retry', { act: 'run-retry', data: { id: run.id, step: f.step, check: f.id }, ic: 'retry', size: 'sm', busyKey: `retry:${run.id}`, title: `Run ${f.label} of ${stepName(flow, f.step)} again now; nothing is sent to any session` })}
+        <label class="chkopen-reason" for="${rid}"><span class="field-label">Reason to waive this failure</span>
+          <input id="${rid}" class="input input-sm" data-bind="ui.runs.waive" data-bind-key="${wk}" data-rerender value="${reason}" placeholder="Why this failure is accepted (recorded in the run)"></label>
+        ${btn('Waive', { act: 'run-waive', data: { id: run.id, attempt: f.attempt }, size: 'sm', disabled: !reason.trim(), busyKey: `waive:${run.id}:${f.attempt}`, title: 'Accept this failed attempt only; a later failure blocks again' })}
+      </div>
+    </li>`;
+  })}</ul>`;
+}
+
+/** Paused before a successful end: the failures that hold it, and the way on. */
+function checkGateSection(run, flow) {
+  const g = run.gate; const open = openChecks(run);
+  return html`<section class="gate gate-checks" aria-labelledby="cgate-h">
+    ${secHead('Failed checks hold the run', { id: 'cgate-h', level: 3, meta: html`before <strong>${stepName(flow, g.to)}</strong> · ${timeAgo(g.since)}` })}
+    <p class="gate-lead">${open.length ? html`The run would end at <strong>${stepName(flow, g.to)}</strong>, but ${F.plural(open.length, 'failed check')} ${open.length === 1 ? 'is' : 'are'} unresolved. Retry a check once it is fixed, or waive a failure with a reason; the waiver covers that attempt only. Nothing is sent to any session until you continue.` : html`Every failed check is resolved. Continue to <strong>${stepName(flow, g.to)}</strong>.`}</p>
+    ${open.length ? openChecksList(run, flow, open) : ''}
+    <div class="run-actions gate-actions">${btn(`Continue → ${stepName(flow, g.to)}`, { act: 'gate-continue', data: { id: run.id }, variant: 'primary', size: 'sm', disabled: open.length > 0, busyKey: `gate:${run.id}`, title: open.length ? 'Resolve or waive every failed check first' : null })}</div>
+  </section>`;
 }
 
 const sevChip = (s) => html`<span class="${cls('chip', `chip-sev-${s || 'nit'}`)}">${s || '?'}</span>`;
@@ -224,6 +288,7 @@ export function gateDraft(run) {
 const linesOf = (s) => { const n = String(s || '').split(/\s*-\s*/).map(Number).filter((x) => Number.isInteger(x) && x > 0); return n.length ? n.slice(0, 2) : null; };
 function gateSection(run, flow) {
   if (run.status !== 'paused' || !run.gate) return '';
+  if (run.gate.kind === 'checks') return checkGateSection(run, flow);
   const g = run.gate; const d = gateDraft(run);
   const step = F.arr(flow?.steps).find((s) => s.id === g.step);
   const map = step?.route?.field?.map || {};
@@ -276,13 +341,16 @@ function checksSection(run, flow) {
   const by = latestChecksByStep(run);
   const steps = F.arr(flow?.steps).filter((s) => F.arr(s.checks).length || by.has(s.id));
   if (!steps.length) return '';
-  const cur = F.arr(flow?.steps).find((s) => s.id === run.step);
+  const open = openChecks(run);
+  const gated = run.status === 'paused' && run.gate?.kind === 'checks';
   return html`<section class="run-checks">
-    ${secHead('Checks', { level: 3, actions: run.status === 'running' && F.arr(cur?.checks).length ? btn('Retry checks', { act: 'run-retry', data: { id: run.id }, ic: 'retry', size: 'sm', variant: 'ghost', busyKey: `retry:${run.id}`, title: `Re-run the checks of ${cur.label || cur.id}` }) : null })}
+    ${secHead('Checks', { level: 3, meta: open.length ? html`<span class="err-text">${F.plural(open.length, 'unresolved failure')}</span>` : null })}
+    ${open.length ? html`<div class="chkopen-box"><p class="chkopen-title">${icon('alert', 14)} Unresolved failed checks${gated ? ': they hold the run (see above)' : ''}</p>${gated ? html`<ul class="dlg-list">${open.map((f) => html`<li><strong>${f.label}</strong> on ${stepName(flow, f.step)} ${timeAgo(f.ts)}</li>`)}</ul>` : openChecksList(run, flow, open)}</div>` : ''}
     <div class="checkgrid">${steps.map((s) => {
       const got = by.get(s.id);
-      return html`<div class="${cls('checkstep', run.step === s.id && 'is-cur')}"><p class="checkstep-head"><span class="strong">${s.label || s.id}</span>${got ? html`<span class="dim">${timeAgo(got.ts)}</span>` : html`<span class="dim">not run yet</span>`}</p>
-        ${got ? html`<ul class="cres-list">${got.checks.map((c, i) => checkResult(c, `${run.id}:${s.id}:${i}`))}</ul>` : html`<p class="dim">${F.arr(s.checks).join(', ')}</p>`}</div>`;
+      const retry = F.arr(s.checks).length && (got || run.step === s.id) ? btn('Retry', { act: 'run-retry', data: { id: run.id, step: s.id }, ic: 'retry', size: 'sm', variant: 'ghost', busyKey: `retry:${run.id}`, title: `Re-run the checks of ${s.label || s.id} against its last turn; nothing is sent to any session` }) : '';
+      return html`<div class="${cls('checkstep', run.step === s.id && 'is-cur')}"><p class="checkstep-head"><span class="strong">${s.label || s.id}</span>${got ? html`<span class="dim">${timeAgo(got.ts)}${got.entry.retry ? ' · retry' : ''}</span>` : html`<span class="dim">not run yet</span>`}${retry}</p>
+        ${got ? html`<ul class="cres-list">${got.checks.map((c, i) => checkResult(c, `${run.id}:${s.id}:${i}`, { fate: attemptFate(run, attemptOf(got.entry, c, i)), flow }))}</ul>` : html`<p class="dim">${F.arr(s.checks).join(', ')}</p>`}</div>`;
     })}</div>
   </section>`;
 }
@@ -314,8 +382,8 @@ function histItem(h, run, flow, i, isLast) {
     case 'checks': {
       const list = F.arr(h.checks);
       const failed = list.filter((c) => !c.pass && !c.skipped).length;
-      title = html`Checks on <strong>${stepName}</strong>: ${failed ? html`<span class="err-text">${failed} failed</span>` : `${list.filter((c) => c.pass).length} passed`}${list.some((c) => c.skipped) ? `, ${list.filter((c) => c.skipped).length} skipped` : ''}`;
-      body = html`<ul class="cres-list">${list.map((c, k) => checkResult(c, `${key}:${k}`))}</ul>`;
+      title = html`Checks on <strong>${stepName}</strong>${h.retry ? ' (retry)' : ''}: ${failed ? html`<span class="err-text">${failed} failed</span>` : `${list.filter((c) => c.pass).length} passed`}${list.some((c) => c.skipped) ? `, ${list.filter((c) => c.skipped).length} skipped` : ''}`;
+      body = html`<ul class="cres-list">${list.map((c, k) => checkResult(c, `${key}:${k}`, { fate: attemptFate(run, attemptOf(h, c, k)), flow }))}</ul>`;
       break;
     }
     case 'routed': {
@@ -552,12 +620,9 @@ function runAlerts(run, flow, { startFailed = false } = {}) {
     if (assistedOpen(L)) items.push(html`<li class="ralert ralert-act" data-key="${`open-${role}`}">${icon('external', 14)}<span><strong>${roleLabel(flow, role)}</strong> waits for you in ${APP_NAME[L.provider] || 'the app'}.</span>${assistedOpen(L, { short: true })}</li>`);
     if (!startFailed && roleFailed(L)) items.push(html`<li class="ralert ralert-attn" data-key="${`fail-${role}`}">${icon('alert', 14)}<span><strong>${roleLabel(flow, role)}</strong> could not start${L.error ? html`: <span class="ralert-msg">${F.clip(F.oneLine(L.error), 160)}</span>` : ''}</span><button type="button" class="linkbtn" data-act="run-role-details" data-run="${run.id}" data-role="${role}">Launch details</button></li>`);
   }
-  for (const [stepId, got] of latestChecksByStep(run)) {
-    const step = F.arr(flow?.steps).find((s) => s.id === stepId);
-    got.checks.forEach((c, i) => {
-      if (c.pass || c.skipped) return;
-      items.push(html`<li class="ralert ralert-attn" data-key="${`chk-${stepId}-${i}`}">${icon('x', 14)}<span>Check <strong>${c.label || c.id}</strong> failed on ${step?.label || stepId} ${timeAgo(got.ts)}</span><button type="button" class="linkbtn" data-act="run-check-details" data-run="${run.id}" data-k="${`${run.id}:${stepId}:${i}`}">Check details</button></li>`);
-    });
+  const gated = run.status === 'paused' && run.gate?.kind === 'checks';
+  for (const f of openChecks(run)) {
+    items.push(html`<li class="ralert ralert-attn" data-key="${`chk-${f.attempt}`}">${icon('x', 14)}<span>Check <strong>${f.label || f.id}</strong> failed on ${stepName(flow, f.step)} ${timeAgo(f.ts)}, unresolved</span>${btn('Retry', { act: 'run-retry', data: { id: run.id, step: f.step, check: f.id }, ic: 'retry', size: 'sm', variant: 'ghost', busyKey: `retry:${run.id}`, title: `Run ${f.label} of ${stepName(flow, f.step)} again now; nothing is sent to any session` })}${gated ? '' : html`<button type="button" class="linkbtn" data-act="run-check-details" data-run="${run.id}" data-k="${`${run.id}:open:${f.attempt}`}">Check details</button>`}</li>`);
   }
   return items.length ? html`<ul class="run-alerts" aria-label="Needs attention">${items}</ul>` : '';
 }
@@ -600,6 +665,7 @@ function statusLine(run, flow) {
   const step = F.arr(flow?.steps).find((s) => s.id === run.step);
   const ended = F.toMs(run.endedAt);
   if (run.status === 'starting') return html`Launching ${F.plural(Object.keys(F.obj(run.launch)).length, 'fresh session')}: ${Object.values(F.obj(run.launch)).filter((L) => L.state === 'registered').length} registered so far. The first step starts once every role has registered.`;
+  if (run.status === 'paused' && run.gate?.kind === 'checks') return html`Paused before <strong>${stepName(flow, run.gate.to)}</strong> ${timeAgo(run.gate.since)}: ${F.plural(openChecks(run).length, 'failed check')} to retry or waive first`;
   if (run.status === 'paused') return html`Paused at <strong>${step?.label || run.step || '?'}</strong>, waiting for your review ${timeAgo(run.gate?.since)}`;
   if (run.status === 'running') return html`At <strong>${step?.label || run.step || '?'}</strong>${run.expecting?.sessionId ? html`, waiting on ${sessionChip(run.expecting.sessionId, { showStatus: false })}` : ''}. Started ${timeAgo(run.createdAt)}${Date.now() - (F.toMs(run.createdAt) || Date.now()) > 60e3 ? `, running for ${F.since(run.createdAt)}` : ''}.`;
   return html`${run.step ? html`Ended at <strong>${step?.label || run.step}</strong>` : 'Ended before its first step'}${run.outcome ? html` with outcome <strong>${run.outcome}</strong>` : ''}${ended ? html` ${timeAgo(ended)} after ${F.duration(ended - (F.toMs(run.createdAt) || ended))}` : ''}.`;
@@ -688,11 +754,7 @@ function historyPanel(run, flow, entry) {
 }
 
 // ------------------------------------------------------------------ detail
-function failedChecks(run) {
-  let n = 0;
-  for (const got of latestChecksByStep(run).values()) n += got.checks.filter((c) => !c.pass && !c.skipped).length;
-  return n;
-}
+function failedChecks(run) { return openChecks(run).length; }
 
 function runDetail(run) {
   const flow = flowForRun(run);
@@ -892,7 +954,7 @@ export const runsActions = {
     const step = F.arr(flow?.steps).find((s) => s.id === stepId);
     if (!step) return;
     const sid = run?.bindings?.[step.role];
-    openDialog({ type: 'confirm', title: `Advance to ${step.label || step.id}?`, body: step.terminal ? 'This ends the run now.' : `The hub routes the run to ${step.label || step.id} immediately and delivers its prompt to ${sid ? F.sessionTitle(sessionById(sid) || { id: sid }) : 'the bound session'}.`, confirm: 'Advance now', onConfirm: 'run-advance-confirm', data: { id, stepId } });
+    openDialog({ type: 'confirm', title: `Advance to ${step.label || step.id}?`, body: step.terminal ? (step.outcome === 'failed' || step.outcome === 'changes-requested' ? 'This ends the run now.' : 'This ends the run now, unless a failed check is unresolved: then the run waits for you to retry or waive it.') : `The hub routes the run to ${step.label || step.id} immediately and delivers its prompt to ${sid ? F.sessionTitle(sessionById(sid) || { id: sid }) : 'the bound session'}.`, confirm: 'Advance now', onConfirm: 'run-advance-confirm', data: { id, stepId } });
   },
   'run-advance-confirm': async (dlg) => {
     const r = await runPost(dlg.data.id, 'advance', { stepId: dlg.data.stepId }, 'Advance', `advance:${dlg.data.id}`, 'Run advanced');
@@ -908,7 +970,27 @@ export const runsActions = {
   'gate-pass': (el) => gateSubmit(el.dataset.id, 'pass'),
   'gate-approve': (el) => gateSubmit(el.dataset.id, 'approve'),
   'gate-return': (el) => gateSubmit(el.dataset.id, 'return'),
-  'run-retry': async (el) => { await runPost(el.dataset.id, 'retry-checks', {}, 'Retry checks', `retry:${el.dataset.id}`, 'Checks re-run'); },
+  'run-retry': async (el) => {
+    const { id, step, check } = el.dataset;
+    const r = await attempt('Retry checks', () => api(`/api/runs/${enc(id)}/retry-checks`, { method: 'POST', body: { step: step || null, checkId: check || null } }), { busy: `retry:${id}` });
+    if (r.ok) {
+      const sum = retrySummary(r.value); // what the hub applied (resolved, accepted, stale, unmatched…), not the raw verdicts
+      toast(sum.text, { kind: sum.kind, title: 'Checks re-run' });
+      loadRun(id); refreshSoon(); invalidate();
+    }
+  },
+  'run-waive': async (el) => {
+    const { id, attempt: a } = el.dataset;
+    const reason = String(st.ui.runs.waive[waiveKey(id, a)] ?? '').trim();
+    if (!reason) return;
+    const r = await attempt('Waive check', () => api(`/api/runs/${enc(id)}/waive-check`, { method: 'POST', body: { attempt: a, reason } }), { busy: `waive:${id}:${a}`, ok: 'Failure waived; the reason is recorded in the run' });
+    if (r.ok) { delete st.ui.runs.waive[waiveKey(id, a)]; loadRun(id); refreshSoon(); invalidate(); }
+  },
+  'gate-continue': async (el) => {
+    const id = el.dataset.id;
+    const r = await attempt('Continue', () => api(`/api/runs/${enc(id)}/gate`, { method: 'POST', body: { action: 'continue' } }), { busy: `gate:${id}`, ok: 'Continued' });
+    if (r.ok) { if (r.value?.id === id) { const cur = st.runDetails[id] || (st.runDetails[id] = { data: null, loading: false, error: null }); cur.data = { ...(cur.data || {}), ...r.value }; } loadRun(id); refreshSoon(); invalidate(); }
+  },
   'run-message': async (form) => {
     const id = form.dataset.id;
     const run = runById(id);

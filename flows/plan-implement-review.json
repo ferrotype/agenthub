@@ -125,6 +125,10 @@
       },
       "maxVisits": "{{params.planRounds}}",
       "onExhausted": "stuck",
+      "progress": [
+        "implement",
+        "plan-review-format"
+      ],
       "gate": {
         "param": "humanReview",
         "values": [
@@ -157,6 +161,9 @@
       },
       "maxVisits": 3,
       "onExhausted": "stuck",
+      "progress": [
+        "implement"
+      ],
       "gate": {
         "param": "humanReview",
         "values": [
@@ -214,6 +221,9 @@
       },
       "maxVisits": "{{params.maxRounds}}",
       "onExhausted": "exhausted",
+      "progress": [
+        "review-format"
+      ],
       "gate": {
         "param": "humanReview",
         "values": [

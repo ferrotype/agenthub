@@ -90,15 +90,34 @@ export function consistency(kind, v) {
   return errs;
 }
 
-/** The last fenced ```json block of a message (or the whole message when it is bare JSON). */
-export function extractJson(text) {
-  const s = String(text || '');
-  const blocks = [...s.matchAll(/```(?:json|JSON)?[ \t]*\r?\n([\s\S]*?)```/g)].map((m) => m[1].trim());
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    try { return { value: JSON.parse(blocks[i]), raw: blocks[i], source: 'fence' }; } catch { /* an earlier block may be the one */ }
+/** Fenced blocks of a message, in order, with their info string: an opening fence may carry a language, a closing fence is bare. */
+export function fencedBlocks(text) {
+  const out = [];
+  let open = null;
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = line.match(/^\s*(`{3,}|~{3,})\s*(\S*)\s*$/);
+    if (!open) { if (m) open = { fence: m[1][0], len: m[1].length, lang: (m[2] || '').toLowerCase(), lines: [] }; continue; }
+    if (m && m[1][0] === open.fence && m[1].length >= open.len && !m[2]) { out.push({ lang: open.lang, body: open.lines.join('\n').trim() }); open = null; }
+    else open.lines.push(line);
   }
-  const t = s.trim();
-  if (/^[[{]/.test(t)) { try { return { value: JSON.parse(t), raw: t, source: 'body' }; } catch { /* not bare JSON */ } }
+  return out;
+}
+
+/**
+ * The artifact block of a message: the last fenced block tagged json (or untagged), or the whole
+ * message when it is bare JSON. The final block decides: when it does not parse, the result is
+ * `{ error }` and never an earlier block (an earlier draft or the blueprint's example must not
+ * stand in for the answer).
+ */
+export function extractJson(text) {
+  const blocks = fencedBlocks(text).filter((b) => b.lang === 'json' || b.lang === '');
+  if (blocks.length) {
+    const last = blocks[blocks.length - 1];
+    try { return { value: JSON.parse(last.body), raw: last.body, source: 'fence' }; }
+    catch (err) { return { error: `the final \`\`\`json block is not valid JSON: ${err.message}`, raw: last.body, source: 'fence' }; }
+  }
+  const t = String(text || '').trim();
+  if (/^[[{]/.test(t)) { try { return { value: JSON.parse(t), raw: t, source: 'body' }; } catch (err) { return { error: `the message is not valid JSON: ${err.message}`, raw: t, source: 'body' }; } }
   return null;
 }
 

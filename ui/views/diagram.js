@@ -55,6 +55,9 @@ export function flowEdges(flow, run = null) {
           // { question, options: { stepId: description } } or a plain { answer: stepId } map
           for (const [to, desc] of Object.entries(F.obj(v.options))) add(i, to, 'LLM', 'llm', typeof desc === 'string' ? `LLM: ${desc}` : null);
           for (const [answer, to] of Object.entries(v)) if (answer !== 'options' && answer !== 'question' && typeof to === 'string') add(i, to, F.routeLabel('llm', answer), 'llm', v.question || null);
+        } else if (k === 'field') {
+          // { path, map: { value: stepId } }: routes on a field of the turn's validated artifact (e.g. the review verdict)
+          for (const [val, to] of Object.entries(F.obj(v.map))) if (typeof to === 'string') add(i, to, `${v.path || 'field'} = ${String(val).replace(/_/g, ' ')}`, 'field');
         } else if (k === 'bySpeaker') {
           for (const [role, to] of Object.entries(v)) if (typeof to === 'string') add(i, to, `after ${roleLabel(flow, role)}`, 'speaker');
         } else {

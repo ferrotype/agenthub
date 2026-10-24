@@ -104,6 +104,9 @@
       },
       "maxVisits": "{{params.maxRounds}}",
       "onExhausted": "exhausted",
+      "progress": [
+        "design-review-format"
+      ],
       "gate": {
         "param": "humanReview",
         "values": [

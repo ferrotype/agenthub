@@ -130,18 +130,22 @@
         },
         "verdict": [
           {
-            "pattern": "^\\\\s*(\\\\*\\\\*)?\\\\s*(APPROVED|LGTM)\\\\b",
+            "pattern": "^\\s*(\\*\\*)?\\s*(APPROVED|LGTM)\\b",
             "to": "finish"
           },
           {
-            "pattern": "CHANGES\\\\s+REQUESTED",
+            "pattern": "CHANGES\\s+REQUESTED",
             "to": "fix"
           }
         ],
         "default": "fix"
       },
       "maxVisits": 3,
-      "onExhausted": "exhausted"
+      "onExhausted": "exhausted",
+      "progress": [
+        "fix"
+      ],
+      "budgetOf": "review"
     },
     {
       "id": "fix",

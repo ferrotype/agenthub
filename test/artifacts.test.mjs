@@ -204,3 +204,58 @@ test('review findings: the final JSON block decides; a shell block before it doe
   assert.equal(tilde.value.t, 1);
   assert.equal(extractJson('```js\nconst x = 1;\n```'), null, 'a block tagged with another language is not an artifact');
 });
+
+test('review round two: an unclosed final fence is an error; the repair step\'s plain verdict works; repair never spends a round twice, and a corrected rejection respects the round budget', async () => {
+  // A1: unit
+  const open1 = extractJson('```json\n{"verdict":"changes_requested"');
+  assert.ok(open1?.error && /not closed/.test(open1.error), 'unterminated final block is an error');
+  const open2 = extractJson('```json\n{"schema":"review.v1","verdict":"approve","summary":"earlier","items":[]}\n```\nthen\n```json\n{"verdict":"changes_requested"');
+  assert.ok(open2?.error, 'an earlier closed block does not stand in for an unterminated final one');
+  const H = await startHub();
+  try {
+    // A2 + A1 flow: invalid review → repair; a plain APPROVED from the repair step must finish
+    const I = 'r2-i', R = 'r2-r';
+    await H.hook('claude', I, 'SessionStart', { source: 'startup' }); await H.hook('codex', R, 'SessionStart', { source: 'startup' });
+    const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', maxRounds: 4 } })).body;
+    await H.hook('claude', I, 'UserPromptSubmit', { prompt: 'i1' });
+    await H.hook('claude', I, 'Stop', { last_assistant_message: 'increment one' });
+    await reach(H, run.id, 'review', `codex:${R}`);
+    await H.hook('codex', R, 'UserPromptSubmit', { prompt: 'r1' });
+    let stop = await H.hook('codex', R, 'Stop', { last_assistant_message: 'APPROVED\n```json\n{"schema":"review.v1","verdict":"approve","summary":"unclosed"' });
+    assert.match(await followUp(H, run.id, 'codex', R, stop, 'review-format', 'r2'), /not closed/, 'the unclosed block fails the check instead of vanishing');
+    await H.hook('codex', R, 'Stop', { last_assistant_message: 'APPROVED — fine as is.' });
+    let st = await finished(H, run.id, `claude:${I}`);
+    assert.equal(runOf(st, run.id).outcome, 'approved', 'the repair step\'s plain verdict routes to finish');
+    assert.equal(runOf(st, run.id).history.filter((h) => h.event === 'routed').at(-1).route.by, 'verdict');
+    // A4: maxRounds 1 — invalid review, then a corrected changes_requested must not start a second cycle
+    const I2 = 'r2-i2', R2 = 'r2-r2';
+    await H.hook('claude', I2, 'SessionStart', { source: 'startup' }); await H.hook('codex', R2, 'SessionStart', { source: 'startup' });
+    const run2 = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I2}`, reviewer: `codex:${R2}` }, params: { task: 'T2', maxRounds: 1 } })).body;
+    await H.hook('claude', I2, 'UserPromptSubmit', { prompt: 'j1' });
+    await H.hook('claude', I2, 'Stop', { last_assistant_message: 'one increment' });
+    await reach(H, run2.id, 'review', `codex:${R2}`);
+    await H.hook('codex', R2, 'UserPromptSubmit', { prompt: 'q1' });
+    stop = await H.hook('codex', R2, 'Stop', { last_assistant_message: block(review('approve', 'code', [item('b1', 'blocker', { file: 'a.js', lines: [1] })])) });
+    await followUp(H, run2.id, 'codex', R2, stop, 'review-format', 'q2');
+    await H.hook('codex', R2, 'Stop', { last_assistant_message: block(review('changes_requested', 'code', [item('b1', 'major', { file: 'a.js', lines: [1] })])) });
+    st = await finished(H, run2.id, `claude:${I2}`);
+    const R2run = runOf(st, run2.id);
+    assert.equal(R2run.step, 'exhausted'); assert.equal(R2run.outcome, 'failed', 'the corrected rejection cannot start a cycle the review budget no longer allows');
+    assert.match(R2run.history.filter((h) => h.event === 'routed').at(-1).route.reason, /"review" visited 1/);
+    // A3: three malformed plans in a row, then a valid one on the last repair attempt → plan-review, not stuck
+    const P = 'r2-p', I3 = 'r2-i3', R3 = 'r2-r3';
+    for (const [a, id] of [['claude', P], ['claude', I3], ['codex', R3]]) await H.hook(a, id, 'SessionStart', { source: 'startup' });
+    const run3 = (await H.api('/api/runs', { flowId: 'plan-implement-review', bindings: { planner: `claude:${P}`, implementer: `claude:${I3}`, reviewer: `codex:${R3}` }, params: { task: 'T3' } })).body;
+    await H.hook('claude', P, 'UserPromptSubmit', { prompt: 'p1' });
+    stop = await H.hook('claude', P, 'Stop', { last_assistant_message: 'prose plan one' });
+    await followUp(H, run3.id, 'claude', P, stop, 'plan-format', 'p2');
+    stop = await H.hook('claude', P, 'Stop', { last_assistant_message: 'prose plan two' });
+    await followUp(H, run3.id, 'claude', P, stop, 'plan-format', 'p3');
+    stop = await H.hook('claude', P, 'Stop', { last_assistant_message: 'prose plan three' });
+    await followUp(H, run3.id, 'claude', P, stop, 'plan-format', 'p4');
+    assert.equal(runOf((await H.api('/api/state')).body, run3.id).visits['plan-format'], 3);
+    await H.hook('claude', P, 'Stop', { last_assistant_message: block(plan('Finally valid')) });
+    st = await reach(H, run3.id, 'plan-review', `codex:${R3}`);
+    assert.equal(runOf(st, run3.id).status, 'running');
+  } finally { await H.stop(); }
+});

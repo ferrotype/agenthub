@@ -73,7 +73,10 @@
         "default": "design-review"
       },
       "maxVisits": 3,
-      "onExhausted": "stuck"
+      "onExhausted": "stuck",
+      "progress": [
+        "design-review"
+      ]
     },
     {
       "id": "design-review",
@@ -126,7 +129,11 @@
         "default": "redesign"
       },
       "maxVisits": 3,
-      "onExhausted": "exhausted"
+      "onExhausted": "exhausted",
+      "progress": [
+        "redesign"
+      ],
+      "budgetOf": "design-review"
     },
     {
       "id": "redesign",

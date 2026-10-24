@@ -94,7 +94,10 @@
         "default": "plan-review"
       },
       "maxVisits": 3,
-      "onExhausted": "stuck"
+      "onExhausted": "stuck",
+      "progress": [
+        "plan-review"
+      ]
     },
     {
       "id": "plan-review",
@@ -150,8 +153,10 @@
       "maxVisits": 3,
       "onExhausted": "stuck",
       "progress": [
-        "implement"
-      ]
+        "implement",
+        "replan"
+      ],
+      "budgetOf": "plan-review"
     },
     {
       "id": "replan",
@@ -229,7 +234,11 @@
         "default": "fix"
       },
       "maxVisits": 3,
-      "onExhausted": "exhausted"
+      "onExhausted": "exhausted",
+      "progress": [
+        "fix"
+      ],
+      "budgetOf": "review"
     },
     {
       "id": "fix",

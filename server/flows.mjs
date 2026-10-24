@@ -95,6 +95,7 @@ export function validateFlow(flow) {
     if (s.listen !== undefined && !Array.isArray(s.listen)) errors.push(`step ${s.id}: listen must be an array of roles`);
     if (s.checks !== undefined && !Array.isArray(s.checks)) errors.push(`step ${s.id}: checks must be an array of check ids`);
     if (s.progress !== undefined && !Array.isArray(s.progress)) errors.push(`step ${s.id}: progress must be an array of step ids`);
+    if (s.budgetOf !== undefined && (typeof s.budgetOf !== 'string' || !ids.has(s.budgetOf))) errors.push(`step ${s.id}: budgetOf must name a step`);
     const targets = [s.next, s.onExhausted, r.default, r.checks?.all_pass, r.checks?.any_fail, ...(Array.isArray(s.progress) ? s.progress : []), ...(Array.isArray(r.verdict) ? r.verdict : []).map((v) => v.to), ...Object.values(r.bySpeaker && typeof r.bySpeaker === 'object' ? r.bySpeaker : {}), ...Object.keys(r.llm?.options && typeof r.llm.options === 'object' ? r.llm.options : {}), ...Object.values(r.field?.map && typeof r.field.map === 'object' ? r.field.map : {})].filter(Boolean);
     for (const t of targets) if (!ids.has(t)) errors.push(`step ${s.id}: route target ${t} does not exist`);
     if (!s.terminal && !targets.length) errors.push(`step ${s.id}: no next/route and not terminal`);
@@ -713,7 +714,13 @@ export class FlowEngine {
     if (!d) { const to = r.default || step.next; if (to) d = { to, by: 'default' }; }
     if (!d) return null;
     const target = this.stepOf(run, d.to);
-    if (maxVisits && visits >= maxVisits && target && !target.terminal && !(Array.isArray(step.progress) && step.progress.includes(target.id))) {
+    // A repair step spends the budget of the step it repairs: a corrected rejection must not start a cycle the original step could no longer start.
+    const budget = step.budgetOf ? this.stepOf(run, step.budgetOf) : null;
+    if (budget && target && !target.terminal && !(Array.isArray(budget.progress) && budget.progress.includes(target.id)) && !(Array.isArray(step.progress) && step.progress.includes(target.id) && target.id === budget.id)) {
+      const bv = run.visits[budget.id] || 0; const bmax = Number(render(String(budget.maxVisits ?? ''), ctx)) || 0;
+      if (bmax && bv >= bmax) d = { to: budget.onExhausted || 'exhausted', by: 'exhausted', reason: `"${budget.id}" visited ${bv}× (max ${bmax}); corrected ${d.to} not started` };
+    }
+    if (d.by !== 'exhausted' && maxVisits && visits >= maxVisits && target && !target.terminal && !(Array.isArray(step.progress) && step.progress.includes(target.id))) {
       const to = step.onExhausted || 'exhausted';
       d = { to, by: 'exhausted', reason: `"${step.id}" visited ${visits}× (max ${maxVisits})` };
       if (!this.stepOf(run, to)) { this.fail(run, d.reason); return null; }

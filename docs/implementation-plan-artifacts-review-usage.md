@@ -1,11 +1,11 @@
-# Implementation plan: MCP artifacts, review workspace, usage and checks
+# Implementation plan: MCP artifacts, review workspace, usage, checks and run titles
 
 Status: proposed implementation plan. This document changes no runtime behaviour.
 Date: 2026-10-25.
 
 ## Outcomes and scope
 
-Deliver these four changes together as a coherent flow experience:
+Deliver these five changes together as a coherent flow experience:
 
 1. Install AgentHub as an MCP server through its CLI. Agents submit and retrieve
    versioned plans/reviews through AgentHub; conversation messages contain a summary
@@ -16,6 +16,8 @@ Deliver these four changes together as a coherent flow experience:
    breakdowns, model details and an explicitly separate hub-overhead subtotal.
 4. Make current unresolved checks actionable and historical checks compact. Do not
    suggest that rerunning an old check recreates an earlier state of the code.
+5. Automatically name each run from its task and let the user edit the title at
+   any time. A manual title always takes precedence over automatic generation.
 
 This is a local-first increment for Codex desktop/CLI and Claude desktop/CLI.
 Hosted ChatGPT, remote machines, third-party agents and public MCP hosting require
@@ -40,6 +42,7 @@ Current components to extend:
 | Review | `server/review-context.mjs`, `server/git.mjs`, `ui/views/review-source.js`, `ui/views/runs.js` | Live source and a bounded raw diff; evidence changes when the workspace changes |
 | Usage | Provider transcripts; process-level aggregate counters in `server/llm.mjs` | No durable per-session, per-run or per-role usage ledger |
 | Checks | `server/checks.mjs`, flow retry/waiver logic, run Checks UI | Passed old checks still offer Retry; schema validation and running current code look equivalent |
+| Run titles | Run headers use the flow name; `server/task-summaries.mjs` generates task summaries | No distinct generated, user-editable title for each run |
 
 Preserve existing flow definitions, schema contracts, gates, routing limits and
 legacy message delivery while introducing the new contracts. The current schema
@@ -489,19 +492,56 @@ execution locks and late-result guards remain necessary even when the button is
 hidden. Preserve API compatibility with explicit retry effects; document the
 distinction between revalidation and execution against current code.
 
+## 5. Automatic and editable run titles
+
+Generate a concise, task-specific title for every new run through the configured
+hub summarizer model, using the task and available project/repository name. For
+example, a run of **Plan → implement → review** could become **Redesign HUDL
+donation page**. Keep the flow name and stable run ID as separate metadata; naming
+a run must not rename its flow, sessions, branches or worktrees.
+
+- Start immediately with a readable deterministic fallback (a shortened task
+  phrase, or flow name plus short run ID when no task is available). Generate the
+  title asynchronously once; title generation never blocks startup or routing.
+  If the hub model is disabled, unavailable or returns invalid content, keep the
+  fallback and use bounded retries rather than repeatedly generating on reads.
+- Show the title consistently in the run header, runs list/tree, overview cards,
+  run links in conversations and the jump picker. Search matches title, flow name
+  and ID. Truncated labels expose the full title through a tooltip.
+- Provide an accessible **Edit title** action beside the run header. Editing
+  supports Save/Enter and Cancel/Escape, preserves the draft on a failed save and
+  displays validation errors inline. Active, paused and finished runs can all be
+  renamed without changing their execution state or outcome.
+- Persist the title with its source (`generated`, `manual` or `fallback`), revision
+  and update time in run metadata in SQLite. Retain the generation input hash and
+  model for provenance. Titles are plain text, trimmed and whitespace-normalized,
+  with a limit of 120 Unicode characters; reject empty manual titles and control
+  characters, and escape titles when rendering them.
+- The rename API uses the expected title revision to detect concurrent edits.
+  Save a manual edit atomically and broadcast it to connected views. An in-flight
+  generation may write only if the input and title revision still match and the
+  source is not manual. Neither later summaries, retries nor restarts may overwrite
+  a manual title; concurrent manual edits return a conflict rather than silently
+  losing the first save. Generated titles remain stable as the run progresses.
+- Reuse the hub's summarization queue and account for title-generation tokens in
+  that run's hub-overhead subtotal, separately from role/session work. Existing
+  runs get a fallback when they have no title and remain manually editable; do not
+  launch a bulk generation job as a migration side effect. Preserve any already
+  stored title without assuming it is safe to replace automatically.
+
 ## Delivery sequence and implementation map
 
 Each slice should be independently reviewable, with its docs and focused tests.
-No release claims all four outcomes until the end-to-end acceptance below passes.
+No release claims all five outcomes until the end-to-end acceptance below passes.
 
 | Slice | Work and likely files | Exit condition |
 | --- | --- | --- |
 | A: foundations | `server/db.mjs`; new artifact/execution services; `server/schema.mjs`, `server/flows.mjs`; API contracts | Immutable revisions and durable idempotent completion, legacy adapter, restart/race tests |
 | B: MCP and installation | New `cli/agenthub.mjs` bin target, MCP bridge/tools and installer adapters; `package.json`, `install.mjs`, `server/launch.mjs`, hooks/start forms | Install/doctor/uninstall work without disturbing other configuration; enrollment/probe contracts and real-session artifact round trip |
 | C: review evidence | New snapshot/blob service and all-mode workspace baselines; `server/git.mjs`, `server/review-context.mjs`, completion/evidence metadata | Reviewed code remains available after commit, edits and worktree removal; drift/unverifiable evidence blocks approval; incomplete captures visible |
-| D: review UI and checks | `ui/views/review-source.js`, `ui/views/runs.js`, supporting UI modules/styles; check APIs | Tree/diff/finding navigation, durable owner drafts and historical-check behaviour pass browser tests |
+| D: review UI, checks and run titles | `ui/views/review-source.js`, `ui/views/runs.js`, supporting UI modules/styles; check/title APIs, run persistence and `server/task-summaries.mjs` | Tree/diff/finding navigation, durable owner drafts, historical-check behaviour and persistent generated/editable titles pass browser tests |
 | E: usage | New collector/adapters/ledger; `server/db.mjs`, `server/llm.mjs`, transcript integration and usage UI | Session/run/role totals reconcile, attribution and missing-data states survive restart/backfill |
-| F: dogfood and rollout | Built-in flow blueprints, documentation, integration fixtures and recorded exercise | Real desktop flow passes with MCP artifacts, snapshot review, usage totals and correct check history |
+| F: dogfood and rollout | Built-in flow blueprints, documentation, integration fixtures and recorded exercise | Real desktop flow passes with MCP artifacts, snapshot review, usage totals, correct check history and generated/editable run titles |
 
 Usage can proceed independently after its ledger contract is settled. Snapshot
 capture depends on execution identity, and the review UI depends on snapshots.
@@ -521,6 +561,9 @@ required; do not combine an unrelated MCP SDK migration with the feature.
   Preserve original provider logs and tolerate missing or malformed records.
 - Keep old runs in their recorded transport mode. New built-ins request MCP
   artifact capability only when the verified role setup supports it.
+- Add compatible run-title metadata without changing run IDs or flow snapshots.
+  Preserve existing titles; title-less legacy runs use deterministic fallbacks
+  without paid model calls during migration.
 - Blob storage uses temporary writes plus atomic rename and checksum validation.
   Publish database references only to complete blobs; recover interrupted writes
   and collect unreferenced blobs after a grace period. Deletion/retention must
@@ -567,6 +610,13 @@ required; do not combine an unrelated MCP SDK migration with the feature.
 - Check-history tests prove hidden historical Retry buttons do not change failure
   resolution, terminal gates or attempt history; new current-code verification
   cannot change the outcome of a finished run.
+- Run-title tests cover generated and fallback names, disabled/failed generation,
+  bounded retries, Unicode/length/plain-text validation and legacy runs. Race a
+  manual save against generation and another manual save; verify conflict handling
+  and that manual titles survive restart and later summary refreshes. Browser
+  tests cover keyboard editing, failed-save recovery, updates/search across run
+  surfaces and renaming finished runs without changing their outcome. Attribute
+  generation usage only to hub overhead.
 
 Run focused tests per slice and the complete suite before integration. Changes to
 installer/config parsing and migrations are verified on fixtures before touching
@@ -598,8 +648,11 @@ artifacts/processes in its cleanup inventory. Verify CLI variants separately.
 6. Demonstrate a real failed check followed by a fixing pass, then a finished run
    with compact history. An advanced current-code verification preserves the old
    result and does not restart agents or alter the finished outcome.
-7. Record the exercise and document remaining client limitations honestly. Remove
+7. Show the automatically generated run title, edit it, and verify the new title
+   appears in the list, header, conversation run links and jump search. Restart
+   the hub and refresh summaries; the edited title must remain unchanged.
+8. Record the exercise and document remaining client limitations honestly. Remove
    disposable artifacts; retain only explicitly inventoried evidence/history.
 
-Completion means all four user-visible outcomes work across the claimed client
+Completion means all five user-visible outcomes work across the claimed client
 surfaces, not merely that the MCP server initializes or the schema migrations pass.

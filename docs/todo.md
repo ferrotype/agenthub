@@ -7,7 +7,8 @@ round and its follow-ups are in `review-triage-2026-10-22.md`, the history in `f
 
 The [implementation plan](implementation-plan-artifacts-review-usage.md) covers
 MCP installation and artifact handoffs, saved review evidence and diff navigation,
-run/session/role token accounting, and current versus historical check actions.
+run/session/role token accounting, current versus historical check actions, and
+automatically generated, editable run titles.
 It is a proposed design with delivery slices and acceptance criteria, not a list
 of shipped features.
 

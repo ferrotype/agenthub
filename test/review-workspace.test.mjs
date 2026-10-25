@@ -121,6 +121,9 @@ test('review workspace: source switching, durable drafts, keep/drop/edit/add, pa
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `no overflow at ${width}: ${JSON.stringify(await page.locator('body *').evaluateAll((els) => els.filter((el) => el.getBoundingClientRect().right > innerWidth + 1).slice(0, 10).map((el) => [el.tagName, el.className])))}`);
     }
     await source.getByRole('button', { name: 'Diff', exact: true }).focus(); await page.keyboard.press('Enter');
+    await source.getByText('No tracked changes in this file.', { exact: true }).waitFor();
+    assert.deepEqual(await source.locator('.review-untracked button').allTextContents(), ['a.js']);
+    await source.getByRole('button', { name: 'Whole workspace', exact: true }).click();
     await source.locator('.review-diff').waitFor();
     assert.equal(await source.getByRole('button', { name: 'Diff', exact: true }).getAttribute('aria-pressed'), 'true');
     await source.getByRole('button', { name: 'Source', exact: true }).click();

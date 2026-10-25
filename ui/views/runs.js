@@ -1061,7 +1061,7 @@ export const runsActions = {
     invalidate();
   },
   'gate-select': (el) => {
-    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.selected = el.dataset.item; d.sourceFile = null; d.contextView = 'source';
+    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.selected = el.dataset.item; d.sourceFile = null; d.contextView = 'source'; d.diffAll = false;
     if (window.matchMedia('(max-width: 1100px)').matches) st.ui.focus = `#review-source-${el.dataset.id}`;
     invalidate();
   },
@@ -1073,7 +1073,10 @@ export const runsActions = {
     const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.editing[el.dataset.item] = !d.editing[el.dataset.item]; invalidate();
   },
   'review-view': (el) => {
-    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.contextView = el.dataset.v; d.sourceFile = null; invalidate();
+    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.contextView = el.dataset.v; invalidate();
+  },
+  'review-diff-scope': (el) => {
+    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.diffAll = el.dataset.v === 'all'; invalidate();
   },
   'review-refresh': (el) => {
     const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.context?.controller?.abort(); d.context = null; invalidate();

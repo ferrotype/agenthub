@@ -12,8 +12,9 @@ function target(run, draft) {
   const file = draft.sourceFile || (run.gate?.review?.subject === 'code' ? item?.file : '');
   const lines = draft.sourceFile ? '' : String(item?.lines || '').trim();
   const view = draft.contextView || 'source';
-  const key = JSON.stringify([run.id, draft.since, role, sid, cwd, view, draft.selected, file, lines]);
-  return { key, role, sid, cwd, file, lines, view };
+  const diffAll = !!draft.diffAll;
+  const key = JSON.stringify([run.id, draft.since, role, sid, cwd, view, draft.selected, file, lines, diffAll]);
+  return { key, role, sid, cwd, file, lines, view, diffAll };
 }
 
 function request(run, d, t) {
@@ -22,6 +23,7 @@ function request(run, d, t) {
   const q = new URLSearchParams({ role: t.role });
   if (t.sid) q.set('sessionId', t.sid);
   if (t.cwd) q.set('cwd', t.cwd);
+  if (t.view === 'diff' && t.file && !t.diffAll) q.set('path', t.file);
   if (t.view === 'source') {
     q.set('path', t.file);
     if (t.lines) {
@@ -73,9 +75,10 @@ export function reviewSource(run, d) {
         ${data.truncated ? html`<p class="review-warning" role="status">Excerpt truncated. Requested lines ${data.from}–${data.to}; showing at most 240 lines / 100,000 characters.</p>` : ''}
         <div class="review-code" tabindex="0" aria-label="Source excerpt">${data.lines.map((l) => html`<div class="${cls('code-line', l.hit && 'is-hit')}"><span class="code-number" aria-label="${`Line ${l.n}${l.hit ? ', requested' : ''}`}">${l.n}</span><code>${l.text || ' '}</code></div>`)}</div>`
         : html`${!data.repo ? html`<p role="status">This workspace is not a Git repository. File excerpts are still available.</p>` : html`
+          <div class="review-context-bar"><span class="review-file mono" title="${data.path || ''}">${data.path ? data.path.split('/').at(-1) : 'Whole workspace'}</span>${t.file ? btn(data.path ? 'Whole workspace' : 'Selected file', { act: 'review-diff-scope', data: { id: run.id, v: data.path ? 'all' : 'file' }, size: 'sm' }) : ''}</div>
           <p class="dim">Staged + unstaged changes ${data.base === 'unborn' ? '(no commit yet)' : 'against HEAD'}. Untracked files are listed below; ignored files are excluded.</p>
           ${data.truncated ? html`<p class="review-warning" role="status">Diff truncated at 200,000 bytes. Inspect the full diff in this workspace.</p>` : ''}
-          ${data.diff ? html`<pre class="review-diff" tabindex="0" aria-label="Working-tree diff">${data.diff}</pre>` : html`<p role="status">No tracked changes in this workspace.</p>`}
+          ${data.diff ? html`<pre class="review-diff" tabindex="0" aria-label="Working-tree diff">${data.diff}</pre>` : html`<p role="status">No tracked changes in ${data.path ? 'this file' : 'this workspace'}.</p>`}
           <details class="review-untracked" open><summary>Untracked files (${data.untracked.length}${data.untrackedTruncated ? '+' : ''})</summary>
             ${data.untrackedTruncated ? html`<p role="status">File list truncated at 64,000 bytes.</p>` : ''}
             ${data.untracked.length ? html`<ul>${data.untracked.map((file) => html`<li><button type="button" class="linkbtn mono" data-act="review-file" data-id="${run.id}" data-file="${file}">${file}</button></li>`)}</ul>` : html`<p class="dim">No untracked files.</p>`}

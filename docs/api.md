@@ -226,6 +226,14 @@ Success metadata is `{ role, sessionId, cwd, repo, branch }` (canonical workspac
 
 Diff adds `{ base: "HEAD" | "unborn", coverage, diff, stat, files, untracked, truncated, statTruncated, filesTruncated, untrackedTruncated }`. With HEAD, `diff` is the combined staged + unstaged result against HEAD; on an unborn branch it concatenates the staged patch and the unstaged patch (stat covers the staged patch). Changes are scoped to the workspace and rendered with paths relative to it; rename detection and external diff/textconv commands are disabled. Binary changes appear as Git's binary-file notices. `files` lists tracked changes (the deduplicated union of staged and unstaged names on an unborn branch, including intent-to-add entries), `untracked` separately lists non-ignored untracked paths for source browsing; untracked content is not in the patch. Ignored files are excluded from these lists. Patch output is bounded at 200,000 bytes, stat at 20,000 bytes, and each NUL-delimited file list at 64,000 bytes (incomplete final entries omitted); the merged unborn `files` list uses that same 64,000-byte budget including NUL separators, with `filesTruncated` set if either input or the union is clipped. Git has a 30-second command timeout; failures return errors, never empty success. Outside a Git repository, diff returns `{ ...metadata, repo: false, diff: "", stat: "", files: [], untracked: [], truncated: false }`; source reading remains available. Empty `diff` with `repo: true` means no tracked changes, not necessarily no untracked files.
 
+Diff accepts an optional workspace-relative `path` and echoes it in the response. It limits
+the patch, statistics and file lists to that literal filename, so brackets and other Git
+pathspec characters cannot select other files. Traversal, directories and symlink escapes
+are rejected; deleted files remain reviewable. Omitting `path` keeps the whole-workspace
+view. The review panel defaults to the selected finding's file, with a **Whole workspace**
+button and a **Selected file** return button. Findings without a location use the whole
+workspace. A newly selected finding resets this choice to its own file.
+
 Errors use `{ role, sessionId, cwd, code, error }`: 400 `invalid_role` / `invalid_path` / `outside_workspace` / `not_file` / `invalid_range`; 404 `no_workspace` / `workspace_gone` / `missing_file`; 409 `workspace_changed` / `file_changed`; 413 `too_large`; 415 `binary_file`; 416 `range_outside_file`; 500 for filesystem/Git failures (`context_error` or the filesystem error code). An unknown run returns 404 `{ error: "unknown run" }`. The UI displays these errors as errors, including scope/provenance failures.
 
 ### Check state (`run.checkState`, `POST /api/runs/:id/retry-checks`, `POST /api/runs/:id/waive-check`)

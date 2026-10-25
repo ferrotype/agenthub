@@ -1308,6 +1308,7 @@ a.rkid-name:hover .rkid-sess { text-decoration: underline; }
 .review-provenance dd { margin:0 0 5px; overflow-wrap:anywhere; }
 .review-back { display:none; text-align:left; }
 .review-context-bar { justify-content:space-between; }
+.review-context-bar .review-file { min-width:0; overflow-wrap:anywhere; }
 .review-code, .review-diff { max-height:65vh; overflow:auto; background:var(--bg-sunk); border:1px solid var(--line); border-radius:4px; margin:0; font:12px/1.45 var(--mono); }
 .review-diff { padding:8px; white-space:pre; overflow-wrap:normal; }
 .code-line { display:flex; width:max-content; min-width:100%; }

@@ -2,7 +2,7 @@
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
-import { workingDiff, workingTreeInfo } from './git.mjs';
+import { workingDiff, workingTreeInfo, canonicalPath } from './git.mjs';
 
 const fail = (status, code, error) => Object.assign(new Error(error), { status, code });
 export async function reviewContext(hub, run, kind, query) {
@@ -21,10 +21,19 @@ export async function reviewContext(hub, run, kind, query) {
     if ((query.has('sessionId') && query.get('sessionId') !== (meta.sessionId || '')) || (query.has('cwd') && query.get('cwd') !== cwd && query.get('cwd') !== meta.cwd)) {
       throw fail(409, 'workspace_changed', 'The role workspace changed. Refresh the run before loading context.');
     }
-    if (kind === 'diff') return { status: 200, body: { ...meta, ...await workingDiff(meta.cwd) } };
     const rel = query.get('path') || '';
+    if (kind === 'diff' && !query.has('path')) return { status: 200, body: { ...meta, ...await workingDiff(meta.cwd) } };
     if (!rel || rel.includes('\0') || path.isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) throw fail(400, 'invalid_path', 'Path must be relative to the workspace, without traversal');
     const inside = (p) => p.startsWith(meta.cwd + path.sep);
+    if (kind === 'diff') {
+      // Deleted paths still have a diff. Resolve the nearest existing ancestor to reject symlink escapes.
+      const real = canonicalPath(path.resolve(meta.cwd, rel));
+      if (!inside(real)) throw fail(400, 'outside_workspace', 'Path is outside the workspace (including symlinks)');
+      try { if ((await fs.stat(real)).isDirectory()) throw fail(400, 'not_file', 'Select a file, not a directory'); }
+      catch (err) { if (!['ENOENT', 'ENOTDIR'].includes(err.code)) throw err; }
+      const file = path.relative(meta.cwd, path.resolve(meta.cwd, rel));
+      return { status: 200, body: { ...meta, path: file, ...await workingDiff(meta.cwd, { file }) } };
+    }
     let real;
     try { real = await fs.realpath(path.resolve(meta.cwd, rel)); }
     catch (err) { if (['ENOENT', 'ENOTDIR'].includes(err.code)) throw fail(404, 'missing_file', `No such file: ${rel}`); throw err; }

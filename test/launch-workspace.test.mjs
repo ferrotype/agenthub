@@ -29,8 +29,23 @@ test('launched roles keep checks, prompt paths and review context in their launc
     const prompt = new URL(run.launch.implementer.url).searchParams.get('prompt');
     await H.hook('codex', 'launched-workspace', 'UserPromptSubmit', { prompt, cwd: other });
     await H.hook('codex', 'launched-workspace', 'Stop', { last_assistant_message: 'READY', cwd: other, turn_id: 'ready' });
+    await H.until(s => s.runs.find(r => r.id === run.id)?.status === 'paused');
+    const paused = (await H.api(`/api/runs/${run.id}`)).body;
+    assert.equal(paused.gate.kind, 'workspace');
+    assert.equal(paused.visits.work, undefined, 'an initial mismatch does not spend the step budget');
+    assert.equal(paused.history.filter(h => h.event === 'checks').length, 0);
+    assert.equal((await H.api(`/api/runs/${run.id}/gate`, { action: 'continue' })).status, 409);
+    assert.equal((await H.api(`/api/runs/${run.id}/advance`, { stepId: 'review' })).body.status, 'paused');
+    assert.equal((await H.api(`/api/runs/${run.id}/code?path=source.js`)).body.code, 'workspace_mismatch');
+    assert.equal((await H.api(`/api/runs/${run.id}/diff`)).body.code, 'workspace_mismatch');
+    // Canonical aliases (such as /tmp vs /private/tmp) and descendants are the same workspace.
+    const alias = path.join(H.tmp, 'alias'); fs.symlinkSync(repo, alias);
+    await H.hook('codex', 'launched-workspace', 'UserPromptSubmit', { prompt: 'Use the requested project', cwd: alias });
+    assert.equal((await H.api('/api/sessions/' + sid)).body.launchWorkspace.matches, true);
+    await H.api(`/api/runs/${run.id}/advance`, { stepId: 'work' });
+    await H.hook('codex', 'launched-workspace', 'UserPromptSubmit', { prompt: 'Receive work', cwd: alias });
     await H.until(s => s.runs.find(r => r.id === run.id)?.status === 'running');
-    for (const [index, cwd] of [child, other].entries()) {
+    for (const [index, cwd] of [child, repo].entries()) {
       if (index) await H.api(`/api/runs/${run.id}/advance`, { stepId: 'work' });
       await H.hook('codex', 'launched-workspace', 'UserPromptSubmit', { prompt: `work ${index}`, cwd });
       await H.hook('codex', 'launched-workspace', 'Stop', { last_assistant_message: `finished ${index}`, cwd, turn_id: `work-${index}` });
@@ -49,5 +64,18 @@ test('launched roles keep checks, prompt paths and review context in their launc
       assert.equal(source.body.lines[0].text, 'REQUESTED WORKSPACE');
       assert.match((await H.api(`/api/runs/${run.id}/diff`)).body.diff, /review this root change/);
     }
+    await H.api(`/api/runs/${run.id}/advance`, { stepId: 'work' });
+    await H.hook('codex', 'launched-workspace', 'UserPromptSubmit', { prompt: 'Work elsewhere', cwd: other });
+    const before = (await H.api(`/api/runs/${run.id}`)).body;
+    await H.hook('codex', 'launched-workspace', 'Stop', { last_assistant_message: 'Wrong tree complete', cwd: other, turn_id: 'wrong-tree' });
+    const blocked = (await H.api(`/api/runs/${run.id}`)).body;
+    assert.equal(blocked.status, 'paused'); assert.equal(blocked.gate.kind, 'workspace');
+    assert.equal(blocked.history.filter(h => h.event === 'checks').length, before.history.filter(h => h.event === 'checks').length);
+    assert.equal(blocked.lastMessage, before.lastMessage, 'the mismatched result is not a review handoff');
+    await H.hook('codex', 'launched-workspace', 'UserPromptSubmit', { prompt: 'Correct project', cwd: child });
+    const resumed = await H.api(`/api/runs/${run.id}/gate`, { action: 'continue', since: blocked.gate.since });
+    assert.equal(resumed.status, 200); assert.equal(resumed.body.status, 'running');
+    assert.equal(resumed.body.visits.work, blocked.visits.work, 'workspace correction does not spend another repair round');
+    assert.equal((await H.api('/api/state')).body.alerts.some(a => a.key?.startsWith('workspace-gate:' + run.id) && !a.resolved), false);
   } finally { await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); }
 });

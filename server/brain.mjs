@@ -12,9 +12,10 @@
  *                            (not from the rolling summary, whose headline changes every turn)
  */
 import { readTranscript } from './transcript.mjs';
+import { ACTIVE_SUMMARY_INTERVAL_MS } from '../ui/lib/constants.js';
+export { ACTIVE_SUMMARY_INTERVAL_MS } from '../ui/lib/constants.js';
 
 const TURN_DEBOUNCE_MS = 4000;
-export const ACTIVE_SUMMARY_INTERVAL_MS = 120_000;
 const DIGEST_MIN_INTERVAL_MS = 90_000;
 const STATES = ['planning', 'implementing', 'testing', 'reviewing', 'blocked', 'waiting_for_input', 'done', 'idle'];
 
@@ -102,8 +103,9 @@ Return {"gist": "≤15 words, what happened", "state": one of ${JSON.stringify(S
     const job = this.summaryJobs.get(session.id);
     if (job) {
       // A Stop/manual request that arrived during an older summary must include the new response.
-      const result = await job.promise;
-      return job.key === key ? result : this.summarize(session, { force });
+      if (job.key === key) return job.promise;
+      try { await job.promise; } catch { /* A failed older snapshot must not discard the newer request. */ }
+      return this.summarize(session, { force });
     }
     const promise = this.writeSummary(session, { force }).finally(() => this.summaryJobs.delete(session.id));
     this.summaryJobs.set(session.id, { key, promise });
@@ -140,12 +142,17 @@ Return {"gist": "≤15 words, what happened", "state": one of ${JSON.stringify(S
     const tools = session.messages.filter((m) => m.kind === 'tool').slice(-12).map((m) => clip(m.text, 240));
     const progress = readTranscript(session, { limit: 100, maxBytes: 512 * 1024 }).entries
       .filter((e) => e.role === 'assistant' && e.kind === 'text').slice(-4).map((e) => clip(e.text, 500));
-    const runId = session.runId || session.launch?.runId;
-    const run = runId ? this.hub.runs?.[runId] : null;
+    const launchedRun = this.hub.runs?.[session.launch?.runId];
+    const activeLaunch = launchedRun && ['starting', 'running', 'paused'].includes(launchedRun.status)
+      && Object.values(launchedRun.bindings || {}).includes(session.id);
+    const endedLaunch = launchedRun?.endedAt ? launchedRun : null;
+    const newTask = endedLaunch && session.messages.some((m) => m.kind === 'user' && m.ts > endedLaunch.endedAt);
+    // One final snapshot may include the completed launch, but later work must not inherit it.
+    const run = this.hub.runs?.[session.runId] || (activeLaunch || (endedLaunch && !newTask && session.summary?.completedRunId !== endedLaunch.id) ? launchedRun : null);
     if (!recent && !tools.length && !progress.length && !force) return null;
     const prompt = `Maintain a rolling summary of an AI coding agent session (${session.agent}${session.name ? ` "${session.name}"` : ''}, project ${session.project || '?'}${session.branch ? `, branch ${session.branch}` : ''}, status now: ${session.status}).
 ${session.summary ? `Previous summary:\n${JSON.stringify(session.summary)}\n` : ''}Recent exchanges (oldest first):\n${recent || '(none yet)'}
-${flowSummaryContext(run)}
+${run ? flowSummaryContext(run) : 'No current flow context. Earlier flow summaries are historical; follow the latest exchanges.'}
 Recent assistant progress (not final replies):\n${progress.join('\n') || '(none available)'}
 Recent tool activity (attempts, not proof of success):\n${tools.join('\n') || '(none available)'}
 
@@ -154,12 +161,13 @@ Return {"headline": "≤12 words, present tense", "summary": "≤80 words: goal,
     const s = await this.llm.askJson(prompt, { reasoning: 'low' });
     session.summary = {
       ts: this.clock(), sourceAt, liveStatus, model: this.llm.modelSpec,
+      completedRunId: endedLaunch?.id || session.summary?.completedRunId || null,
       headline: String(s.headline || '').slice(0, 120), summary: String(s.summary || '').slice(0, 800),
       state: STATES.includes(s.state) ? s.state : 'implementing', needsHuman: !!s.needsHuman,
       openQuestions: Array.isArray(s.openQuestions) ? s.openQuestions.slice(0, 5).map((q) => String(q).slice(0, 200)) : [],
     };
     this.hub.reconcileAttentionAlerts?.();
-    if (session.summary.needsHuman && session.status !== 'ended' && !session.helper && !this.hub.alerts?.some((a) => !a.resolved && a.sessionId === session.id && a.key?.startsWith('needs-human:'))) {
+    if (session.summary.needsHuman && liveStatus !== 'working' && session.status !== 'working' && session.status !== 'ended' && !session.helper && !this.hub.alerts?.some((a) => !a.resolved && a.sessionId === session.id && a.key?.startsWith('needs-human:'))) {
       this.hub.alert({ level: 'warn', sessionId: session.id, title: `${session.agent} "${session.name || session.project || session.sessionId.slice(0, 8)}" may need you`, detail: session.summary.openQuestions[0] || session.summary.headline, key: `needs-human:${session.id}:${sourceAt}` });
     }
     this.hub.save(); this.hub.emit('session', session);

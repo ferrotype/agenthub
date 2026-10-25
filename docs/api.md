@@ -113,6 +113,8 @@ Ordering: compare `epoch` first, then `rev`. `epoch` is when the serving hub pro
 
 ### Rolling session summaries and notifications
 
+Idle, waiting and ended sessions are not marked stale solely because of lifecycle notifications or status changes. A completed launched run is included in at most its first final summary; a later user prompt suppresses that old context immediately. `summary.completedRunId` records the consumed final context.
+
 Session summaries refresh after a completed turn or `POST /api/sessions/:id/summarize`.
 Long-running working sessions also refresh in the background when new activity is newer than
 the summary: a 15-second scheduler selects one job at a time, with a two-minute minimum per
@@ -120,7 +122,7 @@ session and the same backoff after failures. Idle, ended, helper and unchanged s
 polled for summaries. Input includes the recent conversation, up to twelve tool descriptions,
 up to four assistant progress texts from a bounded transcript tail, and the current flow task/step;
 thinking blocks are excluded. Tool attempts are not evidence that a check passed. Jobs for the
-same session are serialized so a final reply arriving during a refresh gets its own fresh summary.
+same session are serialized so a final reply arriving during a refresh gets its own fresh summary, even when the older request fails. Working snapshots can resolve existing summary alerts but cannot raise new owner-attention alerts.
 After a restart, the bounded conversation window preserves prompts and replies alongside the
 latest forty entries, matching its live eviction policy. Evicted tools remain in the paginated
 archive; the visible entry counts include any archive pages loaded in the conversation.
@@ -172,7 +174,7 @@ remains expandable and archived unchanged. These are presentation labels, not fl
 ```
 Route evaluation order on a turn-final message: `bySpeaker` (role of the speaker → step) → `field` (a value of this turn's validated artifact, `{ "path": "verdict", "map": { "approve": "finish", "changes_requested": "fix" } }`) → `verdict` (first matching regex, tested on the first 400 chars, case-insensitive by default) → `checks` (`any_fail` / `all_pass`, only when at least one check ran) → `llm` (the hub's model picks one of `options`) → `default` → `next`. If the chosen step is not terminal and the current step's `maxVisits` is reached, the run goes to `onExhausted` instead. A turn end that arrives while the run is entering a step (its prompt is still being handed over, e.g. `codex queue` delivered it but has not exited) is held back and routed as the answer to that step once the hand-over finishes, unless the run moved on meanwhile; a turn end while checks of another turn run is not routed (it cannot be an answer to a prompt not yet sent). A step's `role` may be `$partner` or `$speaker` (resolved against the session that triggered the transition); `listen: [roles…]` makes a step react to any of those roles' turn ends. Templates: `{{a.b}}`, `{{a|b}}` (first non-empty), `{{#if a.b}}…{{/if}}`; context: `params`, `roles.<role>.{agent,name,cwd,project,branch,testCommand}`, `auto.testCommand`, `message`, `checks` (formatted results), `run.{id,round,fromRound,exchanges}`, `step.{id,label}`, `flow.{id,name}`.
 
-For launched roles, `roles.<role>.cwd`, automatic check defaults, and the review source/diff workspace stay at the launch folder (including an assigned worktree). A hook reporting a shell `cd` or a desktop app reporting another project does not move that workspace. The session still exposes its reported `cwd` for diagnostics. Roles bound to an existing session without a launch record retain their session-directory behavior; explicit check `cwd` and recorded retry contexts still take precedence.
+For launched roles, `roles.<role>.cwd`, automatic check defaults, and the review source/diff workspace stay at the launch folder (including an assigned worktree). Shell subdirectories and canonical symlink aliases are accepted. If an assisted desktop role reports a folder outside that tree, the run pauses at a `workspace` gate before step delivery or before processing its Stop response. Checks do not run and no reviewer handoff is sent. Correct the folder in the app and send a prompt there, then `POST /api/runs/:id/gate` with `{ action: "continue", since }`; a remaining mismatch returns 409. Retrying this pause does not spend another step visit. Manual advance cannot bypass the guard. Source/diff reads return 409 `workspace_mismatch` until corrected. `SessionSummary.launchWorkspace` exposes `{ runId, requested, reported, matches }` using the same canonical comparison as the guard. Roles bound to existing sessions without a launch record retain their session-directory behavior; explicit check `cwd` and recorded retry contexts still take precedence after workspace validation.
 
 ```json
 { "id": "r1", "flowId": "implement-review", "flow": Flow, "status": "starting" | "running" | "paused" | "done" | "failed" | "stopped",
@@ -232,9 +234,9 @@ pathspec characters cannot select other files. Traversal, directories and symlin
 are rejected; deleted files remain reviewable. Omitting `path` keeps the whole-workspace
 view. The review panel defaults to the selected finding's file, with a **Whole workspace**
 button and a **Selected file** return button. Findings without a location use the whole
-workspace. A newly selected finding resets this choice to its own file.
+workspace. The scope toggle remains available after a per-file error, so an invalid finding path cannot trap the panel. A newly selected finding resets this choice to its own file.
 
-Errors use `{ role, sessionId, cwd, code, error }`: 400 `invalid_role` / `invalid_path` / `outside_workspace` / `not_file` / `invalid_range`; 404 `no_workspace` / `workspace_gone` / `missing_file`; 409 `workspace_changed` / `file_changed`; 413 `too_large`; 415 `binary_file`; 416 `range_outside_file`; 500 for filesystem/Git failures (`context_error` or the filesystem error code). An unknown run returns 404 `{ error: "unknown run" }`. The UI displays these errors as errors, including scope/provenance failures.
+Errors use `{ role, sessionId, cwd, code, error }`: 400 `invalid_role` / `invalid_path` / `outside_workspace` / `not_file` / `invalid_range`; 404 `no_workspace` / `workspace_gone` / `missing_file`; 409 `workspace_changed` / `workspace_mismatch` / `file_changed`; 413 `too_large`; 415 `binary_file`; 416 `range_outside_file`; 500 for filesystem/Git failures (`context_error` or the filesystem error code). An unknown run returns 404 `{ error: "unknown run" }`. The UI displays these errors as errors, including scope/provenance failures.
 
 ### Check state (`run.checkState`, `POST /api/runs/:id/retry-checks`, `POST /api/runs/:id/waive-check`)
 The history keeps every check attempt exactly as it was recorded (capped with the history at 500 entries). `run.checkState` is the current status derived from those attempts and stored with the run, so the cap can neither bring back a resolved failure nor drop an unresolved one (`server/checks.mjs`, shared with the UI):

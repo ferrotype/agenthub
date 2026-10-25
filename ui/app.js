@@ -123,7 +123,7 @@ function topbar() {
   const attn = attentionItems().length;
   const dark = effectiveTheme() === 'dark';
   const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-  const selectedFlow = st.route.view === 'flows' ? st.flows.find((f) => f.id === st.route.id) || (!st.route.id ? [...st.flows].sort((a, b) => Number(!!b.builtin) - Number(!!a.builtin) || String(a.name || a.id).localeCompare(String(b.name || b.id)))[0] : null) : null;
+  const selectedFlow = st.route.view === 'flows' ? st.flows.find((f) => f.id === st.route.id) || (!st.route.id ? F.sortFlows(st.flows)[0] : null) : null;
   return html`<header class="topbar">
     ${st.route.view === 'runs' ? runsListToggle() : ''}
     <h1 class="topbar-title">${TITLES[st.route.view] || 'agent hub'}</h1>

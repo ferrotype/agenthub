@@ -23,6 +23,8 @@ export function attentionResolutions(alerts, sessions, runs) {
       else if (r.status !== 'starting') by = 'startup-finished';
     } else if (key.startsWith('gate:') && r) {
       if (r.status !== 'paused' || !r.gate || r.gate.kind === 'checks' || key !== `gate:${r.id}:${r.gate.since}`) by = 'review-finished';
+    } else if (key.startsWith('workspace-gate:') && r) {
+      if (r.status !== 'paused' || r.gate?.kind !== 'workspace' || key !== `workspace-gate:${r.id}:${r.gate.since}`) by = 'workspace-gate-finished';
     } else if (key.startsWith('stall:') && r) {
       const prefix = `stall:${r.id}:${r.expecting?.since}`;
       if (r.status !== 'running' || !r.expecting || (key !== prefix && !key.startsWith(prefix + ':'))) by = 'run-progressed';

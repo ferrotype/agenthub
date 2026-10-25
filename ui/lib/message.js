@@ -1,3 +1,5 @@
+import { ACTIVE_SUMMARY_INTERVAL_MS } from './constants.js';
+
 /** Archive labels use persisted provenance, never a prefix in the message text. */
 export function messagePresentation(it) {
   const meta = it.meta || {};
@@ -39,7 +41,7 @@ export function agentNotification(it, agent) {
 
 export function summaryIsStale(session, at = Date.now()) {
   const sum = session.summary;
-  if (!sum) return false;
+  if (!sum || session.status !== 'working') return false;
   return (sum.liveStatus && sum.liveStatus !== session.status && (session.statusAt || 0) > (sum.sourceAt || sum.ts))
-    || ((session.lastEventAt || 0) > (sum.sourceAt || sum.ts || 0) && at - (sum.sourceAt || sum.ts || 0) >= 120_000);
+    || ((session.lastEventAt || 0) > (sum.sourceAt || sum.ts || 0) && at - (sum.sourceAt || sum.ts || 0) >= ACTIVE_SUMMARY_INTERVAL_MS);
 }

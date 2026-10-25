@@ -16,6 +16,8 @@ export async function reviewContext(hub, run, kind, query) {
     const cwd = (sid && hub.flows.cwdOfSession(run, sid)) || launch?.cwd;
     if (!cwd) throw fail(404, 'no_workspace', `No workspace known for role ${role}`);
     meta.cwd = cwd;
+    const workspace = sid && hub.flows.workspaceStatus?.(run, sid);
+    if (workspace?.matches === false) throw fail(409, 'workspace_mismatch', `Desktop workspace mismatch: requested ${workspace.requested}, app reports ${workspace.reported}. Correct the desktop folder before reviewing its files.`);
     try { meta.cwd = await fs.realpath(cwd); if (!(await fs.stat(meta.cwd)).isDirectory()) throw new Error(); }
     catch (err) { if (['ENOENT', 'ENOTDIR'].includes(err.code) || !err.code) throw fail(404, 'workspace_gone', `The workspace is gone or not a directory: ${cwd}`); throw err; }
     if ((query.has('sessionId') && query.get('sessionId') !== (meta.sessionId || '')) || (query.has('cwd') && query.get('cwd') !== cwd && query.get('cwd') !== meta.cwd)) {

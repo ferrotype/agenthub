@@ -13,7 +13,7 @@ function target(run, draft) {
   const lines = draft.sourceFile ? '' : String(item?.lines || '').trim();
   const view = draft.contextView || 'source';
   const diffAll = !!draft.diffAll;
-  const key = JSON.stringify([run.id, draft.since, role, sid, cwd, view, draft.selected, file, lines, diffAll]);
+  const key = JSON.stringify([run.id, draft.since, role, sid, cwd, sessionById(sid)?.launchWorkspace, view, draft.selected, file, lines, diffAll]);
   return { key, role, sid, cwd, file, lines, view, diffAll };
 }
 
@@ -67,6 +67,7 @@ export function reviewSource(run, d) {
       <summary class="review-location" aria-label="Workspace provenance"><strong>Implementer</strong> · <span class="mono">${folder}</span>${meta?.branch ? html` · <span class="mono">${meta.branch}</span>` : meta?.repo === false ? ' · not a Git repository' : ''}</summary>
       <dl><dt>Workspace</dt><dd class="mono">${cwd || 'Not known'}</dd><dt>Session</dt><dd class="mono">${meta?.sessionId || t.sid || 'Not bound'}</dd></dl>
     </details>
+    ${t.view === 'diff' ? html`<div class="review-context-bar"><span class="review-file mono" title="${t.diffAll ? '' : t.file || ''}">${!t.diffAll && t.file ? t.file.split('/').at(-1) : 'Whole workspace'}</span>${t.file ? btn(t.diffAll ? 'Selected file' : 'Whole workspace', { act: 'review-diff-scope', data: { id: run.id, v: t.diffAll ? 'file' : 'all' }, size: 'sm' }) : ''}</div>` : ''}
     ${noLocation ? html`<p class="dim" role="status">${run.gate.review.subject !== 'code' ? 'This is not a code review; it has no automatic source excerpt.' : 'This finding has no file location. Select a finding with a file to see source.'}</p>`
       : req?.loading ? html`<p role="status">Loading ${t.view === 'source' ? t.file : 'working-tree diff'}…</p>`
       : req?.error ? html`<p class="err-text" role="alert">${req.error}</p>`
@@ -75,7 +76,6 @@ export function reviewSource(run, d) {
         ${data.truncated ? html`<p class="review-warning" role="status">Excerpt truncated. Requested lines ${data.from}–${data.to}; showing at most 240 lines / 100,000 characters.</p>` : ''}
         <div class="review-code" tabindex="0" aria-label="Source excerpt">${data.lines.map((l) => html`<div class="${cls('code-line', l.hit && 'is-hit')}"><span class="code-number" aria-label="${`Line ${l.n}${l.hit ? ', requested' : ''}`}">${l.n}</span><code>${l.text || ' '}</code></div>`)}</div>`
         : html`${!data.repo ? html`<p role="status">This workspace is not a Git repository. File excerpts are still available.</p>` : html`
-          <div class="review-context-bar"><span class="review-file mono" title="${data.path || ''}">${data.path ? data.path.split('/').at(-1) : 'Whole workspace'}</span>${t.file ? btn(data.path ? 'Whole workspace' : 'Selected file', { act: 'review-diff-scope', data: { id: run.id, v: data.path ? 'all' : 'file' }, size: 'sm' }) : ''}</div>
           <p class="dim">Staged + unstaged changes ${data.base === 'unborn' ? '(no commit yet)' : 'against HEAD'}. Untracked files are listed below; ignored files are excluded.</p>
           ${data.truncated ? html`<p class="review-warning" role="status">Diff truncated at 200,000 bytes. Inspect the full diff in this workspace.</p>` : ''}
           ${data.diff ? html`<pre class="review-diff" tabindex="0" aria-label="Working-tree diff">${data.diff}</pre>` : html`<p role="status">No tracked changes in ${data.path ? 'this file' : 'this workspace'}.</p>`}

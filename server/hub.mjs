@@ -298,6 +298,7 @@ class Hub {
     const runs = (this.db.sessionRunsMap().get(s.id) || []).map((x) => ({ ...x, status: this.runs[x.runId]?.status || x.status }));
     return {
       ...rest,
+      launchWorkspace: this.flows.workspaceStatus(this.runs[s.runId || s.launch?.runId] || { launch: {} }, s.id),
       status, waitingFor,
       repoKey: s.mainRoot || s.repoRoot || null, // canonical repository identity (the main checkout), never a basename
       runs,

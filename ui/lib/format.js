@@ -237,3 +237,6 @@ export function fuzzy(query, text) {
   }
   return score;
 }
+
+/** The same definition order is used by the list and the global Start a run action. */
+export const sortFlows = (flows) => [...flows].sort((a, b) => Number(!!b.builtin) - Number(!!a.builtin) || String(a.name || a.id).localeCompare(String(b.name || b.id)));

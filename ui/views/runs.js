@@ -113,13 +113,14 @@ function roleView(run, role) {
   else state = { label: L ? 'not registered yet' : 'unbound', kind: 'muted', title: L ? null : 'No session is bound to this role' };
   const agent = s?.agent || L?.agent || (String(L?.provider || '').startsWith('claude') ? 'claude' : String(L?.provider || '').startsWith('codex') ? 'codex' : null);
   const provider = L ? PROVIDER[L.provider] || F.humanize(L.provider || L.agent || '') : s ? F.agentLabel(s.agent) : '';
-  return { role, sid, L, s, expecting, state, agent, provider };
+  return { role, sid, L, s, expecting, state, agent, provider, runId: run.id };
 }
 
 // Desktop apps can select a different project even when their link requested a folder.
 // Hooks also report shell directory changes: descendants are still inside the requested folder.
 // Paths may be aliases, so do not claim the agent edited the wrong tree.
 function folderDiffers(v) {
+  if (v.s?.launchWorkspace?.runId === v.runId) return v.s.launchWorkspace.matches === false;
   const normalize = (p) => String(p || '').replace(/\/+$/, '');
   if (!(v.L?.assisted && v.L.state === 'registered' && v.s?.cwd && v.L.cwd)) return false;
   const actual = normalize(v.s.cwd), requested = normalize(v.L.cwd);
@@ -311,6 +312,12 @@ const linesOf = (s) => {
 };
 function gateSection(run, flow) {
   if (run.status !== 'paused' || !run.gate) return '';
+  if (run.gate.kind === 'workspace') return html`<section class="gate">
+    ${secHead('Check desktop folders', { level: 3 })}
+    <p>The run is paused before prompts, checks or review can use the wrong workspace. Open the requested folder in each affected app and send a prompt there, then retry.</p>
+    <ul>${run.gate.mismatches.map((m) => html`<li><strong>${roleLabel(flow, m.role)}</strong><dl><dt>Requested</dt><dd class="mono path">${m.requested}</dd><dt>App reports</dt><dd class="mono path">${m.reported}</dd></dl></li>`)}</ul>
+    ${btn('Retry workspace check', { act: 'gate-continue', data: { id: run.id }, variant: 'primary', busyKey: `gate:${run.id}` })}
+  </section>`;
   if (run.gate.kind === 'checks') return checkGateSection(run, flow);
   const g = run.gate; const d = gateDraft(run); if (!d) return;
   const step = F.arr(flow?.steps).find((s) => s.id === g.step);
@@ -732,6 +739,7 @@ function statusLine(run, flow) {
   const step = F.arr(flow?.steps).find((s) => s.id === run.step);
   const ended = F.toMs(run.endedAt);
   if (run.status === 'starting') return html`Launching ${F.plural(Object.keys(F.obj(run.launch)).length, 'fresh session')}: ${Object.values(F.obj(run.launch)).filter((L) => L.state === 'registered').length} registered so far. The first step starts once every role has registered.`;
+  if (run.status === 'paused' && run.gate?.kind === 'workspace') return html`Paused at <strong>${step?.label || run.step}</strong>: desktop folder mismatch`;
   if (run.status === 'paused' && run.gate?.kind === 'checks') return html`Paused before <strong>${stepName(flow, run.gate.to)}</strong> ${timeAgo(run.gate.since)}: ${F.plural(openChecks(run).length, 'failed check')} to retry or waive first`;
   if (run.status === 'paused') return html`Paused at <strong>${step?.label || run.step || '?'}</strong>, waiting for your review ${timeAgo(run.gate?.since)}`;
   if (run.status === 'running') return html`At <strong>${step?.label || run.step || '?'}</strong>${run.expecting?.sessionId ? html`, waiting on ${sessionChip(run.expecting.sessionId, { showStatus: false })}` : ''}. Started ${timeAgo(run.createdAt)}${Date.now() - (F.toMs(run.createdAt) || Date.now()) > 60e3 ? `, running for ${F.since(run.createdAt)}` : ''}.`;

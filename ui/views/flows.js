@@ -61,7 +61,7 @@ function flowDetail(f) {
 }
 
 function renderDefinitions() {
-  const flows = [...st.flows].sort((a, b) => Number(!!b.builtin) - Number(!!a.builtin) || String(a.name || a.id).localeCompare(String(b.name || b.id)));
+  const flows = F.sortFlows(st.flows);
   if (!flows.length) {
     return html`<div class="view-pad">${st.booted ? empty('No flow definitions.', 'This hub returned no flows. Older hubs (v1) only know pairs; a v2 hub ships built-in flows, and you can write your own.', null) : skeleton(4)}</div>`;
   }

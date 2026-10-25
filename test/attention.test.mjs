@@ -57,7 +57,7 @@ test('permission alerts clear only after progress or session end', () => {
 
 test('repeated summaries raise one attention notice, then a new one after the condition clears', async () => {
   let at = 1000, needsHuman = true;
-  const s = session({ sessionId: 's', messages: [{ kind: 'assistant', text: 'A decision is needed.' }] });
+  const s = session({ sessionId: 's', status: 'idle', messages: [{ kind: 'assistant', text: 'A decision is needed.' }] });
   const hub = { sessions: { s }, runs: {}, alerts: [], save() {}, emit() {}, log() {},
     alert(a) { this.alerts.push({ ...a, id: String(this.alerts.length), ts: at }); },
     reconcileAttentionAlerts() { for (const [id, by] of attentionResolutions(this.alerts, this.sessions, this.runs)) this.alerts.find((a) => a.id === id).resolved = { by }; },

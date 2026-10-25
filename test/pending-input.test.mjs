@@ -2,6 +2,21 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { startHub } from './helpers.mjs';
+import { FlowEngine } from '../server/flows.mjs';
+
+test('queued input drained while a step handover settles still prevents routing the older Stop', async () => {
+  let release;
+  const s = { id: 'codex:worker', outbox: [{ text: 'Owner note' }] };
+  const run = { id: 'r', status: 'running', expecting: { stepId: 'work', listen: [s.id] } };
+  const engine = Object.assign(Object.create(FlowEngine.prototype), {
+    hub: { runs: { r: run }, log() {} }, entering: new Set(['r']), gen: new Map(),
+    waitSettled: () => new Promise((r) => { release = r; }),
+    stepOf() { throw Error('The pre-note response must not reach checks or routing'); },
+  });
+  const stopped = engine.onStop(s, 'Finished before seeing the note');
+  s.outbox = []; engine.entering.clear(); release(true);
+  assert.equal(await stopped, null); assert.equal(run.status, 'running');
+});
 
 for (const hold of [false, true]) for (const agent of ['claude', 'codex']) {
   test(`${agent} ${hold ? 'held' : 'mailbox'} flow waits for queued owner input before handing work to the reviewer`, async () => {

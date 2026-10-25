@@ -635,7 +635,10 @@ export class FlowEngine {
       if (!(await this.waitSettled(run.id, 15 * 60_000))) { this.hub.log(`run ${run.id}: the transition did not finish; the turn of ${session.id} is not routed`); return null; }
       if (run.status !== 'running' || this.genOf(run) !== gen0 || run.expecting?.stepId !== step0 || !run.expecting.listen.includes(session.id)) { this.hub.log(`run ${run.id}: moved on while ${session.id}'s turn waited; not routed`); return null; }
     }
-    if (session.outbox?.some((it) => it.runId === run.id && (it.type === 'step' || it.type === 'kickoff'))) { this.hub.log(`run ${run.id}: ${session.id} ended a turn before its step prompt was delivered; not routed`); return null; }
+    // The Stop hook delivers queued input before letting the agent finish. Its current response
+    // cannot include that input yet: keep the workspace with this role until its next response,
+    // whether the queue holds a step prompt, an owner note or a direct session message.
+    if (session.outbox?.length) { this.hub.log(`run ${run.id}: ${session.id} ended a turn before its queued input was delivered; not routed`); return null; }
     if (this.routing.has(run.id)) { this.hub.log(`run ${run.id}: a turn is already being routed; ignoring a second Stop from ${session.id}`); return null; }
     const step = this.stepOf(run, run.expecting.stepId);
     const gen = this.genOf(run);

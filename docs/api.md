@@ -303,3 +303,8 @@ The hub's own LLM (`AGENTHUB_MODEL`, see `server/llm.mjs`) writes the digest, tu
 ### Hooks (used by the agents, not the UI)
 * `POST /hook/claude`, `POST /hook/codex` — hook JSON in, hook decision out
 * `GET /mailbox/:id?wait=ms` — long-poll used by the Claude mailbox hook
+
+If input is already queued when a role finishes its turn, the Stop hook delivers that input and keeps the flow on
+the same step. Checks and routing wait for the role's next response. This includes notes sent through either the
+run-role or session composer, so the reviewer does not start while the implementer is still addressing an owner
+note. The earlier response remains in the message archive.

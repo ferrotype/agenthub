@@ -16,6 +16,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Db } from './db.mjs';
+import { deliveryText } from './delivery.mjs';
 import { FlowEngine } from './flows.mjs';
 import { Brain } from './brain.mjs';
 import { LLM } from './llm.mjs';
@@ -79,12 +80,7 @@ const asText = (v) => (typeof v === 'string' ? v : v == null ? '' : (() => { try
 const clip = (s, n = MAX_TEXT) => { const t = asText(s); return t.length > n ? `${t.slice(0, n)}… [truncated ${t.length - n} chars]` : t; };
 const preview = (s, n = 140) => asText(s).replace(/\s+/g, ' ').trim().slice(0, n);
 const HELPER_PROMPT = /^\s*This is an app-generated request/i; // ChatGPT app helper forks (suggested next message etc.)
-const MAX_DELIVERY_TEXT = 40_000; // one hook answer or mailbox wake: pipes and prompts have limits
 const promptHash = (text) => crypto.createHash('sha256').update(text).digest('hex');
-const outboxText = (items) => {
-  const joined = items.map((it) => it.text).join('\n\n');
-  return joined.length > MAX_DELIVERY_TEXT ? `${joined.slice(0, MAX_DELIVERY_TEXT)}\n\n[agenthub: ${joined.length - MAX_DELIVERY_TEXT} more characters were cut; open the hub for the full text]` : joined;
-};
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const safeId = (v) => typeof v === 'string' && ID_RE.test(v) && !/(^|:)(__proto__|constructor|prototype)$/.test(v);
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -425,27 +421,28 @@ class Hub {
     this.emit('session', s);
   }
 
-  takeOutbox(s, transport = null, items = s.outbox) {
+  takeOutbox(s, transport = null, items = s.outbox, deliveredText = null) {
     if (!items?.length || (s.muted && !transport)) return null; // muted: nothing is injected until unmuted
+    const text = deliveredText ?? this.deliveryText(s, items);
     const ids = new Set(items.map((it) => it.id));
     s.outbox = s.outbox.filter((it) => !ids.has(it.id));
-    const text = outboxText(items);
     const t = now();
-    let offset = 0;
     for (const it of items) {
       this.noteMessage(it.id, { deliveredAt: t, transport: transport || it.transport || 'outbox' }, s);
-      // An instruction entirely beyond the delivery cap cannot own a reply.
-      if (offset < MAX_DELIVERY_TEXT) this.expectCompletionReply(s, it, text);
-      offset += it.text.length + 2;
+      this.expectCompletionReply(s, it, text);
     }
     this.save();
     return text;
   }
 
+  deliveryText(s, items) {
+    return deliveryText(items, { db: this.db, dbPath: path.resolve(HOME, 'state.db'), sessionId: s.id });
+  }
+
   /** Only an actually delivered terminal prompt owns the next Stop, even after unbinding. */
   expectCompletionReply(s, item, deliveredText) {
     delete s.completionReply;
-    // Fingerprint the exact transport payload, including batching and truncation, without
+    // Fingerprint the exact transport payload, including batching and archive references, without
     // duplicating up to 40k of prompt text in every public session/state update.
     if (item.type === 'final' && this.runs[item.runId]) s.completionReply = { runId: item.runId, messageId: item.id, promptHash: promptHash(deliveredText) };
   }
@@ -538,9 +535,9 @@ class Hub {
     if (mb) { const text = this.takeOutbox(s, 'mailbox'); mb.resolve({ id: 0, text }); this.setStatus(s, 'working'); this.log(`→ ${s.id} flushed ${text.length} chars via mailbox`); return 'mailbox'; }
     if (s.agent === 'codex' && s.status !== 'ended') {
       const items = [...s.outbox];
-      const text = outboxText(items);
+      const text = this.deliveryText(s, items);
       const r = await codexQueue(s.sessionId, text);
-      if (r.ok) { this.takeOutbox(s, 'codex-queue', items); this.log(`→ ${s.id} flushed via codex queue`); return 'codex-queue'; }
+      if (r.ok) { this.takeOutbox(s, 'codex-queue', items, text); this.log(`→ ${s.id} flushed via codex queue`); return 'codex-queue'; }
     }
     return null;
   }
@@ -558,7 +555,7 @@ class Hub {
       if (dropped.length) this.log(`${sessionId}: dropped ${dropped.length} superseded run message(s)`);
     }
     const m = this.addMessage(s, { kind, text, meta, direction: 'in' });
-    const deliveredText = clip(text, MAX_DELIVERY_TEXT);
+    const deliveredText = this.deliveryText(s, [{ id: m.id, text: asText(text) }]);
     const done = (transport) => { const f = { transport, deliveredAt: now() }; this.noteMessage(m.id, f, s); this.expectCompletionReply(s, { id: m.id, ...meta }, deliveredText); this.save(); this.emit('session', s); this.log(`→ ${sessionId} via ${transport}: ${preview(text, 80)}`); return transport; };
     const queued = (transport) => { this.noteMessage(m.id, { transport }, s); return transport; };
     const notYet = this.awaitingReady(s); // a launched session's READY turn: queue for its Stop, never wake or push

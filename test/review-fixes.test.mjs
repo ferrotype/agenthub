@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startHub, sleep, makeRepo } from './helpers.mjs';
 import { NEW_FLOW_TEMPLATE } from '../ui/lib/flowcheck.js';
@@ -162,12 +162,14 @@ test('idle_prompt is not an attention state; permission_prompt is', async () => 
   assert.equal((await session('claude:np-1')).attention?.type, 'permission_prompt');
 });
 
-test('one delivery is capped so a hook answer never exceeds the pipe buffer', async () => {
+test('a large delivery uses a small hook payload with a lossless archive reference', async () => {
   await H.hook('claude', 'cap-1', 'SessionStart', { source: 'startup' });
   for (const i of [1, 2, 3]) await H.api('/api/sessions/claude:cap-1/send', { text: `part ${i} ${'x'.repeat(30_000)}` });
   const r = await runScript('hook-client.mjs', ['claude'], { input: JSON.stringify({ session_id: 'cap-1', cwd: H.tmp, hook_event_name: 'UserPromptSubmit', prompt: 'hi' }), env: { AGENTHUB_URL: H.base } });
   const ctx = JSON.parse(r.out).hookSpecificOutput.additionalContext;
-  assert.ok(ctx.length < 41_000, `capped (${ctx.length})`); assert.match(ctx, /more characters were cut/);
+  assert.ok(ctx.length < 4000, `compact (${ctx.length})`); assert.match(ctx, /Nothing has been cut/);
+  const command = ctx.split('\n').find((line) => line.includes('read-instruction.mjs')).replace(' --offset 0 --limit 12000', '');
+  assert.equal(execFileSync('/bin/sh', ['-c', command], { encoding: 'utf8' }), [1, 2, 3].map((i) => `part ${i} ${'x'.repeat(30_000)}`).join('\n\n'));
 });
 
 test('spawn: a missing binary is a 502, not a crash; a bad cwd is a 400', async () => {

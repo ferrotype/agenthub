@@ -9,7 +9,7 @@ import { md } from '../lib/md.js';
 import * as F from '../lib/format.js';
 import { selectTask, paramLabel } from '../lib/task.js';
 import { retrySummary } from '../lib/retry.js';
-import { messagePresentation, senderRole } from '../lib/message.js';
+import { messagePresentation, senderRole, agentNotification } from '../lib/message.js';
 import { st, invalidate, sessionById, runById, flowForRun, toast, isBusy, savePref } from '../lib/store.js';
 import { api, enc, token as apiToken } from '../lib/api.js';
 import { attempt, loadRun, refreshSoon, runArchive, loadRunArchive, requestSummary, requestTaskSummary } from '../lib/ops.js';
@@ -113,7 +113,21 @@ function roleView(run, role) {
   else state = { label: L ? 'not registered yet' : 'unbound', kind: 'muted', title: L ? null : 'No session is bound to this role' };
   const agent = s?.agent || L?.agent || (String(L?.provider || '').startsWith('claude') ? 'claude' : String(L?.provider || '').startsWith('codex') ? 'codex' : null);
   const provider = L ? PROVIDER[L.provider] || F.humanize(L.provider || L.agent || '') : s ? F.agentLabel(s.agent) : '';
-  return { role, sid, L, s, expecting, state, agent, provider };
+  return { role, sid, L, s, expecting, state, agent, provider, runId: run.id };
+}
+
+// Desktop apps can select a different project even when their link requested a folder.
+// Hooks also report shell directory changes: descendants are still inside the requested folder.
+// Paths may be aliases, so do not claim the agent edited the wrong tree.
+function folderDiffers(v) {
+  if (v.s?.launchWorkspace?.runId === v.runId) return v.s.launchWorkspace.matches === false;
+  const normalize = (p) => String(p || '').replace(/\/+$/, '');
+  if (!(v.L?.assisted && v.L.state === 'registered' && v.s?.cwd && v.L.cwd)) return false;
+  const actual = normalize(v.s.cwd), requested = normalize(v.L.cwd);
+  return actual !== requested && !actual.startsWith(`${requested}/`);
+}
+function folderWarning(v) {
+  return folderDiffers(v) ? chip('Folder differs', 'attn', `Requested: ${v.L.cwd}. App reports: ${v.s.cwd}. Check the working directory before editing; see Launch details.`) : '';
 }
 
 /** The model a role runs: observed, else requested at launch, else honestly unknown (a desktop app picks its own). */
@@ -132,7 +146,7 @@ function runKid(run, flow, role) {
   const who = v.s
     ? html`<a class="rkid-name" href="${convHref(v.s.id)}" title="${`${F.sessionTitle(v.s)} (${v.provider}) · ${v.s.id}`}">${agentMark(v.agent)}<span class="rkid-prov">${v.provider}</span><span class="rkid-sess">${F.sessionTitle(v.s)}</span></a>`
     : html`<span class="rkid-name rkid-none" title="${v.sid ? `Bound to ${v.sid}, which the hub no longer lists` : v.L ? 'No session has registered for this role yet' : 'No session is bound to this role'}">${agentMark(v.agent)}<span class="rkid-prov">${v.provider || 'no session'}</span>${v.sid ? html`<span class="rkid-sess mono">${F.shortId({ id: v.sid })}</span>` : ''}</span>`;
-  return html`<li class="rkid" data-key="${role}"><span class="rkid-top"><span class="rkid-role">${label}</span>${chip(v.state.label, v.state.kind, v.state.title)}${v.expecting ? chip('its turn', 'live') : ''}</span><span class="rkid-sub">${who}${roleModel(v, { compact: true })}</span></li>`;
+  return html`<li class="rkid" data-key="${role}"><span class="rkid-top"><span class="rkid-role">${label}</span>${chip(v.state.label, v.state.kind, v.state.title)}${folderWarning(v)}${v.expecting ? chip('its turn', 'live') : ''}</span><span class="rkid-sub">${who}${roleModel(v, { compact: true })}</span></li>`;
 }
 
 /** A run in a list: a disclosure for its agents beside (never inside) the link to the run. `ctx` keeps ids unique per list. */
@@ -298,6 +312,12 @@ const linesOf = (s) => {
 };
 function gateSection(run, flow) {
   if (run.status !== 'paused' || !run.gate) return '';
+  if (run.gate.kind === 'workspace') return html`<section class="gate">
+    ${secHead('Check desktop folders', { level: 3 })}
+    <p>The run is paused before prompts, checks or review can use the wrong workspace. Open the requested folder in each affected app and send a prompt there, then retry.</p>
+    <ul>${run.gate.mismatches.map((m) => html`<li><strong>${roleLabel(flow, m.role)}</strong><dl><dt>Requested</dt><dd class="mono path">${m.requested}</dd><dt>App reports</dt><dd class="mono path">${m.reported}</dd></dl></li>`)}</ul>
+    ${btn('Retry workspace check', { act: 'gate-continue', data: { id: run.id }, variant: 'primary', busyKey: `gate:${run.id}` })}
+  </section>`;
   if (run.gate.kind === 'checks') return checkGateSection(run, flow);
   const g = run.gate; const d = gateDraft(run); if (!d) return;
   const step = F.arr(flow?.steps).find((s) => s.id === g.step);
@@ -448,7 +468,8 @@ function launchDetails(v) {
     if (L.pid) rows.push(['Process', html`<span class="mono">pid ${L.pid}</span>${L.exit ? html` <span class="dim">exited ${L.exit.code ?? L.exit.signal ?? ''}${L.killed ? ` (${L.killed.why})` : ''}</span>` : ''}`]);
     if (L.sandbox || L.permissionMode) rows.push(['Permissions', html`${L.sandbox ? html`sandbox <span class="mono">${L.sandbox}</span> ` : ''}${L.permissionMode ? html`mode <span class="mono">${L.permissionMode}</span>` : ''}`]);
     if (L.model) rows.push(['Requested model', html`<span class="mono">${L.model}</span>`]);
-    if (L.cwd) rows.push(['Folder', html`<span class="mono path">${L.cwd}</span>`]);
+    if (L.cwd) rows.push([folderDiffers(v) ? 'Requested folder' : 'Folder', html`<span class="mono path">${L.cwd}</span>`]);
+    if (folderDiffers(v)) rows.push(['App reports', html`<span class="mono path">${s.cwd}</span>`]);
     if (L.logFile) rows.push(['Log', html`<span class="mono path">${L.logFile}</span>`]);
     if (L.startedAt) rows.push(['Started', timeAgo(L.startedAt)]);
     if (L.registeredAt) rows.push(['Registered', timeAgo(L.registeredAt)]);
@@ -482,7 +503,7 @@ function roleCard(run, flow, role) {
   const did = domId('launch', run.id, role);
   const L = v.L;
   return html`<li class="${cls('cast-row', v.expecting && 'is-expecting')}" data-key="${`role-${role}`}">
-    <div class="cast-head"><span class="cast-role-l">${roleLabel(flow, role)}</span>${agentMark(v.agent)}<span class="cast-prov">${v.provider || 'no session'}</span>${v.sid && v.s ? sessionChip(v.sid) : v.sid ? html`<span class="schip schip-unknown mono" title="${v.sid}">${F.shortId({ id: v.sid })}</span>` : ''}${chip(v.state.label, v.state.kind, v.state.title)}${v.expecting ? html`<span class="chip chip-live">${lamp('working')}its turn</span>` : ''}${roleHeld(run, role) ? chip('held between steps', 'muted') : ''}</div>
+    <div class="cast-head"><span class="cast-role-l">${roleLabel(flow, role)}</span>${agentMark(v.agent)}<span class="cast-prov">${v.provider || 'no session'}</span>${v.sid && v.s ? sessionChip(v.sid) : v.sid ? html`<span class="schip schip-unknown mono" title="${v.sid}">${F.shortId({ id: v.sid })}</span>` : ''}${chip(v.state.label, v.state.kind, v.state.title)}${folderWarning(v)}${v.expecting ? html`<span class="chip chip-live">${lamp('working')}its turn</span>` : ''}${roleHeld(run, role) ? chip('held between steps', 'muted') : ''}</div>
     <div class="cast-model">${roleModel(v)}</div>
     ${assistedOpen(L) ? html`<p class="launch-line">${assistedOpen(L)}</p>` : ''}
     ${L?.error ? html`<pre class="launch-error">${L.error}</pre>` : ''}
@@ -520,12 +541,12 @@ function summaryBlock(it) {
   return html`<div class="hubsum hubsum-state dim">${icon(state[0], 14, s.status === 'pending' ? 'spin' : '')}<span>${state[1]}</span>${tip.button}${tip.text}${['error', 'deferred'].includes(s.status) ? html`<button type="button" class="linkbtn" data-act="summary-retry" data-id="${it.id}">${s.status === 'error' ? 'Retry' : 'Ask again'}</button>` : ''}</div>`;
 }
 
-function messageHeading(it, run, who) {
+function messageHeading(it, run, who, notification) {
   const p = messagePresentation(it);
   const flow = flowForRun(run);
   const from = senderRole(it, run);
   const recipient = it.role ? roleLabel(flow, it.role) : F.agentLabel(String(it.sessionId || '').split(':')[0]);
-  const detail = [p.automatic ? 'Automatic flow instruction.' : p.manual ? 'Manually sent by a coordinator; not an automatic flow step.' : it.meta?.launchPrompt ? 'Launcher startup instruction; awaiting the READY reply.' : it.kind === 'user' ? 'Submitted prompt; the hook does not identify its author.' : null,
+  const detail = [notification ? 'Claude-format notification wrapper; the label describes its presentation, not verified message provenance.' : p.automatic ? 'Automatic flow instruction.' : p.manual ? 'Manually sent by a coordinator; not an automatic flow step.' : it.meta?.launchPrompt ? 'Launcher startup instruction; awaiting the READY reply.' : it.kind === 'user' ? 'Submitted prompt; the hook does not identify its author.' : null,
     `Source: ${it.source || 'unknown'}.`, it.meta?.runId ? `Run: ${it.meta.runId}.` : null,
     it.meta?.type ? `Type: ${it.meta.type}.` : null, it.meta?.step ? `Step: ${it.meta.step}.` : null,
     it.meta?.from ? `From: ${it.meta.from}.` : null, `Session: ${it.sessionId}.`,
@@ -536,12 +557,13 @@ function messageHeading(it, run, who) {
   ].filter(Boolean).join(' ');
   const tip = helpTip(`message-${it.id}`, detail, { label: 'message provenance' });
   const step = flow?.steps?.find((s) => s.id === it.meta?.step);
-  return html`${p.hub || it.kind === 'user' ? '' : who}<span class="arch-kind">${icon(p.icon, 14)}${p.label}</span>${p.automatic && it.meta?.step ? chip(step?.label || it.meta.step, 'muted') : ''}${p.hub || it.kind === 'user' ? html`<span class="arch-route">${from ? `${roleLabel(flow, from)} → ` : '→ '}${recipient}</span>` : ''}${p.delivery ? chip(F.humanize(p.delivery), p.delivery === 'queued' ? 'queued' : 'muted') : ''}${tip.button}${tip.text}`;
+  return html`${p.hub || it.kind === 'user' ? '' : who}<span class="arch-kind">${icon(notification ? 'hub' : p.icon, 14)}${notification?.label || p.label}</span>${p.automatic && it.meta?.step ? chip(step?.label || it.meta.step, 'muted') : ''}${p.hub || it.kind === 'user' ? html`<span class="arch-route">${from ? `${roleLabel(flow, from)} → ` : '→ '}${recipient}</span>` : ''}${p.delivery ? chip(F.humanize(p.delivery), p.delivery === 'queued' ? 'queued' : 'muted') : ''}${tip.button}${tip.text}`;
 }
 
 function archiveItem(it, page, tab, a, runId) {
   const sess = page.sessions?.[it.sessionId] || {};
   const agent = it.agent || sess.agent || String(it.sessionId || '').split(':')[0];
+  const notification = tab === 'messages' ? agentNotification(it, agent) : null;
   const key = `${tab}:${it.id}`;
   const open = !!a.open[key];
   const conversational = tab === 'messages' ? ['user', 'assistant', 'partner', 'hub'].includes(it.kind) : it.kind === 'text';
@@ -558,12 +580,14 @@ function archiveItem(it, page, tab, a, runId) {
   const long = preview || text.length > 1200 || lines > 16;
   const who = html`${agentMark(agent)}<span class="strong">${it.role ? roleLabel(null, it.role) : F.agentLabel(agent)}</span>${sess.forgotten ? chip('forgotten session', 'muted') : sess.name ? html`<span class="dim">${F.clip(sess.name, 40)}</span>` : ''}`;
   const tag = tab === 'messages'
-    ? messageHeading(it, runById(runId), who)
+    ? messageHeading(it, runById(runId), who, notification)
     : html`${chip(`${it.entryRole || ''} ${it.kind || ''}`.trim(), 'muted')}${it.source === 'stop-hook' ? chip('from Stop hook', 'state', 'The transcript file did not (yet) contain this final message; the hub kept the Stop hook text') : ''}${it.isError ? chip('error', 'attn') : ''}`;
   // A plain link sends no Authorization header: carry the page's token (the hub also accepts ?token=).
   const href = `${tab === 'messages' ? `/api/messages/${it.id}` : `/api/runs/${encodeURIComponent(runId)}/transcript/${it.id}`}${apiToken ? `?token=${encodeURIComponent(apiToken)}` : ''}`;
   const truncated = fullText.length > text.length ? html`<p class="dim">Showing ${F.num(text.length)} of ${F.num(fullText.length)} characters. <a href="${href}" target="_blank" rel="noopener">Open the full entry</a></p>` : '';
-  const body = conversational
+  const body = notification
+    ? html`${hasSummary ? '' : html`<p class="msg-body">${notification.preview}</p>`}<details class="msg-notification" data-key="${key}-notification"><summary>Show notification details</summary><div class="hist-msg md">${raw(md(text))}</div></details>`
+    : conversational
     ? html`<div class="${cls('hist-msg', 'md', long && !open && (preview ? 'is-preview' : 'is-clamped'))}"${preview ? raw(' aria-label="Original message"') : ''}>${raw(md(text))}</div>`
     : html`<pre class="${cls('arch-pre', long && !open && 'is-clamped')}">${text}</pre>`;
   const label = preview ? (open ? 'Hide original' : 'Show original') : (open ? 'Show less' : 'Show everything');
@@ -571,7 +595,7 @@ function archiveItem(it, page, tab, a, runId) {
     <div class="arch-head">${tab === 'messages' ? '' : who}${tag}<span class="grow"></span><time title="${F.stamp(it.ts)}">${F.clock(it.ts)}</time></div>
     ${summaryBlock(it)}
     ${body}${truncated}
-    ${long ? html`<button type="button" class="linkbtn" data-act="arch-toggle" data-run="${runId}" data-k="${key}" aria-expanded="${open ? 'true' : 'false'}">${label}</button>` : ''}
+    ${long && !notification ? html`<button type="button" class="linkbtn" data-act="arch-toggle" data-run="${runId}" data-k="${key}" aria-expanded="${open ? 'true' : 'false'}">${label}</button>` : ''}
   </li>`;
 }
 
@@ -681,7 +705,9 @@ const roleFailed = (L) => !!L && (L.state === 'failed' || (!!L.error && L.state 
 function startFailedBanner(run, flow) {
   const note = F.arr(run.history).find((h) => h.event === 'launch-failed')?.note || '';
   const failed = runRoles(run, flow).filter((role) => roleFailed(launchFor(run, role)));
-  return html`<div class="banner banner-attn" role="alert">${icon('alert')}<div><strong>The run could not start</strong><pre class="launch-error">${note}</pre><p>Every process it launched was stopped; no session was left running unbound.${failed.map((role) => html` <button type="button" class="linkbtn" data-act="run-role-details" data-run="${run.id}" data-role="${role}">${roleLabel(flow, role)} launch details</button>`)}</p></div></div>`;
+  const desktop = Object.values(F.obj(run.launch)).some((L) => L?.assisted);
+  const cleanup = desktop ? 'The hub stopped any CLI processes it launched. Desktop sessions remain open in their apps; close unwanted sessions there.' : 'Every process it launched was stopped; no session was left running unbound.';
+  return html`<div class="banner banner-attn" role="alert">${icon('alert')}<div><strong>The run could not start</strong><pre class="launch-error">${note}</pre><p>${cleanup}${failed.map((role) => html` <button type="button" class="linkbtn" data-act="run-role-details" data-run="${run.id}" data-role="${role}">${roleLabel(flow, role)} launch details</button>`)}</p></div></div>`;
 }
 
 /** One line per role: role, provider, session (truncated, full name in its title), model and state. */
@@ -694,7 +720,7 @@ function roleStrip(run, flow) {
       <span class="rstrip-role">${roleLabel(flow, role)}</span>
       <span class="rstrip-who">${agentMark(v.agent)}<span class="rstrip-prov">${v.provider || 'no session'}</span>${v.s ? html`<a class="rstrip-name" href="${convHref(v.s.id)}" title="${`${F.sessionTitle(v.s)} · ${v.s.id}`}">${F.sessionTitle(v.s)}</a>` : ''}</span>
       <span class="rstrip-model">${roleModel(v, { compact: true })}</span>
-      <span class="rstrip-state">${chip(v.state.label, v.state.kind, v.state.title)}${v.expecting ? html`<span class="chip chip-live">${lamp('working')}its turn</span>` : ''}</span>
+      <span class="rstrip-state">${chip(v.state.label, v.state.kind, v.state.title)}${folderWarning(v)}${v.expecting ? html`<span class="chip chip-live">${lamp('working')}its turn</span>` : ''}</span>
     </li>`;
   })}</ul>`;
 }
@@ -713,6 +739,7 @@ function statusLine(run, flow) {
   const step = F.arr(flow?.steps).find((s) => s.id === run.step);
   const ended = F.toMs(run.endedAt);
   if (run.status === 'starting') return html`Launching ${F.plural(Object.keys(F.obj(run.launch)).length, 'fresh session')}: ${Object.values(F.obj(run.launch)).filter((L) => L.state === 'registered').length} registered so far. The first step starts once every role has registered.`;
+  if (run.status === 'paused' && run.gate?.kind === 'workspace') return html`Paused at <strong>${step?.label || run.step}</strong>: desktop folder mismatch`;
   if (run.status === 'paused' && run.gate?.kind === 'checks') return html`Paused before <strong>${stepName(flow, run.gate.to)}</strong> ${timeAgo(run.gate.since)}: ${F.plural(openChecks(run).length, 'failed check')} to retry or waive first`;
   if (run.status === 'paused') return html`Paused at <strong>${step?.label || run.step || '?'}</strong>, waiting for your review ${timeAgo(run.gate?.since)}`;
   if (run.status === 'running') return html`At <strong>${step?.label || run.step || '?'}</strong>${run.expecting?.sessionId ? html`, waiting on ${sessionChip(run.expecting.sessionId, { showStatus: false })}` : ''}. Started ${timeAgo(run.createdAt)}${Date.now() - (F.toMs(run.createdAt) || Date.now()) > 60e3 ? `, running for ${F.since(run.createdAt)}` : ''}.`;
@@ -861,6 +888,11 @@ function selectRunTab(v, { focus = false } = {}) {
   invalidate();
 }
 
+export function runsListToggle() {
+  const hidden = runsListHidden();
+  return st.runs.length ? html`<button type="button" class="btn btn-sm btn-ghost runs-toggle" id="runs-list-toggle" data-act="runs-list-toggle" aria-label="${hidden ? 'Show runs' : 'Hide runs'}" aria-expanded="${hidden ? 'false' : 'true'}" aria-controls="runs-list" title="${hidden ? 'Show the list of runs' : 'Hide the list of runs; the run takes the width'}">${icon('sidebar', 16)}<span class="hide-narrow">${hidden ? 'Show runs' : 'Hide runs'}</span></button>` : '';
+}
+
 export function renderRuns() {
   const u = st.ui.runs;
   const filter = ['all', 'active', 'finished'].includes(u.filter) ? u.filter : 'all';
@@ -871,12 +903,10 @@ export function renderRuns() {
   const hidden = runsListHidden();
   const narrow = mqRunsNarrow.matches;
   const seg = (v, label, n = null) => html`<button type="button" class="${cls('seg-btn', filter === v && 'is-on')}" data-act="runs-filter" data-v="${v}" aria-pressed="${filter === v ? 'true' : 'false'}">${label}${n ? html` <span class="count">${n}</span>` : ''}</button>`;
-  const toggle = all.length ? html`<button type="button" class="btn btn-sm btn-ghost runs-toggle" id="runs-list-toggle" data-act="runs-list-toggle" aria-expanded="${hidden ? 'false' : 'true'}" aria-controls="runs-list" title="${hidden ? 'Show the list of runs' : 'Hide the list of runs; the run takes the width'}">${icon('sidebar', 16)}<span>${hidden ? 'Show runs' : 'Hide runs'}</span></button>` : '';
-  const head = html`<div class="view-head">${toggle}<p class="dim">${F.plural(all.length, 'run')}${active ? html` · ${lamp('working')} ${active} active` : ''}</p><span class="grow"></span>${btn('Flow definitions', { act: 'go-flows', ic: 'flows', variant: 'ghost', size: 'sm' })}${st.flows.length ? btn('Start a run', { act: 'open-start-run', ic: 'play', variant: 'primary', size: 'sm' }) : ''}</div>`;
   if (!all.length) {
-    return html`<div class="view-pad">${head}${st.booted ? empty('No runs yet.', st.flows.length ? 'A run binds each role of a flow to a session and drives the steps between them.' : 'This hub does not offer flows yet.', st.flows.length ? btn('Start a run', { act: 'open-start-run', ic: 'play', variant: 'primary' }) : null) : skeleton(4)}</div>`;
+    return html`<div class="view-pad">${st.booted ? empty('No runs yet.', st.flows.length ? 'A run binds each role of a flow to a session and drives the steps between them.' : 'This hub does not offer flows yet.', null) : skeleton(4)}</div>`;
   }
-  return html`<div class="view-pad flows-view">${head}
+  return html`<div class="view-pad flows-view">
     <div class="${cls('split', 'runs-split', hidden && 'list-hidden', narrow && 'is-narrow')}">
       <aside class="split-list" id="runs-list" aria-label="Runs"${hidden ? raw(' hidden') : ''}>
         <div class="runs-tools">
@@ -1039,7 +1069,7 @@ export const runsActions = {
     invalidate();
   },
   'gate-select': (el) => {
-    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.selected = el.dataset.item; d.sourceFile = null; d.contextView = 'source';
+    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.selected = el.dataset.item; d.sourceFile = null; d.contextView = 'source'; d.diffAll = false;
     if (window.matchMedia('(max-width: 1100px)').matches) st.ui.focus = `#review-source-${el.dataset.id}`;
     invalidate();
   },
@@ -1051,7 +1081,10 @@ export const runsActions = {
     const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.editing[el.dataset.item] = !d.editing[el.dataset.item]; invalidate();
   },
   'review-view': (el) => {
-    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.contextView = el.dataset.v; d.sourceFile = null; invalidate();
+    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.contextView = el.dataset.v; invalidate();
+  },
+  'review-diff-scope': (el) => {
+    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.diffAll = el.dataset.v === 'all'; invalidate();
   },
   'review-refresh': (el) => {
     const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.context?.controller?.abort(); d.context = null; invalidate();

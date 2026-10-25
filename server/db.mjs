@@ -110,6 +110,7 @@ export class Db {
       msgUpdate: q('UPDATE messages SET transport = coalesce(?, transport), delivered_at = coalesce(?, delivered_at), eval = coalesce(?, eval) WHERE id = ?'),
       msgMaxId: q('SELECT max(id) AS id FROM messages'),
       msgWindow: q('SELECT * FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT ?'),
+      msgConversationWindow: q("SELECT * FROM messages WHERE session_id = ? AND kind NOT IN ('tool', 'event') ORDER BY id DESC LIMIT ?"),
       msgGet: q('SELECT * FROM messages WHERE id = ?'),
       msgCountSession: q('SELECT count(*) AS c FROM messages WHERE session_id = ?'),
       msgCountRun: q('SELECT count(*) AS c FROM messages WHERE run_id = ?'),
@@ -279,7 +280,17 @@ export class Db {
       const s = parse(row.data);
       if (!s || typeof s !== 'object') { problems.push(`session ${row.id}: stored data is not valid JSON; kept in the database, not loaded`); continue; }
       s.id = row.id;
-      s.messages = this.q.msgWindow.all(row.id, messageWindow).reverse().map((m) => this.toMessage(m, clipText));
+      const latest = this.q.msgWindow.all(row.id, messageWindow);
+      // Match the live window's policy: keep conversational exchanges plus the latest 40 entries.
+      // A restart after a long tool-heavy turn must not replace the conversation with only tools.
+      const conversation = messageWindow > 40 && latest.length === messageWindow
+        ? this.q.msgConversationWindow.all(row.id, messageWindow - 40) : [];
+      const rows = [...new Map([...latest, ...conversation].map((m) => [m.id, m])).values()].sort((a, b) => a.id - b.id);
+      while (rows.length > messageWindow) {
+        const i = rows.findIndex((m, k) => ['tool', 'event'].includes(m.kind) && k < rows.length - 40);
+        rows.splice(i < 0 ? 0 : i, 1);
+      }
+      s.messages = rows.map((m) => this.toMessage(m, clipText));
       sessions[row.id] = s;
       this.cache.sessions.set(row.id, row.data);
     }

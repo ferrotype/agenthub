@@ -1,0 +1,95 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { startHub, makeRepo } from './helpers.mjs';
+
+test('launched roles keep checks, prompt paths and review context in their launch workspace after shell cd', async () => {
+  const H = await startHub();
+  try {
+    const repo = makeRepo(path.join(H.tmp, 'requested'));
+    const child = path.join(repo, 'nested'), other = path.join(H.tmp, 'other-project');
+    for (const dir of [child, other]) { fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, 'source.js'), 'WRONG WORKSPACE\n'); }
+    fs.writeFileSync(path.join(repo, 'source.js'), 'REQUESTED WORKSPACE\n');
+    fs.writeFileSync(path.join(repo, 'root.flag'), 'present');
+    fs.appendFileSync(path.join(repo, 'README.md'), 'review this root change\n');
+    const flow = { id: 'stable-launch-workspace', name: 'Stable workspace', roles: { implementer: {}, reviewer: {} }, params: {}, checks: {
+      explicit: { type: 'shell', command: 'test -f root.flag', cwd: '{{roles.implementer.cwd}}' },
+      fallback: { type: 'shell', command: 'test -f root.flag' },
+      clean: { type: 'git-clean' },
+    }, steps: [
+      { id: 'work', role: 'implementer', prompt: 'Implement from round {{run.fromRound}}', checks: ['explicit', 'fallback', 'clean'], next: 'review' },
+      { id: 'review', role: 'reviewer', prompt: 'Review paths relative to {{roles.implementer.cwd}}', next: 'work' },
+    ] };
+    assert.equal((await H.api(`/api/flows/${flow.id}`, flow, 'PUT')).status, 200);
+    await H.hook('claude', 'reviewer', 'SessionStart');
+    const launched = await H.api('/api/runs', { flowId: flow.id, launch: { implementer: { provider: 'codex-app', cwd: repo } }, bindings: { reviewer: 'claude:reviewer' }, hold: false });
+    assert.equal(launched.status, 200, JSON.stringify(launched.body));
+    const run = launched.body, sid = 'codex:launched-workspace';
+    const prompt = new URL(run.launch.implementer.url).searchParams.get('prompt');
+    await H.hook('codex', 'launched-workspace', 'UserPromptSubmit', { prompt, cwd: other });
+    await H.hook('codex', 'launched-workspace', 'Stop', { last_assistant_message: 'READY', cwd: other, turn_id: 'ready' });
+    await H.until(s => s.runs.find(r => r.id === run.id)?.status === 'paused');
+    const paused = (await H.api(`/api/runs/${run.id}`)).body;
+    assert.equal(paused.gate.kind, 'workspace');
+    assert.equal(paused.visits.work, undefined, 'an initial mismatch does not spend the step budget');
+    assert.equal(paused.history.filter(h => h.event === 'checks').length, 0);
+    assert.equal((await H.api(`/api/runs/${run.id}/gate`, { action: 'continue' })).status, 409);
+    assert.equal((await H.api(`/api/runs/${run.id}/advance`, { stepId: 'review' })).body.status, 'paused');
+    assert.equal((await H.api(`/api/runs/${run.id}/code?path=source.js`)).body.code, 'workspace_mismatch');
+    assert.equal((await H.api(`/api/runs/${run.id}/diff`)).body.code, 'workspace_mismatch');
+    // Canonical aliases (such as /tmp vs /private/tmp) and descendants are the same workspace.
+    const alias = path.join(H.tmp, 'alias'); fs.symlinkSync(repo, alias);
+    await H.hook('codex', 'launched-workspace', 'UserPromptSubmit', { prompt: 'Use the requested project', cwd: alias });
+    assert.equal((await H.api('/api/sessions/' + sid)).body.launchWorkspace.matches, true);
+    await H.api(`/api/runs/${run.id}/advance`, { stepId: 'work' });
+    await H.hook('codex', 'launched-workspace', 'UserPromptSubmit', { prompt: 'Receive work', cwd: alias });
+    await H.until(s => s.runs.find(r => r.id === run.id)?.status === 'running');
+    for (const [index, cwd] of [child, repo].entries()) {
+      if (index) await H.api(`/api/runs/${run.id}/advance`, { stepId: 'work' });
+      await H.hook('codex', 'launched-workspace', 'UserPromptSubmit', { prompt: `work ${index}`, cwd });
+      await H.hook('codex', 'launched-workspace', 'Stop', { last_assistant_message: `finished ${index}`, cwd, turn_id: `work-${index}` });
+      const state = await H.until(s => s.runs.find(r => r.id === run.id)?.step === 'review');
+      const result = (await H.api(`/api/runs/${run.id}`)).body;
+      assert.equal(state.runs.find(r => r.id === run.id).step, 'review');
+      const checks = result.history.filter(h => h.event === 'checks').at(-1).checks;
+      for (const check of checks) assert.equal(check.context.cwd, fs.realpathSync(repo));
+      assert.deepEqual(checks.slice(0, 2).map(c => c.pass), [true, true]);
+      assert.equal(checks[2].pass, false, 'git-clean inspected the dirty launch tree');
+      assert.equal(result.stepMessages.work.cwd, repo);
+      const review = (await H.api('/api/sessions/claude:reviewer')).body;
+      assert.equal(review.outbox.at(-1).text, `Review paths relative to ${repo}`);
+      const source = await H.api(`/api/runs/${run.id}/code?path=source.js&cwd=${encodeURIComponent(repo)}&sessionId=${encodeURIComponent(sid)}`);
+      assert.equal(source.status, 200, JSON.stringify(source.body));
+      assert.equal(source.body.lines[0].text, 'REQUESTED WORKSPACE');
+      assert.match((await H.api(`/api/runs/${run.id}/diff`)).body.diff, /review this root change/);
+    }
+    await H.api(`/api/runs/${run.id}/advance`, { stepId: 'work' });
+    await H.hook('codex', 'launched-workspace', 'UserPromptSubmit', { prompt: 'Work elsewhere', cwd: other });
+    const before = (await H.api(`/api/runs/${run.id}`)).body;
+    await H.hook('codex', 'launched-workspace', 'Stop', { last_assistant_message: 'Wrong tree complete', cwd: other, turn_id: 'wrong-tree' });
+    const blocked = (await H.api(`/api/runs/${run.id}`)).body;
+    assert.equal(blocked.status, 'paused'); assert.equal(blocked.gate.kind, 'workspace');
+    assert.equal(blocked.history.filter(h => h.event === 'checks').length, before.history.filter(h => h.event === 'checks').length);
+    assert.equal(blocked.lastMessage, before.lastMessage, 'the mismatched result is not a review handoff');
+    const checkStateBeforeRetry = blocked.checkState;
+    const refused = await H.api(`/api/runs/${run.id}/retry-checks`, { step: 'work' });
+    assert.equal(refused.status, 409);
+    const afterRetry = (await H.api(`/api/runs/${run.id}`)).body;
+    assert.deepEqual(afterRetry.checkState, checkStateBeforeRetry, 'a refused retry creates no attempt or failure');
+    assert.equal(afterRetry.history.length, blocked.history.length);
+    assert.equal(blocked.gate.extra.fromSession, sid);
+    assert.equal(blocked.gate.extra.fromStep, 'work');
+    assert.equal(blocked.gate.extra.message, undefined);
+    assert.equal(blocked.gate.extra.checksText, undefined);
+    await H.hook('codex', 'launched-workspace', 'UserPromptSubmit', { prompt: 'Correct project', cwd: child });
+    const resumed = await H.api(`/api/runs/${run.id}/gate`, { action: 'continue', since: blocked.gate.since });
+    assert.equal(resumed.status, 200); assert.equal(resumed.body.status, 'running');
+    assert.equal(resumed.body.visits.work, blocked.visits.work, 'workspace correction does not spend another repair round');
+    const session = (await H.api('/api/sessions/' + sid)).body;
+    const redelivered = session.outbox.at(-1);
+    assert.equal(redelivered.text, `Implement from round ${blocked.visits.work}`);
+    assert.equal(session.messages.find(m => m.id === redelivered.id).meta.from, sid, 'the repeated prompt retains its sender provenance');
+    assert.equal((await H.api('/api/state')).body.alerts.some(a => a.key?.startsWith('workspace-gate:' + run.id) && !a.resolved), false);
+  } finally { await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); }
+});

@@ -116,6 +116,16 @@ function roleView(run, role) {
   return { role, sid, L, s, expecting, state, agent, provider };
 }
 
+// Desktop apps can select a different project even when their link requested a folder.
+// Report the difference; paths may be aliases, so do not claim the agent edited the wrong tree.
+function folderDiffers(v) {
+  const normalize = (p) => String(p || '').replace(/\/+$/, '');
+  return v.L?.assisted && v.L.state === 'registered' && v.s?.cwd && v.L.cwd && normalize(v.s.cwd) !== normalize(v.L.cwd);
+}
+function folderWarning(v) {
+  return folderDiffers(v) ? chip('Folder differs', 'attn', `Requested: ${v.L.cwd}. App reports: ${v.s.cwd}. Check the working directory before editing; see Launch details.`) : '';
+}
+
 /** The model a role runs: observed, else requested at launch, else honestly unknown (a desktop app picks its own). */
 function roleModel(v, { compact = false } = {}) {
   if (v.L?.assisted) {
@@ -132,7 +142,7 @@ function runKid(run, flow, role) {
   const who = v.s
     ? html`<a class="rkid-name" href="${convHref(v.s.id)}" title="${`${F.sessionTitle(v.s)} (${v.provider}) · ${v.s.id}`}">${agentMark(v.agent)}<span class="rkid-prov">${v.provider}</span><span class="rkid-sess">${F.sessionTitle(v.s)}</span></a>`
     : html`<span class="rkid-name rkid-none" title="${v.sid ? `Bound to ${v.sid}, which the hub no longer lists` : v.L ? 'No session has registered for this role yet' : 'No session is bound to this role'}">${agentMark(v.agent)}<span class="rkid-prov">${v.provider || 'no session'}</span>${v.sid ? html`<span class="rkid-sess mono">${F.shortId({ id: v.sid })}</span>` : ''}</span>`;
-  return html`<li class="rkid" data-key="${role}"><span class="rkid-top"><span class="rkid-role">${label}</span>${chip(v.state.label, v.state.kind, v.state.title)}${v.expecting ? chip('its turn', 'live') : ''}</span><span class="rkid-sub">${who}${roleModel(v, { compact: true })}</span></li>`;
+  return html`<li class="rkid" data-key="${role}"><span class="rkid-top"><span class="rkid-role">${label}</span>${chip(v.state.label, v.state.kind, v.state.title)}${folderWarning(v)}${v.expecting ? chip('its turn', 'live') : ''}</span><span class="rkid-sub">${who}${roleModel(v, { compact: true })}</span></li>`;
 }
 
 /** A run in a list: a disclosure for its agents beside (never inside) the link to the run. `ctx` keeps ids unique per list. */
@@ -448,7 +458,8 @@ function launchDetails(v) {
     if (L.pid) rows.push(['Process', html`<span class="mono">pid ${L.pid}</span>${L.exit ? html` <span class="dim">exited ${L.exit.code ?? L.exit.signal ?? ''}${L.killed ? ` (${L.killed.why})` : ''}</span>` : ''}`]);
     if (L.sandbox || L.permissionMode) rows.push(['Permissions', html`${L.sandbox ? html`sandbox <span class="mono">${L.sandbox}</span> ` : ''}${L.permissionMode ? html`mode <span class="mono">${L.permissionMode}</span>` : ''}`]);
     if (L.model) rows.push(['Requested model', html`<span class="mono">${L.model}</span>`]);
-    if (L.cwd) rows.push(['Folder', html`<span class="mono path">${L.cwd}</span>`]);
+    if (L.cwd) rows.push([folderDiffers(v) ? 'Requested folder' : 'Folder', html`<span class="mono path">${L.cwd}</span>`]);
+    if (folderDiffers(v)) rows.push(['App reports', html`<span class="mono path">${s.cwd}</span>`]);
     if (L.logFile) rows.push(['Log', html`<span class="mono path">${L.logFile}</span>`]);
     if (L.startedAt) rows.push(['Started', timeAgo(L.startedAt)]);
     if (L.registeredAt) rows.push(['Registered', timeAgo(L.registeredAt)]);
@@ -482,7 +493,7 @@ function roleCard(run, flow, role) {
   const did = domId('launch', run.id, role);
   const L = v.L;
   return html`<li class="${cls('cast-row', v.expecting && 'is-expecting')}" data-key="${`role-${role}`}">
-    <div class="cast-head"><span class="cast-role-l">${roleLabel(flow, role)}</span>${agentMark(v.agent)}<span class="cast-prov">${v.provider || 'no session'}</span>${v.sid && v.s ? sessionChip(v.sid) : v.sid ? html`<span class="schip schip-unknown mono" title="${v.sid}">${F.shortId({ id: v.sid })}</span>` : ''}${chip(v.state.label, v.state.kind, v.state.title)}${v.expecting ? html`<span class="chip chip-live">${lamp('working')}its turn</span>` : ''}${roleHeld(run, role) ? chip('held between steps', 'muted') : ''}</div>
+    <div class="cast-head"><span class="cast-role-l">${roleLabel(flow, role)}</span>${agentMark(v.agent)}<span class="cast-prov">${v.provider || 'no session'}</span>${v.sid && v.s ? sessionChip(v.sid) : v.sid ? html`<span class="schip schip-unknown mono" title="${v.sid}">${F.shortId({ id: v.sid })}</span>` : ''}${chip(v.state.label, v.state.kind, v.state.title)}${folderWarning(v)}${v.expecting ? html`<span class="chip chip-live">${lamp('working')}its turn</span>` : ''}${roleHeld(run, role) ? chip('held between steps', 'muted') : ''}</div>
     <div class="cast-model">${roleModel(v)}</div>
     ${assistedOpen(L) ? html`<p class="launch-line">${assistedOpen(L)}</p>` : ''}
     ${L?.error ? html`<pre class="launch-error">${L.error}</pre>` : ''}
@@ -681,7 +692,9 @@ const roleFailed = (L) => !!L && (L.state === 'failed' || (!!L.error && L.state 
 function startFailedBanner(run, flow) {
   const note = F.arr(run.history).find((h) => h.event === 'launch-failed')?.note || '';
   const failed = runRoles(run, flow).filter((role) => roleFailed(launchFor(run, role)));
-  return html`<div class="banner banner-attn" role="alert">${icon('alert')}<div><strong>The run could not start</strong><pre class="launch-error">${note}</pre><p>Every process it launched was stopped; no session was left running unbound.${failed.map((role) => html` <button type="button" class="linkbtn" data-act="run-role-details" data-run="${run.id}" data-role="${role}">${roleLabel(flow, role)} launch details</button>`)}</p></div></div>`;
+  const desktop = Object.values(F.obj(run.launch)).some((L) => L?.assisted);
+  const cleanup = desktop ? 'The hub stopped any CLI processes it launched. Desktop sessions remain open in their apps; close unwanted sessions there.' : 'Every process it launched was stopped; no session was left running unbound.';
+  return html`<div class="banner banner-attn" role="alert">${icon('alert')}<div><strong>The run could not start</strong><pre class="launch-error">${note}</pre><p>${cleanup}${failed.map((role) => html` <button type="button" class="linkbtn" data-act="run-role-details" data-run="${run.id}" data-role="${role}">${roleLabel(flow, role)} launch details</button>`)}</p></div></div>`;
 }
 
 /** One line per role: role, provider, session (truncated, full name in its title), model and state. */
@@ -694,7 +707,7 @@ function roleStrip(run, flow) {
       <span class="rstrip-role">${roleLabel(flow, role)}</span>
       <span class="rstrip-who">${agentMark(v.agent)}<span class="rstrip-prov">${v.provider || 'no session'}</span>${v.s ? html`<a class="rstrip-name" href="${convHref(v.s.id)}" title="${`${F.sessionTitle(v.s)} · ${v.s.id}`}">${F.sessionTitle(v.s)}</a>` : ''}</span>
       <span class="rstrip-model">${roleModel(v, { compact: true })}</span>
-      <span class="rstrip-state">${chip(v.state.label, v.state.kind, v.state.title)}${v.expecting ? html`<span class="chip chip-live">${lamp('working')}its turn</span>` : ''}</span>
+      <span class="rstrip-state">${chip(v.state.label, v.state.kind, v.state.title)}${folderWarning(v)}${v.expecting ? html`<span class="chip chip-live">${lamp('working')}its turn</span>` : ''}</span>
     </li>`;
   })}</ul>`;
 }

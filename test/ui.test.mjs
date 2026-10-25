@@ -616,6 +616,19 @@ test('real hub: a registered desktop role shows the model its session reports, a
       const row = page.locator('.cast-row').first();
       await row.locator('.model', { hasText: 'gpt-desk-model' }).waitFor();
       assert.match(await row.innerText(), /chosen in the app/);
+      // An app can ignore the requested workspace: keep both paths and surface the mismatch.
+      const actual = path.join(H.tmp, 'another-project');
+      await H.hook('codex', 'desk', 'UserPromptSubmit', { prompt: 'waiting', cwd: actual, model: 'gpt-desk-model' });
+      await strip.getByText('Folder differs', { exact: true }).waitFor();
+      await row.getByText('Folder differs', { exact: true }).waitFor();
+      await row.getByRole('button', { name: 'Launch details', exact: true }).click();
+      const details = row.locator('.launch-kv');
+      assert.match(await details.innerText(), /Requested folder/);
+      assert.ok((await details.innerText()).includes(actual));
+      assert.ok((await details.innerText()).includes(H.tmp));
+      await H.hook('codex', 'desk', 'UserPromptSubmit', { prompt: 'folder confirmed', cwd: `${H.tmp}/`, model: 'gpt-desk-model' });
+      await row.getByText('Folder differs', { exact: true }).waitFor({ state: 'hidden' });
+      assert.equal(await strip.getByText('Folder differs', { exact: true }).count(), 0);
     });
     await H.api(`/api/runs/${run.id}/stop`, {});
   } finally { await H.stop(); }

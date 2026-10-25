@@ -42,16 +42,20 @@ Current components to extend:
 | Checks | `server/checks.mjs`, flow retry/waiver logic, run Checks UI | Passed old checks still offer Retry; schema validation and running current code look equivalent |
 
 Preserve existing flow definitions, schema contracts, gates, routing limits and
-legacy message delivery while introducing the new contracts. Correct the API
-documentation's stale schema-version description when the migrations land.
+legacy message delivery while introducing the new contracts. The current schema
+has four migrations; keep the API documentation aligned as new migrations land.
 
 ## 1. MCP installation and artifact handoffs
 
 ### CLI and client setup
 
-Introduce a CLI dispatcher without changing the existing service entry point.
-`agenthub` without a subcommand continues to start the hub; existing direct
-`node server/hub.mjs` and service commands remain valid. Proposed commands:
+Move `package.json`'s `bin.agenthub` from `server/hub.mjs` to a new CLI entry,
+`cli/agenthub.mjs`. Parse the command before loading any server code: only the
+default start command dynamically imports `server/hub.mjs`, which constructs the
+hub and listens at module top level. MCP/help/install commands must not import it
+or bind the hub port. `agenthub` without a subcommand continues to start the hub;
+the direct `node server/hub.mjs` entry and existing service commands remain valid.
+Proposed commands:
 
 ```sh
 agenthub mcp install --client codex --scope user
@@ -87,8 +91,10 @@ Installer requirements:
   Keep a bounded local installation manifest for upgrade/uninstall recovery;
   preserve concurrent user edits and report conflicts. Do not turn installation
   into an accumulating directory of timestamped backups.
-- Store credentials in host-local protected configuration/secure storage. Never
-  embed them in project files, command arguments, transcripts or dry-run output.
+- Store long-lived client credentials in host-local protected configuration/secure
+  storage. Never embed them in project files, command arguments, transcripts or
+  dry-run output. Short-lived role enrollment and session handles have a distinct
+  delivery contract below; they do not grant the client's general authority.
   A project entry references an installed profile. If a client requires a
   host-specific launcher path, use its supported local-only project scope; refuse
   to add that path to tracked configuration. If no suitable scope exists, report
@@ -124,19 +130,46 @@ tokenless local UI access; loopback location alone is not authorization. Do not
 give agents the owner's general API credential or change legacy UI access as an
 incidental compatibility break.
 
-1. The existing launch registration creates a one-use enrollment token bound to
-   the pending run, role and observed provider session.
-2. The actual agent calls `agenthub_session_connect` through MCP. The hub checks
-   registration and returns an opaque session handle scoped to that binding.
+1. Extend launch registration to issue a short-lived, one-use enrollment token
+   bound to the pending run, role and registration generation. Deliver it in the
+   first startup prompt by design: it will appear in the provider transcript.
+   Bind it to the observed provider session before allowing connect. For a role
+   assigned to an existing session, deliver it through that session's startup
+   handoff. Expire it with the startup window and revoke it on reassignment/end;
+   reissuing enrollment invalidates the previous token.
+2. The actual agent calls `agenthub_session_connect` with the enrollment token and
+   a stable request ID through MCP. The hub consumes the token atomically and
+   returns an opaque session handle scoped to that binding. A repeated identical
+   request from the same authenticated client returns its recorded receipt after
+   a lost response; a different request cannot reuse the token. Reject expired
+   receipts/handles rather than resurrecting a revoked role.
 3. Each tool call supplies that handle. Never store a single mutable "current
    role" on a shared MCP connection: multiple threads may use the same server.
 4. Rotate/revoke handles on role reassignment and run termination. Define separate
    owner access for historical browsing; agents cannot impersonate the owner,
    approve gates, waive failures or edit another role's submissions.
-5. Preflight reads a probe and writes/discards a small draft through the same MCP
-   tools. The hub records the protocol version, available operations and verified
-   session, then releases the first work instruction. Draft probes expire and are
-   excluded from the conversation and artifact lists.
+5. The agent calls `agenthub_session_probe` with its handle and a small nonce
+   payload. The tool exercises the artifact service's authorization, validation,
+   committed write and read paths, returning the round-tripped payload and hash.
+   Only a successful round trip records the protocol version, available operations
+   and verified session, then releases the first work instruction. This is a
+   defined probe operation, not an ordinary publish followed by an undefined
+   discard action.
+
+The long-lived bridge/client credential never enters agent prompts. Enrollment
+tokens and role-scoped handles do enter prompt/tool history, so they are treated
+as bounded capabilities: store token hashes or protected receipts as appropriate,
+redact hub diagnostics, and revoke them when the binding ends. Do not promise to
+erase credentials from provider-owned transcripts; the consumed enrollment token
+cannot be used to enroll a second session.
+
+Store probe records in `preflight_probes` with `purpose = preflight`, binding
+generation and `expires_at` (ten minutes after creation). Limit payloads to 4 KiB;
+use the same content validation and durable storage primitives as artifacts, but
+do not create `artifact_revisions`, conversation messages or artifact-list events.
+Return a typed probe ID that `agenthub_step_complete` always rejects. Delete expired
+probes during startup/periodic cleanup; keep only the compact capability receipt
+on the role. There is no production artifact or draft to discard.
 
 The run setup UI shows capability per role and explains failures such as missing
 tools, denied approval, unavailable bridge or offline hub. For newly created
@@ -153,12 +186,15 @@ that logic. Proposed tools:
 
 | Tool | Contract |
 | --- | --- |
+| `agenthub_session_connect` | Enrollment token and stable request ID in; scoped opaque session handle and capability requirements out. Distinguish `unknown_token`, `expired_token`, `already_used`, `registration_pending`, `role_reassigned` and `run_ended`; identical authorized retries return the original valid receipt |
+| `agenthub_session_probe` | Session handle and bounded nonce payload in; committed write/read verification, echoed content, hash and probe expiry out. Storage/read/authorization failures leave preflight incomplete; probes cannot complete steps |
 | `agenthub_artifact_publish` | Submit content, schema, step execution ID, parent revision if any, and idempotency key; validate and return immutable artifact ID, hash and summary |
 | `agenthub_artifact_get` | Read one exact revision; bounded structured sections/pages with complete/continuation metadata |
 | `agenthub_artifact_list_findings` | Page stable finding IDs and short descriptions without repeating the entire review |
 | `agenthub_artifact_get_finding` | Retrieve a complete finding, including location and suggestion |
 | `agenthub_step_complete` | Complete a specific step execution using an artifact ID and short human-readable summary |
 | `agenthub_run_context` | Read authorized role, current execution, required schema and exact input artifact/snapshot references |
+| `agenthub_snapshot_get` | Read an authorized immutable snapshot's manifest or a file's source/diff with bounded pagination and coverage metadata; never substitute the live workspace |
 
 Expose corresponding authenticated `/api/artifacts` and step-completion operations
 for the bridge and UI. Optional MCP resources can use `agenthub://artifacts/<id>`;
@@ -202,6 +238,10 @@ Publishing an artifact does not advance the flow. Completion must atomically:
 3. Persist the selected revision and an idempotent completion receipt.
 4. Enqueue check/routing work durably; acknowledge only committed acceptance.
 
+Code-review completion also requires the evidence verification described below.
+Persist its result against the execution; a committed completion receipt can say
+`evidence_drift` or `evidence_unverifiable` without authorizing normal routing.
+
 A worker runs checks and applies the existing gate/routing rules, recording the
 result before dispatching the next instruction. Crash/retry must not route twice.
 External shell checks cannot generally promise exactly-once execution: preserve
@@ -224,10 +264,28 @@ artifacts still consumes model tokens; storage does not make model context free.
 
 ### Capture the code that a review refers to
 
+Record a baseline for every code workspace before the run sends its first work
+instruction, including shared-folder and bound-session modes. The existing
+`workspace.baseCommit` only covers planned worktrees and is not sufficient.
+Store each workspace's canonical repository/root, selected role(s), resolved base
+commit, `baseKind` (`commit`, `empty-tree`, `file-manifest` or `unknown`) and
+`baseSource`: `explicit`, `worktree-plan` or `head-at-start`. Resolve an
+explicit base once; otherwise capture HEAD at start and label that choice in the
+UI. Record the initial dirty/status manifest separately so pre-existing changes
+are visible rather than attributed automatically to the run.
+
+An unborn repository records an empty-tree baseline; a non-Git folder records a
+file-manifest baseline and has no "committed changes" view. A new workspace added
+on role reassignment gets a baseline before work begins there, with its own
+membership interval; rebinding the same workspace must not silently move its base.
+Unavailable baselines are explicit errors/coverage gaps, never today's HEAD
+substituted retrospectively. Legacy runs lacking a base remain labelled unknown.
+
 Capture a review snapshot when implementation completes, before the reviewer is
-prompted. Attach its ID to that review execution and every resulting finding.
-For code reviews use the run's recorded base commit and the submitted workspace
-state, not whatever HEAD happens to be when the owner later opens the UI.
+prompted. Attach its ID as the review execution's candidate evidence. For code
+reviews use that workspace's recorded base and submitted state, not whatever HEAD
+happens to be when the owner later opens the UI. Publish findings with the candidate
+snapshot reference; verify their evidence status before accepting an approval.
 
 Store a snapshot manifest plus content-addressed blobs under the hub's managed
 artifact directory. Metadata includes repository/workspace identity, base/head
@@ -250,6 +308,24 @@ check the file/status manifest again. Retry a bounded number of times or return
 snapshot is immutable after publication. Commit/reset, later edits or worktree
 cleanup must not alter its diff or source excerpts. Do not claim arbitrary test
 commands ran against the snapshot if they actually ran in a mutable checkout.
+
+Reviewers should prefer snapshot-backed source/diff reads. When they also use the
+live worktree, re-check the same scoped content/status manifest when
+`agenthub_step_complete` accepts the review, including newly eligible source files.
+Use a bounded stable read and revalidate the execution generation before recording
+the result. On a mismatch, preserve the submitted review but mark it
+**Evidence drift**, record the candidate snapshot ID and changed/added/deleted
+paths, and pause the run before owner approval or normal routing. A missing or
+unreadable workspace is **Evidence unverifiable**, not a passing comparison.
+
+The UI offers **Recapture and re-review**, creating a new snapshot and review
+execution under the existing round limits. Never silently attach the old findings
+to a new snapshot, label drifted evidence as verified, or let an ordinary owner
+approve action bypass this condition. Completion retries return the recorded
+evidence result; they cannot turn the same receipt into an approval later. A
+matching end manifest detects persistent changes, not edits subsequently reverted
+during the review; it is not proof of continuous isolation. Snapshot-backed reads
+and explicit live-test provenance remain necessary for an accurate audit.
 
 Use separate **Reviewed revision** and **Live workspace** modes, defaulting to the
 reviewed revision. Live mode shows its identity and explicit refresh. Old reviews
@@ -279,7 +355,9 @@ a snapshot of old code from today's files.
 Suggested APIs: snapshot metadata/file list, paged file diff, source lines at a
 snapshot revision, and review-draft/viewed-state endpoints. Cache keys include
 snapshot ID, path, diff mode and context range. Keep working-tree readers as an
-explicit live-mode adapter, not the source for historical evidence.
+explicit live-mode adapter, not the source for historical evidence. Expose the
+same snapshot reads through `agenthub_snapshot_get` for reviewers; code-review
+preflight must verify that tool as well as artifact submission/retrieval.
 
 ## 3. Tokens per run, conversation/session and role
 
@@ -306,11 +384,17 @@ words in the conversation. Do not infer tokens from message character counts.
 
 Use an adapter interface producing normalized usage events, not shell output
 embedded in the UI. Initial sources are Claude and Codex local transcript records;
-use `ccusage` JSON for verified historical import/reconciliation where supported.
-Detect the installed version and capabilities, pin the supported contract, and
-run it asynchronously/offline for token import. Never install packages implicitly
-or invoke a full-home scan on each page render. A missing/unsupported binary must
-not disable native collection or turn missing records into zeroes.
+native adapters handle both incremental collection and historical backfill from
+those records. Persist their file/event cursors and run bounded background batches;
+never scan an entire home on each page render.
+
+Keep `ccusage` out of the runtime and migration paths: it reads the same provider
+logs and adds a second parser, not a new source of usage. Use a pinned version only
+as an optional development/test-time cross-check over isolated fixtures, offline.
+Its absence cannot affect collection or product coverage. Investigate discrepancies
+against the source records instead of treating either parser as an unquestionable
+oracle; do not add binary discovery, subprocess import or source precedence just
+to reconcile native ingestion with ccusage output.
 
 `ccusage` supports [per-session JSON lookup](https://ccusage.com/guide/session-reports)
 and describes [Codex replay/compaction accounting](https://ccusage.com/guide/codex/).
@@ -338,9 +422,12 @@ rotation, archived copies and forked/replayed parent history. Compaction request
 may be separate events: reconcile them once by provider identity, not by summing
 every record containing the word "usage".
 
-Add durable `usage_events`, import cursors and `usage_attributions`; materialized
-totals are rebuildable. Native and ccusage imports share deduplication keys/source
-precedence. Do not add a whole-session ccusage total to already imported events.
+Add durable `usage_events`, native ingestion cursors and `usage_attributions`;
+materialized totals are rebuildable. The cursors checkpoint incremental reads and
+restartable backfill, not ccusage imports. Native transcript records and optional
+live notifications share event identities, with transcript reconciliation replacing
+provisional live observations rather than adding both. Do not add cumulative
+session totals to already counted request deltas.
 When event-level attribution is unavailable, retain a session-only aggregate and
 mark the run split partial rather than inventing precision.
 
@@ -410,8 +497,8 @@ No release claims all four outcomes until the end-to-end acceptance below passes
 | Slice | Work and likely files | Exit condition |
 | --- | --- | --- |
 | A: foundations | `server/db.mjs`; new artifact/execution services; `server/schema.mjs`, `server/flows.mjs`; API contracts | Immutable revisions and durable idempotent completion, legacy adapter, restart/race tests |
-| B: MCP and installation | New CLI dispatcher, MCP bridge/tools and installer adapters; `package.json`, `install.mjs`, `server/launch.mjs`, hooks/start forms | Install/doctor/uninstall work without disturbing other configuration; real-session preflight and sandbox-safe artifact round trip |
-| C: review evidence | New snapshot/blob service; `server/git.mjs`, `server/review-context.mjs`, artifact metadata | Reviewed code remains available after commit, edits and worktree removal; incomplete captures visible |
+| B: MCP and installation | New `cli/agenthub.mjs` bin target, MCP bridge/tools and installer adapters; `package.json`, `install.mjs`, `server/launch.mjs`, hooks/start forms | Install/doctor/uninstall work without disturbing other configuration; enrollment/probe contracts and real-session artifact round trip |
+| C: review evidence | New snapshot/blob service and all-mode workspace baselines; `server/git.mjs`, `server/review-context.mjs`, completion/evidence metadata | Reviewed code remains available after commit, edits and worktree removal; drift/unverifiable evidence blocks approval; incomplete captures visible |
 | D: review UI and checks | `ui/views/review-source.js`, `ui/views/runs.js`, supporting UI modules/styles; check APIs | Tree/diff/finding navigation, durable owner drafts and historical-check behaviour pass browser tests |
 | E: usage | New collector/adapters/ledger; `server/db.mjs`, `server/llm.mjs`, transcript integration and usage UI | Session/run/role totals reconcile, attribution and missing-data states survive restart/backfill |
 | F: dogfood and rollout | Built-in flow blueprints, documentation, integration fixtures and recorded exercise | Real desktop flow passes with MCP artifacts, snapshot review, usage totals and correct check history |
@@ -438,7 +525,7 @@ required; do not combine an unrelated MCP SDK migration with the feature.
   Publish database references only to complete blobs; recover interrupted writes
   and collect unreferenced blobs after a grace period. Deletion/retention must
   distinguish hidden runs from physically removed artifacts and message archives.
-- Provide storage sizes and a scoped cleanup preview for draft uploads, probes,
+- Provide storage sizes and a scoped cleanup preview for incomplete uploads, probes,
   abandoned snapshots and development runs. Preserve blobs referenced by retained
   reviews; shared hashes require reference-aware deletion.
 - Every implementation/dogfood task records its temporary home, fixtures, runs,
@@ -457,19 +544,26 @@ required; do not combine an unrelated MCP SDK migration with the feature.
   delivery cannot skip a gate, advance twice or complete the wrong execution.
 - Installer fixtures for supported clients/scopes, spaces in paths, absent PATH,
   malformed config, concurrent edits, conflict refusal, idempotent upgrade and
-  uninstall. Verify stdio has no non-protocol output.
+  uninstall. Verify MCP/help/install commands do not import/start the hub and stdio
+  has no non-protocol output. Test enrollment expiry, replay, reassignment, lost
+  connect responses and probe expiry/exclusion/non-completability.
 - A simulated client denied direct filesystem/localhost access still exchanges
   artifacts through its host MCP bridge; missing bridge permissions fail clearly.
 - Snapshot tests cover committed/staged/unstaged/untracked changes, renames,
   deletions, binaries, symlink escape, changed-during-capture and resource limits.
-  Reopening after commit/cleanup produces identical stored evidence.
+  Cover explicit and HEAD-at-start bases for shared folders, bound sessions and
+  worktrees, plus dirty-start, unborn, non-Git and reassigned workspaces. Mutate
+  source between review start/completion and assert changed paths, evidence-drift
+  pause and rejection of stale approval; test missing/unreadable workspaces too.
+  Reopening after later commit/cleanup produces identical stored evidence.
 - Browser tests cover tree/filter/shortcuts, split/unified modes, large file lists,
   collapse/viewed state, finding anchors, persisted drafts, concurrent owner edits,
   reconnects, keyboard focus and narrow layouts.
 - Usage fixtures cover both providers' cumulative/delta rules, streaming duplicates,
   compaction, inherited forks, role swaps, reused sessions, missing prices,
   partial logs, late events and interrupted/repeated import. Assert the accounting
-  invariants, not just UI formatting.
+  invariants, not just UI formatting; optionally compare the same isolated fixtures
+  with pinned ccusage. Product tests must pass with no ccusage binary installed.
 - Check-history tests prove hidden historical Retry buttons do not change failure
   resolution, terminal gates or attempt history; new current-code verification
   cannot change the outcome of a finished run.
@@ -495,9 +589,12 @@ artifacts/processes in its cleanup inventory. Verify CLI variants separately.
    original and owner decision in the artifact history.
 4. Commit or change the workspace after the review; reopen the review and verify
    its saved diff is unchanged, with live changes explicitly separated.
+   In a separate bounded review attempt, change a source file before completion
+   and demonstrate the evidence-drift pause and a fresh review after recapture.
 5. Show run total, hub subtotal, role/session/model breakdowns and the session
-   lifetime distinction. Reconcile provider totals with ccusage/recorded counters
-   and verify cached/child history is not counted twice.
+   lifetime distinction. Reconcile provider totals with recorded counters and
+   verify cached/child history is not counted twice. Any ccusage comparison is a
+   separate developer cross-check, never a requirement of the running hub.
 6. Demonstrate a real failed check followed by a fixing pass, then a finished run
    with compact history. An advanced current-code verification preserves the old
    result and does not restart agents or alter the finished outcome.

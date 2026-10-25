@@ -18,7 +18,7 @@ test('launched roles keep checks, prompt paths and review context in their launc
       fallback: { type: 'shell', command: 'test -f root.flag' },
       clean: { type: 'git-clean' },
     }, steps: [
-      { id: 'work', role: 'implementer', prompt: 'Implement', checks: ['explicit', 'fallback', 'clean'], next: 'review' },
+      { id: 'work', role: 'implementer', prompt: 'Implement from round {{run.fromRound}}', checks: ['explicit', 'fallback', 'clean'], next: 'review' },
       { id: 'review', role: 'reviewer', prompt: 'Review paths relative to {{roles.implementer.cwd}}', next: 'work' },
     ] };
     assert.equal((await H.api(`/api/flows/${flow.id}`, flow, 'PUT')).status, 200);
@@ -72,10 +72,24 @@ test('launched roles keep checks, prompt paths and review context in their launc
     assert.equal(blocked.status, 'paused'); assert.equal(blocked.gate.kind, 'workspace');
     assert.equal(blocked.history.filter(h => h.event === 'checks').length, before.history.filter(h => h.event === 'checks').length);
     assert.equal(blocked.lastMessage, before.lastMessage, 'the mismatched result is not a review handoff');
+    const checkStateBeforeRetry = blocked.checkState;
+    const refused = await H.api(`/api/runs/${run.id}/retry-checks`, { step: 'work' });
+    assert.equal(refused.status, 409);
+    const afterRetry = (await H.api(`/api/runs/${run.id}`)).body;
+    assert.deepEqual(afterRetry.checkState, checkStateBeforeRetry, 'a refused retry creates no attempt or failure');
+    assert.equal(afterRetry.history.length, blocked.history.length);
+    assert.equal(blocked.gate.extra.fromSession, sid);
+    assert.equal(blocked.gate.extra.fromStep, 'work');
+    assert.equal(blocked.gate.extra.message, undefined);
+    assert.equal(blocked.gate.extra.checksText, undefined);
     await H.hook('codex', 'launched-workspace', 'UserPromptSubmit', { prompt: 'Correct project', cwd: child });
     const resumed = await H.api(`/api/runs/${run.id}/gate`, { action: 'continue', since: blocked.gate.since });
     assert.equal(resumed.status, 200); assert.equal(resumed.body.status, 'running');
     assert.equal(resumed.body.visits.work, blocked.visits.work, 'workspace correction does not spend another repair round');
+    const session = (await H.api('/api/sessions/' + sid)).body;
+    const redelivered = session.outbox.at(-1);
+    assert.equal(redelivered.text, `Implement from round ${blocked.visits.work}`);
+    assert.equal(session.messages.find(m => m.id === redelivered.id).meta.from, sid, 'the repeated prompt retains its sender provenance');
     assert.equal((await H.api('/api/state')).body.alerts.some(a => a.key?.startsWith('workspace-gate:' + run.id) && !a.resolved), false);
   } finally { await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); }
 });

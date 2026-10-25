@@ -24,6 +24,68 @@ function setupEngine({ db = null } = {}) {
 const sessionOf = (hub, sid) => hub.sessions[sid];
 const until = async (pred, ms = 5000) => { const t0 = Date.now(); while (!pred() && Date.now() - t0 < ms) await new Promise((r) => setTimeout(r, 20)); return pred(); };
 
+test('workspace drift during a check round skips unrun commands and pauses without a failed verdict', async () => {
+  const E = setupEngine();
+  try {
+    const requested = path.join(E.tmp, 'requested'), other = path.join(E.tmp, 'other');
+    fs.mkdirSync(requested); fs.mkdirSync(other);
+    E.hub.sessions['claude:i'].cwd = requested;
+    const f = flow('workspace-mid-check', ['barrier', 'shell', 'clean'], {
+      barrier: { type: 'llm', prompt: 'Wait for workspace drift' },
+      shell: { type: 'shell', command: 'touch should-not-run' }, clean: { type: 'git-clean' },
+    });
+    f.steps[0].route = { checks: { any_fail: 'giveup', all_pass: 'review' } };
+    E.eng.save(f);
+    const run = await E.eng.start({ flowId: f.id, bindings: { implementer: 'claude:i', reviewer: 'codex:r' } });
+    run.launch = { implementer: { state: 'registered', assisted: true, cwd: requested, sessionId: 'claude:i' } };
+    let release;
+    E.eng.brain.check = () => new Promise((r) => { release = r; });
+    const turn = E.eng.onStop(E.hub.sessions['claude:i'], 'Implementation done');
+    assert.ok(await until(() => release));
+    E.hub.sessions['claude:i'].cwd = other; release({ pass: true }); await turn;
+    assert.equal(run.status, 'paused'); assert.equal(run.gate.kind, 'workspace'); assert.equal(run.step, 'implement');
+    const results = run.history.filter(h => h.event === 'checks').at(-1).checks;
+    assert.equal(results[0].pass, true);
+    for (const c of results.slice(1)) { assert.equal(c.skipped, true); assert.equal(c.pass, null); assert.match(c.detail, /workspace mismatch/i); }
+    assert.equal(fs.existsSync(path.join(requested, 'should-not-run')), false);
+    assert.equal(openFailures(run.checkState).length, 0);
+    assert.equal(E.hub.alerts.some(a => a.check), false);
+    assert.equal(run.history.some(h => h.event === 'routed'), false, 'a skipped workspace check is not an any_fail or all_pass verdict');
+  } finally { E.done(); }
+});
+
+test('another role drifting preserves a valid review and a compact gate resumes its complete handoff', async () => {
+  const E = setupEngine();
+  try {
+    const requested = path.join(E.tmp, 'requested'), other = path.join(E.tmp, 'other');
+    fs.mkdirSync(requested); fs.mkdirSync(other);
+    E.hub.sessions['claude:i'].cwd = requested;
+    const f = flow('workspace-other-role', [], { reviewer: { type: 'shell', command: 'true' } });
+    f.steps[1].checks = ['reviewer'];
+    f.steps[2].prompt = 'Review round {{run.fromRound}}: {{message}}';
+    E.eng.save(f);
+    const run = await E.eng.start({ flowId: f.id, bindings: { implementer: 'claude:i', reviewer: 'codex:r' } });
+    run.launch = { implementer: { state: 'registered', assisted: true, cwd: requested, sessionId: 'claude:i' } };
+    await E.eng.onStop(E.hub.sessions['claude:i'], 'Implementation done');
+    assert.equal(run.step, 'review');
+    E.hub.sessions['claude:i'].cwd = other;
+    const review = ('CHANGES REQUESTED\n' + 'Full review evidence. '.repeat(3000)).trim();
+    await E.eng.onStop(E.hub.sessions['codex:r'], review);
+    assert.equal(run.lastMessage, review);
+    assert.equal(run.stepMessages.review.message, review);
+    assert.equal(run.lastChecks[0].pass, true, 'reviewer checks run in its own valid workspace');
+    assert.equal(run.status, 'paused'); assert.equal(run.step, 'fix');
+    assert.ok(JSON.stringify(run.gate).length < 1500, 'the gate does not duplicate the full review');
+    assert.equal(run.gate.extra.fromSession, 'codex:r'); assert.equal(run.gate.extra.fromStep, 'review');
+    E.hub.sessions['claude:i'].cwd = requested;
+    await E.eng.resolveGate(run.id, { action: 'continue', since: run.gate.since });
+    const delivery = E.hub.delivered.at(-1);
+    assert.equal(delivery.sid, 'claude:i'); assert.equal(delivery.msg.text, `Review round 1: ${review}`);
+    assert.equal(delivery.msg.meta.from, 'codex:r');
+    assert.equal(run.visits.fix, 1);
+  } finally { E.done(); }
+});
+
 test('a retry asked for while the approval\'s final prompt is being delivered is refused; the run ends with nothing unresolved', async () => {
   const E = setupEngine();
   try {

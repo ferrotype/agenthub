@@ -258,6 +258,18 @@ History gets an `artifact` event per validated block (`kind`, `note`). Prompt te
 ```
 A `resolved` alert reports a condition that is over (see Check state); the UI lists it with the acknowledged ones, not under "Needs you".
 
+Attention notices are reconciled at startup and as sessions/runs change. A fresh summary
+that no longer needs input resolves its notice; older duplicate notices are superseded.
+One unresolved summary notice is kept per session, including acknowledged notices, until
+the condition clears. Ended sessions and internal app helpers cannot leave summary warnings
+active. Desktop startup notices resolve when their role registers or the attempt ends.
+Review notices resolve when their particular pause ends, and permission notices
+resolve after activity clears the permission state or the session ends. Stall notices
+measure time since the awaited session's last recorded activity (at least the step start),
+not total step duration; new activity or a run transition resolves them. Resolution retains
+the alert and its acknowledgment state, with an explanatory `resolved.by` reason. Missing
+session/run data does not by itself clear a notice.
+
 ## Endpoints
 
 ### State

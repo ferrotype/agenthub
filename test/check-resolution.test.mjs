@@ -117,6 +117,7 @@ test('a pass in another workspace does not resolve; a retry of the past step re-
     assert.equal(r.history.filter((h) => h.event === 'checks').at(-1).checks[0].pass, true);
     assert.equal(openOf(r).length, 1, 'the failure in ws-a stays open');
     assert.equal(openOf(r)[0].context.cwd, fs.realpathSync(A));
+    await H.until((s) => runOf(s, run.id)?.step === 'review' && pending(s, R)); // checks are recorded before routing finishes
     fs.writeFileSync(path.join(A, 'pass.flag'), '');
     const rt = await H.api(`/api/runs/${run.id}/retry-checks`, { step: 'implement' });
     assert.equal(rt.status, 200, JSON.stringify(rt.body)); assert.equal(rt.body.checks[0].pass, true); assert.equal(rt.body.open.length, 0);

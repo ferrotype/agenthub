@@ -39,6 +39,7 @@ test('gate: pass with edits, owner approval, stop while paused', async () => {
     const resumed = await H.api(`/api/runs/${run.id}/gate`, { action: 'pass', review: edited, note: 'r2 can wait', since: R0.gate.since });
     assert.equal(resumed.status, 200, JSON.stringify(resumed.body)); assert.equal(resumed.body.status, 'running'); assert.equal(resumed.body.step, 'fix');
     st = await H.until((s) => pending(s, `claude:${I}`));
+    assert.equal(st.alerts.find((a) => a.key === `gate:${run.id}:${R0.gate.since}`)?.resolved?.by, 'review-finished', 'resuming clears the attention warning but keeps its history');
     const r = await H.hook('claude', I, 'UserPromptSubmit', { prompt: 'i2' });
     const ctx = ctxOf(r);
     assert.match(ctx, /Null check missing in parse\(\)/); assert.doesNotMatch(ctx, /Rename helper/); assert.match(ctx, /Owner note: r2 can wait/);

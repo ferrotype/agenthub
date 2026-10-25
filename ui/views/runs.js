@@ -9,7 +9,7 @@ import { md } from '../lib/md.js';
 import * as F from '../lib/format.js';
 import { selectTask, paramLabel } from '../lib/task.js';
 import { retrySummary } from '../lib/retry.js';
-import { messagePresentation, senderRole } from '../lib/message.js';
+import { messagePresentation, senderRole, agentNotification } from '../lib/message.js';
 import { st, invalidate, sessionById, runById, flowForRun, toast, isBusy, savePref } from '../lib/store.js';
 import { api, enc, token as apiToken } from '../lib/api.js';
 import { attempt, loadRun, refreshSoon, runArchive, loadRunArchive, requestSummary, requestTaskSummary } from '../lib/ops.js';
@@ -534,12 +534,12 @@ function summaryBlock(it) {
   return html`<div class="hubsum hubsum-state dim">${icon(state[0], 14, s.status === 'pending' ? 'spin' : '')}<span>${state[1]}</span>${tip.button}${tip.text}${['error', 'deferred'].includes(s.status) ? html`<button type="button" class="linkbtn" data-act="summary-retry" data-id="${it.id}">${s.status === 'error' ? 'Retry' : 'Ask again'}</button>` : ''}</div>`;
 }
 
-function messageHeading(it, run, who) {
+function messageHeading(it, run, who, notification) {
   const p = messagePresentation(it);
   const flow = flowForRun(run);
   const from = senderRole(it, run);
   const recipient = it.role ? roleLabel(flow, it.role) : F.agentLabel(String(it.sessionId || '').split(':')[0]);
-  const detail = [p.automatic ? 'Automatic flow instruction.' : p.manual ? 'Manually sent by a coordinator; not an automatic flow step.' : it.meta?.launchPrompt ? 'Launcher startup instruction; awaiting the READY reply.' : it.kind === 'user' ? 'Submitted prompt; the hook does not identify its author.' : null,
+  const detail = [notification ? 'Claude-format notification wrapper; the label describes its presentation, not verified message provenance.' : p.automatic ? 'Automatic flow instruction.' : p.manual ? 'Manually sent by a coordinator; not an automatic flow step.' : it.meta?.launchPrompt ? 'Launcher startup instruction; awaiting the READY reply.' : it.kind === 'user' ? 'Submitted prompt; the hook does not identify its author.' : null,
     `Source: ${it.source || 'unknown'}.`, it.meta?.runId ? `Run: ${it.meta.runId}.` : null,
     it.meta?.type ? `Type: ${it.meta.type}.` : null, it.meta?.step ? `Step: ${it.meta.step}.` : null,
     it.meta?.from ? `From: ${it.meta.from}.` : null, `Session: ${it.sessionId}.`,
@@ -550,12 +550,13 @@ function messageHeading(it, run, who) {
   ].filter(Boolean).join(' ');
   const tip = helpTip(`message-${it.id}`, detail, { label: 'message provenance' });
   const step = flow?.steps?.find((s) => s.id === it.meta?.step);
-  return html`${p.hub || it.kind === 'user' ? '' : who}<span class="arch-kind">${icon(p.icon, 14)}${p.label}</span>${p.automatic && it.meta?.step ? chip(step?.label || it.meta.step, 'muted') : ''}${p.hub || it.kind === 'user' ? html`<span class="arch-route">${from ? `${roleLabel(flow, from)} → ` : '→ '}${recipient}</span>` : ''}${p.delivery ? chip(F.humanize(p.delivery), p.delivery === 'queued' ? 'queued' : 'muted') : ''}${tip.button}${tip.text}`;
+  return html`${p.hub || it.kind === 'user' ? '' : who}<span class="arch-kind">${icon(notification ? 'hub' : p.icon, 14)}${notification?.label || p.label}</span>${p.automatic && it.meta?.step ? chip(step?.label || it.meta.step, 'muted') : ''}${p.hub || it.kind === 'user' ? html`<span class="arch-route">${from ? `${roleLabel(flow, from)} → ` : '→ '}${recipient}</span>` : ''}${p.delivery ? chip(F.humanize(p.delivery), p.delivery === 'queued' ? 'queued' : 'muted') : ''}${tip.button}${tip.text}`;
 }
 
 function archiveItem(it, page, tab, a, runId) {
   const sess = page.sessions?.[it.sessionId] || {};
   const agent = it.agent || sess.agent || String(it.sessionId || '').split(':')[0];
+  const notification = tab === 'messages' ? agentNotification(it, agent) : null;
   const key = `${tab}:${it.id}`;
   const open = !!a.open[key];
   const conversational = tab === 'messages' ? ['user', 'assistant', 'partner', 'hub'].includes(it.kind) : it.kind === 'text';
@@ -572,12 +573,14 @@ function archiveItem(it, page, tab, a, runId) {
   const long = preview || text.length > 1200 || lines > 16;
   const who = html`${agentMark(agent)}<span class="strong">${it.role ? roleLabel(null, it.role) : F.agentLabel(agent)}</span>${sess.forgotten ? chip('forgotten session', 'muted') : sess.name ? html`<span class="dim">${F.clip(sess.name, 40)}</span>` : ''}`;
   const tag = tab === 'messages'
-    ? messageHeading(it, runById(runId), who)
+    ? messageHeading(it, runById(runId), who, notification)
     : html`${chip(`${it.entryRole || ''} ${it.kind || ''}`.trim(), 'muted')}${it.source === 'stop-hook' ? chip('from Stop hook', 'state', 'The transcript file did not (yet) contain this final message; the hub kept the Stop hook text') : ''}${it.isError ? chip('error', 'attn') : ''}`;
   // A plain link sends no Authorization header: carry the page's token (the hub also accepts ?token=).
   const href = `${tab === 'messages' ? `/api/messages/${it.id}` : `/api/runs/${encodeURIComponent(runId)}/transcript/${it.id}`}${apiToken ? `?token=${encodeURIComponent(apiToken)}` : ''}`;
   const truncated = fullText.length > text.length ? html`<p class="dim">Showing ${F.num(text.length)} of ${F.num(fullText.length)} characters. <a href="${href}" target="_blank" rel="noopener">Open the full entry</a></p>` : '';
-  const body = conversational
+  const body = notification
+    ? html`${hasSummary ? '' : html`<p class="msg-body">${notification.preview}</p>`}<details class="msg-notification" data-key="${key}-notification"><summary>Show notification details</summary><div class="hist-msg md">${raw(md(text))}</div></details>`
+    : conversational
     ? html`<div class="${cls('hist-msg', 'md', long && !open && (preview ? 'is-preview' : 'is-clamped'))}"${preview ? raw(' aria-label="Original message"') : ''}>${raw(md(text))}</div>`
     : html`<pre class="${cls('arch-pre', long && !open && 'is-clamped')}">${text}</pre>`;
   const label = preview ? (open ? 'Hide original' : 'Show original') : (open ? 'Show less' : 'Show everything');
@@ -585,7 +588,7 @@ function archiveItem(it, page, tab, a, runId) {
     <div class="arch-head">${tab === 'messages' ? '' : who}${tag}<span class="grow"></span><time title="${F.stamp(it.ts)}">${F.clock(it.ts)}</time></div>
     ${summaryBlock(it)}
     ${body}${truncated}
-    ${long ? html`<button type="button" class="linkbtn" data-act="arch-toggle" data-run="${runId}" data-k="${key}" aria-expanded="${open ? 'true' : 'false'}">${label}</button>` : ''}
+    ${long && !notification ? html`<button type="button" class="linkbtn" data-act="arch-toggle" data-run="${runId}" data-k="${key}" aria-expanded="${open ? 'true' : 'false'}">${label}</button>` : ''}
   </li>`;
 }
 

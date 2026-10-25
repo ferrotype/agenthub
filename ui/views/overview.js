@@ -45,6 +45,10 @@ export function attentionItems() {
 }
 
 function resolvedText(r) {
+  if (r.by === 'session-registered') return 'Resolved: the desktop session registered';
+  if (r.by === 'startup-finished') return 'Resolved: this startup attempt has ended';
+  const attention = { 'helper-hidden': 'Internal app helper; no user action needed', 'session-ended': 'The session ended', 'summary-cleared': 'A newer summary no longer asks for human input', 'attention-superseded': 'Replaced by a newer notice for this session', 'review-finished': 'This review pause has ended', 'run-progressed': 'The run moved on', 'session-progressed': 'The session recorded new activity', 'permission-cleared': 'The session is no longer waiting for that permission' };
+  if (attention[r.by]) return `Resolved: ${attention[r.by]}`;
   if (r.by === 'pass') return `Resolved: the check passed again on ${r.step || 'a later step'}${r.retry ? ' (retry)' : ''}`;
   if (r.by === 'accepted') return `Resolved: the next answer on ${r.step || 'a later step'} was plain text, which this optional format check accepts`;
   if (r.by === 'waiver') return `Resolved: waived — ${r.reason || ''}`;

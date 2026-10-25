@@ -138,8 +138,9 @@ Return {"headline": "≤12 words, present tense", "summary": "≤80 words: goal,
       state: STATES.includes(s.state) ? s.state : 'implementing', needsHuman: !!s.needsHuman,
       openQuestions: Array.isArray(s.openQuestions) ? s.openQuestions.slice(0, 5).map((q) => String(q).slice(0, 200)) : [],
     };
-    if (session.summary.needsHuman && session.status !== 'ended') {
-      this.hub.alert({ level: 'warn', sessionId: session.id, title: `${session.agent} "${session.name || session.project || session.sessionId.slice(0, 8)}" may need you`, detail: session.summary.openQuestions[0] || session.summary.headline, key: `needs-human:${session.id}:${session.turns}` });
+    this.hub.reconcileAttentionAlerts?.();
+    if (session.summary.needsHuman && session.status !== 'ended' && !session.helper && !this.hub.alerts?.some((a) => !a.resolved && a.sessionId === session.id && a.key?.startsWith('needs-human:'))) {
+      this.hub.alert({ level: 'warn', sessionId: session.id, title: `${session.agent} "${session.name || session.project || session.sessionId.slice(0, 8)}" may need you`, detail: session.summary.openQuestions[0] || session.summary.headline, key: `needs-human:${session.id}:${sourceAt}` });
     }
     this.hub.save(); this.hub.emit('session', session);
     this.markDirty();
@@ -237,7 +238,7 @@ Return {"topic": "2 to 5 words naming the feature, bug or area of work (no proje
   async digest() {
     if (!this.enabled) return null;
     this.digestDirty = false; this.lastDigestAt = Date.now();
-    const live = Object.values(this.hub.sessions).filter((s) => s.status !== 'ended');
+    const live = Object.values(this.hub.sessions).filter((s) => s.status !== 'ended' && !s.helper);
     const runs = Object.values(this.hub.runs).filter((r) => r.status === 'running');
     const lines = live.map((s) => `- ${s.agent}${s.name ? ` "${s.name}"` : ''} · ${s.project || s.cwd}${s.branch ? `@${s.branch}` : ''} · status ${s.status}${s.attention ? ' (waiting for human: ' + s.attention.type + ')' : ''}${s.summary ? ` · ${s.summary.headline} [${s.summary.state}]${s.summary.needsHuman ? ' NEEDS HUMAN' : ''}` : s.lastMessage ? ` · last: ${clip(s.messages.at(-1)?.text, 160)}` : ''}`);
     const runLines = runs.map((r) => `- run ${r.id} (${r.flowId}) at step "${r.step}" round ${r.visits?.[r.step] || 0}; roles ${Object.entries(r.bindings).map(([k, v]) => `${k}=${v}`).join(', ')}`);

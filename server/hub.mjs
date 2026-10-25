@@ -16,6 +16,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Db } from './db.mjs';
+import { attentionResolutions, stallActivity } from './attention.mjs';
 import { deliveryText } from './delivery.mjs';
 import { FlowEngine } from './flows.mjs';
 import { Brain } from './brain.mjs';
@@ -159,6 +160,7 @@ class Hub {
       if (s.runId && (!r || (r.status !== 'running' && r.status !== 'paused'))) s.runId = null;
     }
     for (const r of Object.values(this.runs)) if (r.status === 'running' && !r.expecting) { r.status = 'stopped'; r.outcome = 'stopped'; }
+    this.reconcileAttentionAlerts();
     this.startupNotes = [];
     if (imported.note) this.startupNotes.push({ level: imported.status === 'imported' && !imported.rejected ? 'info' : imported.status === 'already-imported' ? null : 'warn', text: imported.note, key: `import:${imported.status}` });
     for (const p of d.problems) this.startupNotes.push({ level: 'warn', text: p, key: `load:${p}` });
@@ -246,6 +248,7 @@ class Hub {
   }
 
   emit(type, payload) {
+    if (type === 'session' || type === 'run') this.reconcileAttentionAlerts();
     // App helper threads (see helperPrompt) never reach the UI: not as sessions, not as messages.
     if (type === 'session' && payload?.helper) return;
     if (type === 'message') { const sid = payload?.sessionId ?? payload?.session?.id ?? payload?.id; if (sid && this.sessions[sid]?.helper) return; }
@@ -255,6 +258,7 @@ class Hub {
   }
 
   alert({ level = 'info', sessionId = null, runId = null, title, detail = '', key = null, check = null }) {
+    if (sessionId && this.sessions[sessionId]?.helper) return null;
     if (key && this.alerts.some((a) => a.key === key)) return null;
     const a = { id: crypto.randomBytes(3).toString('hex'), ts: now(), level, sessionId, runId, title, detail: String(detail).slice(0, 1000), acked: false, key, ...(check ? { check } : {}) };
     this.alerts.unshift(a);
@@ -273,6 +277,11 @@ class Hub {
     }
     if (n) this.save();
     return n;
+  }
+
+  reconcileAttentionAlerts() {
+    const resolutions = attentionResolutions(this.alerts, this.sessions, this.runs);
+    for (const by of new Set(resolutions.values())) this.resolveAlerts((a) => resolutions.get(a.id) === by, { by });
   }
 
   publicSession(s) {
@@ -780,10 +789,12 @@ class Hub {
 
   /** A run that has waited a long time for one session probably means that session is stuck or needs a human. */
   checkStalls() {
+    this.reconcileAttentionAlerts();
     for (const run of Object.values(this.runs)) {
-      if (run.status !== 'running' || !run.expecting?.since || now() - run.expecting.since < HOLD_ALERT_MS) continue;
+      const progress = stallActivity(run, this.sessions);
+      if (run.status !== 'running' || !run.expecting?.since || now() - progress < HOLD_ALERT_MS) continue;
       const sid = run.expecting.sessionId; const s = this.sessions[sid];
-      this.alert({ level: 'warn', sessionId: sid, runId: run.id, title: `Run ${run.id} has waited ${Math.round((now() - run.expecting.since) / 60000)} min for ${s?.agent || ''} "${s?.name || s?.project || sid}" at step "${run.step}"`, detail: `that session is ${s?.status || 'unknown'}${s?.muted ? ' and muted' : ''}; the partner is ${this.holds.has(Object.values(run.bindings).find((x) => x !== sid)) ? 'held' : 'idle'}`, key: `stall:${run.id}:${run.expecting.since}` });
+      this.alert({ level: 'warn', sessionId: sid, runId: run.id, title: `Run ${run.id} has no recorded activity for ${Math.round((now() - progress) / 60000)} min from ${s?.agent || ''} "${s?.name || s?.project || sid}" at step "${run.step}"`, detail: `that session is ${s?.status || 'unknown'}${s?.muted ? ' and muted' : ''}; the partner is ${this.holds.has(Object.values(run.bindings).find((x) => x !== sid)) ? 'held' : 'idle'}`, key: `stall:${run.id}:${run.expecting.since}:${progress}` });
     }
   }
 

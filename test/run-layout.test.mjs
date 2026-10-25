@@ -85,8 +85,11 @@ test('global run action replaces duplicate flow/run headers and preserves the se
 }));
 
 test('navigation: badges fit 1, 12 and 99+ in both rail modes; all six tabs keep an unclipped keyboard ring', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
+  await page.locator('.run-detail .detail-title').waitFor();
   for (const width of [1440, 1024, 390]) {
     await page.setViewportSize({ width, height: 900 });
+    // Let the media-query change handler close the narrow overlay before choosing a rail mode.
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     for (const collapsed of [false, true]) {
       await page.evaluate(async (mini) => { const { st, invalidate } = await import('/ui/lib/store.js'); st.ui.rail.collapsed = mini; st.ui.rail.peek = !mini; invalidate(); }, collapsed);
       await page.waitForFunction((mini) => document.querySelector('.app').classList.contains('rail-mini') === mini, collapsed);

@@ -243,7 +243,9 @@ Publishing an artifact does not advance the flow. Completion must atomically:
 
 Code-review completion also requires the evidence verification described below.
 Persist its result against the execution; a committed completion receipt can say
-`evidence_drift` or `evidence_unverifiable` without authorizing normal routing.
+`evidence_drift` or `evidence_unverifiable` while waiting for the user's Accept
+action. Accept resumes the existing review gate/routing rules without rerunning
+the review or requiring a reason.
 
 A worker runs checks and applies the existing gate/routing rules, recording the
 result before dispatching the next instruction. Crash/retry must not route twice.
@@ -316,19 +318,19 @@ Reviewers should prefer snapshot-backed source/diff reads. When they also use th
 live worktree, re-check the same scoped content/status manifest when
 `agenthub_step_complete` accepts the review, including newly eligible source files.
 Use a bounded stable read and revalidate the execution generation before recording
-the result. On a mismatch, preserve the submitted review but mark it
-**Evidence drift**, record the candidate snapshot ID and changed/added/deleted
-paths, and pause the run before owner approval or normal routing. A missing or
-unreadable workspace is **Evidence unverifiable**, not a passing comparison.
+the result. If files changed, preserve the review and its snapshot, show
+**Files changed during review** with the changed paths, and let the flow run wait
+for the user in the existing review UI. A missing or unreadable workspace shows
+**Could not check for file changes** instead of claiming the comparison passed.
 
-The UI offers **Recapture and re-review**, creating a new snapshot and review
-execution under the existing round limits. Never silently attach the old findings
-to a new snapshot, label drifted evidence as verified, or let an ordinary owner
-approve action bypass this condition. Completion retries return the recorded
-evidence result; they cannot turn the same receipt into an approval later. A
-matching end manifest detects persistent changes, not edits subsequently reverted
-during the review; it is not proof of continuous isolation. Snapshot-backed reads
-and explicit live-test provenance remain necessary for an accurate audit.
+Provide **Accept** to continue using the submitted review, with an optional note.
+No required reason or separate waiver workflow. Record the acceptance in run
+history and retain the warning and original snapshot. Accepting the warning does
+not discard the review's findings or change its verdict. **Re-review** remains an
+optional alternative that captures a new snapshot and starts a new review under
+the existing round limits. A repeated completion request returns the recorded
+result without routing twice. The comparison detects changes still present at
+completion, not edits made and reverted during review.
 
 Use separate **Reviewed revision** and **Live workspace** modes, defaulting to the
 reviewed revision. Live mode shows its identity and explicit refresh. Old reviews
@@ -359,8 +361,9 @@ Suggested APIs: snapshot metadata/file list, paged file diff, source lines at a
 snapshot revision, and review-draft/viewed-state endpoints. Cache keys include
 snapshot ID, path, diff mode and context range. Keep working-tree readers as an
 explicit live-mode adapter, not the source for historical evidence. Expose the
-same snapshot reads through `agenthub_snapshot_get` for reviewers; code-review
-preflight must verify that tool as well as artifact submission/retrieval.
+same snapshot reads through `agenthub_snapshot_get` for reviewers. Do not add a
+snapshot-specific startup test or synthetic snapshot; report read failures when
+the reviewer uses the tool. The artifact connection probe above remains unchanged.
 
 ## 3. Tokens per run, conversation/session and role
 
@@ -524,10 +527,13 @@ a run must not rename its flow, sessions, branches or worktrees.
   a manual title; concurrent manual edits return a conflict rather than silently
   losing the first save. Generated titles remain stable as the run progresses.
 - Reuse the hub's summarization queue and account for title-generation tokens in
-  that run's hub-overhead subtotal, separately from role/session work. Existing
-  runs get a fallback when they have no title and remain manually editable; do not
-  launch a bulk generation job as a migration side effect. Preserve any already
-  stored title without assuming it is safe to replace automatically.
+  that run's hub-overhead subtotal, separately from role/session work. A separate
+  title request is fine; combining it with the task-summary call is not a delivery
+  requirement. New runs with short tasks still get titles even when no task
+  summary is needed. Existing runs without titles keep a fallback and remain
+  manually editable; opening them or migrating data does not trigger title
+  generation. Preserve any already stored title without assuming it is safe to
+  replace automatically.
 
 ## Delivery sequence and implementation map
 
@@ -536,18 +542,20 @@ No release claims all five outcomes until the end-to-end acceptance below passes
 
 | Slice | Work and likely files | Exit condition |
 | --- | --- | --- |
-| A: foundations | `server/db.mjs`; new artifact/execution services; `server/schema.mjs`, `server/flows.mjs`; API contracts | Immutable revisions and durable idempotent completion, legacy adapter, restart/race tests |
-| B: MCP and installation | New `cli/agenthub.mjs` bin target, MCP bridge/tools and installer adapters; `package.json`, `install.mjs`, `server/launch.mjs`, hooks/start forms | Install/doctor/uninstall work without disturbing other configuration; enrollment/probe contracts and real-session artifact round trip |
-| C: review evidence | New snapshot/blob service and all-mode workspace baselines; `server/git.mjs`, `server/review-context.mjs`, completion/evidence metadata | Reviewed code remains available after commit, edits and worktree removal; drift/unverifiable evidence blocks approval; incomplete captures visible |
-| D: review UI, checks and run titles | `ui/views/review-source.js`, `ui/views/runs.js`, supporting UI modules/styles; check/title APIs, run persistence and `server/task-summaries.mjs` | Tree/diff/finding navigation, durable owner drafts, historical-check behaviour and persistent generated/editable titles pass browser tests |
-| E: usage | New collector/adapters/ledger; `server/db.mjs`, `server/llm.mjs`, transcript integration and usage UI | Session/run/role totals reconcile, attribution and missing-data states survive restart/backfill |
-| F: dogfood and rollout | Built-in flow blueprints, documentation, integration fixtures and recorded exercise | Real desktop flow passes with MCP artifacts, snapshot review, usage totals, correct check history and generated/editable run titles |
+| A: run titles | Title API and run persistence; `server/task-summaries.mjs`, `ui/views/runs.js` and other run labels | Generated/editable titles persist; manual edits win; navigation and search use the title |
+| B: check history | `server/checks.mjs`, check APIs and run Checks UI | Current failures remain actionable; historical results stay compact and re-verification preserves the original outcome |
+| C: foundations | `server/db.mjs`; new artifact/execution services; `server/schema.mjs`, `server/flows.mjs`; API contracts | Immutable revisions and durable idempotent completion, legacy adapter, restart/race tests |
+| D: MCP and installation | New `cli/agenthub.mjs` bin target, MCP bridge/tools and installer adapters; `package.json`, `install.mjs`, `server/launch.mjs`, hooks/start forms | Install/doctor/uninstall work without disturbing other configuration; enrollment/probe contracts and real-session artifact round trip |
+| E: review evidence | New snapshot/blob service and all-mode workspace baselines; `server/git.mjs`, `server/review-context.mjs`, completion/evidence metadata | Reviewed code remains available after later edits and worktree removal; file-change warnings offer Accept with an optional note; incomplete captures visible |
+| F: review UI | `ui/views/review-source.js`, `ui/views/runs.js`, supporting UI modules/styles and review APIs | Tree/diff/finding navigation and durable owner drafts pass browser tests |
+| G: usage | New collector/adapters/ledger; `server/db.mjs`, `server/llm.mjs`, transcript integration and usage UI | Session/run/role totals reconcile, attribution and missing-data states survive restart/backfill |
+| H: dogfood and rollout | Built-in flow blueprints, documentation, integration fixtures and recorded exercise | Real desktop flow passes with MCP artifacts, snapshot review, usage totals, correct check history and generated/editable run titles |
 
-Usage can proceed independently after its ledger contract is settled. Snapshot
-capture depends on execution identity, and the review UI depends on snapshots.
-Ship check-history decluttering early if useful, without weakening unresolved
-failure gates. Use the existing SDK major unless a tested dependency upgrade is
-required; do not combine an unrelated MCP SDK migration with the feature.
+Titles and check-history cleanup are independent and can ship first. Usage can
+proceed independently after its ledger contract is settled. Snapshot capture
+depends on execution identity, and the review UI depends on snapshots. Use the
+existing SDK major unless a tested dependency upgrade is required; do not combine
+an unrelated MCP SDK migration with the feature.
 
 ## Migrations, compatibility and cleanup
 
@@ -596,8 +604,10 @@ required; do not combine an unrelated MCP SDK migration with the feature.
   deletions, binaries, symlink escape, changed-during-capture and resource limits.
   Cover explicit and HEAD-at-start bases for shared folders, bound sessions and
   worktrees, plus dirty-start, unborn, non-Git and reassigned workspaces. Mutate
-  source between review start/completion and assert changed paths, evidence-drift
-  pause and rejection of stale approval; test missing/unreadable workspaces too.
+  source between review start/completion and assert the warning, changed paths and
+  Accept with or without a note; preserve the original evidence and findings, and
+  ensure duplicate requests cannot advance twice. Test optional re-review and
+  missing/unreadable workspaces too.
   Reopening after later commit/cleanup produces identical stored evidence.
 - Browser tests cover tree/filter/shortcuts, split/unified modes, large file lists,
   collapse/viewed state, finding anchors, persisted drafts, concurrent owner edits,
@@ -610,8 +620,9 @@ required; do not combine an unrelated MCP SDK migration with the feature.
 - Check-history tests prove hidden historical Retry buttons do not change failure
   resolution, terminal gates or attempt history; new current-code verification
   cannot change the outcome of a finished run.
-- Run-title tests cover generated and fallback names, disabled/failed generation,
-  bounded retries, Unicode/length/plain-text validation and legacy runs. Race a
+- Run-title tests cover generated and fallback names, short tasks, disabled/failed
+  generation, bounded retries, Unicode/length/plain-text validation and legacy
+  runs that stay editable without title calls on open or migration. Race a
   manual save against generation and another manual save; verify conflict handling
   and that manual titles survive restart and later summary refreshes. Browser
   tests cover keyboard editing, failed-save recovery, updates/search across run
@@ -640,7 +651,8 @@ artifacts/processes in its cleanup inventory. Verify CLI variants separately.
 4. Commit or change the workspace after the review; reopen the review and verify
    its saved diff is unchanged, with live changes explicitly separated.
    In a separate bounded review attempt, change a source file before completion
-   and demonstrate the evidence-drift pause and a fresh review after recapture.
+   and demonstrate the warning, then Accept without a note to continue. Verify
+   the original snapshot and warning remain available in history.
 5. Show run total, hub subtotal, role/session/model breakdowns and the session
    lifetime distinction. Reconcile provider totals with recorded counters and
    verify cached/child history is not counted twice. Any ccusage comparison is a

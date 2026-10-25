@@ -117,10 +117,13 @@ function roleView(run, role) {
 }
 
 // Desktop apps can select a different project even when their link requested a folder.
-// Report the difference; paths may be aliases, so do not claim the agent edited the wrong tree.
+// Hooks also report shell directory changes: descendants are still inside the requested folder.
+// Paths may be aliases, so do not claim the agent edited the wrong tree.
 function folderDiffers(v) {
   const normalize = (p) => String(p || '').replace(/\/+$/, '');
-  return v.L?.assisted && v.L.state === 'registered' && v.s?.cwd && v.L.cwd && normalize(v.s.cwd) !== normalize(v.L.cwd);
+  if (!(v.L?.assisted && v.L.state === 'registered' && v.s?.cwd && v.L.cwd)) return false;
+  const actual = normalize(v.s.cwd), requested = normalize(v.L.cwd);
+  return actual !== requested && !actual.startsWith(`${requested}/`);
 }
 function folderWarning(v) {
   return folderDiffers(v) ? chip('Folder differs', 'attn', `Requested: ${v.L.cwd}. App reports: ${v.s.cwd}. Check the working directory before editing; see Launch details.`) : '';

@@ -121,6 +121,9 @@ polled for summaries. Input includes the recent conversation, up to twelve tool 
 up to four assistant progress texts from a bounded transcript tail, and the current flow task/step;
 thinking blocks are excluded. Tool attempts are not evidence that a check passed. Jobs for the
 same session are serialized so a final reply arriving during a refresh gets its own fresh summary.
+After a restart, the bounded conversation window preserves prompts and replies alongside the
+latest forty entries, matching its live eviction policy. Evicted tools remain in the paginated
+archive; the visible entry counts include any archive pages loaded in the conversation.
 `summary.sourceAt` is the snapshot time; `ts` is completion time, and `liveStatus` is the status
 at the snapshot. The conversation displays the current session status separately and marks an
 older summary rather than presenting its inferred state as live status.

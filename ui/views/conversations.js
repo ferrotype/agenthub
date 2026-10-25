@@ -191,14 +191,16 @@ function pane(s) {
   const det = entry?.data || null;
   const messages = F.arr(det?.messages);
   const k = F.statusKey(s);
-  const counts = F.countBy(messages, (m) => m.kind);
+  const currentIds = new Set(messages.map((m) => m.id));
+  const shown = [...messages, ...F.arr(entry?.older).filter((m) => !currentIds.has(m.id))];
+  const counts = F.countBy(shown, (m) => m.kind);
   const hidden = (counts.tool || 0) + (counts.event || 0);
   let body;
   if (!det && entry?.error) body = empty("Couldn't load this conversation.", entry.error, btn('Try again', { act: 'reload-session', data: { id: s.id } }));
   else if (!det) body = skeleton(5);
   else if (!messages.length) body = empty('No messages recorded yet.', 'Prompts, replies and tool calls appear here as the session works.');
   else {
-    // The hub keeps the latest 400 messages in memory; older ones come from its archive on request.
+    // The hub keeps a sparse 400-entry window, preserving conversation and recent activity.
     const inWindow = new Set(messages.map((m) => m.id));
     const older = F.arr(entry.older).filter((m) => !inWindow.has(m.id));
     const left = archiveLeft(entry);
@@ -237,7 +239,7 @@ function pane(s) {
     ${runContext(s, det)}
     <div class="tl-bar">
       ${toolSwitches()}
-      <span class="dim">${F.plural(messages.length - hidden, 'message')}${hidden ? `, ${counts.tool || 0} tool calls, ${counts.event || 0} events` : ''}</span>
+      <span class="dim">${F.plural(shown.length - hidden, 'message')}${hidden ? `, ${counts.tool || 0} tool calls, ${counts.event || 0} events` : ''}</span>
       <span class="grow"></span>
       ${entry?.loading && det ? html`<span class="dim">${icon('refresh', 14, 'spin')} updating</span>` : ''}
     </div>

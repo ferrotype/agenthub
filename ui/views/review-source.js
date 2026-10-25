@@ -7,7 +7,7 @@ import { btn } from './components.js';
 function target(run, draft) {
   const role = 'implementer', sid = run.bindings?.[role];
   const launch = sid ? Object.values(run.launch || {}).find((l) => l.sessionId === sid) : run.launch?.[role];
-  const cwd = sessionById(sid)?.cwd || launch?.cwd || '';
+  const cwd = launch?.cwd || sessionById(sid)?.cwd || '';
   const item = draft.items.find((it) => it.id === draft.selected);
   const file = draft.sourceFile || (run.gate?.review?.subject === 'code' ? item?.file : '');
   const lines = draft.sourceFile ? '' : String(item?.lines || '').trim();

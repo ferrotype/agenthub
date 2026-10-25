@@ -1,0 +1,53 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { startHub, makeRepo } from './helpers.mjs';
+
+test('launched roles keep checks, prompt paths and review context in their launch workspace after shell cd', async () => {
+  const H = await startHub();
+  try {
+    const repo = makeRepo(path.join(H.tmp, 'requested'));
+    const child = path.join(repo, 'nested'), other = path.join(H.tmp, 'other-project');
+    for (const dir of [child, other]) { fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, 'source.js'), 'WRONG WORKSPACE\n'); }
+    fs.writeFileSync(path.join(repo, 'source.js'), 'REQUESTED WORKSPACE\n');
+    fs.writeFileSync(path.join(repo, 'root.flag'), 'present');
+    fs.appendFileSync(path.join(repo, 'README.md'), 'review this root change\n');
+    const flow = { id: 'stable-launch-workspace', name: 'Stable workspace', roles: { implementer: {}, reviewer: {} }, params: {}, checks: {
+      explicit: { type: 'shell', command: 'test -f root.flag', cwd: '{{roles.implementer.cwd}}' },
+      fallback: { type: 'shell', command: 'test -f root.flag' },
+      clean: { type: 'git-clean' },
+    }, steps: [
+      { id: 'work', role: 'implementer', prompt: 'Implement', checks: ['explicit', 'fallback', 'clean'], next: 'review' },
+      { id: 'review', role: 'reviewer', prompt: 'Review paths relative to {{roles.implementer.cwd}}', next: 'work' },
+    ] };
+    assert.equal((await H.api(`/api/flows/${flow.id}`, flow, 'PUT')).status, 200);
+    await H.hook('claude', 'reviewer', 'SessionStart');
+    const launched = await H.api('/api/runs', { flowId: flow.id, launch: { implementer: { provider: 'codex-app', cwd: repo } }, bindings: { reviewer: 'claude:reviewer' }, hold: false });
+    assert.equal(launched.status, 200, JSON.stringify(launched.body));
+    const run = launched.body, sid = 'codex:launched-workspace';
+    const prompt = new URL(run.launch.implementer.url).searchParams.get('prompt');
+    await H.hook('codex', 'launched-workspace', 'UserPromptSubmit', { prompt, cwd: other });
+    await H.hook('codex', 'launched-workspace', 'Stop', { last_assistant_message: 'READY', cwd: other, turn_id: 'ready' });
+    await H.until(s => s.runs.find(r => r.id === run.id)?.status === 'running');
+    for (const [index, cwd] of [child, other].entries()) {
+      if (index) await H.api(`/api/runs/${run.id}/advance`, { stepId: 'work' });
+      await H.hook('codex', 'launched-workspace', 'UserPromptSubmit', { prompt: `work ${index}`, cwd });
+      await H.hook('codex', 'launched-workspace', 'Stop', { last_assistant_message: `finished ${index}`, cwd, turn_id: `work-${index}` });
+      const state = await H.until(s => s.runs.find(r => r.id === run.id)?.step === 'review');
+      const result = (await H.api(`/api/runs/${run.id}`)).body;
+      assert.equal(state.runs.find(r => r.id === run.id).step, 'review');
+      const checks = result.history.filter(h => h.event === 'checks').at(-1).checks;
+      for (const check of checks) assert.equal(check.context.cwd, fs.realpathSync(repo));
+      assert.deepEqual(checks.slice(0, 2).map(c => c.pass), [true, true]);
+      assert.equal(checks[2].pass, false, 'git-clean inspected the dirty launch tree');
+      assert.equal(result.stepMessages.work.cwd, repo);
+      const review = (await H.api('/api/sessions/claude:reviewer')).body;
+      assert.equal(review.outbox.at(-1).text, `Review paths relative to ${repo}`);
+      const source = await H.api(`/api/runs/${run.id}/code?path=source.js&cwd=${encodeURIComponent(repo)}&sessionId=${encodeURIComponent(sid)}`);
+      assert.equal(source.status, 200, JSON.stringify(source.body));
+      assert.equal(source.body.lines[0].text, 'REQUESTED WORKSPACE');
+      assert.match((await H.api(`/api/runs/${run.id}/diff`)).body.diff, /review this root change/);
+    }
+  } finally { await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); }
+});

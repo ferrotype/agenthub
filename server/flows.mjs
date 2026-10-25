@@ -487,7 +487,7 @@ export class FlowEngine {
     const roles = {};
     for (const [role, sid] of Object.entries(run.bindings)) {
       const s = this.hub.sessions[sid] || {};
-      const cwd = s.cwd || this.cwdOfSession(run, sid) || undefined; // a forgotten launched session: the folder it was launched in
+      const cwd = this.cwdOfSession(run, sid) || undefined;
       roles[role] = { id: sid, agent: s.agent, name: s.name, cwd, project: s.project, branch: s.branch, repoRoot: s.repoRoot, status: s.status, testCommand: detectTestCommand(cwd) };
     }
     const primary = roles.implementer || roles[step.role] || Object.values(roles)[0] || {};
@@ -648,7 +648,7 @@ export class FlowEngine {
       const msgTs = Date.now();
       // What a later retry of this step's checks reads: the whole turn (checks see all of it), unless it is huge;
       // `chars` says how long it was, so a retry never judges a clipped copy.
-      (run.stepMessages ||= {})[step.id] = { sessionId: session.id, role, cwd: session.cwd || null, ts: msgTs, message: message.slice(0, STEP_MESSAGE_MAX), chars: message.length };
+      (run.stepMessages ||= {})[step.id] = { sessionId: session.id, role, cwd: this.cwdOfSession(run, session.id) || session.cwd || null, ts: msgTs, message: message.slice(0, STEP_MESSAGE_MAX), chars: message.length };
       this.touch(run);
       // One check round at a time per run: a retry still running finishes and is recorded first, so this turn
       // (an approval included) is checked and routed on the settled state.
@@ -928,10 +928,10 @@ export class FlowEngine {
   /** A session's folder; for a launched role whose session is gone, the folder it was launched in. */
   cwdOfSession(run, sid) {
     if (!sid) return '';
-    const s = this.hub.sessions[sid];
-    if (s?.cwd) return s.cwd;
+    // A launched role's workspace is stable. Hooks can report shell directory changes,
+    // and desktop apps may initially report another project; neither moves the run.
     const L = Object.values(run.launch || {}).find((x) => x.sessionId === sid);
-    return L?.cwd || '';
+    return L?.cwd || this.hub.sessions[sid]?.cwd || '';
   }
 
   /**
@@ -991,7 +991,7 @@ export class FlowEngine {
       try {
         if (def.type === 'shell') {
           const cmd = contexts[id]?.command || render(def.command, ctx).trim();
-          const cwd = contexts[id]?.cwd || render(def.cwd || '', ctx) || session?.cwd;
+          const cwd = contexts[id]?.cwd || render(def.cwd || '', ctx) || this.cwdOfSession(run, session?.id) || session?.cwd;
           res.context = { cwd: canonicalDir(cwd), command: cmd }; keyed();
           if (!cmd) { res.skipped = true; res.detail = def.skipIfEmpty ? 'no command configured' : 'empty command'; }
           else if (!cwd || !fs.existsSync(cwd)) { res.pass = false; res.detail = `cwd missing: ${cwd}`; }
@@ -1022,7 +1022,7 @@ export class FlowEngine {
             else { res.pass = true; if (!retry) this.storeArtifact(run, step, session, schema.kind, ex.value); res.detail = `${def.schema} ok${schema.kind === 'review' ? ` — ${ex.value.verdict}, ${(ex.value.items || []).length} item(s)` : schema.kind === 'plan' ? ` — ${(ex.value.steps || []).length} step(s)` : ''}`; }
           }
         } else if (def.type === 'git-clean') {
-          const cwd = contexts[id]?.cwd || render(def.cwd || '', ctx) || session?.cwd;
+          const cwd = contexts[id]?.cwd || render(def.cwd || '', ctx) || this.cwdOfSession(run, session?.id) || session?.cwd;
           res.context = { cwd: canonicalDir(cwd) }; keyed();
           if (!cwd || !fs.existsSync(cwd)) { res.pass = false; res.detail = `cwd missing: ${cwd}`; }
           else {

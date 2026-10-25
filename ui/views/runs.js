@@ -12,7 +12,7 @@ import { retrySummary } from '../lib/retry.js';
 import { messagePresentation, senderRole, agentNotification } from '../lib/message.js';
 import { st, invalidate, sessionById, runById, flowForRun, runTitle, toast, isBusy, setBusy, savePref } from '../lib/store.js';
 import { api, enc, token as apiToken } from '../lib/api.js';
-import { attempt, loadRun, refreshSoon, runArchive, loadRunArchive, requestSummary, requestTaskSummary, applyRunTitle } from '../lib/ops.js';
+import { attempt, loadRun, refreshSoon, runArchive, loadRunArchive, requestSummary, requestTaskSummary, reconcileRunTitle } from '../lib/ops.js';
 import { agentMark, btn, chip, empty, secHead, sessionChip, skeleton, timeAgo, lamp, transportChip, runHref, convHref, modelInfo, helpTip } from './components.js';
 import { flowDiagram, pipelineStrip, routesText, roleLabel } from './diagram.js';
 import { openDialog, openStartRun } from './dialogs.js';
@@ -1066,20 +1066,23 @@ export const runsActions = {
     const { text, error } = normalizeTitle(st.ui.runs.titleDraft[id]);
     if (error) { e.error = error; st.ui.focus = '#run-title-input'; invalidate(); return; }
     setBusy(`title:${id}`, true);
+    // The editor this save came from may be cancelled and reopened before the answer arrives: only that
+    // editor is closed or told about an error; a newer one keeps its draft and edits the title just saved.
+    const open = () => st.ui.runs.titleEdit[id];
+    const bump = (rev) => { const o = open(); if (o && o !== e) o.rev = Math.max(Number(o.rev) || 0, Number(rev) || 0); };
     try {
       const r = await api(`/api/runs/${enc(id)}/title`, { method: 'POST', body: { title: text, rev: e.rev } });
-      applyRunTitle(id, r?.title);
-      delete st.ui.runs.titleEdit[id]; delete st.ui.runs.titleDraft[id];
-      st.ui.focus = '.run-detail .title-edit-btn';
+      reconcileRunTitle(id, r?.title);
+      if (open() === e) { delete st.ui.runs.titleEdit[id]; delete st.ui.runs.titleDraft[id]; st.ui.focus = '.run-detail .title-edit-btn'; }
+      else bump(r?.title?.rev);
       toast(`Run titled “${r?.title?.text || text}”`, { kind: 'ok' });
       refreshSoon();
     } catch (err) {
       // A stale revision (409) comes back with the current title: it is shown, the draft stays, and the next Save replaces it.
       const cur = err?.body?.title;
-      if (cur && typeof cur === 'object') { applyRunTitle(id, cur); e.rev = Number(cur.rev) || 0; }
-      e.error = err?.message || String(err);
-      st.ui.focus = '#run-title-input';
-    } finally { setBusy(`title:${id}`, false); }
+      if (cur && typeof cur === 'object') { reconcileRunTitle(id, cur); e.rev = Number(cur.rev) || 0; bump(cur.rev); }
+      if (open() === e) { e.error = err?.message || String(err); st.ui.focus = '#run-title-input'; }
+    } finally { setBusy(`title:${id}`, false); invalidate(); }
   },
   'help-toggle': (el) => { const h = st.ui.help; h[el.dataset.k] = !h[el.dataset.k]; invalidate(); },
   'go-flows': () => { location.hash = '#/flows'; },

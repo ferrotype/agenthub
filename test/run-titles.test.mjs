@@ -247,10 +247,42 @@ test('real hub: a run recorded before titles existed shows a fallback (rev 0) wi
   } finally { await H.stop(); }
 });
 
+test('real hub: a rename whose write cannot commit is refused (503) with the title and history unchanged; once the database is free it saves, and the commit outlives a hard kill', async () => {
+  let H = await startHub();
+  const home = H.tmp;
+  const run = await newRun(H, 'w', { task: TASK });
+  await sleep(400); // the run's own debounced flush has landed
+  const lock = new DatabaseSync(path.join(home, 'hub', 'state.db'));
+  lock.exec('PRAGMA busy_timeout = 100');
+  lock.exec('BEGIN IMMEDIATE'); // holds the write lock: the hub's own write transaction gives up after its busy timeout
+  try {
+    const r = await rename(H, run.id, { title: 'Never written', rev: 1 });
+    assert.equal(r.status, 503, JSON.stringify(r.body));
+    assert.match(r.body.error, /could not be saved/);
+    const after = (await H.api(`/api/runs/${run.id}`)).body;
+    assert.deepEqual({ text: after.title.text, rev: after.title.rev, source: after.title.source }, { text: 'Add an audit log for admin actions.', rev: 1, source: 'fallback' }, 'the in-memory title was put back');
+    assert.ok(!after.history.some((h) => h.event === 'renamed'), 'no history entry for a rename that was not stored');
+    assert.match(H.log(), /title not saved/);
+  } finally { lock.exec('ROLLBACK'); lock.close(); }
+  const ok = await rename(H, run.id, { title: 'Written now', rev: 1 });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.body.title.rev, 2);
+  // The reply came after the commit: not even a hard kill loses it.
+  const gone = new Promise((resolve) => H.child.on('exit', resolve));
+  H.child.kill('SIGKILL');
+  await gone;
+  H = await startHub({ home });
+  try {
+    const t = await titleOf(H, run.id);
+    assert.deepEqual({ text: t.text, rev: t.rev, source: t.source }, { text: 'Written now', rev: 2, source: 'manual' });
+    assert.ok((await H.api(`/api/runs/${run.id}`)).body.history.some((h) => h.event === 'renamed'));
+  } finally { await H.stop(); }
+});
+
 // ------------------------------------------------------------------ queue mechanics (no hub process)
 function stubHub() {
   const touched = []; const history = [];
-  const hub = { runs: {}, sessions: {}, log: () => {}, save: () => {}, flush: () => {}, flows: { touch: (r) => touched.push(r.id), history: (r, e) => history.push([r.id, e]) } };
+  const hub = { runs: {}, sessions: {}, log: () => {}, save: () => {}, db: { tx: (fn) => fn(), saveRun: () => {} }, flows: { touch: (r) => touched.push(r.id), history: (r, e) => history.push([r.id, e]) } };
   return { hub, touched, history };
 }
 function controlledLlm() {

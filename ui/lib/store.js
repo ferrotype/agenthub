@@ -55,6 +55,7 @@ export const st = {
   models: null, // launch model choices from /api/launch/models (null until loaded)
   full: {}, // messageId -> { loading, data, error }: whole archived messages (tool input/result) fetched on demand
   taskSums: {}, // runId -> newest task-summary state seen from any source (ops.reconcileTaskSummary)
+  titles: {}, // runId -> the highest title revision seen from any source (ops.reconcileRunTitle)
   runArchive: {}, // runId -> { tab, messages: Page, transcript: Page, open: {} }; Page = { items, hasMore, loading, error, total, sessions }
   unread: loadPref('unread', {}),
   ui: {

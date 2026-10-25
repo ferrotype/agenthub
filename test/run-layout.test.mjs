@@ -851,3 +851,99 @@ test('run title: a new run starts with a fallback title; the generated one arriv
   assert.equal((await mockRun(run.id)).title.rev, 2);
   await fetch(`${mockBase}/api/runs/${run.id}/stop`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
 }));
+
+const postJson = (p, body) => fetch(`${mockBase}${p}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
+/** A fresh mock run whose generated title has landed (rev 2), so nothing else moves its revision during a test. */
+async function namedMockRun(task) {
+  const st = await (await fetch(`${mockBase}/api/state`)).json();
+  const free = st.sessions.filter((x) => x.status !== 'ended' && !x.run).map((x) => x.id);
+  const run = await postJson('/api/runs', { flowId: 'implement-review', bindings: { implementer: free[0], reviewer: free[1] }, params: { task, testCommand: '', maxRounds: 1 } });
+  assert.ok(run.id, `the mock started a run: ${JSON.stringify(run)}`);
+  let cur = run;
+  for (let i = 0; i < 60 && cur.title?.source !== 'generated'; i++) { await sleep(100); cur = await mockRun(run.id); }
+  assert.equal(cur.title.source, 'generated'); assert.equal(cur.title.rev, 2);
+  return cur;
+}
+/** The title revision the page's own store holds for a run once its detail is not loading (the predicate must be synchronous: waitForFunction does not await a promise). */
+async function storedTitleRev(page, id) {
+  await page.evaluate(async () => { window.__st = (await import('/ui/lib/store.js')).st; });
+  const h = await page.waitForFunction((runId) => { const cur = window.__st.runDetails[runId]; return cur?.data && !cur.loading ? (Number(cur.data.title?.rev) || 0) : null; }, id);
+  return h.jsonValue();
+}
+
+test('run title: a detail GET answered late never brings an older title back, and an older save answer never replaces a newer rename', { skip: skipNote }, async () => withPage(mockBase, '#/runs', async (page) => {
+  const run = await namedMockRun('Late reply ordering check for titles.');
+  try {
+  // 1. The first detail GET (revision 2) is held while a rename lands by SSE and the page refetches on its own.
+  let release; const held = new Promise((r) => { release = r; });
+  let first = true;
+  await page.route(`**/api/runs/${run.id}`, async (route) => {
+    if (route.request().method() !== 'GET' || !first) return route.continue();
+    first = false;
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  await openRun(page, run.id);
+  const renamed = await postJson(`/api/runs/${run.id}/title`, { title: 'Renamed while loading', rev: 2 });
+  assert.equal(renamed.title.rev, 3);
+  await page.locator('.run-detail .detail-title', { hasText: 'Renamed while loading' }).waitFor();
+  release();
+  assert.equal(await storedTitleRev(page, run.id), 3, 'the late revision-2 reply was consumed without lowering the title');
+  await page.locator('.run-detail .detail-title', { hasText: 'Renamed while loading' }).waitFor();
+  assert.equal(await page.locator(`.runlist > li[data-key="${run.id}"] .ritem-name`).innerText(), 'Renamed while loading');
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  // 2. A save whose answer (revision 4) arrives after a newer rename (revision 5) closes the editor but changes nothing.
+  let release2; const held2 = new Promise((r) => { release2 = r; });
+  await page.route(`**/api/runs/${run.id}/title`, async (route) => { const response = await route.fetch(); await held2; await route.fulfill({ response }); });
+  await page.getByRole('button', { name: 'Edit title' }).click();
+  const input = page.locator('#run-title-input'); await input.waitFor();
+  await input.fill('First save'); await page.keyboard.press('Enter');
+  for (let i = 0; i < 50 && (await mockRun(run.id)).title.text !== 'First save'; i++) await sleep(100);
+  assert.equal((await mockRun(run.id)).title.rev, 4, 'the mock applied the held save');
+  const second = await postJson(`/api/runs/${run.id}/title`, { title: 'Second save', rev: 4 });
+  assert.equal(second.title.rev, 5);
+  await page.locator(`.runlist > li[data-key="${run.id}"] .ritem-name`, { hasText: 'Second save' }).waitFor();
+  release2();
+  await page.locator('#run-title-input').waitFor({ state: 'detached' });
+  await page.locator('.run-detail .detail-title', { hasText: 'Second save' }).waitFor();
+  assert.equal(await page.locator(`.runlist > li[data-key="${run.id}"] .ritem-name`).innerText(), 'Second save');
+  assert.equal(await storedTitleRev(page, run.id), 5);
+  } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await postJson(`/api/runs/${run.id}/stop`, {}); }
+}));
+
+test('run title: a save still in flight does not close an editor reopened meanwhile; the new draft stays and saves on the revision just written', { skip: skipNote }, async () => withPage(mockBase, '#/runs', async (page) => {
+  const run = await namedMockRun('Slow save versus a reopened editor.');
+  try {
+  let release; const held = new Promise((r) => { release = r; });
+  let once = true;
+  await page.route(`**/api/runs/${run.id}/title`, async (route) => {
+    if (!once) return route.continue();
+    once = false;
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  await openRun(page, run.id);
+  await page.locator('.run-detail .detail-title', { hasText: run.title.text }).waitFor();
+  await page.getByRole('button', { name: 'Edit title' }).click();
+  const input = page.locator('#run-title-input'); await input.waitFor();
+  await input.fill('Slow save'); await page.keyboard.press('Enter');
+  for (let i = 0; i < 50 && (await mockRun(run.id)).title.text !== 'Slow save'; i++) await sleep(100);
+  assert.equal((await mockRun(run.id)).title.rev, 3, 'the mock applied the save whose answer is held');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.locator('#run-title-input').waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'Edit title' }).click();
+  await input.waitFor();
+  await input.fill('Draft typed meanwhile');
+  release();
+  // The list already shows the held save (the mock's live event), so wait for the answer itself: Save is busy until it lands.
+  await page.locator('.title-edit button[type=submit]:not([disabled])').waitFor();
+  assert.equal(await page.locator(`.runlist > li[data-key="${run.id}"] .ritem-name`).innerText(), 'Slow save');
+  assert.equal(await page.locator('#run-title-input').count(), 1, 'the reopened editor is still open');
+  assert.equal(await input.inputValue(), 'Draft typed meanwhile', 'with its draft');
+  await page.keyboard.press('Enter');
+  await page.locator('.run-detail .detail-title', { hasText: 'Draft typed meanwhile' }).waitFor();
+  assert.equal((await mockRun(run.id)).title.rev, 4, 'saved on the revision the first save produced: no conflict');
+  } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await postJson(`/api/runs/${run.id}/stop`, {}); }
+}));

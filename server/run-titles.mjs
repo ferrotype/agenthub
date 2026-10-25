@@ -178,7 +178,7 @@ export class RunTitles {
   /**
    * POST /api/runs/:id/title: the owner names the run. `rev` is the title revision the client was
    * editing; a different current one is a 409 that carries the current title. Any run status.
-   * Returns { title } or { error, status, title? }.
+   * Returns { title } once the write is committed, or { error, status, title? } (503 when it is not).
    */
   rename(runId, { title, rev } = {}) {
     const run = this.hub.runs[runId];
@@ -188,10 +188,18 @@ export class RunTitles {
     if (error) return fail(400, error);
     const cur = this.stored(run);
     if (cur.rev !== rev) return { ...fail(409, `the title changed meanwhile (now “${cur.text}”); save again to replace it`), title: this.stateFor(run) };
+    const before = { title: run.title, history: Array.isArray(run.history) ? [...run.history] : null };
     run.title = { text, source: 'manual', rev: cur.rev + 1, updatedAt: Date.now(), ...(cur.generation ? { generation: cur.generation } : {}) };
-    this.jobs.delete(run.id); // a queued or running generation finds the rev changed and drops its result
     this.hub.flows.history(run, { event: 'renamed', note: `Title set to “${text}” by the owner${cur.text !== text ? ` (was “${cur.text}”)` : ''}` });
-    this.hub.flush(); // durable before the reply: a manual title survives whatever happens next
+    // Committed before the reply, or not at all: the debounced flush retries failed writes quietly, which
+    // is no basis for a success answer. A failed commit puts the run and its history back as they were.
+    try { this.hub.db.tx(() => this.hub.db.saveRun(run)); } catch (err) {
+      run.title = before.title;
+      if (before.history) run.history.splice(0, run.history.length, ...before.history);
+      this.hub.log(`run ${run.id}: title not saved: ${err.message}`);
+      return fail(503, `the title could not be saved: ${err.message}`);
+    }
+    this.jobs.delete(run.id); // a queued or running generation finds the rev changed and drops its result
     this.hub.flows.touch(run);
     return { title: this.stateFor(run) };
   }

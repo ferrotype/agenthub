@@ -1283,6 +1283,7 @@ server.listen(PORT, HOST, async () => {
   hub.syncCodexThreads();
   setInterval(() => hub.syncCodexThreads(), 30_000).unref();
   setInterval(() => hub.checkStalls(), 60_000).unref();
+  setInterval(() => hub.brain.refreshActive().catch((err) => hub.log(`brain: refresh failed: ${err.message}`)), 15_000).unref();
   if (MIGRATION_NOTE) hub.log(MIGRATION_NOTE);
   hub.llm.init().then(() => { hub.emit('state', { reason: 'llm' }); if (hub.llm.enabled) hub.brain.markDirty(); });
   hub.refreshRepos().catch(() => {});

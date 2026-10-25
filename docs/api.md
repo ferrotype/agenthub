@@ -111,6 +111,25 @@ Ordering: compare `epoch` first, then `rev`. `epoch` is when the serving hub pro
 * **Final output:** nonempty Stop-hook text is kept as a transcript cache copy (`source: "stop-hook"`) for bound sessions, even if the transcript never flushes it. An actually delivered terminal prompt also associates the next Stop reply with its ended run (`meta.runId`, `meta.completionPromptId`), so that reply receives the same archive and summary handling. This single-use association survives hub restarts. A fingerprint of the exact delivered payload (including batched instructions and archive references) recognizes a Codex `UserPromptSubmit` echo without treating it as a new task. A different prompt, session restart/end, interruption, another delivered instruction or binding to another active run prevents an unrelated reply from inheriting it. It does not retroactively reassign older archived messages. Empty/missing Stop text stays empty, is labelled **Reply unavailable**, and is never guessed from intermediate transcript commentary.
 * **Message labels:** the UI uses `source: "hub"` plus `meta.runId` and `meta.type` (`step`, `kickoff`, `final`) for automatic **Flow prompt / Flow handoff / Flow completion** labels. `meta.step` identifies the step; `meta.from` identifies the handoff sender, resolved against binding history for its role. `type: "manual"` and `from: "ui"` are coordinator messages. Launcher READY instructions persist `meta.launchPrompt: true`, `meta.runId` and `meta.role` and display as **Startup prompt**. Other hook user rows, including historical ones without that metadata, display as **Prompt**: hooks do not establish human authorship. Text containing `[agent-hub]` alone never determines provenance. Automatic flow originals use expandable two-line previews, including short completion instructions and unsummarized handoffs. Queued transports are persisted before delivery; `deliveredAt` is authoritative even in older records that retain an outbox transport. Cancelled/superseded instructions are not presented as injected. Delivery updates reach open views without incrementing unread counts. Full metadata and originals remain in the archive; compact labels do not replace them.
 
+### Rolling session summaries and notifications
+
+Session summaries refresh after a completed turn or `POST /api/sessions/:id/summarize`.
+Long-running working sessions also refresh in the background when new activity is newer than
+the summary: a 15-second scheduler selects one job at a time, with a two-minute minimum per
+session and the same backoff after failures. Idle, ended, helper and unchanged sessions are not
+polled for summaries. Input includes the recent conversation, up to twelve tool descriptions,
+up to four assistant progress texts from a bounded transcript tail, and the current flow task/step;
+thinking blocks are excluded. Tool attempts are not evidence that a check passed. Jobs for the
+same session are serialized so a final reply arriving during a refresh gets its own fresh summary.
+`summary.sourceAt` is the snapshot time; `ts` is completion time, and `liveStatus` is the status
+at the snapshot. The conversation displays the current session status separately and marks an
+older summary rather than presenting its inferred state as live status.
+
+Claude's `<task-notification>` wrappers are shown as compact **Agent notification** cards;
+Stop-hook feedback carrying an AgentHub delivery is labelled **Hook delivery**. Full raw text
+remains expandable and archived unchanged. These are presentation labels, not flow provenance:
+**Flow prompt/handoff/completion** labels require the hub's persisted delivery metadata.
+
 ### Transcript entry (`/api/sessions/:id/transcript`, read from disk, both tools)
 ```json
 { "ts": "2026-10-21T21:01:15.000Z", "role": "user" | "assistant" | "tool" | "system", "kind": "text" | "tool_use" | "tool_result" | "thinking" | "event" | "meta", "tool": "Bash", "text": "…", "isError": false }

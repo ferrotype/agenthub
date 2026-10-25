@@ -534,6 +534,9 @@ h3.sec-title { font-size: 13px; }
 .msg-body { font-size: 13.5px; line-height: 1.62; overflow-wrap: anywhere; }
 .msg-body.is-clamped { max-height: 19em; overflow: hidden; -webkit-mask-image: linear-gradient(180deg, #000 72%, transparent); mask-image: linear-gradient(180deg, #000 72%, transparent); }
 .msg-more { margin-top: 6px; }
+.msg-notification { margin-top: 6px; color: var(--text-2); }
+.msg-notification > summary { cursor: pointer; font-size: 12px; }
+.msg-notification .msg-body { margin-top: 8px; }
 .msg-user { border-color: var(--line-strong); background: var(--surface-2); }
 .msg-assistant { border-color: color-mix(in srgb, var(--agent-c) 30%, var(--line)); }
 .msg-partner { border-style: dashed; border-color: color-mix(in srgb, var(--agent-c) 55%, var(--line)); background: color-mix(in srgb, var(--agent-c) 5%, var(--surface)); }

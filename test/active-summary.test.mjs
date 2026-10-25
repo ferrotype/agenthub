@@ -1,0 +1,96 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Brain, ACTIVE_SUMMARY_INTERVAL_MS as INTERVAL } from '../server/brain.mjs';
+import { agentNotification, summaryIsStale, messagePresentation } from '../ui/lib/message.js';
+
+function fixture() {
+  let at = 1_000_000;
+  const session = { id: 'claude:active', agent: 'claude', status: 'working', lastEventAt: at - 1,
+    messages: [{ id: 1, kind: 'assistant', text: 'READY' }, { id: 2, kind: 'tool', text: 'Bash: compare responsive layouts' }],
+    summary: { ts: at - INTERVAL - 1, headline: 'Waiting for instructions', state: 'idle' } };
+  const calls = [], hub = { sessions: { [session.id]: session }, runs: {}, save() {}, emit() {}, alert() {}, log() {} };
+  const llm = { enabled: true, modelSpec: 'test/summary', async askJson(prompt) { calls.push(prompt); return { headline: 'Comparing layouts', state: 'implementing', summary: 'Responsive work is in progress.' }; } };
+  const brain = new Brain(hub, llm, { clock: () => at });
+  brain.markDirty = () => {};
+  return { session, calls, hub, llm, brain, tick: (ms) => { at += ms; return at; } };
+}
+
+test('an active turn refreshes without Stop; includes tool activity, task and assistant progress, excludes thinking', async (t) => {
+  const f = fixture(), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'active-summary-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  f.session.transcriptPath = path.join(dir, 'transcript.jsonl');
+  fs.writeFileSync(f.session.transcriptPath, JSON.stringify({ type: 'assistant', message: { content: [
+    { type: 'text', text: 'Checking 320px overflow next.' }, { type: 'thinking', thinking: 'PRIVATE_REASONING_EXCLUDED' },
+  ] } }) + '\n');
+  f.session.runId = 'run'; f.hub.runs.run = { step: 'implement', params: { task: 'Match the captured design' } };
+  await f.brain.refreshActive();
+  assert.equal(f.calls.length, 1);
+  assert.match(f.calls[0], /compare responsive layouts/);
+  assert.match(f.calls[0], /Checking 320px overflow/);
+  assert.match(f.calls[0], /Current flow step: implement/);
+  assert.match(f.calls[0], /Match the captured design/);
+  assert.doesNotMatch(f.calls[0], /PRIVATE_REASONING_EXCLUDED/);
+  assert.equal(f.session.summary.liveStatus, 'working');
+  assert.equal(f.session.summary.sourceAt, 1_000_000);
+});
+
+test('active summaries are throttled and unchanged or idle sessions are not refreshed', async () => {
+  const f = fixture(); await f.brain.refreshActive();
+  f.session.lastEventAt = f.tick(1000);
+  await f.brain.refreshActive(); assert.equal(f.calls.length, 1);
+  f.tick(INTERVAL); await f.brain.refreshActive(); assert.equal(f.calls.length, 2);
+  f.tick(INTERVAL); await f.brain.refreshActive(); assert.equal(f.calls.length, 2, 'no new activity');
+  f.session.lastEventAt = f.tick(1); f.session.status = 'idle';
+  await f.brain.refreshActive(); assert.equal(f.calls.length, 2);
+  f.session.status = 'working'; f.session.helper = true;
+  await f.brain.refreshActive(); assert.equal(f.calls.length, 2);
+  f.session.helper = false; f.llm.enabled = false;
+  await f.brain.refreshActive(); assert.equal(f.calls.length, 2);
+});
+
+test('one active summary job at a time, with failure backoff', async () => {
+  const f = fixture(); let release;
+  f.llm.askJson = async (prompt) => { f.calls.push(prompt); await new Promise((r) => { release = r; }); throw Error('offline'); };
+  const first = f.brain.refreshActive();
+  await f.brain.refreshActive(); assert.equal(f.calls.length, 1);
+  release(); await first;
+  await f.brain.refreshActive(); assert.equal(f.calls.length, 1, 'failed requests do not retry every poll');
+  f.llm.askJson = async (prompt) => { f.calls.push(prompt); return { headline: 'Recovered' }; };
+  f.tick(INTERVAL); await f.brain.refreshActive(); assert.equal(f.calls.length, 2);
+});
+
+test('a final response arriving during a summary gets a fresh summary after the in-flight one', async () => {
+  const f = fixture(); let release;
+  f.llm.askJson = async (prompt) => { f.calls.push(prompt); if (f.calls.length === 1) await new Promise((r) => { release = r; }); return { headline: f.calls.length === 1 ? 'Working' : 'Work finished' }; };
+  const first = f.brain.summarize(f.session);
+  f.session.messages.push({ id: 3, kind: 'assistant', text: 'Finished and verified the change.' });
+  f.session.status = 'idle'; f.session.lastEventAt = f.tick(100);
+  const final = f.brain.summarize(f.session);
+  release(); await Promise.all([first, final]);
+  assert.equal(f.calls.length, 2);
+  assert.match(f.calls[1], /Finished and verified the change/);
+  assert.equal(f.session.summary.headline, 'Work finished');
+});
+
+test('notification formatting does not infer flow provenance from a quoted prefix', () => {
+  const text = '<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>Stop hook blocking error from command "Stop": [agent-hub] Read the complete instruction.</system-reminder>';
+  const m = { kind: 'user', text };
+  assert.equal(agentNotification(m, 'claude').label, 'Hook delivery');
+  assert.equal(agentNotification(m, 'codex'), null);
+  assert.equal(agentNotification({ ...m, text: 'Please explain this quote: ' + text }, 'claude'), null);
+  assert.equal(agentNotification({ ...m, text: '[agent-hub] a human quote' }, 'claude'), null);
+  assert.equal(messagePresentation(m).automatic, false, 'formatting is not persisted flow attribution');
+  assert.equal(agentNotification({ ...m, text: '<task-notification><summary>Background check completed</summary></task-notification>' }, 'claude').label, 'Agent notification');
+});
+
+test('summary freshness compares source time and live state, not the old inferred idle label', () => {
+  const s = { status: 'working', statusAt: 300, lastEventAt: 400, summary: { ts: 100, state: 'idle' } };
+  assert.equal(summaryIsStale(s, INTERVAL + 101), true);
+  s.summary = { ts: 390, sourceAt: 380, liveStatus: 'working' };
+  assert.equal(summaryIsStale(s, 401), false);
+  s.status = 'idle'; s.statusAt = 410;
+  assert.equal(summaryIsStale(s, 411), true);
+});

@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { selectTask } from '../lib/task.js';
+import { selectTask, fallbackTitle, normalizeTitle } from '../lib/task.js';
 import { emptyCheckState, applyChecks, checkKey, waiveCheck, openFailures } from '../../server/checks.mjs';
 
 // ------------------------------------------------------------------ options
@@ -312,6 +312,7 @@ function seedRuns() {
     bindings: { implementer: S1, reviewer: S2 },
     params: { task: TASK_R1, testCommand: 'npm test -- limiter', maxRounds: 5, postToGithub: true },
     taskSum: { status: 'done', text: TASK_R1_SUMMARY, field: 'task', model: LLM_MODEL, sourceChars: TASK_R1.length, attempts: 1, ts: ago(41) },
+    title: { text: 'Per-key token-bucket rate limiting', source: 'generated', rev: 2, updatedAt: ago(41), generation: { status: 'done', attempts: 1, model: LLM_MODEL, inputKey: 'mock-r1', ts: ago(41) } },
     step: 'review', expecting: { stepId: 'review', sessionId: S2 }, visits: { implement: 1, review: 2, fix: 1 },
     createdAt: ago(42), endedAt: null, outcome: null,
     history: [
@@ -333,6 +334,7 @@ function seedRuns() {
     id: 'r2', flowId: 'implement-review', flow: structuredClone(flow), status: 'done', hold: true,
     bindings: { implementer: S4, reviewer: S5 },
     params: { task: TASK_R2, testCommand: 'pnpm test checkout', maxRounds: 4, postToGithub: false },
+    title: { text: 'Checkout address autocomplete', source: 'manual', rev: 3, updatedAt: ago(98) },
     step: 'finish', expecting: null, visits: { implement: 1, review: 2, fix: 1, finish: 1 },
     createdAt: ago(190), endedAt: ago(100), outcome: 'approved',
     artifacts: {
@@ -574,8 +576,39 @@ function requestTaskSummary(r, retry) {
   }, 500);
   return { summary: taskSummaryOf(r) };
 }
-const runSummaryView = (r) => { const { flow, history, taskSum, ...rest } = r; return { ...rest, taskSummary: taskSummaryOf(r) }; };
-const runFullView = (r) => { const { taskSum, ...rest } = r; return { ...rest, flow: r.flow || flows.get(r.flowId) || null, taskSummary: taskSummaryOf(r) }; };
+/** Mock of the hub's run title (server/run-titles.mjs): a stored one, else the fallback a hub computes for runs recorded before titles existed (rev 0). */
+function titleOf(r) {
+  if (r.title) return r.titleJob ? { ...r.title, generation: { status: 'pending', attempts: r.title.generation?.attempts || 0 } } : r.title;
+  return { text: fallbackTitle({ task: selectTask(r.params)?.text, flowName: (r.flow || flows.get(r.flowId))?.name || r.flowId, id: r.id }), source: 'fallback', rev: 0, updatedAt: null };
+}
+function generateTitle(r, delay = 600) {
+  const t = selectTask(r.params);
+  if (!t || t.empty || !llm.enabled || titleOf(r).source === 'manual') return false;
+  const rev = titleOf(r).rev;
+  r.titleJob = true;
+  setTimeout(() => {
+    r.titleJob = false;
+    if (titleOf(r).rev !== rev || titleOf(r).source === 'manual') return; // renamed meanwhile: the result is dropped
+    const words = t.text.split(/\s+/).filter(Boolean).slice(0, 5).join(' ').replace(/[.,;:]+$/, '');
+    r.title = { text: `Mock title: ${words}`, source: 'generated', rev: rev + 1, updatedAt: now(), generation: { status: 'done', attempts: (r.title?.generation?.attempts || 0) + 1, model: LLM_MODEL, inputKey: `mock-${r.id}`, ts: now() } };
+    emit('run', runFullView(r));
+  }, delay);
+  return true;
+}
+function renameRun(r, body) {
+  if (!Number.isInteger(body.rev) || body.rev < 0) throw new HttpError(400, 'rev (the title revision being edited) is required');
+  const { text, error } = normalizeTitle(body.title);
+  if (error) throw new HttpError(400, error);
+  const cur = titleOf(r);
+  if (cur.rev !== body.rev) return { status: 409, body: { error: `the title changed meanwhile (now “${cur.text}”); save again to replace it`, title: cur } };
+  r.title = { text, source: 'manual', rev: cur.rev + 1, updatedAt: now(), ...(cur.generation ? { generation: cur.generation } : {}) };
+  r.titleJob = false;
+  pushHistory(r, { event: 'renamed', note: `Title set to “${text}” by the owner${cur.text !== text ? ` (was “${cur.text}”)` : ''}` });
+  emit('run', runFullView(r));
+  return { status: 200, body: { title: titleOf(r) } };
+}
+const runSummaryView = (r) => { const { flow, history, taskSum, titleJob, ...rest } = r; return { ...rest, title: titleOf(r), taskSummary: taskSummaryOf(r) }; };
+const runFullView = (r) => { const { taskSum, titleJob, ...rest } = r; return { ...rest, flow: r.flow || flows.get(r.flowId) || null, title: titleOf(r), taskSummary: taskSummaryOf(r) }; };
 function repoView(r) {
   const worktrees = r.worktrees.map((w) => ({
     ...w,
@@ -785,6 +818,8 @@ function createRun({ flowId, bindings = {}, params = {}, hold, launch = {}, work
     createdAt: now(), endedAt: null, outcome: null, history: [], launch: Object.keys(fresh).length ? {} : null,
     workspace: plan ? { mode: plan.mode, root: plan.root, repoName: plan.repoName, base: plan.base, baseCommit: plan.baseCommit, trees: plan.trees.map((t) => ({ roles: t.roles, branch: t.branch, path: t.path, state: 'created', createdAt: now() })) } : null,
   };
+  run.title = { text: fallbackTitle({ task: selectTask(merged)?.text, flowName: flow.name, id }), source: 'fallback', rev: 1, updatedAt: now() };
+  generateTitle(run);
   for (const [role, L] of Object.entries(fresh)) {
     if (L.assisted) {
       const token = `agenthub-launch:${hex(16)}`;
@@ -1140,6 +1175,13 @@ async function route(req, res, url) {
       lines: Array.from({ length: end - start + 1 }, (_, i) => ({ n: start + i, text: start + i === from ? '  mailbox.post(event); // mock source' : '  // mock context', hit: start + i >= from && start + i <= to })) });
   }
   if ((m = p.match(/^\/api\/runs\/([^/]+)\/task-summary$/)) && M === 'POST') { const body = await readJson(req); return send(res, 200, requestTaskSummary(getRun(m[1]), !!body.retry)); }
+  if ((m = p.match(/^\/api\/runs\/([^/]+)\/title$/)) && M === 'POST') { const r = renameRun(getRun(m[1]), await readJson(req)); return send(res, r.status, r.body); }
+  if ((m = p.match(/^\/api\/runs\/([^/]+)\/title\/generate$/)) && M === 'POST') {
+    const r = getRun(m[1]);
+    if (titleOf(r).source === 'manual') throw new HttpError(409, 'this run was named by hand; edit the title instead');
+    if (!generateTitle(r, 300)) throw new HttpError(409, llm.enabled ? 'this run has no task to name it from' : 'llm disabled: the mock LLM is off');
+    return send(res, 200, { title: titleOf(r) });
+  }
   if ((m = p.match(/^\/api\/runs\/([^/]+)\/summaries$/)) && M === 'GET') { getRun(m[1]); return send(res, 200, { items: [], hasMore: false, next: { since: Number(url.searchParams.get('since')) || 0, sinceId: Number(url.searchParams.get('sinceId')) || 0 } }); }
   if ((m = p.match(/^\/api\/messages\/(\d+)$/)) && M === 'GET') {
     for (const sx of sessions.values()) { const x = sx.messages.find((y) => y.id === Number(m[1])); if (x) return send(res, 200, { ...archived(x, sx), sessionId: sx.id }); }

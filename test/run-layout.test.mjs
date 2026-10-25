@@ -217,7 +217,8 @@ test('Messages: flow provenance, final replies outside folded tools, compact sum
 
 // ------------------------------------------------------------------ header and default visibility
 test('run header: compact, the observed model and state of every role visible, no paths or diagnostics above the tabs', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
-  await page.locator('.run-detail .detail-title', { hasText: 'Implement → review loop' }).waitFor();
+  await page.locator('.run-detail .detail-title', { hasText: 'Per-key token-bucket rate limiting' }).waitFor();
+  assert.match(await page.locator('.run-detail .detail-flow').innerText(), /^Implement → review loop$/, 'the flow name stays beside the title');
   assert.equal(await selectedTab(page), 'messages', 'Messages is the default tab');
   assert.deepEqual(await page.locator('.run-tabs [role=tab]').evaluateAll((l) => l.map((t) => [t.dataset.v, t.tabIndex])), [['messages', 0], ['roles', -1], ['task', -1], ['params', -1], ['history', -1], ['flow', -1]], 'six tabs, roving tabindex');
   const strip = page.locator('.rstrip-item');
@@ -756,3 +757,97 @@ test('narrowing the window with focus in the runs list moves focus to the list t
   await page.locator('#runs-list:not([hidden])').waitFor();
   assert.equal(await page.evaluate(() => document.activeElement?.id), 'runs-list-toggle');
 }, { width: 1024 }));
+
+// ------------------------------------------------------------------ run titles
+test('run title: the header, list, overview strip, conversation link and jump search show it; flow name and id stay as metadata', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
+  const r1 = await mockRun('r1');
+  assert.equal(r1.title.text, 'Per-key token-bucket rate limiting');
+  await page.locator('.run-detail .detail-title', { hasText: r1.title.text }).waitFor();
+  const head = page.locator('.run-detail .detail-id');
+  assert.match(await head.locator('.detail-flow').innerText(), /^Implement → review loop$/);
+  assert.match(await head.locator('.mono').innerText(), /^r1$/);
+  assert.equal(await page.locator('.run-detail .detail-title').getAttribute('title'), r1.title.text, 'the whole title is the tooltip');
+  const item = page.locator('.runlist > li[data-key="r1"]');
+  assert.equal(await item.locator('.ritem-name').innerText(), r1.title.text);
+  assert.match(await item.locator('.ritem-flow').innerText(), /^Implement → review loop$/);
+  // r3 has no stored title: its fallback is the first line of its task (computed the same way by a hub and the mock).
+  const r3 = await mockRun('r3');
+  assert.equal(r3.title.source, 'fallback'); assert.equal(r3.title.rev, 0);
+  assert.equal(await page.locator('.runlist > li[data-key="r3"] .ritem-name').innerText(), r3.title.text);
+  // The overview strip and the implementer's conversation link.
+  await page.goto(`${mockBase}/#/overview`);
+  await page.locator('.runstrip[data-key="r1"] .runstrip-name', { hasText: r1.title.text }).waitFor();
+  assert.match(await page.locator('.runstrip[data-key="r1"] .runstrip-flow').innerText(), /^Implement → review loop$/);
+  await page.goto(`${mockBase}/#/conversations/${encodeURIComponent(r1.bindings.implementer)}`);
+  await page.locator('.runctx-text', { hasText: r1.title.text }).waitFor();
+  // Jump search finds the run by its title, and still by its flow name and id.
+  await page.keyboard.press('Meta+k');
+  await page.locator('[data-palette-input]').fill('token-bucket');
+  await page.locator('.pal-item .pal-title', { hasText: r1.title.text }).first().waitFor();
+  await page.locator('[data-palette-input]').fill('review loop r1');
+  await page.locator('.pal-item .pal-title', { hasText: r1.title.text }).first().waitFor();
+  await page.keyboard.press('Escape');
+}));
+
+test('run title: Edit title saves with Enter (header, list and history follow), Escape cancels, an empty title is refused inline with the draft kept, a stale save conflicts and the next one replaces; a finished run keeps its outcome', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r2', async (page) => {
+  const before = await mockRun('r2');
+  assert.equal(before.title.source, 'manual');
+  await page.locator('.run-detail .detail-title', { hasText: before.title.text }).waitFor();
+  await page.getByRole('button', { name: 'Edit title' }).click();
+  const input = page.locator('#run-title-input');
+  await input.waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'run-title-input', 'the editor takes focus');
+  assert.equal(await input.inputValue(), before.title.text);
+  await input.fill('  Checkout   autocomplete, round two  ');
+  await page.keyboard.press('Enter');
+  await page.locator('.run-detail .detail-title', { hasText: 'Checkout autocomplete, round two' }).waitFor();
+  assert.equal(await page.locator('#run-title-input').count(), 0, 'the editor closes');
+  assert.equal(await page.locator('.runlist > li[data-key="r2"] .ritem-name').innerText(), 'Checkout autocomplete, round two');
+  const saved = await mockRun('r2');
+  assert.deepEqual({ text: saved.title.text, source: saved.title.source, rev: saved.title.rev, status: saved.status, outcome: saved.outcome }, { text: 'Checkout autocomplete, round two', source: 'manual', rev: before.title.rev + 1, status: 'done', outcome: 'approved' });
+  await page.locator('#runtab-history').click();
+  await page.locator('.hist', { hasText: /Renamed[\s\S]*Title set to “Checkout autocomplete, round two” by the owner/ }).waitFor();
+  // Empty: refused inline; the editor, its focus and the draft stay.
+  await page.getByRole('button', { name: 'Edit title' }).click();
+  await input.waitFor(); await input.fill('   ');
+  await page.keyboard.press('Enter');
+  await page.locator('.title-edit .title-help.err-text', { hasText: /cannot be empty/ }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'run-title-input');
+  assert.equal((await mockRun('r2')).title.text, 'Checkout autocomplete, round two', 'nothing saved');
+  // Escape: cancels, the title is unchanged, focus returns to the Edit action.
+  await input.fill('A draft nobody saves');
+  await page.keyboard.press('Escape');
+  await page.locator('.run-detail .detail-title', { hasText: 'Checkout autocomplete, round two' }).waitFor();
+  assert.equal(await page.locator('#run-title-input').count(), 0);
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Edit title');
+  // Stale: another owner renamed it meanwhile. The save conflicts and shows the current title; the next save replaces it.
+  await page.getByRole('button', { name: 'Edit title' }).click();
+  await input.waitFor();
+  const cur = (await mockRun('r2')).title;
+  const other = await (await fetch(`${mockBase}/api/runs/r2/title`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Renamed elsewhere', rev: cur.rev }) })).json();
+  assert.equal(other.title.rev, cur.rev + 1);
+  await input.fill('My version');
+  await page.keyboard.press('Enter');
+  await page.locator('.title-edit .title-help.err-text', { hasText: /changed meanwhile \(now “Renamed elsewhere”\)/ }).waitFor();
+  assert.equal(await input.inputValue(), 'My version', 'the draft is kept');
+  // The 409 is the expected answer here: Chrome logs it as a failed resource, which is not a page error.
+  const conflict = errors.findIndex((e) => /status of 409/.test(e));
+  assert.ok(conflict >= 0, 'the stale save was refused by the mock');
+  errors.splice(conflict, 1);
+  await page.keyboard.press('Enter');
+  await page.locator('.run-detail .detail-title', { hasText: 'My version' }).waitFor();
+  assert.equal((await mockRun('r2')).title.rev, cur.rev + 2);
+}));
+
+test('run title: a new run starts with a fallback title; the generated one arrives live in the header and the list', { skip: skipNote }, async () => withPage(mockBase, '#/runs', async (page) => {
+  const st = await (await fetch(`${mockBase}/api/state`)).json();
+  const free = st.sessions.filter((x) => x.status !== 'ended' && !x.run).map((x) => x.id);
+  const task = 'Migrate the settlement worker to the new queue.\n\nKeep idempotency keys stable across retries.';
+  const run = await (await fetch(`${mockBase}/api/runs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ flowId: 'implement-review', bindings: { implementer: free[0], reviewer: free[1] }, params: { task, testCommand: '', maxRounds: 2 } }) })).json();
+  assert.deepEqual({ text: run.title.text, source: run.title.source, rev: run.title.rev }, { text: 'Migrate the settlement worker to the new queue.', source: 'fallback', rev: 1 });
+  await openRun(page, run.id);
+  await page.locator('.run-detail .detail-title', { hasText: 'Mock title: Migrate the settlement worker to' }).waitFor();
+  assert.equal(await page.locator(`.runlist > li[data-key="${run.id}"] .ritem-name`).innerText(), 'Mock title: Migrate the settlement worker to');
+  assert.equal((await mockRun(run.id)).title.rev, 2);
+  await fetch(`${mockBase}/api/runs/${run.id}/stop`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+}));

@@ -23,6 +23,7 @@ import { Brain } from './brain.mjs';
 import { LLM } from './llm.mjs';
 import { MessageSummaries } from './summaries.mjs';
 import { TaskSummaries } from './task-summaries.mjs';
+import { RunTitles } from './run-titles.mjs';
 import { observedModel, modelCatalog } from './models.mjs';
 import { readTranscript, ingestTranscript, recordStopEntry } from './transcript.mjs';
 import { providers as launchProviders, which } from './launch.mjs';
@@ -136,6 +137,7 @@ class Hub {
     this.brain = new Brain(this, this.llm);
     this.summaries = new MessageSummaries(this, this.llm);
     this.taskSummaries = new TaskSummaries(this, this.llm);
+    this.runTitles = new RunTitles(this, this.llm);
     this.flows = new FlowEngine(this, this.brain, {
       userDir: path.join(HOME, 'flows'),
       // Launched sessions use this checkout's hook client: it forwards AGENTHUB_LAUNCH_ID, an older installed copy may not.
@@ -1120,7 +1122,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'DELETE') { hub.flows.remove(m[1]); return send(res, 200, { ok: true }); }
     }
     if (p === '/api/runs' && req.method === 'GET') return send(res, 200, Object.values(hub.runs).map((r) => hub.flows.publicRun(r)).sort((a, b) => b.createdAt - a.createdAt));
-    if (p === '/api/runs' && req.method === 'POST') { const run = await hub.flows.start(await json(req)); hub.taskSummaries.onStarted(run); return send(res, 200, hub.flows.publicRun(run)); }
+    if (p === '/api/runs' && req.method === 'POST') { const run = await hub.flows.start(await json(req)); hub.taskSummaries.onStarted(run); hub.runTitles.onStarted(run); return send(res, 200, hub.flows.publicRun(run)); }
     if (p === '/api/launch/providers' && req.method === 'GET') return send(res, 200, launchProviders({ home: os.homedir() }));
     if (p === '/api/launch/models' && req.method === 'GET') {
       const seen = { claude: [], codex: [] };
@@ -1153,6 +1155,15 @@ const server = http.createServer(async (req, res) => {
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/task-summary$/)) && req.method === 'POST') {
       const body = await json(req);
       const r = hub.taskSummaries.request(m[1], { retry: !!body.retry });
+      return r.error ? send(res, r.status || 400, { error: r.error }) : send(res, 200, r);
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/title$/)) && req.method === 'POST') {
+      const body = await json(req);
+      const r = hub.runTitles.rename(m[1], { title: body.title, rev: body.rev });
+      return r.error ? send(res, r.status || 400, { error: r.error, ...(r.title ? { title: r.title } : {}) }) : send(res, 200, r);
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/title\/generate$/)) && req.method === 'POST') {
+      const r = hub.runTitles.generate(m[1]);
       return r.error ? send(res, r.status || 400, { error: r.error }) : send(res, 200, r);
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/summaries$/)) && req.method === 'GET') {

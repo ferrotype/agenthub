@@ -7,12 +7,12 @@ import { html, raw, cls } from '../lib/html.js';
 import { icon } from '../lib/icons.js';
 import { md } from '../lib/md.js';
 import * as F from '../lib/format.js';
-import { selectTask, paramLabel } from '../lib/task.js';
+import { selectTask, paramLabel, normalizeTitle } from '../lib/task.js';
 import { retrySummary } from '../lib/retry.js';
 import { messagePresentation, senderRole, agentNotification } from '../lib/message.js';
-import { st, invalidate, sessionById, runById, flowForRun, toast, isBusy, savePref } from '../lib/store.js';
+import { st, invalidate, sessionById, runById, flowForRun, runTitle, toast, isBusy, setBusy, savePref } from '../lib/store.js';
 import { api, enc, token as apiToken } from '../lib/api.js';
-import { attempt, loadRun, refreshSoon, runArchive, loadRunArchive, requestSummary, requestTaskSummary } from '../lib/ops.js';
+import { attempt, loadRun, refreshSoon, runArchive, loadRunArchive, requestSummary, requestTaskSummary, applyRunTitle } from '../lib/ops.js';
 import { agentMark, btn, chip, empty, secHead, sessionChip, skeleton, timeAgo, lamp, transportChip, runHref, convHref, modelInfo, helpTip } from './components.js';
 import { flowDiagram, pipelineStrip, routesText, roleLabel } from './diagram.js';
 import { openDialog, openStartRun } from './dialogs.js';
@@ -158,13 +158,14 @@ export function runItem(r, selected, { ctx = 'rl' } = {}) {
   const open = !!st.ui.runs.expanded[r.id];
   const kidsId = domId(ctx, 'agents', r.id);
   const roles = runRoles(r, flow);
+  const title = runTitle(r);
   return html`<li data-key="${r.id}" class="ritem-li">
     <div class="ritem-row">
       <button type="button" class="ritem-disc" data-act="run-expand" data-id="${r.id}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${kidsId}" aria-label="${`${open ? 'Hide' : 'Show'} the agents of run ${r.id}`}" title="${`${open ? 'Hide' : 'Show'} its ${F.plural(roles.length, 'agent')}`}">${icon(open ? 'chevD' : 'chevR', 14)}</button>
       <a class="${cls('ritem', selected && 'is-active', `rs-${r.status}`)}" href="${runHref(r.id)}"${selected ? raw(' aria-current="page"') : ''}>
-        <span class="ritem-top">${lamp(RUN_LAMP[r.status] || 'idle')}<span class="ritem-name" title="${flow?.name || r.flowId}">${flow?.name || r.flowId}</span><span class="mono dim">${r.id}</span><span class="grow"></span>${statusChip(r)}</span>
+        <span class="ritem-top">${lamp(RUN_LAMP[r.status] || 'idle')}<span class="ritem-name" title="${title}">${title}</span><span class="mono dim">${r.id}</span><span class="grow"></span>${statusChip(r)}</span>
         ${task ? html`<span class="ritem-task" title="${F.clip(task, 600)}">${F.clip(task, 110)}</span>` : ''}
-        <span class="ritem-sub">${repo ? html`<span class="ritem-repo" title="${repo.path || ''}">${icon('repos', 12)}${repo.name}</span>` : ''}<span>${r.status === 'starting' ? 'launching sessions' : r.status === 'running' ? `at ${step?.label || r.step || '?'}` : r.step ? `ended at ${step?.label || r.step}` : 'ended before its first step'}</span><span class="ritem-cast">${Object.values(F.obj(r.bindings)).map((sid) => agentMark(sessionById(sid)?.agent))}</span><span class="grow"></span><time title="${F.stamp(r.createdAt)}">${F.clock(r.createdAt)} · ${F.rel(r.createdAt)}</time></span>
+        <span class="ritem-sub"><span class="ritem-flow" title="Flow">${flow?.name || r.flowId}</span>${repo ? html`<span class="ritem-repo" title="${repo.path || ''}">${icon('repos', 12)}${repo.name}</span>` : ''}<span>${r.status === 'starting' ? 'launching sessions' : r.status === 'running' ? `at ${step?.label || r.step || '?'}` : r.step ? `ended at ${step?.label || r.step}` : 'ended before its first step'}</span><span class="ritem-cast">${Object.values(F.obj(r.bindings)).map((sid) => agentMark(sessionById(sid)?.agent))}</span><span class="grow"></span><time title="${F.stamp(r.createdAt)}">${F.clock(r.createdAt)} · ${F.rel(r.createdAt)}</time></span>
       </a>
     </div>
     <ul class="ritem-kids" id="${kidsId}" aria-label="${`Agents of run ${r.id}`}"${open ? '' : raw(' hidden')}>${open ? (roles.length ? roles.map((role) => runKid(r, flow, role)) : html`<li class="rkid dim">No roles.</li>`) : ''}</ul>
@@ -179,7 +180,7 @@ export function filteredRuns() {
     if (filter === 'finished' && !FINISHED.has(r.status)) return false;
     if (!words.length) return true;
     const flow = flowForRun(r);
-    const hay = [r.id, r.flowId, flow?.name, r.status, r.outcome, runTask(r), runRepo(r)?.name, runRepo(r)?.path, ...Object.values(F.obj(r.bindings)).map((sid) => { const s = sessionById(sid); return s ? `${F.sessionTitle(s)} ${s.topic?.label || ''}` : sid; })].filter(Boolean).join(' ').toLowerCase();
+    const hay = [r.id, r.flowId, flow?.name, runTitle(r), r.status, r.outcome, runTask(r), runRepo(r)?.name, runRepo(r)?.path, ...Object.values(F.obj(r.bindings)).map((sid) => { const s = sessionById(sid); return s ? `${F.sessionTitle(s)} ${s.topic?.label || ''}` : sid; })].filter(Boolean).join(' ').toLowerCase();
     return words.every((w) => hay.includes(w));
   });
 }
@@ -638,6 +639,32 @@ function archiveSection(run) {
 }
 
 // ------------------------------------------------------------------ actions bar + composer
+/**
+ * The run's title in the header, with the flow name and the run id beside it as metadata: the hub's
+ * title (generated, named by hand, or its fallback) and an Edit action, or the inline editor —
+ * Enter saves, Escape cancels, a refused save keeps the draft and says why.
+ */
+function titleBlock(run, flow) {
+  const title = runTitle(run);
+  const edit = st.ui.runs.titleEdit[run.id];
+  const gen = run.title?.generation;
+  const meta = html`<span class="detail-flow" title="Flow">${flow?.name || run.flowId}</span><span class="mono dim">${run.id}</span>${statusChip(run)}`;
+  if (!edit) {
+    return html`<h2 id="run-title" class="detail-title" title="${title}">${title}</h2>${btn('', { act: 'run-title-edit', data: { id: run.id }, ic: 'edit', size: 'sm', variant: 'ghost', title: 'Edit title', extra: 'title-edit-btn' })}${gen?.status === 'pending' ? html`<span class="title-naming dim" role="status" title="The hub's LLM is naming this run">${icon('refresh', 13, 'spin')}<span class="sr-only">Naming this run…</span></span>` : ''}${meta}`;
+  }
+  const draft = st.ui.runs.titleDraft[run.id] ?? title;
+  const src = run.title?.source;
+  const hint = src === 'manual' ? 'Named by hand.' : src === 'generated' ? "Named by the hub's LLM; a title you type replaces it for good." : 'From the task; a title you type is kept for good.';
+  return html`<h2 id="run-title" class="sr-only">${title}</h2>
+    <form class="title-edit" data-submit="run-title-save" data-escape="run-title-cancel" data-id="${run.id}" novalidate>
+      <label class="sr-only" for="run-title-input">Run title</label>
+      <input id="run-title-input" class="input title-input" type="text" data-bind="ui.runs.titleDraft" data-bind-key="${run.id}" value="${draft}" autocomplete="off" spellcheck="false" aria-invalid="${edit.error ? 'true' : 'false'}" aria-describedby="run-title-help">
+      ${btn('Save', { type: 'submit', size: 'sm', variant: 'primary', busyKey: `title:${run.id}` })}
+      ${btn('Cancel', { act: 'run-title-cancel', data: { id: run.id }, size: 'sm' })}
+      <p id="run-title-help" class="${cls('title-help', edit.error && 'err-text')}" role="${edit.error ? 'alert' : 'note'}">${edit.error || `${hint} Enter saves, Escape cancels.`}</p>
+    </form>${meta}`;
+}
+
 function runActions(run, flow) {
   if (run.status === 'starting') return html`<div class="run-actions">${btn('Stop run', { act: 'run-stop', data: { id: run.id }, ic: 'stop', size: 'sm', variant: 'danger', busyKey: `stop:${run.id}`, title: 'Stops the run and the sessions it launched' })}</div>`;
   if (run.status !== 'running' && run.status !== 'paused') return '';
@@ -855,7 +882,7 @@ function runDetail(run) {
   else panel = html`${archiveSection(run)}${run.status === 'running' || run.status === 'paused' ? messageRole(run, flow) : ''}`;
   return html`<section class="run-detail" aria-labelledby="run-title">
     <header class="detail-head">
-      <div class="detail-id"><h2 id="run-title" class="detail-title">${flow?.name || run.flowId}</h2><span class="mono dim">${run.id}</span>${statusChip(run)}</div>
+      <div class="detail-id">${titleBlock(run, flow)}</div>
       ${runActions(run, flow)}
     </header>
     <p class="detail-desc">${statusLine(run, flow)}</p>
@@ -1020,6 +1047,40 @@ export const runsActions = {
   'task-sum-request': (el) => requestTaskSummary(el.dataset.id),
   'task-sum-retry': (el) => requestTaskSummary(el.dataset.id, { retry: true }),
   'task-view': (el) => { st.ui.runs.taskPlain[el.dataset.id] = el.dataset.v === 'plain'; invalidate(); },
+  'run-title-edit': (el) => {
+    const run = runById(el.dataset.id); if (!run) return;
+    st.ui.runs.titleDraft[run.id] = runTitle(run);
+    st.ui.runs.titleEdit[run.id] = { rev: Number(run.title?.rev) || 0, error: null };
+    st.ui.focus = '#run-title-input';
+    invalidate();
+  },
+  'run-title-cancel': (el) => {
+    const id = el.dataset.id || el.closest?.('form')?.dataset.id; if (!id) return;
+    delete st.ui.runs.titleEdit[id]; delete st.ui.runs.titleDraft[id];
+    st.ui.focus = '.run-detail .title-edit-btn';
+    invalidate();
+  },
+  'run-title-save': async (form) => {
+    const id = form.dataset.id; const e = st.ui.runs.titleEdit[id];
+    if (!e || isBusy(`title:${id}`)) return;
+    const { text, error } = normalizeTitle(st.ui.runs.titleDraft[id]);
+    if (error) { e.error = error; st.ui.focus = '#run-title-input'; invalidate(); return; }
+    setBusy(`title:${id}`, true);
+    try {
+      const r = await api(`/api/runs/${enc(id)}/title`, { method: 'POST', body: { title: text, rev: e.rev } });
+      applyRunTitle(id, r?.title);
+      delete st.ui.runs.titleEdit[id]; delete st.ui.runs.titleDraft[id];
+      st.ui.focus = '.run-detail .title-edit-btn';
+      toast(`Run titled “${r?.title?.text || text}”`, { kind: 'ok' });
+      refreshSoon();
+    } catch (err) {
+      // A stale revision (409) comes back with the current title: it is shown, the draft stays, and the next Save replaces it.
+      const cur = err?.body?.title;
+      if (cur && typeof cur === 'object') { applyRunTitle(id, cur); e.rev = Number(cur.rev) || 0; }
+      e.error = err?.message || String(err);
+      st.ui.focus = '#run-title-input';
+    } finally { setBusy(`title:${id}`, false); }
+  },
   'help-toggle': (el) => { const h = st.ui.help; h[el.dataset.k] = !h[el.dataset.k]; invalidate(); },
   'go-flows': () => { location.hash = '#/flows'; },
   'arch-tab': (el) => { const a = runArchive(el.dataset.run); a.tab = el.dataset.v; if (!a[a.tab].loaded) loadRunArchive(el.dataset.run, a.tab); invalidate(); },

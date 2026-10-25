@@ -313,6 +313,15 @@ export function reconcileTaskSummary(runId, incoming) {
   for (const r of [st.runs.find((x) => x.id === runId), st.runDetails[runId]?.data]) if (r && best) r.taskSummary = best;
 }
 
+/** A run's title changed (a save, or the hub's answer to a stale one): every cache that shows the run gets it. */
+export function applyRunTitle(runId, title) {
+  if (!title || typeof title !== 'object' || typeof title.text !== 'string') return;
+  const listed = st.runs.find((x) => x.id === runId); if (listed) listed.title = title;
+  const det = st.runDetails[runId]?.data; if (det) det.title = title;
+  for (const d of Object.values(st.details)) if (d.data?.runFull?.id === runId) d.data.runFull.title = title;
+  invalidate();
+}
+
 /** Ask the hub for a run's task summary (`retry` asks again after an error or for a new one). */
 export async function requestTaskSummary(runId, { retry = false, quiet = false, epoch = 0 } = {}) {
   st.ui.runs.taskAsked[runId] = { at: Date.now(), epoch };

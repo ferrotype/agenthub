@@ -15,7 +15,7 @@ import { renderOverview, overviewActions, attentionItems } from './views/overvie
 import { renderSessions, sessionsActions, persistSessionFilters } from './views/sessions.js';
 import { renderConversations, conversationsActions, transcriptDrawer } from './views/conversations.js';
 import { renderFlows, flowsActions } from './views/flows.js';
-import { renderRuns, runsActions, filteredRuns, isActiveRun, runTabsKey, runPicked } from './views/runs.js';
+import { renderRuns, runsActions, filteredRuns, isActiveRun, runTabsKey, runPicked, runsListToggle } from './views/runs.js';
 import { toolActions } from './views/tools.js';
 import { renderRepos, reposActions } from './views/repos.js';
 import { renderActivity, activityActions } from './views/activity.js';
@@ -123,7 +123,9 @@ function topbar() {
   const attn = attentionItems().length;
   const dark = effectiveTheme() === 'dark';
   const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  const selectedFlow = st.route.view === 'flows' ? st.flows.find((f) => f.id === st.route.id) || (!st.route.id ? [...st.flows].sort((a, b) => Number(!!b.builtin) - Number(!!a.builtin) || String(a.name || a.id).localeCompare(String(b.name || b.id)))[0] : null) : null;
   return html`<header class="topbar">
+    ${st.route.view === 'runs' ? runsListToggle() : ''}
     <h1 class="topbar-title">${TITLES[st.route.view] || 'agent hub'}</h1>
     <div class="topbar-stats">
       ${connBadge()}
@@ -132,9 +134,11 @@ function topbar() {
       <a class="${cls('stat', attn > 0 && 'stat-hot')}" href="#/overview" title="Unacknowledged alerts and sessions that need you"><strong>${attn}</strong> ${attn === 1 ? 'needs' : 'need'} you</a>
     </div>
     <div class="topbar-actions">
-      <button type="button" class="btn btn-sm" data-act="open-send-to" title="Send a message to any live session">${icon('send')}<span class="hide-narrow">Send to…</span></button>
-      <button type="button" class="btn btn-sm search-btn" data-act="open-palette" aria-keyshortcuts="${mac ? 'Meta+K' : 'Control+K'}">${icon('search')}<span class="hide-narrow">Jump to…</span><kbd>${mac ? '⌘K' : 'Ctrl K'}</kbd></button>
-      <button type="button" class="btn btn-ghost btn-icon btn-sm" data-act="toggle-theme" aria-label="${dark ? 'Switch to light theme' : 'Switch to dark theme'}" title="${dark ? 'Light theme' : 'Dark theme'}">${icon(dark ? 'sun' : 'moon')}</button>
+      ${st.route.view === 'flows' ? html`<button type="button" class="btn btn-sm btn-ghost" data-key="topbar-flow-new" data-act="flow-new" aria-label="New flow" title="New flow">${icon('plus')}<span class="hide-narrow">New flow</span></button>` : ''}
+      ${st.flows.length ? html`<button type="button" class="btn btn-sm btn-primary" data-key="topbar-open-start-run" data-act="open-start-run" data-flow="${selectedFlow?.id || ''}" aria-label="Start a run" title="${selectedFlow ? `Start ${selectedFlow.name || selectedFlow.id}` : 'Start a run'}">${icon('play')}<span class="hide-narrow">Start a run</span></button>` : ''}
+      <button type="button" class="btn btn-sm" data-key="topbar-open-send-to" data-act="open-send-to" aria-label="Send to…" title="Send a message to any live session">${icon('send')}<span class="hide-narrow">Send to…</span></button>
+      <button type="button" class="btn btn-sm search-btn" data-key="topbar-open-palette" data-act="open-palette" aria-label="Jump to…" title="Jump to…" aria-keyshortcuts="${mac ? 'Meta+K' : 'Control+K'}">${icon('search')}<span class="hide-narrow">Jump to…</span><kbd>${mac ? '⌘K' : 'Ctrl K'}</kbd></button>
+      <button type="button" class="btn btn-ghost btn-icon btn-sm" data-key="topbar-toggle-theme" data-act="toggle-theme" aria-label="${dark ? 'Switch to light theme' : 'Switch to dark theme'}" title="${dark ? 'Light theme' : 'Dark theme'}">${icon(dark ? 'sun' : 'moon')}</button>
     </div>
   </header>`;
 }

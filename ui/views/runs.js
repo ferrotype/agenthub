@@ -861,6 +861,11 @@ function selectRunTab(v, { focus = false } = {}) {
   invalidate();
 }
 
+export function runsListToggle() {
+  const hidden = runsListHidden();
+  return st.runs.length ? html`<button type="button" class="btn btn-sm btn-ghost runs-toggle" id="runs-list-toggle" data-act="runs-list-toggle" aria-label="${hidden ? 'Show runs' : 'Hide runs'}" aria-expanded="${hidden ? 'false' : 'true'}" aria-controls="runs-list" title="${hidden ? 'Show the list of runs' : 'Hide the list of runs; the run takes the width'}">${icon('sidebar', 16)}<span class="hide-narrow">${hidden ? 'Show runs' : 'Hide runs'}</span></button>` : '';
+}
+
 export function renderRuns() {
   const u = st.ui.runs;
   const filter = ['all', 'active', 'finished'].includes(u.filter) ? u.filter : 'all';
@@ -871,12 +876,10 @@ export function renderRuns() {
   const hidden = runsListHidden();
   const narrow = mqRunsNarrow.matches;
   const seg = (v, label, n = null) => html`<button type="button" class="${cls('seg-btn', filter === v && 'is-on')}" data-act="runs-filter" data-v="${v}" aria-pressed="${filter === v ? 'true' : 'false'}">${label}${n ? html` <span class="count">${n}</span>` : ''}</button>`;
-  const toggle = all.length ? html`<button type="button" class="btn btn-sm btn-ghost runs-toggle" id="runs-list-toggle" data-act="runs-list-toggle" aria-expanded="${hidden ? 'false' : 'true'}" aria-controls="runs-list" title="${hidden ? 'Show the list of runs' : 'Hide the list of runs; the run takes the width'}">${icon('sidebar', 16)}<span>${hidden ? 'Show runs' : 'Hide runs'}</span></button>` : '';
-  const head = html`<div class="view-head">${toggle}<p class="dim">${F.plural(all.length, 'run')}${active ? html` · ${lamp('working')} ${active} active` : ''}</p><span class="grow"></span>${btn('Flow definitions', { act: 'go-flows', ic: 'flows', variant: 'ghost', size: 'sm' })}${st.flows.length ? btn('Start a run', { act: 'open-start-run', ic: 'play', variant: 'primary', size: 'sm' }) : ''}</div>`;
   if (!all.length) {
-    return html`<div class="view-pad">${head}${st.booted ? empty('No runs yet.', st.flows.length ? 'A run binds each role of a flow to a session and drives the steps between them.' : 'This hub does not offer flows yet.', st.flows.length ? btn('Start a run', { act: 'open-start-run', ic: 'play', variant: 'primary' }) : null) : skeleton(4)}</div>`;
+    return html`<div class="view-pad">${st.booted ? empty('No runs yet.', st.flows.length ? 'A run binds each role of a flow to a session and drives the steps between them.' : 'This hub does not offer flows yet.', null) : skeleton(4)}</div>`;
   }
-  return html`<div class="view-pad flows-view">${head}
+  return html`<div class="view-pad flows-view">
     <div class="${cls('split', 'runs-split', hidden && 'list-hidden', narrow && 'is-narrow')}">
       <aside class="split-list" id="runs-list" aria-label="Runs"${hidden ? raw(' hidden') : ''}>
         <div class="runs-tools">

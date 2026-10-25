@@ -59,6 +59,31 @@ async function openRun(page, id) {
 }
 const selectedTab = (page) => page.locator('.run-tabs [role=tab][aria-selected=true]').getAttribute('data-v');
 
+test('global run action replaces duplicate flow/run headers and preserves the selected flow', { skip: skipNote }, async () => withPage(mockBase, '#/flows/implement-review', async (page) => {
+  await page.locator('.flow-detail .detail-title').waitFor();
+  for (const width of [1440, 1024, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(await page.locator('[data-act=open-start-run]').count(), 1);
+    assert.equal(await page.locator('#view .view-head').count(), 0);
+    const start = page.getByRole('button', { name: 'Start a run', exact: true });
+    assert.equal(await start.getAttribute('data-flow'), 'implement-review');
+    const box = await start.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= width, `run action stays in view at ${width}px`);
+    assert.ok(await overflowX(page) <= 1);
+  }
+  await page.getByRole('button', { name: 'Start a run', exact: true }).click();
+  await page.locator('.flowpick.is-solo').waitFor();
+  assert.match(await page.locator('.flowpick.is-solo').innerText(), /Implement.*review/);
+  await page.keyboard.press('Escape');
+  await openRun(page, 'r2');
+  assert.equal(await page.locator('[data-act=open-start-run]').count(), 1);
+  assert.equal(await page.locator('#view .view-head').count(), 0);
+  await page.locator('#runs-list-toggle').click();
+  await page.locator('#runs-list:not([hidden])').waitFor();
+  await page.goto(`${mockBase}/#/overview`);
+  await page.locator('.topbar [data-act=open-start-run]').waitFor();
+}));
+
 test('navigation: badges fit 1, 12 and 99+ in both rail modes; all six tabs keep an unclipped keyboard ring', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
   for (const width of [1440, 1024, 390]) {
     await page.setViewportSize({ width, height: 900 });

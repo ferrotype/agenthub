@@ -1315,3 +1315,13 @@ a.rkid-name:hover .rkid-sess { text-decoration: underline; }
 .review-untracked button { text-align:left; overflow-wrap:anywhere; white-space:normal; }
 .review-source :focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
 @media(max-width:1100px) { .review-workspace { grid-template-columns:minmax(0,1fr); } .review-source { position:static; } .review-back { display:block; } .review-code,.review-diff { max-height:400px; } }
+
+/* Keep global actions reachable without a second page header. */
+@media (max-width: 1180px) { .topbar { flex-wrap: wrap; } .topbar-stats { order: 3; flex-basis: 100%; } }
+@media (max-width: 700px) {
+  .topbar { gap: 6px; padding: 8px; }
+  .topbar-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 16px; }
+  .topbar-actions { gap: 3px; }
+  .topbar-actions .btn, .topbar .runs-toggle { width: 28px; padding: 0; justify-content: center; flex: none; }
+  .topbar .search-btn kbd { display: none; }
+}

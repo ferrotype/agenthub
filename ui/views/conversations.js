@@ -9,6 +9,7 @@ import { attempt, loadTranscript, loadSession, refreshSessionSoon, refreshSoon, 
 import { agentBadge, agentMark, statusPill, whereLine, runBadge, timeAgo, chip, transportChip, btn, empty, skeleton, lamp, convHref, runHref, unreadBadge, modelInfo } from './components.js';
 import { foldTools, toolFromMessage, itemsFromTranscript, toolSwitches } from './tools.js';
 import { pipelineStrip } from './diagram.js';
+import { messagePresentation, agentNotification, summaryIsStale } from '../lib/message.js';
 import { openDialog } from './dialogs.js';
 
 const LONG_CHARS = 1400;
@@ -56,6 +57,10 @@ function partnerOf(m) {
 }
 
 function whoLine(m, s) {
+  const notification = agentNotification(m, s.agent);
+  if (notification) return html`<span class="who who-hub">${icon('hub', 14)}<span>${notification.label}</span></span>`;
+  const presentation = messagePresentation({ ...m, source: m.source || (m.direction === 'in' ? 'hub' : 'hook') });
+  if (presentation.automatic || presentation.manual || m.meta?.launchPrompt) return html`<span class="who who-hub">${icon(presentation.icon, 14)}<span>${presentation.label}</span></span>`;
   switch (m.kind) {
     case 'user':
       return html`<span class="who who-user">${icon('user', 14)}<span>Prompt</span></span>`;
@@ -103,10 +108,11 @@ function msgItem(m, s, freshAfter) {
   const long = isLong(m.text);
   const open = !!st.ui.conv.expanded[m.id];
   const queued = m.direction === 'in' && !m.deliveredAt && m.transport !== 'superseded';
+  const notification = agentNotification(m, s.agent);
   return html`<article class="${cls('msg', `msg-${m.kind}`, `ag-${F.agentKey(m.kind === 'assistant' ? s.agent : partnerOf(m)?.agent)}`, fresh && 'is-fresh', queued && 'is-queued', m.transport === 'superseded' && 'is-superseded')}" data-key="${key}">
     <header class="msg-head">${whoLine(m, s)}<span class="msg-chips">${msgChips(m)}</span><span class="grow"></span><time title="${F.stamp(m.ts)}">${F.clock(m.ts)}</time></header>
-    <div class="${cls('msg-body', 'md', long && !open && 'is-clamped')}">${raw(md(m.text))}</div>
-    ${long ? html`<button type="button" class="linkbtn msg-more" data-act="toggle-msg" data-id="${m.id}" aria-expanded="${open ? 'true' : 'false'}">${open ? 'Show less' : 'Show the whole message'}</button>` : ''}
+    ${notification ? html`<p class="msg-body">${notification.preview}</p><details class="msg-notification" data-key="${key}-notification"><summary>Show notification details</summary><div class="msg-body md">${raw(md(m.text))}</div></details>` : html`<div class="${cls('msg-body', 'md', long && !open && 'is-clamped')}">${raw(md(m.text))}</div>
+    ${long ? html`<button type="button" class="linkbtn msg-more" data-act="toggle-msg" data-id="${m.id}" aria-expanded="${open ? 'true' : 'false'}">${open ? 'Show less' : 'Show the whole message'}</button>` : ''}`}
     ${m.fullChars ? html`<button type="button" class="linkbtn msg-more" data-act="load-full-msg" data-session="${s.id}" data-id="${m.id}">Clipped here; load all ${F.num(m.fullChars)} characters from the archive</button>` : ''}
   </article>`;
 }
@@ -129,11 +135,14 @@ export function topicLabel(s) {
 }
 
 
-function summaryBox(sum) {
+function summaryBox(session) {
+  const sum = session.summary;
   if (!sum || typeof sum !== 'object' || (!sum.headline && !sum.summary)) return '';
+  const stale = summaryIsStale(session);
   const open = st.ui.conv.sumOpen !== false;
-  return html`<details class="${cls('sumbox', sum.needsHuman && 'is-attn')}" aria-label="LLM summary"${open ? raw(' open') : ''}>
-    <summary class="sumbox-head" data-act="toggle-summary">${icon(open ? 'chevD' : 'chevR', 14, 'sumbox-chev')}<span class="sumbox-headline">${sum.headline || 'Summary'}</span>${sum.state ? chip(sum.state, sum.needsHuman ? 'attn' : 'state') : ''}<span class="grow"></span><span class="dim">${sum.ts ? html`summarized ${timeAgo(sum.ts)}` : ''}</span></summary>
+  return html`<details class="${cls('sumbox', !stale && sum.needsHuman && 'is-attn')}" aria-label="LLM summary"${open ? raw(' open') : ''}>
+    <summary class="sumbox-head" data-act="toggle-summary">${icon(open ? 'chevD' : 'chevR', 14, 'sumbox-chev')}<span class="sumbox-headline">${stale ? 'Earlier summary' : sum.headline || 'Summary'}</span>${statusPill(session)}${stale ? chip('out of date', 'warn', 'New activity has arrived since this summary. Active sessions refresh automatically.') : ''}<span class="grow"></span><span class="dim">${sum.ts ? html`summarized ${timeAgo(sum.ts)}` : ''}</span></summary>
+    ${stale ? html`<p class="sumbox-text dim">${sum.headline}</p>` : ''}
     ${sum.summary ? html`<p class="sumbox-text">${sum.summary}</p>` : ''}
     ${F.arr(sum.openQuestions).length ? html`<ul class="sumbox-q">${F.arr(sum.openQuestions).map((q) => html`<li>${icon('question', 14)}<span class="md-inline">${raw(md(q, { inlineOnly: true }))}</span></li>`)}</ul>` : ''}
   </details>`;
@@ -182,14 +191,16 @@ function pane(s) {
   const det = entry?.data || null;
   const messages = F.arr(det?.messages);
   const k = F.statusKey(s);
-  const counts = F.countBy(messages, (m) => m.kind);
+  const currentIds = new Set(messages.map((m) => m.id));
+  const shown = [...messages, ...F.arr(entry?.older).filter((m) => !currentIds.has(m.id))];
+  const counts = F.countBy(shown, (m) => m.kind);
   const hidden = (counts.tool || 0) + (counts.event || 0);
   let body;
   if (!det && entry?.error) body = empty("Couldn't load this conversation.", entry.error, btn('Try again', { act: 'reload-session', data: { id: s.id } }));
   else if (!det) body = skeleton(5);
   else if (!messages.length) body = empty('No messages recorded yet.', 'Prompts, replies and tool calls appear here as the session works.');
   else {
-    // The hub keeps the latest 400 messages in memory; older ones come from its archive on request.
+    // The hub keeps a sparse 400-entry window, preserving conversation and recent activity.
     const inWindow = new Set(messages.map((m) => m.id));
     const older = F.arr(entry.older).filter((m) => !inWindow.has(m.id));
     const left = archiveLeft(entry);
@@ -224,11 +235,11 @@ function pane(s) {
     </header>
     ${s.attention ? html`<div class="banner banner-attn" role="status">${icon('alert')}<div><strong>${F.humanize(s.attention.type || 'needs you')}</strong><p>${s.attention.message || ''}</p></div><span class="grow"></span><span class="dim">${timeAgo(s.attention.ts)}</span></div>` : ''}
     ${s.muted ? html`<div class="banner banner-muted" role="status">${icon('pause')}<div><strong>Muted</strong><p>Its turn-final messages are not relayed into flows and hub deliveries wait in its outbox${s.pendingCount ? ` (${F.plural(s.pendingCount, 'message')} waiting)` : ''} until you unmute.</p></div></div>` : ''}
-    ${summaryBox(s.summary)}
+    ${summaryBox(s)}
     ${runContext(s, det)}
     <div class="tl-bar">
       ${toolSwitches()}
-      <span class="dim">${F.plural(messages.length - hidden, 'message')}${hidden ? `, ${counts.tool || 0} tool calls, ${counts.event || 0} events` : ''}</span>
+      <span class="dim">${F.plural(shown.length - hidden, 'message')}${hidden ? `, ${counts.tool || 0} tool calls, ${counts.event || 0} events` : ''}</span>
       <span class="grow"></span>
       ${entry?.loading && det ? html`<span class="dim">${icon('refresh', 14, 'spin')} updating</span>` : ''}
     </div>

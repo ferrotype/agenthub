@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { startHub, sleep } from './helpers.mjs';
 import { messagePresentation, senderRole } from '../ui/lib/message.js';
 
@@ -42,7 +43,7 @@ const flow = { id: 'archive-completion', name: 'Archive completion fixture', hol
   { id: 'finish', role: 'implementer', terminal: true, prompt: 'Report completion', passive: true },
 ] };
 
-test('Codex completion echoes match the exact delivered payload: batched, truncated, queue push and flush', async () => {
+test('Codex completion echoes match lossless inline and archive delivery: batches, queue push and flush', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'archive-echo-'));
   const bin = path.join(home, 'bin'), pushed = path.join(home, 'pushed.json');
   fs.mkdirSync(bin);
@@ -70,17 +71,21 @@ test('Codex completion echoes match the exact delivered payload: batched, trunca
         delivered = (await H.hook('codex', mode, 'Stop', { last_assistant_message: 'Before delivery', turn_id: 'before' })).body.reason;
       }
       assert.equal(typeof delivered, 'string');
-      if (batched) assert.ok(delivered.startsWith(prefix.slice(0, 100)), 'echo includes the actual batch, not just the terminal row');
-      if (long) { assert.notEqual(delivered, original); assert.match(delivered, /truncated|characters were cut/); assert.ok(delivered.length < 41_000); }
+      if (long || mode === 'cut-away') {
+        assert.match(delivered, /Nothing has been cut/); assert.ok(delivered.length < 4000);
+        const command = delivered.split('\n').find((line) => line.includes('read-instruction.mjs'));
+        const full = execFileSync('/bin/sh', ['-c', command.replace(' --offset 0 --limit 12000', '')], { encoding: 'utf8' });
+        assert.equal(full, batched ? `${prefix}\n\n${original}` : original, 'the executable archive reference recovers every queued byte');
+      } else if (batched) assert.ok(delivered.startsWith(prefix), 'inline batch includes the coordinator note');
       const prompt = mode === 'quoted' ? `A different prompt quoting: ${delivered}` : delivered;
       await H.hook('codex', mode, 'UserPromptSubmit', { prompt, prompt_id: 'echo' });
       const reply = `Completion reply for ${mode}`;
       await H.hook('codex', mode, 'Stop', { last_assistant_message: reply, turn_id: 'after' });
       const items = (await H.api(`/api/runs/${run.id}/messages`)).body.items;
       const terminal = items.find((m) => m.meta?.type === 'final');
-      assert.equal(terminal.text, original, 'full archived instruction never changes with transport clipping');
+      assert.equal(terminal.text, original, 'full archived instruction never changes with transport references');
       const result = items.find((m) => m.text === reply);
-      if (['quoted', 'cut-away'].includes(mode)) assert.equal(result, undefined, 'a different prompt or an undelivered terminal must not inherit attribution');
+      if (mode === 'quoted') assert.equal(result, undefined, 'a different prompt must not inherit attribution');
       else assert.equal(result?.meta?.completionPromptId, terminal.id, `${mode}: echoed delivery retains its completion association`);
     }
   } finally { await H.stop(); fs.rmSync(home, { recursive: true, force: true }); }

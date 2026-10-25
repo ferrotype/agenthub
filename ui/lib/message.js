@@ -1,3 +1,5 @@
+import { ACTIVE_SUMMARY_INTERVAL_MS } from './constants.js';
+
 /** Archive labels use persisted provenance, never a prefix in the message text. */
 export function messagePresentation(it) {
   const meta = it.meta || {};
@@ -23,4 +25,23 @@ export function senderRole(it, run) {
   if (binding) return binding.role;
   if (run?.bindingHistory?.length) return null;
   return Object.keys(run?.bindings || {}).find((role) => run.bindings[role] === sid) || null;
+}
+
+/** A Claude notification wrapper is presentation, not proof of who sent a flow instruction. */
+export function agentNotification(it, agent) {
+  if (agent !== 'claude' || it.kind !== 'user') return null;
+  const text = String(it.text || '').trim();
+  const wrapper = text.match(/^<task-notification>\s*([\s\S]*?)<\/task-notification>(?:\s*<system-reminder>[\s\S]*)?$/);
+  if (!wrapper) return null;
+  const title = wrapper[1].match(/<summary>([\s\S]*?)<\/summary>/)?.[1]?.trim();
+  if (!title) return null;
+  const delivery = title === 'Stop hook feedback' && /Stop hook blocking error from command "Stop":\s*\[agent-hub\]/.test(text);
+  return { label: delivery ? 'Hook delivery' : 'Agent notification', preview: delivery ? 'AgentHub delivered an instruction through Claude’s Stop hook.' : title };
+}
+
+export function summaryIsStale(session, at = Date.now()) {
+  const sum = session.summary;
+  if (!sum || session.status !== 'working') return false;
+  return (sum.liveStatus && sum.liveStatus !== session.status && (session.statusAt || 0) > (sum.sourceAt || sum.ts))
+    || ((session.lastEventAt || 0) > (sum.sourceAt || sum.ts || 0) && at - (sum.sourceAt || sum.ts || 0) >= ACTIVE_SUMMARY_INTERVAL_MS);
 }

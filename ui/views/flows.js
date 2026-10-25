@@ -12,17 +12,6 @@ import { openDialog, openFlowEditor } from './dialogs.js';
 import { runItem } from './runs.js';
 
 
-function tabs() {
-  const active = st.runs.filter((r) => r.status === 'running' || r.status === 'starting' || r.status === 'paused').length;
-  return html`<div class="view-head">
-    <p class="dim">${F.plural(st.flows.length, 'flow definition')}</p>
-    <span class="grow"></span>
-    <a class="btn btn-ghost btn-sm" href="#/runs">${icon('runs')}<span>Runs</span>${active ? html`<span class="tab-live">${lamp('working')}${active} active</span>` : ''}</a>
-    ${btn('New flow', { act: 'flow-new', ic: 'plus', variant: 'ghost', size: 'sm' })}
-    ${st.flows.length ? btn('Start a run', { act: 'open-start-run', ic: 'play', variant: 'primary', size: 'sm' }) : ''}
-  </div>`;
-}
-
 // ------------------------------------------------------------------ definitions
 function flowItem(f, selected) {
   const steps = F.arr(f.steps);
@@ -37,7 +26,7 @@ function flowItem(f, selected) {
 function paramTable(f) {
   const params = Object.entries(F.obj(f.params));
   if (!params.length) return html`<p class="dim">No parameters.</p>`;
-  return html`<table class="table table-compact"><thead><tr><th scope="col">Parameter</th><th scope="col">Type</th><th scope="col">Default</th></tr></thead><tbody>${params.map(([k, p]) => html`<tr><td><span class="strong">${p?.label || F.humanize(k)}</span>${p?.required ? html`<span class="req" title="required">*</span>` : ''} <span class="mono dim">${k}</span></td><td class="mono">${p?.type || 'text'}${Array.isArray(p?.options) ? html` <span class="dim">(${p.options.join(', ')})</span>` : ''}</td><td class="mono">${p?.default === undefined || p?.default === '' ? html`<span class="dim">—</span>` : String(p.default)}</td></tr>`)}</tbody></table>`;
+  return html`<table class="table table-compact"><thead><tr><th scope="col">Parameter</th><th scope="col">Type</th><th scope="col">Default</th></tr></thead><tbody>${params.map(([k, p]) => html`<tr><td><span class="strong">${p?.label || F.humanize(k)}</span>${p?.required ? html`<span class="req" title="required">*</span>` : ''} <span class="mono dim">${k}</span></td><td class="mono">${p?.type || 'text'}${Array.isArray(p?.options) ? html` <span class="dim">(${p.options.map((o) => typeof o === 'object' ? o.label || o.value : o).join(', ')})</span>` : ''}</td><td class="mono">${p?.default === undefined || p?.default === '' ? html`<span class="dim">—</span>` : String(p.default)}</td></tr>`)}</tbody></table>`;
 }
 
 function checksList(f) {
@@ -53,7 +42,6 @@ function flowDetail(f) {
     <header class="detail-head">
       <div class="detail-id"><h2 id="flow-title" class="detail-title">${f.name || f.id}</h2>${f.builtin ? chip('built-in', 'muted') : chip('yours', 'user')}<span class="mono dim">${f.id}</span></div>
       <div class="detail-actions">
-        ${btn('Start a run', { act: 'open-start-run', data: { flow: f.id }, ic: 'play', variant: 'primary', size: 'sm' })}
         ${f.builtin ? btn('Duplicate', { act: 'flow-duplicate', data: { id: f.id }, ic: 'copy', size: 'sm', title: 'Built-in flows are read-only; edit a copy' }) : btn('Edit JSON', { act: 'flow-edit', data: { id: f.id }, ic: 'code', size: 'sm' })}
         ${!f.builtin ? btn('Delete', { act: 'flow-delete', data: { id: f.id }, ic: 'trash', size: 'sm', variant: 'ghost danger' }) : ''}
       </div>
@@ -73,12 +61,12 @@ function flowDetail(f) {
 }
 
 function renderDefinitions() {
-  const flows = [...st.flows].sort((a, b) => Number(!!b.builtin) - Number(!!a.builtin) || String(a.name || a.id).localeCompare(String(b.name || b.id)));
+  const flows = F.sortFlows(st.flows);
   if (!flows.length) {
-    return html`<div class="view-pad">${tabs()}${st.booted ? empty('No flow definitions.', 'This hub returned no flows. Older hubs (v1) only know pairs; a v2 hub ships built-in flows, and you can write your own.', btn('New flow', { act: 'flow-new', ic: 'plus', variant: 'primary' })) : skeleton(4)}</div>`;
+    return html`<div class="view-pad">${st.booted ? empty('No flow definitions.', 'This hub returned no flows. Older hubs (v1) only know pairs; a v2 hub ships built-in flows, and you can write your own.', null) : skeleton(4)}</div>`;
   }
   const sel = flowById(st.route.id) || (st.route.id ? null : flows[0]);
-  return html`<div class="view-pad flows-view">${tabs()}
+  return html`<div class="view-pad flows-view">
     <div class="split">
       <aside class="split-list" aria-label="Flow definitions"><ul class="flist">${flows.map((f) => flowItem(f, sel && f.id === sel.id))}</ul></aside>
       ${sel ? flowDetail(sel) : html`<section class="flow-detail">${empty(`No flow called “${st.route.id}”.`, 'It may have been deleted.', html`<a class="btn" href="#/flows">Show all flows</a>`)}</section>`}

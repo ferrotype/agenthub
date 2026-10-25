@@ -335,7 +335,7 @@ export async function workingTreeInfo(cwd) {
   return { repo: true, branch };
 }
 
-export async function workingDiff(cwd) {
+export async function workingDiff(cwd, { file = null } = {}) {
   const info = await workingTreeInfo(cwd);
   if (!info.repo) return { cwd, ...info, diff: '', stat: '', files: [], untracked: [], truncated: false };
   let head = true;
@@ -343,10 +343,11 @@ export async function workingDiff(cwd) {
   // --relative + pathspec keeps subdirectory workspaces scoped, including rename sources.
   const common = ['--no-ext-diff', '--no-textconv', '--no-renames', '--relative', '--no-color'];
   const diffArgs = head ? ['HEAD'] : ['--cached'];
-  const read = (extra, limit, rev = diffArgs) => boundedGit(['diff', ...common, ...extra, ...rev, '--', '.'], cwd, limit);
+  const scope = file ? `:(literal)${file}` : '.';
+  const read = (extra, limit, rev = diffArgs) => boundedGit(['diff', ...common, ...extra, ...rev, '--', scope], cwd, limit);
   const [patch, stat, names, others, unstaged, unstagedNames] = await Promise.all([
     read([], 200_000), read(['--stat'], 20_000), read(['--name-only', '-z'], 64_000),
-    boundedGit(['ls-files', '--others', '--exclude-standard', '-z', '--', '.'], cwd, 64_000),
+    boundedGit(['ls-files', '--others', '--exclude-standard', '-z', '--', scope], cwd, 64_000),
     head ? null : read([], 200_000, []),
     head ? null : read(['--name-only', '-z'], 64_000, []),
   ]);

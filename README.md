@@ -59,7 +59,10 @@ implementer / reviewer loops between two sessions across the two tools.
   `AGENTHUB_MODEL`) writes a gist/state for the turn, keeps a rolling summary per session, refreshes
   a cross-session digest ("what is everyone doing, who needs me"), judges `llm` checks, routes
   `llm` routes, and answers questions about the current state. The same model gives each session a
-  stable **topic** (once, from its first prompts; renameable) and writes a 1–3 sentence **hub
+  stable **topic** (once, from its first prompts; renameable). During a long working turn, the
+  session summary refreshes after new activity, at most once every two minutes, using recent
+  progress and tool activity. The conversation shows live status separately from the summary and
+  marks an older snapshot as out of date. It also writes a 1–3 sentence **hub
   summary** above long run messages (the original stays whole, one call per message, generated on
   demand for older history), and a short summary of each run's task (when the run starts, or when an
   older run is first opened; the original prompt stays whole on the run's Task tab). Without an LLM, topics stay *Uncategorized* and nothing is invented.

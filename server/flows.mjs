@@ -487,7 +487,7 @@ export class FlowEngine {
     const roles = {};
     for (const [role, sid] of Object.entries(run.bindings)) {
       const s = this.hub.sessions[sid] || {};
-      const cwd = s.cwd || this.cwdOfSession(run, sid) || undefined; // a forgotten launched session: the folder it was launched in
+      const cwd = this.cwdOfSession(run, sid) || undefined;
       roles[role] = { id: sid, agent: s.agent, name: s.name, cwd, project: s.project, branch: s.branch, repoRoot: s.repoRoot, status: s.status, testCommand: detectTestCommand(cwd) };
     }
     const primary = roles.implementer || roles[step.role] || Object.values(roles)[0] || {};
@@ -553,9 +553,10 @@ export class FlowEngine {
       while (this.retrying.has(run.id)) await this.afterRetry(run);
       if (run.status !== 'running' || this.genOf(run) !== g0) { this.hub.log(`run ${run.id}: changed while its end waited for a check retry; "${stepId}" not entered`); return run; }
     }
+    if (!(step.terminal && UNSUCCESSFUL.has(step.outcome)) && this.workspaceMismatches(run).length) return this.pauseWorkspace(run, step, extra);
     if (this.endBlocked(run, step)) return this.checkGate(run, step, extra);
-    run.visits[stepId] = (run.visits[stepId] || 0) + 1;
-    const role = this.resolveRole(run, step, extra);
+    if (!extra.repeatWorkspaceVisit) run.visits[stepId] = (run.visits[stepId] || 0) + 1;
+    const role = extra.workspaceRole || this.resolveRole(run, step, extra);
     const sid = run.bindings[role];
     // step and expectation change together, before any await: a save (or a restart) in between stays consistent
     run.step = stepId;
@@ -625,6 +626,8 @@ export class FlowEngine {
     if (!run) return null;
     const message = (text || '').trim();
     if (!message) return null;
+    // Snapshot before waiting: the Stop handler can drain this queue while delivery settles.
+    const hadQueuedInput = !!session.outbox?.length;
     // The step's prompt is still queued for this session: this turn is an unrelated one, not the answer.
     if (this.entering.has(run.id)) {
       // The step prompt for this session is being handed over right now (e.g. `codex queue` has
@@ -635,9 +638,16 @@ export class FlowEngine {
       if (!(await this.waitSettled(run.id, 15 * 60_000))) { this.hub.log(`run ${run.id}: the transition did not finish; the turn of ${session.id} is not routed`); return null; }
       if (run.status !== 'running' || this.genOf(run) !== gen0 || run.expecting?.stepId !== step0 || !run.expecting.listen.includes(session.id)) { this.hub.log(`run ${run.id}: moved on while ${session.id}'s turn waited; not routed`); return null; }
     }
-    if (session.outbox?.some((it) => it.runId === run.id && (it.type === 'step' || it.type === 'kickoff'))) { this.hub.log(`run ${run.id}: ${session.id} ended a turn before its step prompt was delivered; not routed`); return null; }
+    // The Stop hook delivers queued input before letting the agent finish. Its current response
+    // cannot include that input yet: keep the workspace with this role until its next response,
+    // whether the queue holds a step prompt, an owner note or a direct session message.
+    if (hadQueuedInput || session.outbox?.length) { this.hub.log(`run ${run.id}: ${session.id} ended a turn before its queued input was delivered; not routed`); return null; }
     if (this.routing.has(run.id)) { this.hub.log(`run ${run.id}: a turn is already being routed; ignoring a second Stop from ${session.id}`); return null; }
     const step = this.stepOf(run, run.expecting.stepId);
+    if (this.workspaceStatus(run, session.id)?.matches === false) {
+      this.pauseWorkspace(run, step, { fromSession: run.expecting.sessionId, fromStep: run.step, workspaceRole: this.roleOf(run, session.id), repeatWorkspaceVisit: true });
+      return { hold: false };
+    }
     const gen = this.genOf(run);
     run.lastArtifact = null; // every turn starts without an artifact: only this response can provide one
     this.routing.add(run.id); this.busy(run.id);
@@ -648,7 +658,7 @@ export class FlowEngine {
       const msgTs = Date.now();
       // What a later retry of this step's checks reads: the whole turn (checks see all of it), unless it is huge;
       // `chars` says how long it was, so a retry never judges a clipped copy.
-      (run.stepMessages ||= {})[step.id] = { sessionId: session.id, role, cwd: session.cwd || null, ts: msgTs, message: message.slice(0, STEP_MESSAGE_MAX), chars: message.length };
+      (run.stepMessages ||= {})[step.id] = { sessionId: session.id, role, cwd: this.cwdOfSession(run, session.id) || session.cwd || null, ts: msgTs, message: message.slice(0, STEP_MESSAGE_MAX), chars: message.length };
       this.touch(run);
       // One check round at a time per run: a retry still running finishes and is recorded first, so this turn
       // (an approval included) is checked and routed on the settled state.
@@ -662,6 +672,10 @@ export class FlowEngine {
       if (!checks) { this.hub.log(`run ${run.id}: changed while ${session.id}'s turn waited for a check retry; not routed`); return { hold: false }; }
       if (this.genOf(run) === gen) run.lastChecks = checks;
       if (this.genOf(run) !== gen || run.status !== 'running') { this.hub.log(`run ${run.id}: changed while checks ran; this turn is not routed`); return { hold: false }; }
+      if (checks.some((c) => c.workspaceMismatch) || this.workspaceStatus(run, session.id)?.matches === false) {
+        this.pauseWorkspace(run, step, { fromSession: session.id, fromStep: step.id, workspaceRole: this.roleOf(run, session.id), repeatWorkspaceVisit: true });
+        return { hold: false };
+      }
       const route = await this.route(run, step, message, checks, session);
       if (this.genOf(run) !== gen || run.status !== 'running') { this.hub.log(`run ${run.id}: changed while routing; this turn is not routed`); return { hold: false }; }
       if (!route) {
@@ -765,6 +779,16 @@ export class FlowEngine {
     if (run.status !== 'paused' || !run.gate) throw Object.assign(new Error('run is not paused at a review'), { status: 409 });
     if (since !== null && since !== run.gate.since) throw conflict('this review pause has changed; refresh before submitting');
     this.notRetrying(run);
+    if (run.gate.kind === 'workspace') {
+      if (action !== 'continue') throw badRequest('correct the desktop workspace, then continue');
+      const mismatches = this.workspaceMismatches(run);
+      if (mismatches.length) throw conflict(this.workspaceMismatchText(mismatches));
+      const g = run.gate;
+      run.gate = null; run.status = 'running'; this.bump(run);
+      this.history(run, { step: g.step, event: 'resumed', kind: 'workspace', note: 'desktop workspaces now match their requested folders' });
+      await this.enter(run, g.step, { ...g.extra, message: run.lastMessage || '', checksText: formatChecks(run.lastChecks || []) });
+      this.touch(run); return run;
+    }
     if (run.gate.kind === 'checks') {
       if (action !== 'continue') throw badRequest('the run waits for failed checks: retry them or waive them, then continue');
       if (this.checksPending(run)) throw conflict('checks of this run are still running; continue once their result is in');
@@ -928,10 +952,44 @@ export class FlowEngine {
   /** A session's folder; for a launched role whose session is gone, the folder it was launched in. */
   cwdOfSession(run, sid) {
     if (!sid) return '';
-    const s = this.hub.sessions[sid];
-    if (s?.cwd) return s.cwd;
+    // A launched role's workspace is stable. Hooks can report shell directory changes,
+    // Desktop mismatches pause the run separately; they never silently move its workspace.
     const L = Object.values(run.launch || {}).find((x) => x.sessionId === sid);
-    return L?.cwd || '';
+    return L?.cwd || this.hub.sessions[sid]?.cwd || '';
+  }
+
+  /** Canonical containment accepts shell cd inside the requested tree and symlink aliases. */
+  workspaceStatus(run, sid) {
+    const L = this.launchOf(run, sid), reported = this.hub.sessions[sid]?.cwd;
+    if (!L?.assisted || !L.cwd || !reported) return null;
+    const requestedDir = canonicalDir(L.cwd), reportedDir = canonicalDir(reported);
+    return { runId: run.id, requested: L.cwd, reported,
+      matches: requestedDir === reportedDir || reportedDir.startsWith(requestedDir.endsWith(path.sep) ? requestedDir : requestedDir + path.sep) };
+  }
+
+  workspaceMismatches(run) {
+    return Object.entries(run.bindings || {}).flatMap(([role, sid]) => {
+      const status = this.workspaceStatus(run, sid);
+      return status?.matches === false ? [{ role, sessionId: sid, ...status }] : [];
+    });
+  }
+
+  workspaceMismatchText(mismatches) {
+    return `Desktop workspace mismatch: ${mismatches.map((m) => `${m.role} requested ${m.requested}, app reports ${m.reported}`).join('; ')}. Open the requested folder and send a prompt there, then continue.`;
+  }
+
+  pauseWorkspace(run, step, extra = {}) {
+    const mismatches = this.workspaceMismatches(run);
+    run.status = 'paused'; run.expecting = null; run.step = step.id;
+    // Resume from the run's retained message/checks rather than duplicating large payloads in every gate event.
+    const resume = { fromSession: extra.fromSession || null, fromStep: extra.fromStep || null,
+      workspaceRole: extra.workspaceRole || null, repeatWorkspaceVisit: !!extra.repeatWorkspaceVisit };
+    run.gate = { kind: 'workspace', step: step.id, since: Date.now(), mismatches, extra: resume };
+    this.bump(run);
+    const note = this.workspaceMismatchText(mismatches);
+    this.history(run, { step: step.id, event: 'paused', kind: 'workspace', note });
+    this.hub.alert({ level: 'warn', runId: run.id, title: `Run ${run.id} needs its desktop workspace corrected`, detail: note, key: `workspace-gate:${run.id}:${run.gate.since}` });
+    this.touch(run); return run;
   }
 
   /**
@@ -991,9 +1049,11 @@ export class FlowEngine {
       try {
         if (def.type === 'shell') {
           const cmd = contexts[id]?.command || render(def.command, ctx).trim();
-          const cwd = contexts[id]?.cwd || render(def.cwd || '', ctx) || session?.cwd;
+          const cwd = contexts[id]?.cwd || render(def.cwd || '', ctx) || this.cwdOfSession(run, session?.id) || session?.cwd;
           res.context = { cwd: canonicalDir(cwd), command: cmd }; keyed();
-          if (!cmd) { res.skipped = true; res.detail = def.skipIfEmpty ? 'no command configured' : 'empty command'; }
+          const mismatches = this.workspaceMismatches(run).filter((m) => m.sessionId === session?.id);
+          if (mismatches.length) { res.skipped = true; res.workspaceMismatch = true; res.detail = this.workspaceMismatchText(mismatches); }
+          else if (!cmd) { res.skipped = true; res.detail = def.skipIfEmpty ? 'no command configured' : 'empty command'; }
           else if (!cwd || !fs.existsSync(cwd)) { res.pass = false; res.detail = `cwd missing: ${cwd}`; }
           else { const r = await runShell(cmd, cwd, (def.timeoutSec || 300) * 1000); res.pass = r.code === 0; res.detail = `$ ${cmd}\nexit ${r.code}${r.timedOut ? ' (timed out)' : ''}\n${r.output.slice(-1500)}`; }
         } else if (def.type === 'regex') {
@@ -1022,9 +1082,11 @@ export class FlowEngine {
             else { res.pass = true; if (!retry) this.storeArtifact(run, step, session, schema.kind, ex.value); res.detail = `${def.schema} ok${schema.kind === 'review' ? ` — ${ex.value.verdict}, ${(ex.value.items || []).length} item(s)` : schema.kind === 'plan' ? ` — ${(ex.value.steps || []).length} step(s)` : ''}`; }
           }
         } else if (def.type === 'git-clean') {
-          const cwd = contexts[id]?.cwd || render(def.cwd || '', ctx) || session?.cwd;
+          const cwd = contexts[id]?.cwd || render(def.cwd || '', ctx) || this.cwdOfSession(run, session?.id) || session?.cwd;
           res.context = { cwd: canonicalDir(cwd) }; keyed();
-          if (!cwd || !fs.existsSync(cwd)) { res.pass = false; res.detail = `cwd missing: ${cwd}`; }
+          const mismatches = this.workspaceMismatches(run).filter((m) => m.sessionId === session?.id);
+          if (mismatches.length) { res.skipped = true; res.workspaceMismatch = true; res.detail = this.workspaceMismatchText(mismatches); }
+          else if (!cwd || !fs.existsSync(cwd)) { res.pass = false; res.detail = `cwd missing: ${cwd}`; }
           else {
             const r = await runShell('git status --porcelain', cwd, 20_000);
             if (r.code !== 0) { res.skipped = true; res.pass = null; res.detail = `git status failed (exit ${r.code}): ${r.output.slice(0, 300)}`; }
@@ -1180,6 +1242,8 @@ export class FlowEngine {
 
   async retryLocked(run, { stepId, checkId }) {
     if (this.runs[run.id] !== run) throw Object.assign(new Error('unknown run'), { status: 404 });
+    const mismatches = this.workspaceMismatches(run);
+    if (mismatches.length) throw conflict(this.workspaceMismatchText(mismatches));
     const active = run.status === 'running' || run.status === 'paused';
     const sid = stepId ?? (active ? run.step : null);
     if (!sid) throw badRequest('step required: name the step whose checks to retry');

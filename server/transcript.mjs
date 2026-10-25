@@ -106,11 +106,11 @@ function viewEntries(agent, lines) {
   return out;
 }
 
-export function readTranscript(session, { limit = 300 } = {}) {
+export function readTranscript(session, { limit = 300, maxBytes } = {}) {
   const file = session.transcriptPath;
   if (!file || !fs.existsSync(file)) return { entries: [], error: 'transcript not found' };
   try {
-    const entries = viewEntries(session.agent === 'claude' ? 'claude' : 'codex', readLines(file));
+    const entries = viewEntries(session.agent === 'claude' ? 'claude' : 'codex', readLines(file, maxBytes));
     return { entries: entries.slice(-limit), total: entries.length, file };
   } catch (err) {
     return { entries: [], error: err.message };

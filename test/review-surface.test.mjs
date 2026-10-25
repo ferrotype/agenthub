@@ -29,6 +29,18 @@ test('code excerpts and the working-tree diff of the implementer, scoped to its 
     assert.equal(d.status, 200, JSON.stringify(d.body));
     assert.equal(d.body.branch, 'main'); assert.match(d.body.diff, /\+a changed line/); assert.match(d.body.stat, /README\.md/); assert.equal(d.body.truncated, false);
     assert.deepEqual(d.body.files, ['README.md']); assert.deepEqual(d.body.untracked, ['src.js']);
+    const file = (await H.api(`/api/runs/${run.id}/diff?path=README.md`)).body;
+    assert.equal(file.path, 'README.md'); assert.match(file.diff, /a changed line/); assert.deepEqual(file.untracked, []);
+    const untracked = (await H.api(`/api/runs/${run.id}/diff?path=src.js`)).body;
+    assert.equal(untracked.diff, ''); assert.deepEqual(untracked.untracked, ['src.js']);
+    const git = (args) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
+    for (const name of ['literal[1].txt', 'literal1.txt', 'deleted.txt']) fs.writeFileSync(path.join(repo, name), 'before\n');
+    git(['add', '.']); git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'diff fixtures']);
+    fs.appendFileSync(path.join(repo, 'literal[1].txt'), 'EXACT FILE\n'); fs.appendFileSync(path.join(repo, 'literal1.txt'), 'OTHER FILE\n');
+    const literal = (await H.api(`/api/runs/${run.id}/diff?path=${encodeURIComponent('literal[1].txt')}`)).body;
+    assert.match(literal.diff, /EXACT FILE/); assert.doesNotMatch(literal.diff, /OTHER FILE/); assert.deepEqual(literal.files, ['literal[1].txt']);
+    fs.unlinkSync(path.join(repo, 'deleted.txt'));
+    assert.match((await H.api(`/api/runs/${run.id}/diff?path=deleted.txt`)).body.diff, /deleted file mode/);
   } finally { await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); }
 });
 
@@ -72,6 +84,8 @@ test('review context: subdirectory scope, separate roles, validation, bounded la
       ['/code?path=code.js&from=100', 416, 'range_outside_file'], ['/code?path=missing', 404, 'missing_file'],
       ['/diff?role=invalid', 400, 'invalid_role'], ['/diff?role=', 400, 'invalid_role'],
       ['/diff?sessionId=codex:sc-r', 409, 'workspace_changed'], ['/diff?cwd=/wrong', 409, 'workspace_changed'],
+      ['/diff?path=escape', 400, 'outside_workspace'], ['/diff?path=../README.md', 400, 'invalid_path'],
+      ['/diff?path=/etc/passwd', 400, 'invalid_path'], ['/diff?path=', 400, 'invalid_path'],
     ]) { const r = await H.api(url + suffix); assert.equal(r.status, status, suffix); assert.equal(r.body.code, code); }
     assert.equal((await H.api(`${url}/diff?role=reviewer`)).body.repo, false);
     // A FIFO with no writer must be rejected, never block open/read. Abort bounds a regression;
@@ -87,6 +101,8 @@ test('review context: subdirectory scope, separate roles, validation, bounded la
     git(['add', 'work/big.js']);
     const large = (await H.api(`${url}/diff`)).body;
     assert.equal(large.truncated, true); assert.ok(large.diff.length > 100_000); assert.ok(Buffer.byteLength(large.diff) <= 200_000);
+    const focused = (await H.api(`${url}/diff?path=code.js`)).body;
+    assert.equal(focused.truncated, false); assert.deepEqual(focused.files, ['code.js']); assert.match(focused.diff, /staged/);
     fs.writeFileSync(path.join(work, 'many.js'), 'row\n'.repeat(1000));
     const many = (await H.api(`${url}/code?path=many.js&from=1&to=900`)).body;
     assert.equal(many.lines.length, 240); assert.equal(many.truncated, true);

@@ -51,6 +51,29 @@ test('active summaries are throttled and unchanged or idle sessions are not refr
   await f.brain.refreshActive(); assert.equal(f.calls.length, 2);
 });
 
+test('a new review sees the owner decision and implementation handoff, not just its old question', async () => {
+  const f = fixture();
+  f.session.launch = { runId: 'run' };
+  f.session.summary.openQuestions = ['Should the booking band remain?'];
+  f.hub.runs.run = { status: 'running', step: 'review', gate: null,
+    artifacts: { reviews: [{ step: 'review', round: 1, editedBy: 'owner',
+      original: { notes: 'ORIGINAL_REVIEW_MUST_NOT_OVERRIDE_OWNER' },
+      value: { verdict: 'revise', notes: 'Owner decided: restore the reference layout; keep booking behind a link.',
+        items: [{ id: 'r3', title: 'Contact layout', suggestion: 'Preserve the existing #book entry.' }] } }] },
+    history: [{ event: 'message', step: 'fix', role: 'implementer', message: 'Contact composition fixed; booking link and no-script route verified.' }] };
+  await f.brain.refreshActive();
+  assert.match(f.calls[0], /Current owner gate: none/);
+  assert.match(f.calls[0], /Owner decided: restore the reference layout/);
+  assert.match(f.calls[0], /Preserve the existing #book entry/);
+  assert.match(f.calls[0], /Contact composition fixed/);
+  assert.doesNotMatch(f.calls[0], /ORIGINAL_REVIEW_MUST_NOT_OVERRIDE_OWNER/);
+  f.hub.runs.run.status = 'done'; f.hub.runs.run.outcome = 'approved';
+  f.hub.runs.run.artifacts.reviews.push({ step: 'review', round: 2, value: { verdict: 'approve', summary: 'All findings resolved.', items: [] } });
+  await f.brain.summarize(f.session);
+  assert.match(f.calls[1], /Status: done; outcome: approved/);
+  assert.match(f.calls[1], /All findings resolved/);
+});
+
 test('one active summary job at a time, with failure backoff', async () => {
   const f = fixture(); let release;
   f.llm.askJson = async (prompt) => { f.calls.push(prompt); await new Promise((r) => { release = r; }); throw Error('offline'); };

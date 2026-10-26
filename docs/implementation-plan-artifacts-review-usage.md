@@ -526,10 +526,12 @@ a run must not rename its flow, sessions, branches or worktrees.
   source is not manual. Neither later summaries, retries nor restarts may overwrite
   a manual title; concurrent manual edits return a conflict rather than silently
   losing the first save. Generated titles remain stable as the run progresses.
-- Reuse the hub's summarization queue and account for title-generation tokens in
-  that run's hub-overhead subtotal, separately from role/session work. A separate
-  title request is fine; combining it with the task-summary call is not a delivery
-  requirement. New runs with short tasks still get titles even when no task
+- Use the same bounded background pattern as task summaries (one job per run, one
+  model call at a time, nothing generated on reads) and account for title-generation
+  tokens in that run's hub-overhead subtotal, separately from role/session work. A
+  separate title request and a separate queue are fine (implemented that way: the
+  LLM gateway bounds calls in flight and counts the `title` purpose); combining it
+  with the task-summary call is not a delivery requirement. New runs with short tasks still get titles even when no task
   summary is needed. Existing runs without titles keep a fallback and remain
   manually editable; opening them or migrating data does not trigger title
   generation. Preserve any already stored title without assuming it is safe to

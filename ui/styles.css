@@ -630,7 +630,14 @@ button.tab { border-top: 0; border-left: 0; border-right: 0; background: none; f
 .flow-detail, .run-detail { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
 .detail-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; }
 .detail-id { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
-.detail-title { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -.022em; }
+.detail-title { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -.022em; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.detail-flow { color: var(--text-3); font-size: 13px; }
+.title-naming { display: inline-flex; align-items: center; }
+.title-edit { display: flex; flex: 1 1 24rem; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.title-edit .title-input { flex: 1 1 18rem; min-width: 12rem; height: 34px; font-size: 16px; font-weight: 640; }
+.title-edit .title-help { flex-basis: 100%; margin: 0; color: var(--text-3); font-size: 12.5px; }
+.title-edit .title-help.err-text { color: var(--need); }
+.ritem-flow, .runstrip-flow { color: var(--text-3); font-size: 12px; }
 .detail-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .detail-desc { max-width: 80ch; color: var(--text-2); line-height: 1.75; }
 .detail-desc strong { color: var(--text); }

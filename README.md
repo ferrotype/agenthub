@@ -65,7 +65,11 @@ implementer / reviewer loops between two sessions across the two tools.
   marks an older snapshot as out of date. It also writes a 1–3 sentence **hub
   summary** above long run messages (the original stays whole, one call per message, generated on
   demand for older history), and a short summary of each run's task (when the run starts, or when an
-  older run is first opened; the original prompt stays whole on the run's Task tab). Without an LLM, topics stay *Uncategorized* and nothing is invented.
+  older run is first opened; the original prompt stays whole on the run's Task tab), and a short
+  **title** for each new run from its task (the run starts under its task's first line, the model's
+  name replaces it a moment later; edit it any time from the run header, and a title you set is kept
+  for good). Without an LLM, topics stay *Uncategorized*, runs keep their fallback titles and nothing
+  is invented.
 * **Organizes sessions**: group the Sessions list by project, repository (the main checkout, so
   worktrees of one repo group together and two repos with the same folder name do not), full
   folder, topic, flow run (every run a session served, ended ones included), agent, model or status,
@@ -237,7 +241,7 @@ for both. Run `npm run llm:smoke` to verify a real gateway completion.
 The full contract (objects, SSE events, every endpoint) is in [docs/api.md](docs/api.md). In short:
 `/hook/{claude,codex}`, `/api/state`, `/api/sessions/:id` (+ `/messages`, `/transcript`, `/send`,
 `/release`, `/summarize`), `/api/messages/:id`, `/api/flows`, `/api/runs` (+ `/messages`,
-`/transcript`, `/task-summary`, `/stop`, `/advance`, `/swap`, `/retry-checks`, `/message`), `/api/launch/providers`,
+`/transcript`, `/task-summary`, `/title`, `/stop`, `/advance`, `/swap`, `/retry-checks`, `/message`), `/api/launch/providers`,
 `/api/repos` (+ `/worktrees`), `/api/spawn`, `/api/llm/ask`, `/api/digest/refresh`,
 `/api/alerts/:id/ack`, `/mailbox/:id`, `/events`.
 
@@ -253,6 +257,7 @@ server/brain.mjs      LLM evaluation, summaries, digest, llm checks/routing, ask
 server/llm.mjs        pi-ai model registry (OAuth plan providers + API keys)
 server/summaries.mjs  hub summaries of run messages (bounded queue, stored beside the originals)
 server/task-summaries.mjs  hub summaries of a run's task (on start or when opened; kept with the run)
+server/run-titles.mjs run titles: a fallback from the start, named once by the hub's LLM, editable by the owner (kept with the run)
 server/models.mjs     session models from transcripts; local launch model choices
 server/git.mjs        worktrees, status, PRs, create/remove worktree
 server/adapters.mjs   git info per cwd, Claude registry, Codex names, codex queue, spawn

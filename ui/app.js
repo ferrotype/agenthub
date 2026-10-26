@@ -348,6 +348,8 @@ document.addEventListener('keydown', (e) => {
   if (k === 'Escape') {
     if (st.ui.palette) { e.preventDefault(); closePalette(); return; }
     if (st.ui.dialog) { e.preventDefault(); if (!st.ui.dialog.busy) closeDialog(); return; }
+    const esc = e.target.closest?.('[data-escape]'); // an inline editor: Escape runs its cancel action
+    if (esc) { e.preventDefault(); runAction(esc.dataset.escape, esc, e); return; }
     if (st.transcript && st.route.view === 'conversations') { e.preventDefault(); st.transcript = null; invalidate(); return; }
     return;
   }

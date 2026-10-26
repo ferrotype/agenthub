@@ -31,7 +31,7 @@ async function doLoadState({ quiet }) {
   try {
     const next = normalizeState(await api('/api/state'));
     Object.assign(st, next);
-    for (const r of st.runs) reconcileTaskSummary(r.id, r.taskSummary);
+    for (const r of st.runs) { reconcileTaskSummary(r.id, r.taskSummary); reconcileRunTitle(r.id, r.title); }
     if (next.hub.llm && typeof next.hub.llm === 'object') st.llm = { ...(st.llm || {}), ...next.hub.llm };
     st.booted = true;
     st.loadError = null;
@@ -118,6 +118,7 @@ export async function loadSession(id) {
       runFull: runDetail && typeof runDetail === 'object' && runDetail.bindings ? runDetail : run && typeof run === 'object' && run.bindings ? run : null,
       pair: pair || null,
     };
+    if (cur.data.runFull) reconcileRunTitle(cur.data.runFull.id, cur.data.runFull.title);
     if (prev) {
       // keep live-appended messages the response may not have yet
       const known = new Set(cur.data.messages.map((m) => m.id));
@@ -150,6 +151,7 @@ export async function loadRun(id) {
   try {
     cur.data = obj(await api(`/api/runs/${enc(id)}`));
     reconcileTaskSummary(id, cur.data.taskSummary);
+    reconcileRunTitle(id, cur.data.title);
     cur.error = null;
   } catch (err) {
     cur.error = err.message;
@@ -311,6 +313,23 @@ export function reconcileTaskSummary(runId, incoming) {
   const best = incoming && newerSum(incoming, known) ? incoming : known || incoming || null;
   if (best) st.taskSums[runId] = best;
   for (const r of [st.runs.find((x) => x.id === runId), st.runDetails[runId]?.data]) if (r && best) r.taskSummary = best;
+}
+
+/**
+ * A run's title can arrive by /api/state, GET /api/runs/:id, a session's runFull, an SSE run event or
+ * a save reply, in any order. Its `rev` is persisted and only grows, so every cache that shows the run
+ * keeps the highest revision seen (the later arrival on a tie): a slow reply never brings an older
+ * title back, and an older save answer never replaces a newer rename.
+ */
+export function reconcileRunTitle(runId, incoming) {
+  const valid = incoming && typeof incoming === 'object' && typeof incoming.text === 'string' && incoming.text ? incoming : null;
+  const known = st.titles[runId];
+  const best = valid && (!known || (Number(valid.rev) || 0) >= (Number(known.rev) || 0)) ? valid : known || null;
+  if (!best) return;
+  st.titles[runId] = best;
+  const listed = st.runs.find((x) => x.id === runId); if (listed) listed.title = best;
+  const det = st.runDetails[runId]?.data; if (det) det.title = best;
+  for (const d of Object.values(st.details)) if (d.data?.runFull?.id === runId) d.data.runFull.title = best;
 }
 
 /** Ask the hub for a run's task summary (`retry` asks again after an error or for a new one). */
@@ -509,6 +528,7 @@ function onRun(run) {
   for (const det of Object.values(st.details)) {
     if (det.data?.runFull?.id === run.id) det.data.runFull = { ...det.data.runFull, ...run, flow: flow || det.data.runFull.flow };
   }
+  reconcileRunTitle(run.id, run.title); // last: every cache has taken the event, so an older event cannot put a stale title back
   refreshArchiveSoon(run.id);
   invalidate();
   refreshSoon();
@@ -579,6 +599,9 @@ function dispatch(type, raw) {
   try { data = raw ? JSON.parse(raw) : null; } catch { return; }
   try { fn(data); } catch (err) { console.error(`event ${type} failed`, err); }
 }
+
+/** Apply one hub event as the live stream would (the path both stream modes share). Tests deliver events out of order with it. */
+export function applyLiveEvent(type, data) { dispatch(type, JSON.stringify(data)); }
 
 /**
  * A stream opened (first time or again): refetch, since nothing that happened before this moment

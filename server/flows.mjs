@@ -19,6 +19,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUILTIN_DIR = path.join(__dirname, '..', 'flows');
 import { loadSchemas, loadBlueprints, validate as validateArtifact, extractJson, consistency, renderArtifact } from './schema.mjs';
 import { emptyCheckState, checkKey, applyChecks, waiveCheck, openFailures, effectOf } from './checks.mjs';
+import { initialTitle } from './run-titles.mjs';
 
 const CHECK_TYPES = ['shell', 'regex', 'llm', 'git-clean', 'schema'];
 /** Terminal outcomes that are not a success: only the others are held back by an unresolved failed check. */
@@ -224,12 +225,13 @@ export class FlowEngine {
     return !!(run && run.hold && run.status === 'running' && run.expecting && !run.expecting.listen.includes(sessionId));
   }
 
-  /** A run as clients see it: no flow snapshot; the task summary as its current state (server/task-summaries.mjs). */
+  /** A run as clients see it: no flow snapshot; the task summary and the title as their current state (server/task-summaries.mjs, server/run-titles.mjs). */
   publicRun(run) {
     this.checkState(run);
-    const { flow, taskSummary, ...rest } = run;
+    const { flow, taskSummary, title, ...rest } = run;
     const ts = this.hub.taskSummaries?.stateFor(run);
-    return ts ? { ...rest, taskSummary: ts } : rest;
+    const out = { ...rest, title: this.hub.runTitles ? this.hub.runTitles.stateFor(run) : title };
+    return ts ? { ...out, taskSummary: ts } : out;
   }
 
   /**
@@ -292,6 +294,7 @@ export class FlowEngine {
       launch: freshRoles.length ? {} : null,
       workspace: ws ? { mode: ws.mode, root: ws.root, repoName: ws.repoName, base: ws.base, baseCommit: ws.baseCommit, branch: ws.branch, trees: ws.trees.map((t) => ({ roles: t.roles, branch: t.branch, path: t.path, state: 'planned' })) } : null,
     };
+    run.title = initialTitle(run, flow.name); // a deterministic title from the first write; the hub's LLM may replace it (server/run-titles.mjs)
     for (const role of freshRoles) {
       const L = fresh[role];
       const sessionUuid = L.agent === 'claude' && !L.assisted ? newUuid() : null;

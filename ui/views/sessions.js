@@ -1,7 +1,7 @@
 /** Sessions: every session in a sortable, filterable table, optionally grouped (group → then by → then by). */
 import { html, cls } from '../lib/html.js';
 import * as F from '../lib/format.js';
-import { st, invalidate, savePref, GROUP_KEYS, flowForRun, toast } from '../lib/store.js';
+import { st, invalidate, savePref, GROUP_KEYS, flowForRun, runTitle, toast } from '../lib/store.js';
 import { icon } from '../lib/icons.js';
 import { api } from '../lib/api.js';
 import { attempt } from '../lib/ops.js';
@@ -70,7 +70,7 @@ function groupsOf(dim, s, ctx) {
       return runs.map((r) => {
         const live = st.runs.find((x) => x.id === r.runId);
         const flow = live ? flowForRun(live) : null;
-        return { key: r.runId, label: `${flow?.name || r.flowId} · ${r.runId}`, title: `Run ${r.runId} (${live?.status || r.status})`, order: -(F.toMs(r.createdAt) || F.toMs(r.boundAt) || 0), href: `#/runs/${encodeURIComponent(r.runId)}` };
+        return { key: r.runId, label: `${live ? runTitle(live) : flow?.name || r.flowId} · ${r.runId}`, title: `Run ${r.runId}: ${flow?.name || r.flowId} (${live?.status || r.status})`, order: -(F.toMs(r.createdAt) || F.toMs(r.boundAt) || 0), href: `#/runs/${encodeURIComponent(r.runId)}` };
       });
     }
     case 'agent': return [{ key: s.agent || NONE, label: F.agentLabel(s.agent) }];

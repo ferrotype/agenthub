@@ -44,3 +44,41 @@ export function paramLabel(key, spec) {
   const short = String(s.short || s.shortLabel || SHORT[key] || (full && full.length <= SHORT_MAX ? full : humanize(key))).trim();
   return { short, help: full && full !== short ? full : '', key: String(key) };
 }
+
+// ------------------------------------------------------------------ run titles
+/** Longest run title, in Unicode code points (server/run-titles.mjs enforces the same limit). */
+export const TITLE_MAX = 120;
+
+/**
+ * A title as the hub stores it: trimmed, inner whitespace collapsed to single spaces. `error` says
+ * what is wrong with an empty title, one with control characters, or one over TITLE_MAX code points.
+ */
+export function normalizeTitle(raw) {
+  const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!text) return { text, error: 'A title cannot be empty.' };
+  if (/\p{Cc}/u.test(text)) return { text, error: 'A title cannot contain control characters.' };
+  const n = [...text].length;
+  if (n > TITLE_MAX) return { text, error: `A title is at most ${TITLE_MAX} characters; this one has ${n}.` };
+  return { text, error: null };
+}
+
+const FALLBACK_MAX = 72;
+/**
+ * The deterministic title a run has until it is named: the first line of its task (markdown
+ * markers dropped, clipped at a word boundary), else the flow name and the run id.
+ */
+export function fallbackTitle({ task, flowName, id }) {
+  const line = String(task ?? '').split('\n').filter((l) => !/^\s*```/.test(l)).map((l) => l.replace(/^[\s#>*+-]+|[\s:]+$/g, '').trim()).find(Boolean) || '';
+  const text = line.replace(/\s+/g, ' ');
+  if (text) return clipWords(text, FALLBACK_MAX);
+  return `${String(flowName || '').trim() || 'Run'} ${id ?? ''}`.trim();
+}
+
+/** The first `n` code points of `s`, cut back to a word boundary, with an ellipsis; `s` itself when it fits. */
+export function clipWords(s, n) {
+  const chars = [...String(s ?? '')];
+  if (chars.length <= n) return String(s ?? '');
+  const head = chars.slice(0, n - 1).join('');
+  const cut = head.lastIndexOf(' ');
+  return `${(cut > n / 2 ? head.slice(0, cut) : head).replace(/[\s,;:.!?-]+$/, '')}…`;
+}

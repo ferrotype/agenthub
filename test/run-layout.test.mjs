@@ -217,7 +217,8 @@ test('Messages: flow provenance, final replies outside folded tools, compact sum
 
 // ------------------------------------------------------------------ header and default visibility
 test('run header: compact, the observed model and state of every role visible, no paths or diagnostics above the tabs', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
-  await page.locator('.run-detail .detail-title', { hasText: 'Implement → review loop' }).waitFor();
+  await page.locator('.run-detail .detail-title', { hasText: 'Per-key token-bucket rate limiting' }).waitFor();
+  assert.match(await page.locator('.run-detail .detail-flow').innerText(), /^Implement → review loop$/, 'the flow name stays beside the title');
   assert.equal(await selectedTab(page), 'messages', 'Messages is the default tab');
   assert.deepEqual(await page.locator('.run-tabs [role=tab]').evaluateAll((l) => l.map((t) => [t.dataset.v, t.tabIndex])), [['messages', 0], ['roles', -1], ['task', -1], ['params', -1], ['history', -1], ['flow', -1]], 'six tabs, roving tabindex');
   const strip = page.locator('.rstrip-item');
@@ -756,3 +757,253 @@ test('narrowing the window with focus in the runs list moves focus to the list t
   await page.locator('#runs-list:not([hidden])').waitFor();
   assert.equal(await page.evaluate(() => document.activeElement?.id), 'runs-list-toggle');
 }, { width: 1024 }));
+
+// ------------------------------------------------------------------ run titles
+test('run title: the header, list, overview strip, conversation link and jump search show it; flow name and id stay as metadata', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
+  const r1 = await mockRun('r1');
+  assert.equal(r1.title.text, 'Per-key token-bucket rate limiting');
+  await page.locator('.run-detail .detail-title', { hasText: r1.title.text }).waitFor();
+  const head = page.locator('.run-detail .detail-id');
+  assert.match(await head.locator('.detail-flow').innerText(), /^Implement → review loop$/);
+  assert.match(await head.locator('.mono').innerText(), /^r1$/);
+  assert.equal(await page.locator('.run-detail .detail-title').getAttribute('title'), r1.title.text, 'the whole title is the tooltip');
+  const item = page.locator('.runlist > li[data-key="r1"]');
+  assert.equal(await item.locator('.ritem-name').innerText(), r1.title.text);
+  assert.match(await item.locator('.ritem-flow').innerText(), /^Implement → review loop$/);
+  // r3 has no stored title: its fallback is the first line of its task (computed the same way by a hub and the mock).
+  const r3 = await mockRun('r3');
+  assert.equal(r3.title.source, 'fallback'); assert.equal(r3.title.rev, 0);
+  assert.equal(await page.locator('.runlist > li[data-key="r3"] .ritem-name').innerText(), r3.title.text);
+  // The overview strip and the implementer's conversation link.
+  await page.goto(`${mockBase}/#/overview`);
+  await page.locator('.runstrip[data-key="r1"] .runstrip-name', { hasText: r1.title.text }).waitFor();
+  assert.match(await page.locator('.runstrip[data-key="r1"] .runstrip-flow').innerText(), /^Implement → review loop$/);
+  await page.goto(`${mockBase}/#/conversations/${encodeURIComponent(r1.bindings.implementer)}`);
+  await page.locator('.runctx-text', { hasText: r1.title.text }).waitFor();
+  // Jump search finds the run by its title, and still by its flow name and id.
+  await page.keyboard.press('Meta+k');
+  await page.locator('[data-palette-input]').fill('token-bucket');
+  await page.locator('.pal-item .pal-title', { hasText: r1.title.text }).first().waitFor();
+  await page.locator('[data-palette-input]').fill('review loop r1');
+  await page.locator('.pal-item .pal-title', { hasText: r1.title.text }).first().waitFor();
+  await page.keyboard.press('Escape');
+}));
+
+test('run title: Edit title saves with Enter (header, list and history follow), Escape cancels, an empty title is refused inline with the draft kept, a stale save conflicts and the next one replaces; a finished run keeps its outcome', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r2', async (page) => {
+  const before = await mockRun('r2');
+  assert.equal(before.title.source, 'manual');
+  await page.locator('.run-detail .detail-title', { hasText: before.title.text }).waitFor();
+  await page.getByRole('button', { name: 'Edit title' }).click();
+  const input = page.locator('#run-title-input');
+  await input.waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'run-title-input', 'the editor takes focus');
+  assert.equal(await input.inputValue(), before.title.text);
+  await input.fill('  Checkout   autocomplete, round two  ');
+  await page.keyboard.press('Enter');
+  await page.locator('.run-detail .detail-title', { hasText: 'Checkout autocomplete, round two' }).waitFor();
+  assert.equal(await page.locator('#run-title-input').count(), 0, 'the editor closes');
+  assert.equal(await page.locator('.runlist > li[data-key="r2"] .ritem-name').innerText(), 'Checkout autocomplete, round two');
+  const saved = await mockRun('r2');
+  assert.deepEqual({ text: saved.title.text, source: saved.title.source, rev: saved.title.rev, status: saved.status, outcome: saved.outcome }, { text: 'Checkout autocomplete, round two', source: 'manual', rev: before.title.rev + 1, status: 'done', outcome: 'approved' });
+  await page.locator('#runtab-history').click();
+  await page.locator('.hist', { hasText: /Renamed[\s\S]*Title set to “Checkout autocomplete, round two” by the owner/ }).waitFor();
+  // Empty: refused inline; the editor, its focus and the draft stay.
+  await page.getByRole('button', { name: 'Edit title' }).click();
+  await input.waitFor(); await input.fill('   ');
+  await page.keyboard.press('Enter');
+  await page.locator('.title-edit .title-help.err-text', { hasText: /cannot be empty/ }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'run-title-input');
+  assert.equal((await mockRun('r2')).title.text, 'Checkout autocomplete, round two', 'nothing saved');
+  // Escape: cancels, the title is unchanged, focus returns to the Edit action.
+  await input.fill('A draft nobody saves');
+  await page.keyboard.press('Escape');
+  await page.locator('.run-detail .detail-title', { hasText: 'Checkout autocomplete, round two' }).waitFor();
+  assert.equal(await page.locator('#run-title-input').count(), 0);
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Edit title');
+  // Stale: another owner renamed it meanwhile. The save conflicts and shows the current title; the next save replaces it.
+  await page.getByRole('button', { name: 'Edit title' }).click();
+  await input.waitFor();
+  const cur = (await mockRun('r2')).title;
+  const other = await (await fetch(`${mockBase}/api/runs/r2/title`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Renamed elsewhere', rev: cur.rev }) })).json();
+  assert.equal(other.title.rev, cur.rev + 1);
+  await input.fill('My version');
+  await page.keyboard.press('Enter');
+  await page.locator('.title-edit .title-help.err-text', { hasText: /changed meanwhile \(now “Renamed elsewhere”\)/ }).waitFor();
+  assert.equal(await input.inputValue(), 'My version', 'the draft is kept');
+  // The 409 is the expected answer here: Chrome logs it as a failed resource, which is not a page error.
+  const conflict = errors.findIndex((e) => /status of 409/.test(e));
+  assert.ok(conflict >= 0, 'the stale save was refused by the mock');
+  errors.splice(conflict, 1);
+  await page.keyboard.press('Enter');
+  await page.locator('.run-detail .detail-title', { hasText: 'My version' }).waitFor();
+  assert.equal((await mockRun('r2')).title.rev, cur.rev + 2);
+}));
+
+test('run title: a new run starts with a fallback title; the generated one arrives live in the header and the list', { skip: skipNote }, async () => withPage(mockBase, '#/runs', async (page) => {
+  const st = await (await fetch(`${mockBase}/api/state`)).json();
+  const free = st.sessions.filter((x) => x.status !== 'ended' && !x.run).map((x) => x.id);
+  const task = 'Migrate the settlement worker to the new queue.\n\nKeep idempotency keys stable across retries.';
+  const run = await (await fetch(`${mockBase}/api/runs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ flowId: 'implement-review', bindings: { implementer: free[0], reviewer: free[1] }, params: { task, testCommand: '', maxRounds: 2 } }) })).json();
+  assert.deepEqual({ text: run.title.text, source: run.title.source, rev: run.title.rev }, { text: 'Migrate the settlement worker to the new queue.', source: 'fallback', rev: 1 });
+  await openRun(page, run.id);
+  await page.locator('.run-detail .detail-title', { hasText: 'Mock title: Migrate the settlement worker to' }).waitFor();
+  assert.equal(await page.locator(`.runlist > li[data-key="${run.id}"] .ritem-name`).innerText(), 'Mock title: Migrate the settlement worker to');
+  assert.equal((await mockRun(run.id)).title.rev, 2);
+  await fetch(`${mockBase}/api/runs/${run.id}/stop`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+}));
+
+const postJson = (p, body) => fetch(`${mockBase}${p}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
+/** A fresh mock run whose generated title has landed (rev 2), so nothing else moves its revision during a test. */
+async function namedMockRun(task) {
+  const st = await (await fetch(`${mockBase}/api/state`)).json();
+  const free = st.sessions.filter((x) => x.status !== 'ended' && !x.run).map((x) => x.id);
+  const run = await postJson('/api/runs', { flowId: 'implement-review', bindings: { implementer: free[0], reviewer: free[1] }, params: { task, testCommand: '', maxRounds: 1 } });
+  assert.ok(run.id, `the mock started a run: ${JSON.stringify(run)}`);
+  let cur = run;
+  for (let i = 0; i < 60 && cur.title?.source !== 'generated'; i++) { await sleep(100); cur = await mockRun(run.id); }
+  assert.equal(cur.title.source, 'generated'); assert.equal(cur.title.rev, 2);
+  return cur;
+}
+/** The title revision the page's own store holds for a run once its detail is not loading (the predicate must be synchronous: waitForFunction does not await a promise). */
+async function storedTitleRev(page, id) {
+  await page.evaluate(async () => { window.__st = (await import('/ui/lib/store.js')).st; });
+  const h = await page.waitForFunction((runId) => { const cur = window.__st.runDetails[runId]; return cur?.data && !cur.loading ? (Number(cur.data.title?.rev) || 0) : null; }, id);
+  return h.jsonValue();
+}
+
+test('run title: a detail GET answered late never brings an older title back, and an older save answer never replaces a newer rename', { skip: skipNote }, async () => withPage(mockBase, '#/runs', async (page) => {
+  const run = await namedMockRun('Late reply ordering check for titles.');
+  try {
+  // 1. The first detail GET (revision 2) is held while a rename lands by SSE and the page refetches on its own.
+  let release; const held = new Promise((r) => { release = r; });
+  let first = true;
+  await page.route(`**/api/runs/${run.id}`, async (route) => {
+    if (route.request().method() !== 'GET' || !first) return route.continue();
+    first = false;
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  await openRun(page, run.id);
+  const renamed = await postJson(`/api/runs/${run.id}/title`, { title: 'Renamed while loading', rev: 2 });
+  assert.equal(renamed.title.rev, 3);
+  await page.locator('.run-detail .detail-title', { hasText: 'Renamed while loading' }).waitFor();
+  release();
+  assert.equal(await storedTitleRev(page, run.id), 3, 'the late revision-2 reply was consumed without lowering the title');
+  await page.locator('.run-detail .detail-title', { hasText: 'Renamed while loading' }).waitFor();
+  assert.equal(await page.locator(`.runlist > li[data-key="${run.id}"] .ritem-name`).innerText(), 'Renamed while loading');
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  // 2. A save whose answer (revision 4) arrives after a newer rename (revision 5) closes the editor but changes nothing.
+  let release2; const held2 = new Promise((r) => { release2 = r; });
+  await page.route(`**/api/runs/${run.id}/title`, async (route) => { const response = await route.fetch(); await held2; await route.fulfill({ response }); });
+  await page.getByRole('button', { name: 'Edit title' }).click();
+  const input = page.locator('#run-title-input'); await input.waitFor();
+  await input.fill('First save'); await page.keyboard.press('Enter');
+  for (let i = 0; i < 50 && (await mockRun(run.id)).title.text !== 'First save'; i++) await sleep(100);
+  assert.equal((await mockRun(run.id)).title.rev, 4, 'the mock applied the held save');
+  const second = await postJson(`/api/runs/${run.id}/title`, { title: 'Second save', rev: 4 });
+  assert.equal(second.title.rev, 5);
+  await page.locator(`.runlist > li[data-key="${run.id}"] .ritem-name`, { hasText: 'Second save' }).waitFor();
+  release2();
+  await page.locator('#run-title-input').waitFor({ state: 'detached' });
+  await page.locator('.run-detail .detail-title', { hasText: 'Second save' }).waitFor();
+  assert.equal(await page.locator(`.runlist > li[data-key="${run.id}"] .ritem-name`).innerText(), 'Second save');
+  assert.equal(await storedTitleRev(page, run.id), 5);
+  } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await postJson(`/api/runs/${run.id}/stop`, {}); }
+}));
+
+test('run title: a save still in flight does not close an editor reopened meanwhile; the new draft stays and saves on the revision just written', { skip: skipNote }, async () => withPage(mockBase, '#/runs', async (page) => {
+  const run = await namedMockRun('Slow save versus a reopened editor.');
+  try {
+  let release; const held = new Promise((r) => { release = r; });
+  let once = true;
+  await page.route(`**/api/runs/${run.id}/title`, async (route) => {
+    if (!once) return route.continue();
+    once = false;
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  await openRun(page, run.id);
+  await page.locator('.run-detail .detail-title', { hasText: run.title.text }).waitFor();
+  await page.getByRole('button', { name: 'Edit title' }).click();
+  const input = page.locator('#run-title-input'); await input.waitFor();
+  await input.fill('Slow save'); await page.keyboard.press('Enter');
+  for (let i = 0; i < 50 && (await mockRun(run.id)).title.text !== 'Slow save'; i++) await sleep(100);
+  assert.equal((await mockRun(run.id)).title.rev, 3, 'the mock applied the save whose answer is held');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.locator('#run-title-input').waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'Edit title' }).click();
+  await input.waitFor();
+  await input.fill('Draft typed meanwhile');
+  release();
+  // The list already shows the held save (the mock's live event), so wait for the answer itself: Save is busy until it lands.
+  await page.locator('.title-edit button[type=submit]:not([disabled])').waitFor();
+  assert.equal(await page.locator(`.runlist > li[data-key="${run.id}"] .ritem-name`).innerText(), 'Slow save');
+  assert.equal(await page.locator('#run-title-input').count(), 1, 'the reopened editor is still open');
+  assert.equal(await input.inputValue(), 'Draft typed meanwhile', 'with its draft');
+  await page.keyboard.press('Enter');
+  await page.locator('.run-detail .detail-title', { hasText: 'Draft typed meanwhile' }).waitFor();
+  assert.equal((await mockRun(run.id)).title.rev, 4, 'saved on the revision the first save produced: no conflict');
+  } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await postJson(`/api/runs/${run.id}/stop`, {}); }
+}));
+
+test('run title: a save that fails late (another owner renamed first) leaves a reopened editor on its own revision, so that editor\'s save still reports the conflict', { skip: skipNote }, async () => withPage(mockBase, '#/runs', async (page) => {
+  const run = await namedMockRun('Late conflict versus a reopened editor.');
+  const refused = async () => { for (let i = 0; i < 40 && !errors.some((e) => /status of 409/.test(e)); i++) await sleep(50); const i = errors.findIndex((e) => /status of 409/.test(e)); assert.ok(i >= 0, 'a save was refused with 409'); errors.splice(i, 1); };
+  try {
+    let release; const held = new Promise((r) => { release = r; });
+    let once = true;
+    // The first save's request itself is held, so another owner's rename reaches the mock first and that save gets a 409.
+    await page.route(`**/api/runs/${run.id}/title`, async (route) => { if (!once) return route.continue(); once = false; await held; const response = await route.fetch(); await route.fulfill({ response }); });
+    await openRun(page, run.id);
+    await page.locator('.run-detail .detail-title', { hasText: run.title.text }).waitFor();
+    await page.getByRole('button', { name: 'Edit title' }).click();
+    const input = page.locator('#run-title-input'); await input.waitFor();
+    await input.fill('Held save'); await page.keyboard.press('Enter');
+    await page.locator('.title-edit button[type=submit][disabled]').waitFor();
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await page.locator('#run-title-input').waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: 'Edit title' }).click();
+    await input.waitFor(); await input.fill('Reopened draft');
+    const other = await postJson(`/api/runs/${run.id}/title`, { title: 'Other owner', rev: 2 });
+    assert.equal(other.title.rev, 3);
+    await page.locator(`.runlist > li[data-key="${run.id}"] .ritem-name`, { hasText: 'Other owner' }).waitFor();
+    release();
+    await page.locator('.title-edit button[type=submit]:not([disabled])').waitFor();
+    await refused();
+    // The reopened editor is untouched: open, its draft, the revision it opened with, no message about a save it did not make.
+    assert.equal(await input.inputValue(), 'Reopened draft');
+    assert.equal(await page.locator('.title-edit .err-text').count(), 0);
+    assert.equal(await page.evaluate(async (id) => { const { st } = await import('/ui/lib/store.js'); return st.ui.runs.titleEdit[id]?.rev; }, run.id), 2);
+    assert.equal((await mockRun(run.id)).title.text, 'Other owner');
+    // So its own save conflicts, shows the other owner's title, and only the next save replaces it.
+    await page.keyboard.press('Enter');
+    await page.locator('.title-edit .title-help.err-text', { hasText: /changed meanwhile \(now “Other owner”\)/ }).waitFor();
+    await refused();
+    assert.equal((await mockRun(run.id)).title.text, 'Other owner', 'nothing overwritten without notice');
+    await page.keyboard.press('Enter');
+    await page.locator('.run-detail .detail-title', { hasText: 'Reopened draft' }).waitFor();
+    assert.equal((await mockRun(run.id)).title.rev, 4);
+  } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await postJson(`/api/runs/${run.id}/stop`, {}); }
+}));
+
+test('run title: an older live run event after a newer rename leaves every cache on the newer title, the conversation run link included', { skip: skipNote }, async () => {
+  const run = await namedMockRun('Older event after a newer rename.');
+  const sid = run.bindings.implementer;
+  try {
+    await withPage(mockBase, `#/conversations/${encodeURIComponent(sid)}`, async (page) => {
+      await page.locator('.runctx-text', { hasText: run.title.text }).waitFor();
+      const older = await mockRun(run.id); // revision 2, as the hub's stream would have carried it
+      const renamed = await postJson(`/api/runs/${run.id}/title`, { title: 'Newer rename', rev: 2 });
+      assert.equal(renamed.title.rev, 3);
+      await page.locator('.runctx-text', { hasText: 'Newer rename' }).waitFor();
+      // The stream delivers the revision-2 event late, through the same path both stream modes use.
+      await page.evaluate(async (ev) => { const { applyLiveEvent } = await import('/ui/lib/ops.js'); applyLiveEvent('run', ev); }, older);
+      await sleep(250);
+      assert.match(await page.locator('.runctx-text').innerText(), /Newer rename/);
+      const revs = await page.evaluate(async ({ sessionId, id }) => { const { st } = await import('/ui/lib/store.js'); return { conversation: st.details[sessionId]?.data?.runFull?.title?.rev ?? null, list: st.runs.find((r) => r.id === id)?.title?.rev ?? null }; }, { sessionId: sid, id: run.id });
+      assert.deepEqual(revs, { conversation: 3, list: 3 });
+    });
+  } finally { await postJson(`/api/runs/${run.id}/stop`, {}); }
+});

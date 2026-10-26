@@ -201,6 +201,9 @@ export class Db {
     }
   }
 
+  /** Run `fn` once the open transaction commits (dropped on rollback); outside a transaction, now. */
+  onCommit(fn) { if (this.inTx) this.afterCommit.push(fn); else fn(); }
+
   /**
    * Remember that a row now holds `value` (the flush skips unchanged rows). Inside a transaction
    * this only takes effect once it commits: after a rollback the row is written again next time.

@@ -365,3 +365,212 @@ test('a role swap reassigns the open execution: the old execution and the old se
     await H.api(`/api/runs/${run.id}/stop`, {});
   } finally { await H.stop(); }
 });
+
+// ---- findings from the review of PR #15
+/** Kill the hub without a flush, like a crash; the database has only what was committed. */
+const killHard = (H) => new Promise((resolve) => { if (H.child.exitCode !== null) return resolve(); H.child.once('exit', resolve); H.child.kill('SIGKILL'); });
+const HANDOFF = { id: 'handoff', name: 'Handoff', roles: { a: { label: 'A' }, b: { label: 'B' } }, params: {}, checks: {},
+  steps: [{ id: 's1', role: 'a', prompt: 'step one', next: 's2' }, { id: 's2', role: 'b', prompt: 'next: {{message}}', next: 'end' }, { id: 'end', role: 'a', prompt: 'the end', terminal: true }] };
+
+test('a completion whose write fails is not published: the execution stays open and the repeated request completes it', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-exec-lock-'));
+  const H = await startHub({ home });
+  try {
+    assert.equal((await H.api('/api/flows/handoff', HANDOFF, 'PUT')).status, 200);
+    await H.hook('claude', 'lk-a', 'SessionStart', { source: 'startup' }); await H.hook('codex', 'lk-b', 'SessionStart', { source: 'startup' });
+    const run = (await H.api('/api/runs', { flowId: 'handoff', bindings: { a: 'claude:lk-a', b: 'codex:lk-b' } })).body;
+    const xid = run.execution.id;
+    await H.hook('claude', 'lk-a', 'UserPromptSubmit', { prompt: 'step one' });
+    // Another connection holds the write lock: the hub's transaction cannot commit (busy timeout 5 s).
+    const lock = new DatabaseSync(path.join(home, 'hub', 'state.db'));
+    lock.exec('BEGIN IMMEDIATE');
+    let r;
+    try { r = await complete(H, run.id, xid, { requestId: 'w1', role: 'a', summary: 'did step one' }); }
+    finally { lock.exec('ROLLBACK'); lock.close(); }
+    assert.equal(r.status, 503, JSON.stringify(r.body)); assert.equal(r.body.code, 'not_recorded');
+    const x = await execution(H, run.id, xid);
+    assert.equal(x.state, 'open'); assert.equal(x.completion, null); assert.equal(x.effects, null);
+    let R0 = (await H.api(`/api/runs/${run.id}`)).body;
+    assert.equal(R0.step, 's1'); assert.equal(R0.execution.state, 'open'); assert.ok(!R0.history.some((h) => h.event === 'message'), 'nothing of the failed completion is published');
+    assert.equal(R0.apiTurns, undefined, 'no turn marker from a completion that was not recorded');
+    // the lock is gone: the same request completes it, and its effects run
+    r = await complete(H, run.id, xid, { requestId: 'w1', role: 'a', summary: 'did step one' });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.repeated, undefined); assert.equal(r.body.receipt.completion.requestId, 'w1');
+    const st = await reach(H, run.id, 's2', 'codex:lk-b');
+    R0 = runOf(st, run.id);
+    assert.equal(R0.history.filter((h) => h.event === 'message' && h.step === 's1').length, 1);
+    assert.equal((await execution(H, run.id, xid)).effects.state, 'done');
+    // and this session's own Stop for that turn is still told apart from an answer
+    const stop = await H.hook('claude', 'lk-a', 'Stop', { last_assistant_message: 'done talking' });
+    assert.deepEqual(stop.body, {});
+    assert.equal((await H.api(`/api/runs/${run.id}`)).body.step, 's2');
+  } finally { await H.stop(); fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a hub killed right after the next step was entered restarts with its prompt still queued for the recipient', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-exec-kill-'));
+  let H = await startHub({ home });
+  let run;
+  try {
+    assert.equal((await H.api('/api/flows/handoff', HANDOFF, 'PUT')).status, 200);
+    await H.hook('claude', 'kq-a', 'SessionStart', { source: 'startup' }); await H.hook('codex', 'kq-b', 'SessionStart', { source: 'startup' });
+    run = (await H.api('/api/runs', { flowId: 'handoff', bindings: { a: 'claude:kq-a', b: 'codex:kq-b' } })).body;
+    await H.hook('claude', 'kq-a', 'UserPromptSubmit', { prompt: 'step one' });
+    assert.equal((await complete(H, run.id, run.execution.id, { requestId: 'k1', role: 'a', summary: 'did step one' })).status, 200);
+    await reach(H, run.id, 's2', 'codex:kq-b'); // the prompt is in b's outbox in memory; nothing else was flushed yet
+    await killHard(H);
+  } catch (err) { await H.stop(); throw err; }
+  H = await startHub({ home });
+  try {
+    const R0 = (await H.api(`/api/runs/${run.id}`)).body;
+    assert.equal(R0.status, 'running'); assert.equal(R0.step, 's2'); assert.equal(R0.execution.step, 's2'); assert.equal(R0.execution.state, 'open');
+    const b = (await H.api('/api/sessions/codex:kq-b')).body;
+    assert.equal(b.outbox.length, 1, 'the queued step prompt survived the crash'); assert.match(b.outbox[0].text, /next: did step one/);
+    assert.equal(R0.history.filter((h) => h.event === 'delivered' && h.step === 's2').length, 1);
+    const x1 = (await H.api(`/api/runs/${run.id}/executions`)).body.items.find((e) => e.step === 's1');
+    assert.equal(x1.effects.state, 'done'); assert.ok(!R0.history.some((h) => h.event === 'resumed'), 'nothing to resume');
+    // b picks it up at its next prompt and answers; the run goes on
+    const r = await H.hook('codex', 'kq-b', 'UserPromptSubmit', { prompt: 'hi' });
+    assert.match(ctxOf(r), /next: did step one/);
+    await H.hook('codex', 'kq-b', 'Stop', { last_assistant_message: 'did step two' });
+    const st = await H.until((s) => runOf(s, run.id)?.status === 'done');
+    assert.equal(runOf(st, run.id).status, 'done');
+  } finally { await H.stop(); fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a hub killed right after a review pause restarts paused, with the gate and the completed execution together', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-exec-gate-kill-'));
+  let H = await startHub({ home });
+  let run, since;
+  try {
+    const I = 'gk-i', R = 'gk-r';
+    await H.hook('claude', I, 'SessionStart', { source: 'startup' }); await H.hook('codex', R, 'SessionStart', { source: 'startup' });
+    run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', maxRounds: 4, humanReview: 'all' } })).body;
+    await H.hook('claude', I, 'UserPromptSubmit', { prompt: 'i1' });
+    await H.hook('claude', I, 'Stop', { last_assistant_message: 'first increment' });
+    await reach(H, run.id, 'review', `codex:${R}`);
+    await H.hook('codex', R, 'UserPromptSubmit', { prompt: 'r1' });
+    const rx = (await H.api(`/api/runs/${run.id}`)).body.execution.id;
+    const pub = await publish(H, { runId: run.id, executionId: rx, role: 'reviewer', schema: 'review.v1', content: review('changes_requested', 'code', [item('r1', 'major', { file: 'src/a.js', lines: [5] })]) });
+    assert.equal(pub.status, 201);
+    assert.equal((await complete(H, run.id, rx, { requestId: 'g1', role: 'reviewer', artifactId: pub.body.artifact.id })).status, 200);
+    const st = await H.until((s) => runOf(s, run.id)?.status === 'paused');
+    since = runOf(st, run.id).gate.since;
+    await killHard(H);
+  } catch (err) { await H.stop(); throw err; }
+  H = await startHub({ home });
+  try {
+    const R0 = (await H.api(`/api/runs/${run.id}`)).body;
+    assert.equal(R0.status, 'paused'); assert.equal(R0.gate?.step, 'review'); assert.equal(R0.gate.since, since); assert.equal(R0.gate.review.items.length, 1);
+    assert.equal(R0.execution.state, 'completed'); assert.equal(R0.execution.effects, 'done');
+    const x = (await H.api(`/api/runs/${run.id}/executions`)).body.items.find((e) => e.step === 'review');
+    assert.equal(x.effects.state, 'done'); assert.equal(x.effects.outcome, 'review-gate');
+    assert.ok(!R0.history.some((h) => h.event === 'resumed'), 'nothing was resumed or routed twice');
+    const ok = await H.api(`/api/runs/${run.id}/gate`, { action: 'approve', since });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body)); assert.equal(ok.body.outcome, 'approved');
+  } finally { await H.stop(); fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('after an API completion, the Stop hook that hands the next instruction over keeps the turn; the reply in that turn answers it', async () => {
+  const H = await startHub();
+  try {
+    const flow = { id: 'same-role', name: 'Same role twice', roles: { a: { label: 'A' }, b: { label: 'B' } }, params: {}, checks: {},
+      steps: [{ id: 's1', role: 'a', prompt: 'step one', next: 's2' }, { id: 's2', role: 'a', prompt: 'step two: {{message}}', next: 'end' }, { id: 'end', role: 'b', prompt: 'the end', terminal: true }] };
+    assert.equal((await H.api('/api/flows/same-role', flow, 'PUT')).status, 200);
+    await H.hook('claude', 'bc-a', 'SessionStart', { source: 'startup' }); await H.hook('claude', 'bc-b', 'SessionStart', { source: 'startup' });
+    const run = (await H.api('/api/runs', { flowId: 'same-role', bindings: { a: 'claude:bc-a', b: 'claude:bc-b' } })).body;
+    await H.hook('claude', 'bc-a', 'UserPromptSubmit', { prompt: 'step one' });
+    assert.equal((await complete(H, run.id, run.execution.id, { requestId: 'b1', role: 'a', summary: 'did step one' })).status, 200);
+    await reach(H, run.id, 's2', 'claude:bc-a'); // a is still in its turn: the s2 prompt waits for its Stop
+    // the Stop of the completed turn gets the next instruction as blocking feedback: the turn goes on
+    let r = await H.hook('claude', 'bc-a', 'Stop', { last_assistant_message: 'finished step one' });
+    assert.equal(r.body.decision, 'block'); assert.match(r.body.reason, /step two: did step one/);
+    let R0 = (await H.api(`/api/runs/${run.id}`)).body;
+    assert.equal(R0.step, 's2'); assert.equal(R0.execution.state, 'open');
+    // the reply, same turn, no new prompt: the answer to s2
+    r = await H.hook('claude', 'bc-a', 'Stop', { last_assistant_message: 'did step two' });
+    const st = await H.until((s) => runOf(s, run.id)?.status === 'done');
+    R0 = runOf(st, run.id);
+    assert.equal(R0.status, 'done');
+    assert.equal(R0.history.find((h) => h.event === 'message' && h.step === 's2')?.message, 'did step two');
+  } finally { await H.stop(); }
+});
+
+test('alternating roles with held hooks: the instruction handed over through a held Stop is answered in that same turn', async () => {
+  const H = await startHub();
+  try {
+    const flow = { id: 'alternate', name: 'A B A', roles: { a: { label: 'A' }, b: { label: 'B' } }, params: {}, checks: {},
+      steps: [{ id: 'a1', role: 'a', prompt: 'step one', next: 'b1' }, { id: 'b1', role: 'b', prompt: 'step two: {{message}}', next: 'a2' }, { id: 'a2', role: 'a', prompt: 'step three: {{message}}', next: 'end' }, { id: 'end', role: 'b', prompt: 'the end', terminal: true }] };
+    assert.equal((await H.api('/api/flows/alternate', flow, 'PUT')).status, 200);
+    await H.hook('claude', 'al-a', 'SessionStart', { source: 'startup' }); await H.hook('claude', 'al-b', 'SessionStart', { source: 'startup' });
+    const run = (await H.api('/api/runs', { flowId: 'alternate', bindings: { a: 'claude:al-a', b: 'claude:al-b' }, hold: true })).body;
+    await H.hook('claude', 'al-a', 'UserPromptSubmit', { prompt: 'step one' });
+    assert.equal((await complete(H, run.id, run.execution.id, { requestId: 'al1', role: 'a', summary: 'did step one' })).status, 200);
+    await reach(H, run.id, 'b1', 'claude:al-b');
+    // a's Stop for the completed turn arrives while b works: in a hold run it waits in the hook for a's next instruction
+    const bounded = (p, what) => Promise.race([p, sleep(15000).then(() => { throw new Error(`${what} did not come back in 15 s`); })]);
+    const heldStop = H.hook('claude', 'al-a', 'Stop', { last_assistant_message: 'finished step one' });
+    await H.until((s) => s.sessions.find((x) => x.id === 'claude:al-a')?.held);
+    await H.hook('claude', 'al-b', 'UserPromptSubmit', { prompt: 'b' });
+    // b's Stop routes a2 to a (through a's held hook) and is then held itself until the run comes back to b: not awaited yet
+    const bStop = H.hook('claude', 'al-b', 'Stop', { last_assistant_message: 'did step two' });
+    const got = await bounded(heldStop, "a's held Stop");
+    assert.equal(got.body.decision, 'block', 'a2 reached a through its held Stop hook'); assert.match(got.body.reason, /step three: did step two/);
+    // a's reply, same provider turn, no new prompt: the answer to a2; the end reaches b through its held hook
+    await H.hook('claude', 'al-a', 'Stop', { last_assistant_message: 'did step three' });
+    const gotB = await bounded(bStop, "b's held Stop");
+    assert.equal(gotB.body.decision, 'block'); assert.match(gotB.body.reason, /the end/);
+    const st = await H.until((s) => runOf(s, run.id)?.status === 'done');
+    const R0 = runOf(st, run.id);
+    assert.equal(R0.status, 'done');
+    assert.deepEqual(R0.history.filter((h) => h.event === 'message').map((h) => [h.step, h.message]), [['a1', 'did step one'], ['b1', 'did step two'], ['a2', 'did step three']]);
+  } finally { await H.stop(); }
+});
+
+test('a repeated old Stop of the API-completed turn is still ignored after the next turn started', async () => {
+  const H = await startHub();
+  try {
+    const flow = { id: 'late-stop-dup', name: 'Late stop dup', roles: { a: { label: 'A' }, b: { label: 'B' } }, params: {}, checks: {},
+      steps: [{ id: 's1', role: 'a', prompt: 'step one', next: 's2' }, { id: 's2', role: 'a', next: 'end' }, { id: 'end', role: 'b', prompt: 'the end', terminal: true }] };
+    assert.equal((await H.api('/api/flows/late-stop-dup', flow, 'PUT')).status, 200);
+    await H.hook('codex', 'ld-a', 'SessionStart', { source: 'startup' }); await H.hook('claude', 'ld-b', 'SessionStart', { source: 'startup' });
+    const run = (await H.api('/api/runs', { flowId: 'late-stop-dup', bindings: { a: 'codex:ld-a', b: 'claude:ld-b' } })).body;
+    await H.hook('codex', 'ld-a', 'UserPromptSubmit', { prompt: 'step one', turn_id: 't1' });
+    assert.equal((await complete(H, run.id, run.execution.id, { requestId: 'd1', role: 'a', summary: 'did step one' })).status, 200);
+    await H.until((s) => runOf(s, run.id)?.step === 's2');
+    await H.hook('codex', 'ld-a', 'UserPromptSubmit', { prompt: 'turn two', turn_id: 't2' });
+    assert.deepEqual((await H.hook('codex', 'ld-a', 'Stop', { last_assistant_message: 'done with step one', turn_id: 't1' })).body, {});
+    // the same provider event again, past the hub's deduplication (a different hook payload shape): still turn t1's end
+    assert.deepEqual((await H.hook('codex', 'ld-a', 'Stop', { last_assistant_message: 'done with step one', turn_id: 't1', stop_hook_active: true })).body, {});
+    await sleep(300);
+    let R0 = (await H.api(`/api/runs/${run.id}`)).body;
+    assert.equal(R0.step, 's2'); assert.equal(R0.execution.state, 'open'); assert.ok(!R0.history.some((h) => h.event === 'message' && h.step === 's2'), 'the repeated old Stop did not answer s2');
+    await H.hook('codex', 'ld-a', 'Stop', { last_assistant_message: 'and now step two', turn_id: 't2' });
+    const st = await H.until((s) => runOf(s, run.id)?.status === 'done');
+    R0 = runOf(st, run.id);
+    assert.equal(R0.status, 'done'); assert.equal(R0.history.find((h) => h.event === 'message' && h.step === 's2').message, 'and now step two');
+  } finally { await H.stop(); }
+});
+
+test('an identical reply after a distinct instruction is an answer, not a repeat of the completed turn\'s Stop', async () => {
+  const H = await startHub();
+  try {
+    const flow = { id: 'same-text', name: 'Same text', roles: { a: { label: 'A' }, b: { label: 'B' } }, params: {}, checks: {},
+      steps: [{ id: 's1', role: 'a', prompt: 'step one', next: 's2' }, { id: 's2', role: 'a', prompt: 'step two', next: 'end' }, { id: 'end', role: 'b', prompt: 'the end', terminal: true }] };
+    assert.equal((await H.api('/api/flows/same-text', flow, 'PUT')).status, 200);
+    await H.hook('claude', 'st-a', 'SessionStart', { source: 'startup' }); await H.hook('claude', 'st-b', 'SessionStart', { source: 'startup' });
+    const run = (await H.api('/api/runs', { flowId: 'same-text', bindings: { a: 'claude:st-a', b: 'claude:st-b' } })).body;
+    await H.hook('claude', 'st-a', 'UserPromptSubmit', { prompt: 'step one' });
+    assert.equal((await complete(H, run.id, run.execution.id, { requestId: 'st1', role: 'a', summary: 'did step one' })).status, 200);
+    await reach(H, run.id, 's2', 'claude:st-a');
+    let r = await H.hook('claude', 'st-a', 'Stop', { last_assistant_message: 'Done' });
+    assert.equal(r.body.decision, 'block'); assert.match(r.body.reason, /step two/);
+    // the continuation after blocking hook feedback (stop_hook_active): the same text is now the answer to s2, because the
+    // instruction was handed over in between, not a repeat of the completed turn's Stop
+    r = await H.hook('claude', 'st-a', 'Stop', { last_assistant_message: 'Done', stop_hook_active: true });
+    const st = await H.until((s) => runOf(s, run.id)?.status === 'done');
+    const R0 = runOf(st, run.id);
+    assert.equal(R0.status, 'done');
+    assert.equal(R0.history.find((h) => h.event === 'message' && h.step === 's2')?.message, 'Done');
+  } finally { await H.stop(); }
+});

@@ -191,17 +191,26 @@ class Hub {
   flush() {
     clearTimeout(this.saveTimer); this.saveTimer = null;
     try {
-      // Session/run state is written even while archive writes fail; updates of still-queued messages are already in their queued rows.
-      const archived = this.drainArchive();
-      const queued = archived ? null : new Set(this.archiveQueue.map((x) => x.id));
-      const updates = queued ? [...this.messageUpdates].filter(([id]) => !queued.has(id)) : this.messageUpdates;
-      this.db.persist({ sessions: this.sessions, runs: this.runs, alerts: this.alerts, repos: this.extraRepos, digest: this.digest, msgSeq: this.msgSeq, messageUpdates: updates });
-      this.messageUpdates.clear();
+      this.persistNow();
       if (this.writeFailing) { this.writeFailing = false; this.log('state writes work again'); }
     } catch (err) {
       if (!this.writeFailing) { this.writeFailing = true; this.log(`state write failed (retrying every 2 s): ${err.message}`); }
       this.save(2000);
     }
+  }
+
+  /**
+   * Write every changed session, run and alert and the pending message updates now. Inside a caller's
+   * transaction it joins it (the flow engine commits a queued instruction together with the step that
+   * queued it); a failure throws to the caller.
+   */
+  persistNow() {
+    // Session/run state is written even while archive writes fail; updates of still-queued messages are already in their queued rows.
+    const archived = this.drainArchive();
+    const queued = archived ? null : new Set(this.archiveQueue.map((x) => x.id));
+    const updates = queued ? [...this.messageUpdates].filter(([id]) => !queued.has(id)) : [...this.messageUpdates];
+    this.db.persist({ sessions: this.sessions, runs: this.runs, alerts: this.alerts, repos: this.extraRepos, digest: this.digest, msgSeq: this.msgSeq, messageUpdates: updates });
+    this.db.onCommit(() => { for (const [id, u] of updates) if (this.messageUpdates.get(id) === u) this.messageUpdates.delete(id); });
   }
 
   /** A recorded message changed after it was archived (delivered, superseded, evaluated): update both copies. */
@@ -446,9 +455,17 @@ class Hub {
       this.noteMessage(it.id, { deliveredAt: t, transport: transport || it.transport || 'outbox' }, s);
       this.expectCompletionReply(s, it, text);
     }
+    this.noteHandoff(s);
     this.save();
     return text;
   }
+
+  /**
+   * The hub handed this session an instruction (through its Stop hook as blocking feedback, a held hook, the
+   * mailbox, the Codex queue or at its next prompt): counted with the provider turn it happened in, so the flow
+   * engine can tell a reply to that instruction from the lingering Stop of a turn completed through the API.
+   */
+  noteHandoff(s) { s.handoff = { n: (s.handoff?.n || 0) + 1, at: now(), turnSeq: s.turns || 0, turnId: s.turnId || null }; }
 
   deliveryText(s, items) {
     return deliveryText(items, { db: this.db, dbPath: path.resolve(HOME, 'state.db'), sessionId: s.id });
@@ -595,7 +612,7 @@ class Hub {
     }
     const m = this.addMessage(s, { kind, text, meta, direction: 'in' });
     const deliveredText = this.deliveryText(s, [{ id: m.id, text: asText(text) }]);
-    const done = (transport) => { const f = { transport, deliveredAt: now() }; this.noteMessage(m.id, f, s); this.expectCompletionReply(s, { id: m.id, ...meta }, deliveredText); this.save(); this.emit('session', s); this.log(`→ ${sessionId} via ${transport}: ${preview(text, 80)}`); return transport; };
+    const done = (transport) => { const f = { transport, deliveredAt: now() }; this.noteMessage(m.id, f, s); this.expectCompletionReply(s, { id: m.id, ...meta }, deliveredText); this.noteHandoff(s); this.save(); this.emit('session', s); this.log(`→ ${sessionId} via ${transport}: ${preview(text, 80)}`); return transport; };
     const queued = (transport) => { this.noteMessage(m.id, { transport }, s); return transport; };
     const notYet = this.awaitingReady(s); // a launched session's READY turn: queue for its Stop, never wake or push
 

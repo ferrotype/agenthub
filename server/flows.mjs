@@ -625,16 +625,27 @@ export class FlowEngine {
       this.hub.alert({ level: run.outcome === 'failed' ? 'warn' : 'info', runId: run.id, title: `Run ${run.id} (${run.flow.name}) ${run.outcome}`, detail: (extra.message || '').slice(0, 300), key: `run-end:${run.id}` });
       return this.finish(run);
     }
-    const skip = step.skipPromptIfEmpty && !truthy(resolve(ctx, step.skipPromptIfEmpty));
-    if (step.prompt && !skip) {
-      const transport = await this.hub.deliver(sid, { kind: 'partner', text: render(step.prompt, ctx), meta: { runId: run.id, type: 'step', step: stepId, from: extra.fromSession || null, passive: !!step.passive } });
-      this.history(run, { step: stepId, role, sessionId: sid, event: 'delivered', transport });
-    } else {
-      this.history(run, { step: stepId, role, sessionId: sid, event: 'waiting', note: 'no prompt sent; waiting for this role to end a turn' });
-    }
+    await this.deliverStep(run, step, role, sid, ctx, extra);
     this.touch(run);
     return run;
     } finally { this.entering.delete(run.id); this.ending.delete(run.id); this.maybeSettled(run.id); }
+  }
+
+  /**
+   * Deliver a step's prompt to its role (or record that the step waits without one) and make the record durable at
+   * once: the instruction a session now holds in its outbox and the history entry that says so are committed
+   * together, not left to the debounced flush (a restart must find the queued instruction, not only the step).
+   */
+  async deliverStep(run, step, role, sid, ctx, extra = {}) {
+    const xid = run.execution?.state === 'open' ? run.execution.id : null;
+    const skip = step.skipPromptIfEmpty && !truthy(resolve(ctx, step.skipPromptIfEmpty));
+    if (step.prompt && !skip) {
+      const transport = await this.hub.deliver(sid, { kind: 'partner', text: render(step.prompt, ctx), meta: { runId: run.id, type: 'step', step: step.id, from: extra.fromSession || null, passive: !!step.passive, ...(xid ? { execution: xid } : {}) } });
+      this.history(run, { step: step.id, role, sessionId: sid, event: 'delivered', transport, ...(xid ? { execution: xid } : {}) });
+    } else {
+      this.history(run, { step: step.id, role, sessionId: sid, event: 'waiting', note: 'no prompt sent; waiting for this role to end a turn', ...(xid ? { execution: xid } : {}) });
+    }
+    this.persistAll();
   }
 
   fail(run, reason) {
@@ -683,19 +694,22 @@ export class FlowEngine {
       if (!(await this.waitSettled(run.id, 15 * 60_000))) { this.hub.log(`run ${run.id}: the transition did not finish; the turn of ${session.id} is not routed`); return null; }
       if (run.status !== 'running' || this.genOf(run) !== gen0 || run.expecting?.stepId !== step0 || !run.expecting.listen.includes(session.id)) { this.hub.log(`run ${run.id}: moved on while ${session.id}'s turn waited; not routed`); return null; }
     }
+    // The turn in which this session completed an execution through the API ends with this Stop: that execution's own
+    // lifecycle observation (or a repeat of it), not the answer to the step the run has moved to since. A Stop hook
+    // that hands the next instruction over as blocking feedback keeps the turn going: the reply that follows (same
+    // turn, no new prompt) is a genuine answer (lateStop).
+    const late = this.lateStop(run, session, meta, message);
     // The Stop hook delivers queued input before letting the agent finish. Its current response
     // cannot include that input yet: keep the workspace with this role until its next response,
     // whether the queue holds a step prompt, an owner note or a direct session message.
     if (hadQueuedInput || session.outbox?.length) { this.hub.log(`run ${run.id}: ${session.id} ended a turn before its queued input was delivered; not routed`); return null; }
+    if (late) { this.hub.log(`run ${run.id}: ${session.id}'s turn was completed through the API; its Stop is not routed`); return null; }
     if (this.routing.has(run.id)) { this.hub.log(`run ${run.id}: a turn is already being routed; ignoring a second Stop from ${session.id}`); return null; }
     const step = this.stepOf(run, run.expecting.stepId);
     if (this.workspaceStatus(run, session.id)?.matches === false) {
       this.pauseWorkspace(run, step, { fromSession: run.expecting.sessionId, fromStep: run.step, workspaceRole: this.roleOf(run, session.id), repeatWorkspaceVisit: true });
       return { hold: false };
     }
-    // The turn in which this session completed an execution through the API ends here: this Stop is that
-    // execution's own lifecycle observation, not the answer to the step the run has moved to since.
-    if (this.lateStop(run, session, meta)) { this.hub.log(`run ${run.id}: ${session.id}'s turn was completed through the API (execution ${run.apiTurns[session.id].executionId}); its Stop is not routed`); return null; }
     const role = this.roleOf(run, session.id);
     let x = this.currentExecution(run);
     if (!x || x.state !== 'open') x = this.openExecution(run, step, this.roleOf(run, run.expecting.sessionId) || role || step.role, run.expecting.sessionId, { parentId: x?.id || null, note: 'opened at its answer: this visit was recorded before step executions existed' });
@@ -747,31 +761,49 @@ export class FlowEngine {
     return x;
   }
 
-  /** Record a stage of the execution's effects with the run in one transaction (its history entry and the stage land together). */
-  saveEffects(run, x, fields) {
+  /**
+   * Record a stage of the execution's effects in one transaction with the run and every changed session: the
+   * stage, its history entry, the run's new status or gate and an instruction queued for a session land together,
+   * so a restart finds either all of them or none.
+   */
+  saveEffects(run, x, fields, { sessions = false } = {}) {
     x.effects = { ...(x.effects || {}), ...fields };
     if (run.execution?.id === x.id) run.execution.effects = x.effects.state;
-    this.hub.db?.tx(() => { this.hub.db.updateExecution(x.id, { effects: x.effects }); this.hub.db.saveRun(run); });
+    this.hub.db?.tx(() => { this.hub.db.updateExecution(x.id, { effects: x.effects }); this.hub.db.saveRun(run); if (sessions) this.hub.persistNow?.(); });
   }
+
+  /** Write every changed session and run now, in one transaction (nothing when the hub has no database). */
+  persistAll() { if (this.hub.db && this.hub.persistNow) this.hub.db.tx(() => this.hub.persistNow()); }
 
   /**
    * Accept the answer to the run's open execution. Its receipt (who, how, which artifact, the provider turn it came
    * in) and the run's record of the turn are committed before any effect runs: a crash afterwards resumes the
    * effects (resumeExecutions) instead of losing the turn, and the same answer is never accepted twice.
    */
-  completeExecution(run, x, step, { by, session, role, message, summary = null, artifactId = null, requestId = null, messageId = null, turn = null }) {
+  completeExecution(run, x, step, { by, session, role, message, summary = null, artifactId = null, requestId = null, messageId = null, turn = null, apiTurn = null }) {
     const now = Date.now();
+    const sid = session?.id || null;
+    // Everything below is published only once the receipt is committed: a failed write puts it all back, so a retry
+    // of the request starts from an execution that is still open (never from a receipt that was never stored).
+    const before = { state: x.state, endedAt: x.endedAt, completion: x.completion, effects: x.effects, execution: run.execution, lastMessage: run.lastMessage, history: run.history.slice(), stepMessages: run.stepMessages, apiTurns: run.apiTurns };
     x.state = 'completed'; x.endedAt = now;
-    x.completion = { by, at: now, requestId, sessionId: session?.id || null, role, summary, artifactId, messageId, turn, chars: message.length };
+    x.completion = { by, at: now, requestId, sessionId: sid, role, summary, artifactId, messageId, turn, chars: message.length };
     x.effects = { state: 'pending', since: now };
     run.execution = this.executionView(x);
     run.lastMessage = message;
-    if (by === 'message' && run.apiTurns?.[session?.id]) delete run.apiTurns[session.id];
-    this.history(run, { step: step.id, role, sessionId: session?.id || null, event: 'message', message: message.slice(0, HISTORY_MESSAGE_MAX), execution: x.id, ...(by === 'api' ? { via: 'api', ...(artifactId ? { artifact: artifactId } : {}) } : {}) });
+    if (apiTurn && sid) run.apiTurns = { ...(run.apiTurns || {}), [sid]: apiTurn };
+    this.history(run, { step: step.id, role, sessionId: sid, event: 'message', message: message.slice(0, HISTORY_MESSAGE_MAX), execution: x.id, ...(by === 'api' ? { via: 'api', ...(artifactId ? { artifact: artifactId } : {}) } : {}) });
     // What a later retry of this step's checks reads: the whole turn (checks see all of it), unless it is huge;
     // `chars` says how long it was, so a retry never judges a clipped copy. An API completion's artifact goes with it.
-    (run.stepMessages ||= {})[step.id] = { sessionId: session?.id || null, role, cwd: this.cwdOfSession(run, session?.id) || session?.cwd || null, ts: now, message: message.slice(0, STEP_MESSAGE_MAX), chars: message.length, execution: x.id, ...(artifactId ? { artifactId } : {}) };
-    this.hub.db?.tx(() => { this.hub.db.updateExecution(x.id, { state: 'completed', endedAt: now, completion: x.completion, effects: x.effects }); this.hub.db.saveRun(run); });
+    run.stepMessages = { ...(run.stepMessages || {}), [step.id]: { sessionId: sid, role, cwd: this.cwdOfSession(run, sid) || session?.cwd || null, ts: now, message: message.slice(0, STEP_MESSAGE_MAX), chars: message.length, execution: x.id, ...(artifactId ? { artifactId } : {}) } };
+    try {
+      this.hub.db?.tx(() => { this.hub.db.updateExecution(x.id, { state: 'completed', endedAt: now, completion: x.completion, effects: x.effects }); this.hub.db.saveRun(run); });
+    } catch (err) {
+      Object.assign(x, { state: before.state, endedAt: before.endedAt, completion: before.completion, effects: before.effects });
+      run.execution = before.execution; run.lastMessage = before.lastMessage; run.history = before.history; run.stepMessages = before.stepMessages; run.apiTurns = before.apiTurns;
+      this.hub.log(`run ${run.id}: the completion of execution ${x.id} could not be recorded (${err.message}); it stays open`);
+      throw err;
+    }
     this.touch(run);
     return x;
   }
@@ -786,8 +818,8 @@ export class FlowEngine {
   async applyEffects(run, x, step, { gen, session, message, recovered = false }) {
     const sid = x.completion.sessionId;
     const role = x.completion.role || this.roleOf(run, sid);
-    const dropped = (why) => { this.saveEffects(run, x, { state: 'dropped', at: Date.now(), why }); this.hub.log(`run ${run.id}: ${why}; the turn of ${sid} at "${step.id}" is not routed`); return { hold: false }; };
-    const done = (outcome, extra = {}) => this.saveEffects(run, x, { state: 'done', at: Date.now(), outcome, ...extra });
+    const dropped = (why) => { this.saveEffects(run, x, { state: 'dropped', at: Date.now(), why }, { sessions: true }); this.hub.log(`run ${run.id}: ${why}; the turn of ${sid} at "${step.id}" is not routed`); return { hold: false }; };
+    const done = (outcome, extra = {}) => this.saveEffects(run, x, { state: 'done', at: Date.now(), outcome, ...extra }, { sessions: true });
     let checks;
     if (x.effects.state === 'pending') {
       // One check round at a time per run: a retry still running finishes and is recorded first, so this turn
@@ -811,9 +843,11 @@ export class FlowEngine {
     if (this.genOf(run) !== gen || run.status !== 'running') return dropped('changed while its checks ran');
     let route = x.effects.route || null;
     if (x.effects.state === 'checked') {
+      // Each transition below is made in memory first and committed by the stage that records it (one transaction
+      // with the run's new status and gate), so a restart never finds a finished stage beside a run that did not move.
       if (checks.some((c) => c.workspaceMismatch) || this.workspaceStatus(run, sid)?.matches === false) {
-        done('workspace-gate');
         this.pauseWorkspace(run, step, { fromSession: sid, fromStep: step.id, workspaceRole: role, repeatWorkspaceVisit: true, executionParent: x.id });
+        done('workspace-gate');
         return { hold: false };
       }
       route = await this.route(run, step, message, checks, { id: sid });
@@ -823,23 +857,32 @@ export class FlowEngine {
         // Ending without a route is a successful end too: it waits for a retry in progress and for unresolved failed checks like a terminal step.
         while (this.retrying.has(run.id)) await this.afterRetry(run);
         if (this.genOf(run) !== gen || run.status !== 'running') return dropped('changed while its end waited for a check retry');
-        if (this.endBlocked(run, null)) { done('check-gate'); this.checkGate(run, null, { message, checksText: formatChecks(checks), fromSession: sid, fromStep: step.id }); return { hold: false }; }
-        done('ended');
-        this.finishDone(run, step.id); return { hold: false };
+        if (this.endBlocked(run, null)) { this.checkGate(run, null, { message, checksText: formatChecks(checks), fromSession: sid, fromStep: step.id }); done('check-gate'); return { hold: false }; }
+        this.finishDone(run, step.id); done('ended'); return { hold: false };
       }
       if (run.lastArtifact?.kind === 'review' && run.lastArtifact.step === step.id && this.gateActive(run, step, run.lastArtifact.value)) {
+        const paused = this.pause(run, step, { id: sid }, route, message, checks, x.id);
         done('review-gate', { route });
-        return this.pause(run, step, { id: sid }, route, message, checks, x.id);
+        return paused;
       }
       this.history(run, { step: step.id, event: 'routed', route, execution: x.id });
       this.saveEffects(run, x, { state: 'routed', route, routedAt: Date.now() });
       this.hub.log(`run ${run.id}: "${step.id}" → "${route.to}" by ${route.by}${route.reason ? ` (${route.reason})` : ''}`);
     }
-    // Routed: after a restart the next step may already have been entered (its own execution is open) or not yet.
+    // Routed: after a restart the next step may already have been entered (its own execution is open) or not yet;
+    // entered without its prompt recorded (the restart came first), the prompt is delivered now, the step not entered again.
     // A visit entered because this turn's block failed its schema check is a format repair.
     const repair = route.by === 'checks' && checks.some((c) => c.type === 'schema' && c.pass === false);
-    if (recovered && run.execution && run.execution.id !== x.id && run.execution.step === route.to) this.hub.log(`run ${run.id}: "${route.to}" was entered before the restart; not entered again`);
-    else await this.enter(run, route.to, { message, checksText: formatChecks(checks), fromSession: sid, fromStep: step.id, executionKind: repair ? 'repair' : 'visit', executionParent: repair ? x.id : null });
+    const handoff = { message, checksText: formatChecks(checks), fromSession: sid, fromStep: step.id };
+    if (recovered && run.execution && run.execution.id !== x.id && run.execution.step === route.to) {
+      const nx = run.execution;
+      if (run.history.some((h) => h.execution === nx.id && (h.event === 'delivered' || h.event === 'waiting'))) this.hub.log(`run ${run.id}: "${route.to}" was entered before the restart; not entered again`);
+      else {
+        this.hub.log(`run ${run.id}: "${route.to}" was entered before the restart but its prompt was not recorded; delivering it`);
+        const ns = this.stepOf(run, route.to);
+        if (ns && nx.state === 'open') await this.deliverStep(run, ns, nx.role, nx.sessionId, this.ctxFor(run, ns, handoff), handoff);
+      }
+    } else await this.enter(run, route.to, { ...handoff, executionKind: repair ? 'repair' : 'visit', executionParent: repair ? x.id : null });
     done('routed');
     const next = this.stepOf(run, route.to);
     const nextSid = next ? run.bindings[this.resolveRole(run, next, { fromSession: sid })] : null;
@@ -847,11 +890,32 @@ export class FlowEngine {
     return { hold };
   }
 
-  /** This Stop ends the provider turn in which the session completed an execution through the API. */
-  lateStop(run, session, meta) {
+  /**
+   * Is this Stop the lingering end of the provider turn in which the session completed an execution through the
+   * API? It is when the Stop belongs to that turn (the provider's turn id when both sides have one, else the
+   * session's prompt counter) and either repeats a Stop of that turn already handled while the hub had handed the
+   * session nothing new since (same text, same hand-off count: a provider event delivered again, outside the hub's
+   * deduplication window) or arrives before the hub handed the session any new instruction within that turn. An
+   * instruction handed over inside the turn (blocking Stop-hook feedback, a held hook, the mailbox, the Codex queue)
+   * keeps the turn going, and the Stop that follows answers it, whatever its text; a hand-off made in a later turn
+   * (at a new prompt) says nothing about the old turn's Stop. Every Stop of the turn is remembered with the hand-off
+   * count it arrived at. (Within one turn, a provider event repeated after a hand-off reads like the reply to it.)
+   */
+  lateStop(run, session, meta, text) {
     const c = run.apiTurns?.[session.id];
     if (!c?.turn || !meta?.turn) return false;
-    return (c.turn.seq != null && c.turn.seq === meta.turn.seq) || !!(c.turn.id && meta.turn.id && c.turn.id === meta.turn.id);
+    const byId = !!(c.turn.id && meta.turn.id);
+    const belongs = byId ? meta.turn.id === c.turn.id : c.turn.seq != null && c.turn.seq === meta.turn.seq;
+    if (!belongs) return false;
+    const n = session.handoff?.n || 0;
+    const h = crypto.createHash('sha256').update(String(text || '')).digest('hex').slice(0, 16);
+    const seen = Array.isArray(c.seen) ? c.seen.filter((e) => e && typeof e === 'object') : [];
+    if (seen.some((e) => e.h === h && e.n === n)) return true;
+    run.apiTurns = { ...run.apiTurns, [session.id]: { ...c, seen: [...seen, { h, n }].slice(-8) } };
+    this.touch(run);
+    const ho = session.handoff;
+    const continued = !!ho && ho.n > (c.handoffN || 0) && (byId && ho.turnId ? ho.turnId === c.turn.id : ho.turnSeq === c.turn.seq);
+    return !continued;
   }
 
   /** The completion receipt of an execution, as the API returns it. */
@@ -910,9 +974,8 @@ export class FlowEngine {
     run.lastArtifact = null;
     this.routing.add(run.id); this.busy(run.id);
     try {
-      if (turn) (run.apiTurns ||= {})[sid] = { executionId: x.id, turn, at: Date.now() };
-      this.completeExecution(run, x, step, { by: 'api', requestId, session, role, message, summary: text || null, artifactId: rev?.id || null, turn });
-    } catch (err) { this.routing.delete(run.id); this.maybeSettled(run.id); throw err; }
+      this.completeExecution(run, x, step, { by: 'api', requestId, session, role, message, summary: text || null, artifactId: rev?.id || null, turn, apiTurn: turn ? { executionId: x.id, turn, handoffN: session.handoff?.n || 0, at: Date.now() } : null });
+    } catch (err) { this.routing.delete(run.id); this.maybeSettled(run.id); throw apiError(503, 'not_recorded', `the completion could not be recorded (${err.message}); the execution is still open, repeat the request`); }
     this.hub.log(`run ${run.id}: ${role} (${sid}) completed "${step.id}" through the API${rev ? ` with ${rev.kind} ${rev.id}` : ''}`);
     // Acknowledged now that the receipt is committed; the effects follow (GET /api/runs/:id/executions/:xid shows their state).
     this.applyEffects(run, x, step, { gen, session, message })

@@ -3,6 +3,15 @@
 Open items, most useful first. Checked against main @ 9ced82a on 2026-10-24; the review
 round and its follow-ups are in `review-triage-2026-10-22.md`, the history in `findings.md`.
 
+## Coordination implementation plan
+
+The [implementation plan](implementation-plan-artifacts-review-usage.md) covers
+MCP installation and artifact handoffs, saved review evidence and diff navigation,
+run/session/role token accounting, current versus historical check actions, and
+automatically generated, editable run titles.
+It is a proposed design with delivery slices and acceptance criteria, not a list
+of shipped features.
+
 ## Keep the hub healthy
 
 - **Archive retention.** `state.db` keeps every message of every session for ever (48 MB after one

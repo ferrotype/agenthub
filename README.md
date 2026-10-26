@@ -269,7 +269,13 @@ test/sim-main-vs-codex.mjs  simulated implementer paired with a REAL Codex revie
 test/llm-smoke.mjs    one LLM call through pi-ai; test/llm-probe-models.mjs lists which plan models answer
 docs/findings.md      what was researched, what works, what does not
 docs/todo.md          open items, most useful first (re-checked 2026-10-24)
+docs/implementation-plan-artifacts-review-usage.md  proposed MCP, review, usage, check-history and run-title changes
 ```
+
+The [implementation plan](docs/implementation-plan-artifacts-review-usage.md)
+defines the proposed contracts, delivery sequence and acceptance tests for MCP
+artifact handoffs, the review workspace, token accounting, check history and
+automatically generated, editable run titles.
 
 ## Tests
 

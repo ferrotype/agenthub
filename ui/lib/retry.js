@@ -1,5 +1,13 @@
 /** What a check retry did, in words: from the effects the hub applied (POST /api/runs/:id/retry-checks), not from raw verdicts. */
 export function retrySummary(value) {
+  const base = summarize(value);
+  const checks = Array.isArray(value?.checks) ? value.checks : [];
+  const ws = checks.length && checks.every((c) => c.verifies === 'workspace');
+  const msg = checks.length && checks.every((c) => c.verifies === 'message');
+  return ws ? { ...base, text: `Ran again on the current code. ${base.text}` } : msg ? { ...base, text: `Re-validated the recorded turn. ${base.text}` } : base;
+}
+
+function summarize(value) {
   const effects = Array.isArray(value?.effects) ? value.effects : [];
   const n = (e) => effects.filter((x) => x.effect === e).length;
   const plural = (k, one) => `${k} ${one}${k === 1 ? '' : 's'}`;

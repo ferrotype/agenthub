@@ -1045,7 +1045,8 @@ export class FlowEngine {
       const t0 = Date.now();
       const seq = ++state.seq; // taken when the attempt starts: a slower older attempt never overrides a newer one
       const command = def?.type === 'shell' || def?.type === 'git-clean';
-      const res = { id, label: def?.label || id, type: def?.type, pass: null, skipped: false, detail: '', ms: 0, attempt: `a${seq}`, seq, basis: command ? t0 : (basis || t0), round: run.visits[step.id] || 0, context: { role: who } };
+      // verifies: a command check runs in a working tree as it is now (`workspace`); a message check judges the recorded turn (`message`).
+      const res = { id, label: def?.label || id, type: def?.type, pass: null, skipped: false, detail: '', ms: 0, attempt: `a${seq}`, seq, basis: command ? t0 : (basis || t0), round: run.visits[step.id] || 0, context: { role: who }, ...(def ? { verifies: command ? 'workspace' : 'message' } : {}) };
       const keyed = () => { res.key = checkKey(id, res.type, res.context); };
       if (!def) { res.skipped = true; res.detail = 'unknown check'; keyed(); results.push(res); continue; }
       const ctx = this.ctxFor(run, step, { message });

@@ -355,7 +355,7 @@ function seedRuns() {
       { ts: ago(160), step: 'implement', role: 'implementer', sessionId: S4, event: 'routed', route: { to: 'review', by: 'default', reason: 'next step' } },
       { ts: ago(160), step: 'review', role: 'reviewer', sessionId: S5, event: 'delivered', message: 'Review request (round 1)', transport: 'mailbox' },
       { ts: ago(141), step: 'review', role: 'reviewer', sessionId: S5, event: 'message', message: 'CHANGES REQUESTED\n\n1. Arrow Down skips the first suggestion.\n2. No aria-activedescendant.\n3. Escape should only close the list.' },
-      { ts: ago(141), step: 'review', role: 'reviewer', sessionId: S5, event: 'checks', checks: [{ id: 'tests', label: 'Tests pass', pass: true, skipped: false, ms: 6120, detail: '22 passing' }, { id: 'actionable', label: 'Review is actionable', pass: true, skipped: false, ms: 1830, detail: 'Three concrete, testable issues.' }] },
+      { ts: ago(141), step: 'review', role: 'reviewer', sessionId: S5, event: 'checks', checks: [{ id: 'tests', label: 'Tests pass', type: 'shell', verifies: 'workspace', context: { cwd: LEDGER }, pass: true, skipped: false, ms: 6120, detail: '22 passing', provenance: { startedAt: ago(141), endedAt: ago(141), commit: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', fingerprint: '0123456789abcdef', dirty: 3, changedDuring: true, commandHash: 'fedcba9876543210', env: { platform: 'darwin', arch: 'arm64', node: 'v22.19.0' } } }, { id: 'actionable', label: 'Review is actionable', pass: true, skipped: false, ms: 1830, detail: 'Three concrete, testable issues.' }] },
       { ts: ago(141), step: 'review', role: 'reviewer', sessionId: S5, event: 'routed', route: { to: 'fix', by: 'verdict', reason: 'reply starts with "CHANGES REQUESTED"' } },
       { ts: ago(140), step: 'fix', role: 'implementer', sessionId: S4, event: 'delivered', message: 'Review round 1', transport: 'codex-queue' },
       { ts: ago(120), step: 'fix', role: 'implementer', sessionId: S4, event: 'message', message: 'Fixed keyboard navigation, ARIA and Escape. 25 tests pass.' },
@@ -1270,7 +1270,8 @@ async function route(req, res, url) {
         const def = flow.checks?.[cid] || {};
         const skipped = def.skipIfEmpty && !renderTemplate(def.command, run);
         const pass = skipped ? false : Math.random() > 0.3;
-        return { id: cid, label: def.label || cid, pass, skipped, ms: skipped ? 0 : 2000 + Math.round(Math.random() * 6000), detail: skipped ? 'skipped: command is empty' : pass ? `$ ${renderTemplate(def.command, run) || '(llm)'}\n\n  ok` : `$ ${renderTemplate(def.command, run) || '(llm)'}\n\n  1 failing` };
+        const type = def.type || 'shell';
+        return { id: cid, label: def.label || cid, type, verifies: type === 'shell' || type === 'git-clean' ? 'workspace' : 'message', pass, skipped, ms: skipped ? 0 : 2000 + Math.round(Math.random() * 6000), detail: skipped ? 'skipped: command is empty' : pass ? `$ ${renderTemplate(def.command, run) || '(llm)'}\n\n  ok` : `$ ${renderTemplate(def.command, run) || '(llm)'}\n\n  1 failing` };
       });
       pushHistory(run, { step: st.id, role: st.role, sessionId: run.bindings[st.role], event: 'checks', checks, retry: true, note: 'manual retry' });
       log(`run ${run.id}: re-ran ${checks.length} check(s) on ${st.id}`);

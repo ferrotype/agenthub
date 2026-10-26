@@ -156,7 +156,7 @@ test('a passed message check in the history offers no re-run; a stale API retry 
       const impl = page.locator('.checkround', { hasText: 'implement' });
       await impl.locator('.checkround-btn').click();
       await impl.locator('.cres-pass .cres-btn').click();
-      assert.match(await impl.locator('.cres-prov').innerText(), /Judged the recorded turn/);
+      assert.match(await impl.locator('.cres-ctx').innerText(), /Judged the recorded turn/);
       assert.equal(await impl.getByRole('button', { name: /Retry|Run again/ }).count(), 0, 'a passed message check cannot be re-run from the history');
       const r = await H.api(`/api/runs/${run.id}/retry-checks`, { step: 'implement' });
       assert.deepEqual(r.body.effects.map((e) => e.effect), ['stale'], 'older evidence changes nothing');
@@ -167,7 +167,7 @@ test('a passed message check in the history offers no re-run; a stale API retry 
   } finally { await H.stop(); }
 });
 
-test('Checks tab: passed rounds are compact history without Retry; Run again on current code records a new attempt with its provenance and leaves the finished run\'s outcome alone', { skip: skipNote, timeout: 60000 }, async () => {
+test('Checks tab: passed rounds are compact history without Retry; Run again on current code records a new attempt and leaves the finished run\'s outcome alone', { skip: skipNote, timeout: 60000 }, async () => {
   const H = await startHub();
   try {
     const repo = makeRepo(path.join(H.tmp, 'repo'));
@@ -190,8 +190,8 @@ test('Checks tab: passed rounds are compact history without Retry; Run again on 
       assert.match(await round.innerText(), /implement[\s\S]*1 passed/);
       await round.locator('.checkround-btn').click();
       await round.locator('.cres-pass .cres-btn').click();
-      await round.locator('.cres-prov').waitFor();
-      assert.match(await round.locator('.cres-prov').innerText(), /Ran in the working tree at commit [0-9a-f]{8}, 1 changed file in repo/);
+      await round.locator('.cres-ctx').waitFor();
+      assert.match(await round.locator('.cres-ctx').innerText(), /^Ran in the working tree in repo( · .+)?$/);
       fs.rmSync(path.join(repo, 'pass.flag'));
       await round.getByRole('button', { name: 'Run again on current code' }).click();
       await page.locator('.toast', { hasText: /Ran again on the current code/ }).waitFor();
@@ -207,7 +207,7 @@ test('Checks tab: passed rounds are compact history without Retry; Run again on 
     const last = r.history.at(-1);
     assert.equal(last.event, 'checks'); assert.equal(last.retry, true);
     assert.equal(last.checks[0].verifies, 'workspace'); assert.equal(last.checks[0].pass, false);
-    assert.match(last.checks[0].provenance.commit, /^[0-9a-f]{40}$/);
+    assert.equal(last.checks[0].provenance, undefined);
     assert.equal(r.history.find((h) => h.event === 'checks').checks[0].pass, true, 'the earlier pass is untouched');
     assert.equal(openOf(r).length, 1);
   } finally { await H.stop(); }

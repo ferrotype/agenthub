@@ -242,6 +242,17 @@ test('run header: compact, the observed model and state of every role visible, n
   assert.match(await page.locator('#runtab-checks .count-hot').innerText(), /1/, 'the Checks tab flags the failed check');
 }));
 
+test('Checks tab: a result recorded with the old repository provenance shows only what it verified, where and how long', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r2', async (page) => {
+  await page.locator('#runtab-checks').click();
+  const round = page.locator('.checkround').last();
+  await round.locator('.checkround-btn').click();
+  await round.locator('.cres-pass .cres-btn', { hasText: 'Tests pass' }).click();
+  const line = round.locator('.cres-ctx');
+  await line.waitFor();
+  assert.match(await line.innerText(), /^Ran in the working tree in ledger-api · \S/);
+  assert.doesNotMatch(await round.innerText(), /a1b2c3d4|commit|changed file|changed while it ran/, 'stored provenance is ignored');
+}));
+
 test('tabs: Left/Right/Home/End with roving tabindex, aria-selected and the panel follow; links from the header select and focus a tab', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
   await page.locator('#runtab-messages').focus();
   const step = async (key, want) => {

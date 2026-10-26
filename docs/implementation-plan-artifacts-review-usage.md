@@ -473,17 +473,18 @@ definition, including possible format-repair paths.
 
 | Condition | Primary presentation/action |
 | --- | --- |
-| Current unresolved shell failure or interrupted check | Retry with command, workspace and the revision/state it will actually inspect |
+| Current unresolved shell failure or interrupted check | Retry with the command and folder it will run in, on the files as they are now |
 | Invalid structured artifact | Show validation errors and the artifact revision; request/correct a new revision, not retry identical JSON |
 | Passed or superseded historical validation | Result, evidence and timestamp; no prominent Retry |
-| Historical shell check | Advanced **Run again on current code**; creates a new verification attempt with current provenance |
+| Historical shell check | Advanced **Run again on current code**; creates a new verification attempt |
 | Finished run | Read-only history by default; optional new verification does not reopen or retroactively alter the run's outcome |
 | Unvisited repair/check step | Hidden from results unless "Show unvisited steps" is enabled |
 
 Checks against stored artifacts record the exact artifact revision. Shell checks
-record commit, workspace fingerprint, command/configuration hash, environment
-information where available, start/end times and detected source changes during
-execution. A matching later check may resolve an earlier failure under existing
+record their folder and command, result and output, duration and the time of the
+round; they run on the files as they are and do not inspect or monitor the
+repository (no per-check Git reads beyond a configured `git-clean` check or the
+command itself). A matching later check may resolve an earlier failure under existing
 identity rules, but never relabel the earlier failed attempt as passed. Waivers
 continue to require a reason and apply only to the selected attempt.
 

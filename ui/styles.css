@@ -705,7 +705,7 @@ button.tab { border-top: 0; border-left: 0; border-right: 0; background: none; f
 .checkround-sum { color: var(--text-3); }
 .checkround-open .checkround-sum { color: var(--need); }
 .checkround-body { padding: 0 10px 8px; }
-.cres-prov { margin: 0 0 4px 33px; font-size: 12px; overflow-wrap: anywhere; }
+.cres-ctx { margin: 0 0 4px 33px; font-size: 12px; overflow-wrap: anywhere; }
 .cres-adv { display: flex; align-items: center; gap: 8px; margin: 0 0 6px 33px; font-size: 12px; }
 .chk-note { margin: 0; font-size: 12.5px; }
 .chk-unvisited { margin-top: 4px; font-size: 12.5px; }

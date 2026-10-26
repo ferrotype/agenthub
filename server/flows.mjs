@@ -12,7 +12,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { detectTestCommand, planWorkspace, createPlannedWorktrees, inspectTreeSync, retainedTrees, workspaceProvenanceSync } from './git.mjs';
+import { detectTestCommand, planWorkspace, createPlannedWorktrees, inspectTreeSync, retainedTrees } from './git.mjs';
 import { normalizeLaunch, launchCommand, readyPrompt, startProcess, newLaunchId, newUuid, killGroup, alive, commandOf, logTail, desktopLink, launchToken } from './launch.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -44,21 +44,6 @@ export function render(tpl, ctx) {
   return tpl
     .replace(/\{\{#if ([\w.|]+)\}\}([\s\S]*?)\{\{\/if\}\}/g, (_, expr, body) => (truthy(resolve(ctx, expr)) ? body : ''))
     .replace(/\{\{([\w.|]+)\}\}/g, (_, expr) => { const v = resolve(ctx, expr); return v == null ? '' : String(v); });
-}
-
-/**
- * What a command check ran against (docs/api.md: Check state → provenance): when it started and
- * ended, the commit and working-tree fingerprint it saw, a hash of its command and folder, the
- * process environment, and whether the tree changed while it ran (null when that cannot be told).
- */
-function provenanceOf(before, after, { startedAt, command, cwd }) {
-  return {
-    startedAt, endedAt: Date.now(),
-    commit: before.commit, fingerprint: before.fingerprint, dirty: before.dirty,
-    changedDuring: before.fingerprint && after.fingerprint ? before.fingerprint !== after.fingerprint : null,
-    commandHash: crypto.createHash('sha256').update(`${command}\0${cwd}`).digest('hex').slice(0, 16),
-    env: { platform: process.platform, arch: process.arch, node: process.version },
-  };
 }
 
 function runShell(cmd, cwd, timeoutMs = 300_000) {
@@ -1074,12 +1059,7 @@ export class FlowEngine {
           if (mismatches.length) { res.skipped = true; res.workspaceMismatch = true; res.detail = this.workspaceMismatchText(mismatches); }
           else if (!cmd) { res.skipped = true; res.detail = def.skipIfEmpty ? 'no command configured' : 'empty command'; }
           else if (!cwd || !fs.existsSync(cwd)) { res.pass = false; res.detail = `cwd missing: ${cwd}`; }
-          else {
-            const before = workspaceProvenanceSync(cwd);
-            const r = await runShell(cmd, cwd, (def.timeoutSec || 300) * 1000);
-            res.pass = r.code === 0; res.detail = `$ ${cmd}\nexit ${r.code}${r.timedOut ? ' (timed out)' : ''}\n${r.output.slice(-1500)}`;
-            res.provenance = provenanceOf(before, workspaceProvenanceSync(cwd), { startedAt: t0, command: cmd, cwd: res.context.cwd });
-          }
+          else { const r = await runShell(cmd, cwd, (def.timeoutSec || 300) * 1000); res.pass = r.code === 0; res.detail = `$ ${cmd}\nexit ${r.code}${r.timedOut ? ' (timed out)' : ''}\n${r.output.slice(-1500)}`; }
         } else if (def.type === 'regex') {
           keyed();
           res.pass = new RegExp(def.pattern, def.flags || '').test(message); res.detail = res.pass ? `matched /${def.pattern}/` : `no match for /${def.pattern}/`;
@@ -1112,11 +1092,9 @@ export class FlowEngine {
           if (mismatches.length) { res.skipped = true; res.workspaceMismatch = true; res.detail = this.workspaceMismatchText(mismatches); }
           else if (!cwd || !fs.existsSync(cwd)) { res.pass = false; res.detail = `cwd missing: ${cwd}`; }
           else {
-            const before = workspaceProvenanceSync(cwd);
             const r = await runShell('git status --porcelain', cwd, 20_000);
             if (r.code !== 0) { res.skipped = true; res.pass = null; res.detail = `git status failed (exit ${r.code}): ${r.output.slice(0, 300)}`; }
             else { res.pass = r.output.trim() === ''; res.detail = r.output.trim() ? `uncommitted:\n${r.output.slice(0, 800)}` : 'clean'; }
-            res.provenance = provenanceOf(before, workspaceProvenanceSync(cwd), { startedAt: t0, command: 'git status --porcelain', cwd: res.context.cwd });
           }
         } else { keyed(); res.skipped = true; res.detail = `unsupported type ${def.type}`; }
       } catch (err) { if (!res.key) keyed(); res.pass = false; res.detail = err.message; }

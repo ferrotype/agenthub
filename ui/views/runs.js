@@ -216,16 +216,15 @@ function resolutionText(r, flow) {
 
 /** A command check ran in a working tree as it was at that moment; a message check judged the recorded turn. */
 const verifiesWorkspace = (c) => c?.verifies === 'workspace' || (!c?.verifies && (c?.type === 'shell' || c?.type === 'git-clean'));
-/** Where and against what a recorded result was produced (its provenance, docs/api.md: Check state). */
-function provenanceLine(c) {
-  const p = F.obj(c.provenance);
+/** What a recorded result verified, where it ran and how long it took. */
+function contextLine(c) {
   const ws = verifiesWorkspace(c);
   if (!ws && !c.verifies) return '';
-  return html`<p class="cres-prov dim">${ws ? 'Ran in the working tree' : 'Judged the recorded turn'}${p.commit ? html` at commit <span class="mono">${String(p.commit).slice(0, 8)}</span>` : ''}${p.dirty != null ? `, ${p.dirty ? F.plural(p.dirty, 'changed file') : 'clean'}` : ''}${c.context?.cwd ? html` in <span class="mono" title="${c.context.cwd}">${F.basename(c.context.cwd)}</span>` : ''}${p.startedAt ? ` · ${F.clock(p.startedAt)}` : ''}${c.ms ? ` · ${F.duration(c.ms)}` : ''}${p.changedDuring ? html` · <span class="err-text">the working tree changed while it ran</span>` : ''}</p>`;
+  return html`<p class="cres-ctx dim">${ws ? 'Ran in the working tree' : 'Judged the recorded turn'}${c.context?.cwd ? html` in <span class="mono" title="${c.context.cwd}">${F.basename(c.context.cwd)}</span>` : ''}${c.ms ? ` · ${F.duration(c.ms)}` : ''}</p>`;
 }
 
 /**
- * One recorded check result. In the history (`history`), an expanded result also shows its provenance
+ * One recorded check result. In the history (`history`), an expanded result also shows what it verified
  * and, for a command check, the advanced action: run it again on the current code as a new attempt.
  */
 function checkResult(c, key, { fate = null, flow = null, run = null, step = null, finished = false, history = false } = {}) {
@@ -242,8 +241,8 @@ function checkResult(c, key, { fate = null, flow = null, run = null, step = null
     </button>
     ${resolved ? html`<p class="cres-fate">${fate.resolution?.by === 'waiver' ? html`<strong>Waived</strong>: ${fate.resolution.reason || ''}` : resolutionText(fate.resolution, flow)}${fate.resolution?.ts ? html` <span class="dim">${timeAgo(fate.resolution.ts)}</span>` : ''}</p>` : ''}
     ${open && c.detail ? html`<pre class="cres-detail" id="${`${did}-detail`}">${c.detail}</pre>` : ''}
-    ${open && history ? provenanceLine(c) : ''}
-    ${open && history && run && verifiesWorkspace(c) && fate?.state !== 'open' ? html`<p class="cres-adv"><span class="dim">Advanced:</span> ${btn('Run again on current code', { act: 'run-retry', data: { id: run.id, step, check: c.id }, ic: 'retry', size: 'sm', variant: 'ghost', busyKey: `retry:${run.id}`, title: `Runs ${c.label || c.id} again now, in the working tree as it is today, and records a new attempt with its own provenance. This result stays as it is${finished ? ", and so does the run's outcome" : ''}; nothing is sent to any session.` })}</p>` : ''}
+    ${open && history ? contextLine(c) : ''}
+    ${open && history && run && verifiesWorkspace(c) && fate?.state !== 'open' ? html`<p class="cres-adv"><span class="dim">Advanced:</span> ${btn('Run again on current code', { act: 'run-retry', data: { id: run.id, step, check: c.id }, ic: 'retry', size: 'sm', variant: 'ghost', busyKey: `retry:${run.id}`, title: `Runs ${c.label || c.id} again now, in the working tree as it is today, and records a new attempt. This result stays as it is${finished ? ", and so does the run's outcome" : ''}; nothing is sent to any session.` })}</p>` : ''}
   </li>`;
 }
 

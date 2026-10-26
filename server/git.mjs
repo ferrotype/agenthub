@@ -258,17 +258,24 @@ function parseStatusZ(text) {
 
 /**
  * What a command check ran against, read without changing anything: the HEAD commit, how many
- * entries `git status` lists, and a fingerprint of the working tree sensitive to content — HEAD,
- * the status entries, the index (every tracked file's staged blob) and the blob hash of each
- * changed or untracked file as it is on disk — so two captures around a command tell whether
- * anything changed while it ran, including an edit that keeps a file's line count. Outside a Git
- * repository every field is null; inside one, a read that fails, times out or overflows leaves
- * `fingerprint` and `dirty` null (unknown), never an empty "clean" capture.
+ * entries `git status` lists, and a fingerprint of the whole working tree (the repository the
+ * folder belongs to, from a subdirectory too) sensitive to content — HEAD, the status entries,
+ * the index (every tracked file's staged blob), the blob hash of each changed or untracked file
+ * as it is on disk and the target of each changed or untracked symlink — so two captures around
+ * a command tell whether anything changed while it ran, including an edit that keeps a file's
+ * line count or repoints a link. Outside a Git repository every field is null; inside one, a
+ * read that fails, times out or overflows, or a changed entry whose content cannot be captured
+ * (a submodule, a device, a FIFO), leaves `fingerprint` and `dirty` null (unknown), never an
+ * empty "clean" capture.
  */
 export function workspaceProvenanceSync(cwd) {
-  const git = (args, input) => { try { return execFileSync('git', args, { cwd, input, stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'ignore'], timeout: 8000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }).toString(); } catch { return null; } };
-  const inside = git(['rev-parse', '--is-inside-work-tree']);
+  const gitIn = (dir, args, input) => { try { return execFileSync('git', args, { cwd: dir, input, stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'ignore'], timeout: 8000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }).toString(); } catch { return null; } };
+  const inside = gitIn(cwd, ['rev-parse', '--is-inside-work-tree']);
   if (!inside || inside.trim() !== 'true') return { commit: null, fingerprint: null, dirty: null };
+  // Status paths are relative to the repository root: every read and lookup below happens there.
+  const root = (gitIn(cwd, ['rev-parse', '--show-toplevel']) || '').trim();
+  if (!root) return { commit: null, fingerprint: null, dirty: null };
+  const git = (args, input) => gitIn(root, args, input);
   const commit = (git(['rev-parse', '--verify', '--quiet', 'HEAD']) || '').trim() || null; // null in an unborn repository
   const unknown = { commit, fingerprint: null, dirty: null };
   const status = git(['status', '--porcelain=v1', '-z', '--untracked-files=all']);
@@ -276,11 +283,18 @@ export function workspaceProvenanceSync(cwd) {
   const entries = parseStatusZ(status);
   const index = git(['ls-files', '-s', '-z']);
   if (index == null) return unknown;
-  const files = entries.map((e) => e.path).filter((p) => { try { return fs.lstatSync(path.join(cwd, p)).isFile(); } catch { return false; } });
+  const files = []; const links = [];
+  for (const e of entries) {
+    let st;
+    try { st = fs.lstatSync(path.join(root, e.path)); } catch { continue; } // deleted: the status entry records that
+    if (st.isFile()) files.push(e.path);
+    else if (st.isSymbolicLink()) { try { links.push(`${e.path}\0${fs.readlinkSync(path.join(root, e.path))}`); } catch { return unknown; } }
+    else return unknown; // a submodule, device or FIFO: its content cannot be captured here
+  }
   if (files.length > PROVENANCE_MAX_PATHS || files.some((p) => p.includes('\n'))) return unknown;
   const blobs = files.length ? git(['hash-object', '--stdin-paths'], `${files.join('\n')}\n`) : '';
   if (blobs == null) return unknown;
-  const fingerprint = crypto.createHash('sha256').update([commit || '', status, index, blobs].join('\0')).digest('hex').slice(0, 16);
+  const fingerprint = crypto.createHash('sha256').update([commit || '', status, index, blobs, links.join('\0')].join('\0')).digest('hex').slice(0, 16);
   return { commit, fingerprint, dirty: entries.length };
 }
 

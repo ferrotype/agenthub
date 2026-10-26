@@ -141,3 +141,72 @@ test('changes during a check are detected by content, and an unreadable tree is 
     assert.equal(openOf(r).length, 0);
   } finally { await H.stop(); }
 });
+
+test('workspace fingerprint: from a subdirectory it covers the whole tree; a repointed symlink counts; an entry it cannot capture makes it unknown', () => {
+  const repo = makeRepo(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-prov-')));
+  const g = (args) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
+  const commit = (m) => { g(['add', '-A']); g(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', m]); };
+  try {
+    const sub = path.join(repo, 'wp-site'); fs.mkdirSync(sub);
+    fs.writeFileSync(path.join(sub, 'source.js'), '1\n');
+    fs.symlinkSync('one', path.join(repo, 'link'));
+    commit('tree');
+    fs.writeFileSync(path.join(sub, 'source.js'), '2\n');
+    const a = workspaceProvenanceSync(sub);
+    assert.equal(a.dirty, 1);
+    fs.writeFileSync(path.join(sub, 'source.js'), '3\n');
+    const b = workspaceProvenanceSync(sub);
+    assert.notEqual(b.fingerprint, a.fingerprint, 'an equal-length edit seen from the subdirectory');
+    assert.equal(workspaceProvenanceSync(repo).fingerprint, b.fingerprint, 'the root and the subdirectory agree');
+    fs.writeFileSync(path.join(sub, 'notes.txt'), 'a\n');
+    const c = workspaceProvenanceSync(sub);
+    assert.equal(c.dirty, 2);
+    fs.writeFileSync(path.join(sub, 'notes.txt'), 'b\n');
+    assert.notEqual(workspaceProvenanceSync(sub).fingerprint, c.fingerprint, 'an untracked file rewritten under the subdirectory');
+    fs.unlinkSync(path.join(repo, 'link')); fs.symlinkSync('two', path.join(repo, 'link'));
+    const d = workspaceProvenanceSync(sub);
+    assert.equal(d.dirty, 3);
+    fs.unlinkSync(path.join(repo, 'link')); fs.symlinkSync('three', path.join(repo, 'link'));
+    const e = workspaceProvenanceSync(sub);
+    assert.notEqual(e.fingerprint, d.fingerprint, 'an already modified symlink repointed again');
+    assert.equal(e.dirty, 3);
+    // git lists a nested repository as one untracked directory entry whose content this capture cannot read: unknown, not clean.
+    const nested = path.join(repo, 'vendor'); fs.mkdirSync(nested);
+    execFileSync('git', ['init', '-q', nested], { stdio: 'pipe' });
+    const f = workspaceProvenanceSync(repo);
+    assert.deepEqual({ fingerprint: f.fingerprint, dirty: f.dirty }, { fingerprint: null, dirty: null }, 'an entry that cannot be captured makes the tree unknown');
+    fs.rmSync(nested, { recursive: true, force: true });
+    assert.equal(workspaceProvenanceSync(repo).fingerprint, e.fingerprint);
+  } finally { fs.rmSync(repo, { recursive: true, force: true }); }
+});
+
+test('a check running in a repository subdirectory, or repointing a symlink, still has its changes detected', async () => {
+  const H = await startHub();
+  try {
+    const repo = makeRepo(path.join(H.tmp, 'repo'));
+    const g = (args) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
+    const sub = path.join(repo, 'wp-site'); fs.mkdirSync(sub);
+    fs.writeFileSync(path.join(sub, 'source.js'), '1\n');
+    fs.symlinkSync('one', path.join(repo, 'link'));
+    g(['add', '-A']); g(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'tree']);
+    fs.writeFileSync(path.join(sub, 'source.js'), '2\n'); // already modified before the checks run
+    fs.writeFileSync(path.join(sub, 'notes.txt'), 'a\n'); // already present, untracked
+    fs.unlinkSync(path.join(repo, 'link')); fs.symlinkSync('two', path.join(repo, 'link')); // already repointed
+    const defs = {
+      subEdit: { type: 'shell', label: 'Rewrites a modified file from a subdirectory', command: 'echo 3 > source.js', cwd: sub },
+      subUntracked: { type: 'shell', label: 'Rewrites an untracked file from a subdirectory', command: 'echo b > notes.txt', cwd: sub },
+      relink: { type: 'shell', label: 'Repoints a symlink', command: 'ln -sfn three link', cwd: repo },
+      quiet: { type: 'shell', label: 'Changes nothing', command: 'true', cwd: sub },
+    };
+    const { run, I } = await setup(H, flow('ch-d', ['subEdit', 'subUntracked', 'relink', 'quiet'], defs));
+    const r = await answer(H, run.id, I, 'implement', 'implemented', checksDone(1));
+    const [subEdit, subUntracked, relink, quiet] = r.history.find((h) => h.event === 'checks').checks;
+    assert.equal(subEdit.pass, true);
+    assert.equal(subEdit.provenance.changedDuring, true, 'an equal-length edit made from the subdirectory');
+    assert.equal(subUntracked.provenance.changedDuring, true, 'an untracked file rewritten from the subdirectory');
+    assert.equal(relink.provenance.changedDuring, true, 'a modified symlink repointed again');
+    assert.equal(quiet.provenance.changedDuring, false);
+    assert.equal(quiet.provenance.dirty, 3, 'the whole tree, counted from the subdirectory');
+    assert.equal(fs.readlinkSync(path.join(repo, 'link')), 'three');
+  } finally { await H.stop(); }
+});

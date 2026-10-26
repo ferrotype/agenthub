@@ -1067,7 +1067,9 @@ export const runsActions = {
     if (error) { e.error = error; st.ui.focus = '#run-title-input'; invalidate(); return; }
     setBusy(`title:${id}`, true);
     // The editor this save came from may be cancelled and reopened before the answer arrives: only that
-    // editor is closed or told about an error; a newer one keeps its draft and edits the title just saved.
+    // editor is closed or told about an error. A newer one keeps its draft; after a successful save it
+    // edits the revision just written, after a failed one it keeps its own revision, so a conflict another
+    // owner caused still reaches the user when that editor saves.
     const open = () => st.ui.runs.titleEdit[id];
     const bump = (rev) => { const o = open(); if (o && o !== e) o.rev = Math.max(Number(o.rev) || 0, Number(rev) || 0); };
     try {
@@ -1080,7 +1082,7 @@ export const runsActions = {
     } catch (err) {
       // A stale revision (409) comes back with the current title: it is shown, the draft stays, and the next Save replaces it.
       const cur = err?.body?.title;
-      if (cur && typeof cur === 'object') { reconcileRunTitle(id, cur); e.rev = Number(cur.rev) || 0; bump(cur.rev); }
+      if (cur && typeof cur === 'object') { reconcileRunTitle(id, cur); e.rev = Number(cur.rev) || 0; }
       if (open() === e) { e.error = err?.message || String(err); st.ui.focus = '#run-title-input'; }
     } finally { setBusy(`title:${id}`, false); invalidate(); }
   },

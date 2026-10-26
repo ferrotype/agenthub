@@ -525,10 +525,10 @@ function onRun(run) {
     else refreshRunSoon(run.id);
   }
   reconcileTaskSummary(run.id, run.taskSummary);
-  reconcileRunTitle(run.id, run.title);
   for (const det of Object.values(st.details)) {
     if (det.data?.runFull?.id === run.id) det.data.runFull = { ...det.data.runFull, ...run, flow: flow || det.data.runFull.flow };
   }
+  reconcileRunTitle(run.id, run.title); // last: every cache has taken the event, so an older event cannot put a stale title back
   refreshArchiveSoon(run.id);
   invalidate();
   refreshSoon();
@@ -599,6 +599,9 @@ function dispatch(type, raw) {
   try { data = raw ? JSON.parse(raw) : null; } catch { return; }
   try { fn(data); } catch (err) { console.error(`event ${type} failed`, err); }
 }
+
+/** Apply one hub event as the live stream would (the path both stream modes share). Tests deliver events out of order with it. */
+export function applyLiveEvent(type, data) { dispatch(type, JSON.stringify(data)); }
 
 /**
  * A stream opened (first time or again): refetch, since nothing that happened before this moment

@@ -20,6 +20,7 @@ const BUILTIN_DIR = path.join(__dirname, '..', 'flows');
 import { loadSchemas, loadBlueprints, validate as validateArtifact, extractJson, consistency, renderArtifact } from './schema.mjs';
 import { emptyCheckState, checkKey, applyChecks, waiveCheck, openFailures, effectOf } from './checks.mjs';
 import { initialTitle } from './run-titles.mjs';
+import { summaryOf } from './artifacts.mjs';
 
 const CHECK_TYPES = ['shell', 'regex', 'llm', 'git-clean', 'schema'];
 /** Terminal outcomes that are not a success: only the others are held back by an unresolved failed check. */
@@ -28,6 +29,9 @@ const STEP_MESSAGE_MAX = 1_000_000; // characters of a turn kept for retries of 
 const HISTORY_MESSAGE_MAX = 20_000; // a history `message` entry is clipped to this
 const conflict = (msg) => Object.assign(new Error(msg), { status: 409 });
 const badRequest = (msg) => Object.assign(new Error(msg), { status: 400 });
+/** An API error with a machine-readable `code` (and more) in its body: `{ error, code, ... }`. */
+const apiError = (status, code, msg, body = {}) => Object.assign(new Error(msg), { status, code, body: { code, ...body } });
+const newExecutionId = () => `x${crypto.randomBytes(5).toString('hex')}`;
 
 /**
  * The identity of a working directory: its real path, resolving the nearest existing ancestor of a
@@ -143,6 +147,7 @@ export class FlowEngine {
     this.retrying = new Map(); // runId -> promise of the check retry in progress (one per run)
     this.ending = new Set();     // runs entering a successful end right now (decided; its final prompt being delivered)
     this.checkLocks = new Map(); // runId -> tail of its check rounds: a run's rounds (turns and retries) run one at a time
+    this.executions = new Map(); // runId -> the live copy of the run's current step execution (its step_executions row)
     this.loadFlows();
   }
 
@@ -296,7 +301,7 @@ export class FlowEngine {
       id, flowId, flow: structuredClone(snapshot), status: freshRoles.length ? 'starting' : 'running', outcome: null,
       bindings: { ...bindings }, params: p, step: null, expecting: null, visits: {},
       createdAt: Date.now(), endedAt: null, hold: hold ?? flow.hold === true, history: [], lastMessage: '', lastChecks: null, checkState: emptyCheckState(), stepMessages: {},
-      artifacts: { plan: null, design: null, reviews: [] }, lastArtifact: null,
+      artifacts: { plan: null, design: null, reviews: [] }, lastArtifact: null, execution: null,
       launch: freshRoles.length ? {} : null,
       workspace: ws ? { mode: ws.mode, root: ws.root, repoName: ws.repoName, base: ws.base, baseCommit: ws.baseCommit, branch: ws.branch, trees: ws.trees.map((t) => ({ roles: t.roles, branch: t.branch, path: t.path, state: 'planned' })) } : null,
     };
@@ -512,6 +517,8 @@ export class FlowEngine {
       step: { id: step.id, label: step.label }, flow: { id: run.flow.id, name: run.flow.name },
       message: extra.message || '', checks: extra.checksText || '',
       artifacts: this.artifactsCtx(run, extra), artifact: run.lastArtifact ? renderArtifact(run.lastArtifact.kind, run.lastArtifact.value) : '',
+      artifactId: run.lastArtifact?.revisionId || '',
+      execution: { id: run.execution?.state === 'open' ? run.execution.id : '' },
       blueprint: BLUEPRINTS,
     };
   }
@@ -525,18 +532,34 @@ export class FlowEngine {
       plan: a.plan ? renderArtifact('plan', a.plan.value) : '',
       design: a.design ? renderArtifact('design', a.design.value) : '',
       review: cur ? renderArtifact('review', cur) : '',
+      // The revision ids behind them, for compact handoffs ({{artifacts.planId}} …): exact, immutable references.
+      planId: a.plan?.revisionId || '', designId: a.design?.revisionId || '', reviewId: cur ? (run.lastArtifact.revisionId || '') : '',
     };
   }
 
-  /** A validated artifact from this turn: stored on the run (plans and designs replace, reviews accumulate) and in the history. */
-  storeArtifact(run, step, session, kind, value) {
+  /**
+   * A validated artifact from this turn's message: stored as an immutable revision (the archived message is its
+   * provenance; server/artifacts.mjs) and recorded on the run. Without a database the run keeps the value alone.
+   */
+  storeArtifact(run, step, session, kind, value, { executionId = null, messageId = null } = {}) {
+    let rev = null;
+    if (this.hub.artifacts && this.hub.db) {
+      try { rev = this.hub.artifacts.publish(run, { schema: value.schema, content: value, executionId, step: step.id, role: this.roleOf(run, session.id), sessionId: session.id, source: 'message', messageId }); }
+      catch (err) { this.hub.log(`run ${run.id}: the ${kind} of "${step.id}" could not be stored as a revision: ${err.message}`); }
+    }
+    return this.recordArtifact(run, step, session, kind, value, rev);
+  }
+
+  /** Record an artifact on the run (plans and designs replace, reviews accumulate) and in the history; `rev` is its stored revision when there is one. */
+  recordArtifact(run, step, session, kind, value, rev = null) {
     run.artifacts ||= { plan: null, design: null, reviews: [] };
-    const entry = { kind, step: step.id, role: this.roleOf(run, session.id), sessionId: session.id, round: run.visits[step.id] || 0, ts: Date.now(), value };
+    const ids = rev ? { revisionId: rev.id, hash: rev.hash, bytes: rev.bytes, executionId: rev.executionId || null } : {};
+    const entry = { kind, step: step.id, role: this.roleOf(run, session.id), sessionId: session.id, round: run.visits[step.id] || 0, ts: Date.now(), ...ids, value };
     if (kind === 'review') { run.artifacts.reviews.push({ ...entry, subject: value.subject || null, verdict: value.verdict, items: Array.isArray(value.items) ? value.items.length : 0 }); if (run.artifacts.reviews.length > 50) run.artifacts.reviews.splice(0, run.artifacts.reviews.length - 50); }
     else run.artifacts[kind] = entry;
-    run.lastArtifact = { kind, step: step.id, value };
-    const summary = kind === 'review' ? `${value.verdict} with ${Array.isArray(value.items) ? value.items.length : 0} item(s)` : kind === 'plan' ? `${(value.steps || []).length} step(s): ${value.title || ''}` : `${value.title || ''}: ${value.decision?.option || ''}`;
-    this.history(run, { step: step.id, role: entry.role, sessionId: session.id, event: 'artifact', kind, note: summary });
+    run.lastArtifact = { kind, step: step.id, ...(rev ? { revisionId: rev.id } : {}), value };
+    this.history(run, { step: step.id, role: entry.role, sessionId: session.id, event: 'artifact', kind, ...(rev ? { artifact: rev.id } : {}), note: summaryOf(kind, value) });
+    return entry;
   }
 
   history(run, entry) {
@@ -580,8 +603,11 @@ export class FlowEngine {
     // A bound session may be temporarily inactive and later resume with the same ID.
     // deliver() keeps its step prompt in the outbox until that session returns.
     if (!session) return this.fail(run, `session for role ${role} (${sid}) no longer exists`);
+    // The visit's identity: what its answer (a Stop, or a completion through the API) completes. A terminal step waits for nothing.
+    if (step.terminal) this.closeExecution(run, 'cancelled', `the run moved to the terminal step "${stepId}"`);
+    else this.openExecution(run, step, role, sid, { kind: extra.executionKind || 'visit', parentId: extra.executionParent || null, note: extra.executionNote || null });
     const ctx = this.ctxFor(run, step, extra);
-    this.history(run, { step: stepId, role, sessionId: sid, event: 'entered', round: run.visits[stepId] });
+    this.history(run, { step: stepId, role, sessionId: sid, event: 'entered', round: run.visits[stepId], execution: run.execution?.id || null });
     // Decided with no await since the check above: until the run has ended no retry is admitted.
     if (success) this.ending.add(run.id);
     this.entering.add(run.id); this.busy(run.id);
@@ -612,6 +638,7 @@ export class FlowEngine {
   }
 
   fail(run, reason) {
+    this.closeExecution(run, 'cancelled', `the run failed: ${String(reason).split('\n')[0].slice(0, 200)}`);
     run.status = 'failed'; run.outcome = 'failed'; run.endedAt = Date.now(); run.expecting = null;
     this.history(run, { event: 'failed', note: reason });
     this.hub.log(`run ${run.id}: failed — ${reason}`);
@@ -620,6 +647,7 @@ export class FlowEngine {
   }
 
   finish(run, { release = true } = {}) {
+    this.closeExecution(run, 'cancelled', `the run ${run.status === 'done' ? 'ended' : run.status}`);
     this.bump(run);
     this.hub.dropRunMessages(run.id);
     // Last transcript pass while the bindings are known (late flushes are picked up by delayed passes).
@@ -634,8 +662,11 @@ export class FlowEngine {
     return run;
   }
 
-  /** Called by the hub on every turn-final message. Returns { hold } or null when no run cares. */
-  async onStop(session, text) {
+  /**
+   * Called by the hub on every turn-final message; `meta` carries the archived message's id and the provider turn
+   * it ends ({ seq, id }). Returns { hold } or null when no run cares.
+   */
+  async onStop(session, text, meta = {}) {
     const run = Object.values(this.runs).find((r) => r.status === 'running' && r.expecting?.listen?.includes(session.id));
     if (!run) return null;
     const message = (text || '').trim();
@@ -662,53 +693,331 @@ export class FlowEngine {
       this.pauseWorkspace(run, step, { fromSession: run.expecting.sessionId, fromStep: run.step, workspaceRole: this.roleOf(run, session.id), repeatWorkspaceVisit: true });
       return { hold: false };
     }
+    // The turn in which this session completed an execution through the API ends here: this Stop is that
+    // execution's own lifecycle observation, not the answer to the step the run has moved to since.
+    if (this.lateStop(run, session, meta)) { this.hub.log(`run ${run.id}: ${session.id}'s turn was completed through the API (execution ${run.apiTurns[session.id].executionId}); its Stop is not routed`); return null; }
+    const role = this.roleOf(run, session.id);
+    let x = this.currentExecution(run);
+    if (!x || x.state !== 'open') x = this.openExecution(run, step, this.roleOf(run, run.expecting.sessionId) || role || step.role, run.expecting.sessionId, { parentId: x?.id || null, note: 'opened at its answer: this visit was recorded before step executions existed' });
     const gen = this.genOf(run);
     run.lastArtifact = null; // every turn starts without an artifact: only this response can provide one
     this.routing.add(run.id); this.busy(run.id);
     try {
-      run.lastMessage = message;
-      const role = this.roleOf(run, session.id);
-      this.history(run, { step: step.id, role, sessionId: session.id, event: 'message', message: message.slice(0, 20_000) });
-      const msgTs = Date.now();
-      // What a later retry of this step's checks reads: the whole turn (checks see all of it), unless it is huge;
-      // `chars` says how long it was, so a retry never judges a clipped copy.
-      (run.stepMessages ||= {})[step.id] = { sessionId: session.id, role, cwd: this.cwdOfSession(run, session.id) || session.cwd || null, ts: msgTs, message: message.slice(0, STEP_MESSAGE_MAX), chars: message.length };
-      this.touch(run);
+      this.completeExecution(run, x, step, { by: 'message', session, role, message, messageId: meta.messageId ?? null, turn: meta.turn || null });
+      return await this.applyEffects(run, x, step, { gen, session, message });
+    } finally { this.routing.delete(run.id); this.maybeSettled(run.id); }
+  }
+
+  // ------------------------------------------------------------------ step executions
+  /**
+   * Open the execution a step visit waits on (docs/api.md: Step execution): the role and session it was opened
+   * for, the round and the engine generation. The run's projection (`run.execution`) and the row are written in
+   * one transaction; an execution still open (a visit that never got its answer) is superseded first.
+   */
+  openExecution(run, step, role, sid, { kind = 'visit', parentId = null, note = null } = {}) {
+    if (run.execution?.state === 'open') this.closeExecution(run, 'superseded', `superseded by a new visit of "${step.id}"`);
+    const x = { id: newExecutionId(), runId: run.id, step: step.id, role, sessionId: sid || null, round: run.visits[step.id] || 0, generation: this.genOf(run), kind: step.budgetOf && kind === 'visit' ? 'repair' : kind, parentId, state: 'open', startedAt: Date.now(), endedAt: null, completion: null, effects: null, note };
+    this.executions.set(run.id, x);
+    run.execution = this.executionView(x);
+    this.hub.db?.tx(() => { this.hub.db.insertExecution(x); this.hub.db.saveRun(run); });
+    return x;
+  }
+
+  /** What the run carries about its current execution (the row has the rest: GET /api/runs/:id/executions). */
+  executionView(x) {
+    return { id: x.id, step: x.step, role: x.role, sessionId: x.sessionId, round: x.round, kind: x.kind, parentId: x.parentId, state: x.state, startedAt: x.startedAt,
+      ...(x.completion ? { completedAt: x.completion.at, by: x.completion.by, artifactId: x.completion.artifactId || null } : {}), ...(x.effects ? { effects: x.effects.state } : {}) };
+  }
+
+  /** The live copy of the run's current execution (read from its row after a restart). */
+  currentExecution(run) {
+    const id = run.execution?.id; if (!id) return null;
+    let x = this.executions.get(run.id);
+    if (x?.id !== id) { x = this.hub.db?.execution?.(id) || null; if (x) this.executions.set(run.id, x); }
+    return x;
+  }
+
+  /** An open execution ends without an answer: superseded (a new visit), reassigned (a swap) or cancelled (stop, fail, advance, end). */
+  closeExecution(run, state, note) {
+    const x = this.currentExecution(run);
+    if (!x || x.state !== 'open') return null;
+    x.state = state; x.endedAt = Date.now(); x.note = note;
+    run.execution = this.executionView(x);
+    this.hub.db?.updateExecution(x.id, { state, endedAt: x.endedAt, note });
+    return x;
+  }
+
+  /** Record a stage of the execution's effects with the run in one transaction (its history entry and the stage land together). */
+  saveEffects(run, x, fields) {
+    x.effects = { ...(x.effects || {}), ...fields };
+    if (run.execution?.id === x.id) run.execution.effects = x.effects.state;
+    this.hub.db?.tx(() => { this.hub.db.updateExecution(x.id, { effects: x.effects }); this.hub.db.saveRun(run); });
+  }
+
+  /**
+   * Accept the answer to the run's open execution. Its receipt (who, how, which artifact, the provider turn it came
+   * in) and the run's record of the turn are committed before any effect runs: a crash afterwards resumes the
+   * effects (resumeExecutions) instead of losing the turn, and the same answer is never accepted twice.
+   */
+  completeExecution(run, x, step, { by, session, role, message, summary = null, artifactId = null, requestId = null, messageId = null, turn = null }) {
+    const now = Date.now();
+    x.state = 'completed'; x.endedAt = now;
+    x.completion = { by, at: now, requestId, sessionId: session?.id || null, role, summary, artifactId, messageId, turn, chars: message.length };
+    x.effects = { state: 'pending', since: now };
+    run.execution = this.executionView(x);
+    run.lastMessage = message;
+    if (by === 'message' && run.apiTurns?.[session?.id]) delete run.apiTurns[session.id];
+    this.history(run, { step: step.id, role, sessionId: session?.id || null, event: 'message', message: message.slice(0, HISTORY_MESSAGE_MAX), execution: x.id, ...(by === 'api' ? { via: 'api', ...(artifactId ? { artifact: artifactId } : {}) } : {}) });
+    // What a later retry of this step's checks reads: the whole turn (checks see all of it), unless it is huge;
+    // `chars` says how long it was, so a retry never judges a clipped copy. An API completion's artifact goes with it.
+    (run.stepMessages ||= {})[step.id] = { sessionId: session?.id || null, role, cwd: this.cwdOfSession(run, session?.id) || session?.cwd || null, ts: now, message: message.slice(0, STEP_MESSAGE_MAX), chars: message.length, execution: x.id, ...(artifactId ? { artifactId } : {}) };
+    this.hub.db?.tx(() => { this.hub.db.updateExecution(x.id, { state: 'completed', endedAt: now, completion: x.completion, effects: x.effects }); this.hub.db.saveRun(run); });
+    this.touch(run);
+    return x;
+  }
+
+  /**
+   * The effects of a completed execution, in stages recorded on it as they land — the checks, then the routing (a
+   * review pause, a check gate, the next step or the end) — so a hub restart in the middle resumes at the last
+   * recorded stage instead of repeating one: a command check that was running when the hub stopped is recorded
+   * as interrupted (result unknown), never run again on its own; a route already recorded is not decided twice.
+   * Returns the Stop hook's hold decision.
+   */
+  async applyEffects(run, x, step, { gen, session, message, recovered = false }) {
+    const sid = x.completion.sessionId;
+    const role = x.completion.role || this.roleOf(run, sid);
+    const dropped = (why) => { this.saveEffects(run, x, { state: 'dropped', at: Date.now(), why }); this.hub.log(`run ${run.id}: ${why}; the turn of ${sid} at "${step.id}" is not routed`); return { hold: false }; };
+    const done = (outcome, extra = {}) => this.saveEffects(run, x, { state: 'done', at: Date.now(), outcome, ...extra });
+    let checks;
+    if (x.effects.state === 'pending') {
       // One check round at a time per run: a retry still running finishes and is recorded first, so this turn
       // (an approval included) is checked and routed on the settled state.
-      if (this.checkLocks.has(run.id)) this.hub.log(`run ${run.id}: ${session.id}'s turn waits for the check retry in progress`);
-      const checks = await this.withCheckLock(run.id, async () => {
+      if (this.checkLocks.has(run.id)) this.hub.log(`run ${run.id}: ${sid}'s turn waits for the check retry in progress`);
+      checks = await this.withCheckLock(run.id, async () => {
         if (this.genOf(run) !== gen || run.status !== 'running') return null;
-        const res = await this.runChecks(run, step, message, session, { basis: msgTs });
-        this.recordChecks(run, step, res, { sessionId: session.id });
+        const started = x.effects.checksStartedAt;
+        if (!started) this.saveEffects(run, x, { checksStartedAt: Date.now() });
+        const interrupted = recovered && started ? 'the hub restarted while this check was running: its result is unknown (run it again from the Checks tab if it matters)' : null;
+        const res = await this.runChecks(run, step, message, session, { basis: x.completion.at, artifactId: x.completion.artifactId || null, execution: x, interrupted });
+        this.recordChecks(run, step, res, { sessionId: sid, execution: x.id });
+        this.saveEffects(run, x, { state: 'checked', checksAt: Date.now() });
         return res;
       });
-      if (!checks) { this.hub.log(`run ${run.id}: changed while ${session.id}'s turn waited for a check retry; not routed`); return { hold: false }; }
-      if (this.genOf(run) === gen) run.lastChecks = checks;
-      if (this.genOf(run) !== gen || run.status !== 'running') { this.hub.log(`run ${run.id}: changed while checks ran; this turn is not routed`); return { hold: false }; }
-      if (checks.some((c) => c.workspaceMismatch) || this.workspaceStatus(run, session.id)?.matches === false) {
-        this.pauseWorkspace(run, step, { fromSession: session.id, fromStep: step.id, workspaceRole: this.roleOf(run, session.id), repeatWorkspaceVisit: true });
+      if (!checks) return dropped('changed while the turn waited for a check retry');
+    } else {
+      checks = (run.history.find((h) => h.event === 'checks' && h.execution === x.id) || {}).checks || [];
+    }
+    if (this.genOf(run) === gen) run.lastChecks = checks;
+    if (this.genOf(run) !== gen || run.status !== 'running') return dropped('changed while its checks ran');
+    let route = x.effects.route || null;
+    if (x.effects.state === 'checked') {
+      if (checks.some((c) => c.workspaceMismatch) || this.workspaceStatus(run, sid)?.matches === false) {
+        done('workspace-gate');
+        this.pauseWorkspace(run, step, { fromSession: sid, fromStep: step.id, workspaceRole: role, repeatWorkspaceVisit: true, executionParent: x.id });
         return { hold: false };
       }
-      const route = await this.route(run, step, message, checks, session);
-      if (this.genOf(run) !== gen || run.status !== 'running') { this.hub.log(`run ${run.id}: changed while routing; this turn is not routed`); return { hold: false }; }
+      route = await this.route(run, step, message, checks, { id: sid });
+      if (this.genOf(run) !== gen || run.status !== 'running') return dropped('changed while routing');
       if (!route) {
-        if (run.status !== 'running') return { hold: false }; // route() already failed the run
+        if (run.status !== 'running') { done('failed'); return { hold: false }; } // route() already failed the run
         // Ending without a route is a successful end too: it waits for a retry in progress and for unresolved failed checks like a terminal step.
         while (this.retrying.has(run.id)) await this.afterRetry(run);
-        if (this.genOf(run) !== gen || run.status !== 'running') { this.hub.log(`run ${run.id}: changed while its end waited for a check retry`); return { hold: false }; }
-        if (this.endBlocked(run, null)) { this.checkGate(run, null, { message, checksText: formatChecks(checks), fromSession: session.id, fromStep: step.id }); return { hold: false }; }
+        if (this.genOf(run) !== gen || run.status !== 'running') return dropped('changed while its end waited for a check retry');
+        if (this.endBlocked(run, null)) { done('check-gate'); this.checkGate(run, null, { message, checksText: formatChecks(checks), fromSession: sid, fromStep: step.id }); return { hold: false }; }
+        done('ended');
         this.finishDone(run, step.id); return { hold: false };
       }
-      if (run.lastArtifact?.kind === 'review' && run.lastArtifact.step === step.id && this.gateActive(run, step, run.lastArtifact.value)) return this.pause(run, step, session, route, message, checks);
-      this.history(run, { step: step.id, event: 'routed', route });
+      if (run.lastArtifact?.kind === 'review' && run.lastArtifact.step === step.id && this.gateActive(run, step, run.lastArtifact.value)) {
+        done('review-gate', { route });
+        return this.pause(run, step, { id: sid }, route, message, checks, x.id);
+      }
+      this.history(run, { step: step.id, event: 'routed', route, execution: x.id });
+      this.saveEffects(run, x, { state: 'routed', route, routedAt: Date.now() });
       this.hub.log(`run ${run.id}: "${step.id}" → "${route.to}" by ${route.by}${route.reason ? ` (${route.reason})` : ''}`);
-      await this.enter(run, route.to, { message, checksText: formatChecks(checks), fromSession: session.id, fromStep: step.id });
-      const next = this.stepOf(run, route.to);
-      const nextSid = next ? run.bindings[this.resolveRole(run, next, { fromSession: session.id })] : null;
-      const hold = !!(this.holdsFor(run, session.id) && run.status === 'running' && nextSid && nextSid !== session.id);
-      return { hold };
-    } finally { this.routing.delete(run.id); this.maybeSettled(run.id); }
+    }
+    // Routed: after a restart the next step may already have been entered (its own execution is open) or not yet.
+    // A visit entered because this turn's block failed its schema check is a format repair.
+    const repair = route.by === 'checks' && checks.some((c) => c.type === 'schema' && c.pass === false);
+    if (recovered && run.execution && run.execution.id !== x.id && run.execution.step === route.to) this.hub.log(`run ${run.id}: "${route.to}" was entered before the restart; not entered again`);
+    else await this.enter(run, route.to, { message, checksText: formatChecks(checks), fromSession: sid, fromStep: step.id, executionKind: repair ? 'repair' : 'visit', executionParent: repair ? x.id : null });
+    done('routed');
+    const next = this.stepOf(run, route.to);
+    const nextSid = next ? run.bindings[this.resolveRole(run, next, { fromSession: sid })] : null;
+    const hold = !!(this.holdsFor(run, sid) && run.status === 'running' && nextSid && nextSid !== sid);
+    return { hold };
+  }
+
+  /** This Stop ends the provider turn in which the session completed an execution through the API. */
+  lateStop(run, session, meta) {
+    const c = run.apiTurns?.[session.id];
+    if (!c?.turn || !meta?.turn) return false;
+    return (c.turn.seq != null && c.turn.seq === meta.turn.seq) || !!(c.turn.id && meta.turn.id && c.turn.id === meta.turn.id);
+  }
+
+  /** The completion receipt of an execution, as the API returns it. */
+  receiptOf(x) {
+    return { executionId: x.id, runId: x.runId, step: x.step, role: x.role, state: x.state, completion: x.completion ? { by: x.completion.by, requestId: x.completion.requestId, at: x.completion.at, sessionId: x.completion.sessionId, artifactId: x.completion.artifactId || null, summary: x.completion.summary || null } : null, effects: x.effects ? { state: x.effects.state, ...(x.effects.route ? { route: x.effects.route } : {}), ...(x.effects.outcome ? { outcome: x.effects.outcome } : {}), ...(x.effects.why ? { why: x.effects.why } : {}) } : null };
+  }
+
+  /** The row of one execution of a run, as the API returns it (404 for another run's). */
+  execution(runId, xid) {
+    const live = this.executions.get(runId);
+    const x = live?.id === xid ? live : this.hub.db?.execution?.(xid);
+    if (!x || x.runId !== runId) throw apiError(404, 'unknown_execution', `unknown execution ${xid} in run ${runId}`);
+    return x;
+  }
+
+  /**
+   * Complete the run's current execution through the API (the MCP bridge calls this for `agenthub_step_complete`):
+   * the answer is a short summary and, where the step takes one, a published artifact. Verified before anything
+   * changes: the run is running, the execution is the current one and still open, the role (and session) is the
+   * one it was opened for and still holds the binding, the artifact was published for this execution and follows
+   * the step's schema. The receipt is committed and acknowledged before the effects (checks, routing, the next
+   * prompt) run; a repeat with the same requestId returns the same receipt, whatever happened since.
+   */
+  async completeByApi(runId, xid, { requestId, role, sessionId = null, artifactId = null, summary = '' } = {}) {
+    const run = this.run(runId); if (!run) throw apiError(404, 'unknown_run', 'unknown run');
+    if (typeof requestId !== 'string' || !requestId.trim() || requestId.length > 128) throw apiError(400, 'request_id', 'requestId required: a string (at most 128 characters) that identifies this completion request, reused on a retry');
+    const x = this.execution(run.id, String(xid));
+    if (x.completion?.by === 'api' && x.completion.requestId === requestId) return { receipt: this.receiptOf(x), repeated: true };
+    if (x.state === 'completed') throw apiError(409, 'already_completed', `execution ${x.id} was already completed by another request`, { receipt: this.receiptOf(x) });
+    if (x.state !== 'open') throw apiError(409, 'stale_execution', `execution ${x.id} is ${x.state}${x.note ? ` (${x.note})` : ''}`, { current: run.execution?.state === 'open' ? run.execution.id : null, receipt: this.receiptOf(x) });
+    if (run.status !== 'running' || run.execution?.id !== x.id || run.expecting?.stepId !== x.step) throw apiError(409, 'stale_execution', `execution ${x.id} is not what run ${run.id} waits on (run ${run.status}${run.execution ? `, current execution ${run.execution.id}` : ''})`, { current: run.execution?.state === 'open' ? run.execution.id : null });
+    if (typeof role !== 'string' || !role) throw apiError(400, 'role', 'role required: the flow role completing the step');
+    if (role !== x.role) throw apiError(403, 'wrong_role', `execution ${x.id} belongs to the ${x.role}, not the ${role}`);
+    const sid = run.bindings[role];
+    if (sid !== x.sessionId) throw apiError(409, 'role_reassigned', `the ${role} is no longer the session execution ${x.id} was opened for`);
+    if (sessionId != null && sessionId !== sid) throw apiError(403, 'wrong_session', `${sessionId} does not hold the ${role} of run ${run.id}`);
+    const step = this.stepOf(run, x.step);
+    const text = String(summary ?? '').trim();
+    if (text.length > 20_000) throw apiError(400, 'summary', 'summary must be at most 20000 characters');
+    let rev = null;
+    if (artifactId != null) {
+      rev = typeof artifactId === 'string' ? this.hub.artifacts?.get(artifactId) : null;
+      if (!rev || rev.runId !== run.id) throw apiError(404, 'unknown_artifact', `unknown artifact ${JSON.stringify(artifactId)} in run ${run.id}`);
+      if (rev.executionId !== x.id) throw apiError(409, 'artifact_mismatch', `artifact ${rev.id} was published for ${rev.executionId ? `execution ${rev.executionId}` : 'another turn'}, not for ${x.id}`);
+      const expected = (step.checks || []).map((id) => run.flow.checks?.[id]).filter((d) => d?.type === 'schema').map((d) => d.schema);
+      if (expected.length && !expected.includes(rev.schema)) throw apiError(400, 'schema_mismatch', `step "${step.id}" expects ${expected.join(' or ')}, and ${rev.id} follows ${rev.schema}`);
+    }
+    if (!text && !rev) throw apiError(400, 'empty', 'summary or artifactId required: say what was done, or name the published artifact');
+    if (this.routing.has(run.id)) throw apiError(409, 'busy', 'a turn of this run is being routed; try again when it has settled');
+    if (this.entering.has(run.id) && !(await this.waitSettled(run.id, 15_000))) throw apiError(409, 'busy', 'the step prompt is still being delivered; try again in a moment');
+    if (run.status !== 'running' || run.execution?.id !== x.id || x.state !== 'open') throw apiError(409, 'stale_execution', `execution ${x.id} is no longer what run ${run.id} waits on`);
+    const session = this.hub.sessions[sid] || { id: sid };
+    const turn = session.turns ? { seq: session.turns, id: session.turnId || null } : null;
+    const message = text || `Completed "${step.label || step.id}" with ${rev.kind} ${rev.id}: ${rev.summary}`;
+    const gen = this.genOf(run);
+    run.lastArtifact = null;
+    this.routing.add(run.id); this.busy(run.id);
+    try {
+      if (turn) (run.apiTurns ||= {})[sid] = { executionId: x.id, turn, at: Date.now() };
+      this.completeExecution(run, x, step, { by: 'api', requestId, session, role, message, summary: text || null, artifactId: rev?.id || null, turn });
+    } catch (err) { this.routing.delete(run.id); this.maybeSettled(run.id); throw err; }
+    this.hub.log(`run ${run.id}: ${role} (${sid}) completed "${step.id}" through the API${rev ? ` with ${rev.kind} ${rev.id}` : ''}`);
+    // Acknowledged now that the receipt is committed; the effects follow (GET /api/runs/:id/executions/:xid shows their state).
+    this.applyEffects(run, x, step, { gen, session, message })
+      .catch((err) => { this.hub.log(`run ${run.id}: the effects of execution ${x.id} failed: ${err.message}`); this.saveEffects(run, x, { state: 'failed', at: Date.now(), error: err.message }); })
+      .finally(() => { this.routing.delete(run.id); this.maybeSettled(run.id); });
+    return { receipt: this.receiptOf(x) };
+  }
+
+  /** Publish an artifact for the run's current execution (POST /api/artifacts): verified like a completion, stored as an immutable revision; the flow does not move. */
+  publishArtifact({ runId, executionId, role, sessionId = null, schema, content, parentId = null, idempotencyKey = null } = {}) {
+    const run = this.run(runId); if (!run) throw apiError(404, 'unknown_run', `unknown run ${JSON.stringify(runId ?? null)}`);
+    if (!this.hub.artifacts || !this.hub.db) throw apiError(503, 'no_store', 'this hub cannot store artifacts');
+    if (typeof executionId !== 'string' || !executionId) throw apiError(400, 'execution_id', 'executionId required: the execution you were assigned (GET /api/runs/:id/context?role=…)');
+    const x = this.execution(run.id, executionId);
+    if (typeof role !== 'string' || !role) throw apiError(400, 'role', 'role required: the flow role publishing the artifact');
+    if (role !== x.role) throw apiError(403, 'wrong_role', `execution ${x.id} belongs to the ${x.role}, not the ${role}`);
+    if (x.state !== 'open' || run.execution?.id !== x.id || run.status !== 'running') throw apiError(409, 'stale_execution', `execution ${x.id} is ${x.state === 'open' ? 'not what the run waits on' : x.state}; nothing can be published for it`, { current: run.execution?.state === 'open' ? run.execution.id : null });
+    if (run.bindings[role] !== x.sessionId) throw apiError(409, 'role_reassigned', `the ${role} is no longer the session execution ${x.id} was opened for`);
+    if (sessionId != null && sessionId !== x.sessionId) throw apiError(403, 'wrong_session', `${sessionId} does not hold the ${role} of run ${run.id}`);
+    const rev = this.hub.artifacts.publish(run, { schema, content, executionId: x.id, step: x.step, role, sessionId: x.sessionId, source: 'api', parentId, idempotencyKey });
+    this.hub.log(`run ${run.id}: ${role} published ${rev.kind} ${rev.id} (${rev.bytes} bytes) for "${x.step}"`);
+    return rev;
+  }
+
+  /** What a role needs to act (GET /api/runs/:id/context): its current execution and what the step expects, plus exact references to the run's artifacts. */
+  runContext(runId, role) {
+    const run = this.run(runId); if (!run) throw apiError(404, 'unknown_run', 'unknown run');
+    if (typeof role !== 'string' || !Object.hasOwn(run.bindings || {}, role)) throw apiError(400, 'role', `unknown role ${JSON.stringify(role ?? null)} (roles: ${Object.keys(run.bindings || {}).join(', ')})`);
+    const x = run.execution?.state === 'open' && run.execution.role === role ? run.execution : null;
+    const step = x ? this.stepOf(run, x.step) : null;
+    const expects = step ? (step.checks || []).map((id) => run.flow.checks?.[id]).filter((d) => d?.type === 'schema').map((d) => ({ schema: d.schema, strict: d.strict !== false })) : [];
+    const a = run.artifacts || {};
+    const ref = (e) => (e?.revisionId ? { id: e.revisionId, kind: e.kind, hash: e.hash || null, summary: summaryOf(e.kind, e.value), step: e.step, round: e.round } : null);
+    return {
+      run: { id: run.id, flowId: run.flowId, status: run.status, step: run.step, expecting: run.expecting ? { step: run.expecting.stepId, sessionId: run.expecting.sessionId } : null },
+      role, sessionId: run.bindings[role] || null,
+      execution: x ? { id: x.id, step: x.step, label: step?.label || x.step, round: x.round, kind: x.kind, startedAt: x.startedAt, expects } : null,
+      inputs: { plan: ref(a.plan), design: ref(a.design), review: ref(Array.isArray(a.reviews) ? a.reviews.at(-1) : null) },
+    };
+  }
+
+  /**
+   * Startup: rows an interrupted transition left open are closed; a run that waits on a step without an execution
+   * (recorded before executions existed) gets one; artifacts stored on runs before revisions existed are imported
+   * under deterministic ids (their execution unknown, the run's record as provenance).
+   */
+  reconcileExecutions() {
+    if (!this.hub.db?.openExecutions) return;
+    for (const x of this.hub.db.openExecutions()) {
+      const run = this.run(x.runId);
+      if (run && run.execution?.id === x.id && (run.status === 'running' || run.status === 'paused')) continue;
+      this.hub.db.updateExecution(x.id, { state: 'cancelled', endedAt: Date.now(), note: run ? `left open by an interrupted transition (the run is ${run.status})` : 'its run is not loaded' });
+    }
+    let changed = 0;
+    for (const run of Object.values(this.runs)) {
+      if (run.status === 'running' && run.expecting && !run.execution) {
+        const step = this.stepOf(run, run.expecting.stepId);
+        if (step && !step.terminal) { this.openExecution(run, step, this.roleOf(run, run.expecting.sessionId) || step.role, run.expecting.sessionId, { note: 'opened at startup: this visit was recorded before step executions existed' }); changed += 1; }
+      }
+      changed += this.importLegacyArtifacts(run);
+    }
+    if (changed) this.hub.save();
+  }
+
+  /** Revisions for the artifacts a run recorded before revisions existed (idempotent: deterministic ids). Returns how many entries were linked. */
+  importLegacyArtifacts(run) {
+    const A = this.hub.artifacts; const a = run.artifacts;
+    if (!A || !this.hub.db || !a) return 0;
+    let n = 0;
+    const one = (entry) => {
+      if (!entry || entry.revisionId || !entry.value || typeof entry.value !== 'object') return;
+      try {
+        let parentId = null;
+        if (entry.original && typeof entry.original === 'object') { const o = A.importLegacy(run, entry, entry.original, { variant: 'original' }); entry.originalRevisionId = o.id; parentId = o.id; }
+        const rev = A.importLegacy(run, entry, entry.value, { parentId, audit: entry.editedBy ? { action: 'edited', by: entry.editedBy, edits: entry.edits || null } : null });
+        entry.revisionId = rev.id; entry.hash = rev.hash; entry.bytes = rev.bytes; n += 1;
+      } catch (err) { this.hub.log(`run ${run.id}: a stored ${entry.kind} could not be imported as a revision: ${err.message}`); }
+    };
+    one(a.plan); one(a.design);
+    for (const r of Array.isArray(a.reviews) ? a.reviews : []) one(r);
+    return n;
+  }
+
+  /** After a restart: continue the effects of completed executions that were not recorded as finished (once the hub listens). */
+  async resumeExecutions() {
+    const pending = this.hub.db?.pendingExecutions?.() || [];
+    for (const x of pending) {
+      const run = this.run(x.runId);
+      const step = run ? this.stepOf(run, x.step) : null;
+      const current = run?.execution?.id === x.id;
+      const entered = !current && x.effects.state === 'routed' && run?.execution?.step === x.effects.route?.to;
+      if (!run || !step) { this.hub.db.updateExecution(x.id, { effects: { ...x.effects, state: 'dropped', at: Date.now(), why: 'its run or step is not loaded' } }); continue; }
+      if (run.status !== 'running' || !(current || entered)) { this.saveEffects(run, x, { state: 'dropped', at: Date.now(), why: run.status !== 'running' ? `the run is ${run.status}` : 'the run moved on' }); continue; }
+      if (current) this.executions.set(run.id, x);
+      const src = run.stepMessages?.[x.step];
+      const message = src && src.execution === x.id ? src.message : (x.completion.summary || run.lastMessage || '');
+      const session = this.hub.sessions[x.completion.sessionId] || { id: x.completion.sessionId, cwd: src?.cwd || null };
+      const stage = x.effects.state === 'pending' ? (x.effects.checksStartedAt ? 'its checks were running' : 'before its checks ran') : x.effects.state === 'checked' ? 'before it was routed' : 'while its next step was entered';
+      this.hub.log(`run ${run.id}: resuming the effects of execution ${x.id} ("${x.step}"): the hub restarted ${stage}`);
+      this.history(run, { step: x.step, event: 'resumed', kind: 'effects', execution: x.id, note: `the hub restarted ${stage}; continuing` });
+      this.routing.add(run.id); this.busy(run.id);
+      try { await this.applyEffects(run, x, step, { gen: this.genOf(run), session, message, recovered: true }); }
+      catch (err) { this.hub.log(`run ${run.id}: resuming execution ${x.id} failed: ${err.message}`); this.saveEffects(run, x, { state: 'failed', at: Date.now(), error: err.message }); }
+      finally { this.routing.delete(run.id); this.maybeSettled(run.id); }
+    }
   }
 
   // ------------------------------------------------------------------ human gate
@@ -725,11 +1034,11 @@ export class FlowEngine {
   }
 
   /** Hold the run at a validated review so the owner can amend, drop or add items before anything is passed on. */
-  pause(run, step, session, route, message, checks) {
+  pause(run, step, session, route, message, checks, executionId = null) {
     const art = run.lastArtifact.value;
     const items = Array.isArray(art.items) ? art.items.length : 0;
     run.status = 'paused'; run.expecting = null;
-    run.gate = { step: step.id, sessionId: session.id, role: this.roleOf(run, session.id), since: Date.now(), route, message: (message || '').slice(0, 20_000), checks: Array.isArray(checks) ? checks : [], checksText: formatChecks(checks), original: structuredClone(art), review: structuredClone(art) };
+    run.gate = { step: step.id, sessionId: session.id, role: this.roleOf(run, session.id), since: Date.now(), route, executionId, artifactId: run.lastArtifact.revisionId || null, message: (message || '').slice(0, 20_000), checks: Array.isArray(checks) ? checks : [], checksText: formatChecks(checks), original: structuredClone(art), review: structuredClone(art) };
     this.bump(run);
     this.history(run, { step: step.id, role: run.gate.role, sessionId: session.id, event: 'paused', note: `waiting for the owner: ${art.verdict} with ${items} item(s)` });
     this.hub.log(`run ${run.id}: paused at "${step.id}" for the owner's review`);
@@ -823,7 +1132,8 @@ export class FlowEngine {
       run.gate = null; run.status = 'running'; this.bump(run);
       const sid = g.sessionId;
       run.expecting = { stepId: step.id, sessionId: sid, listen: (step.listen || [g.role]).map((r) => run.bindings[r]).filter(Boolean), since: Date.now() };
-      this.history(run, { step: step.id, event: 'returned', sessionId: sid, note: noteText || 'returned to the reviewer' });
+      this.openExecution(run, step, g.role, sid, { kind: 'returned', parentId: g.executionId || null, note: noteText ? 'the owner returned the review with a note' : 'the owner returned the review' });
+      this.history(run, { step: step.id, event: 'returned', sessionId: sid, execution: run.execution?.id || null, note: noteText || 'returned to the reviewer' });
       const text = `[agent-hub] The owner returned your review${noteText ? ` with this note:\n---\n${noteText}\n---` : '.'}\nSend a revised review in the same format (review.v1); keep the ids of the items you keep.`;
       const transport = await this.hub.deliver(sid, { kind: 'hub', text, meta: { runId: run.id, type: 'step', step: step.id } });
       this.history(run, { step: step.id, sessionId: sid, event: 'delivered', transport });
@@ -840,10 +1150,19 @@ export class FlowEngine {
     const o = byId(g.original.items), e = byId(value.items);
     const edits = { removed: [...o.keys()].filter((k) => !e.has(k)).length, added: [...e.keys()].filter((k) => !o.has(k)).length, changed: [...e.keys()].filter((k) => o.has(k) && !isDeepStrictEqual(o.get(k), e.get(k))).length };
     run.gate = null; run.status = 'running'; this.bump(run);
-    run.lastArtifact = { kind: 'review', step: step.id, value };
     const last = run.artifacts?.reviews?.at(-1);
-    if (last && last.step === step.id) Object.assign(last, { original: g.original, value, verdict: value.verdict, items: value.items.length, edits, editedBy: 'owner' });
-    this.history(run, { step: step.id, event: 'resumed', note: `${action}: ${edits.removed} removed, ${edits.changed} changed, ${edits.added} added${noteText ? '; note added' : ''}` });
+    // The owner's version is a revision of its own, after the reviewer's: the original stays, the decision about every item is recorded.
+    let rev = null;
+    if (this.hub.artifacts && this.hub.db) {
+      const items = {};
+      for (const k of o.keys()) items[k] = e.has(k) ? (isDeepStrictEqual(o.get(k), e.get(k)) ? 'kept' : 'changed') : 'dropped';
+      for (const k of e.keys()) if (!o.has(k)) items[k] = 'added';
+      try { rev = this.hub.artifacts.publish(run, { schema: 'review.v1', content: value, executionId: g.executionId || null, step: step.id, role: null, sessionId: null, source: 'owner', parentId: g.artifactId || (last?.step === step.id ? last.revisionId : null) || null, audit: { action, by: 'owner', note: noteText || null, edits, items, verdict: { from: g.original.verdict, to: value.verdict } } }); }
+      catch (err) { this.hub.log(`run ${run.id}: the owner's review could not be stored as a revision: ${err.message}`); }
+    }
+    run.lastArtifact = { kind: 'review', step: step.id, ...(rev ? { revisionId: rev.id } : {}), value };
+    if (last && last.step === step.id) Object.assign(last, { original: g.original, originalRevisionId: last.revisionId || null, ...(rev ? { revisionId: rev.id, hash: rev.hash, bytes: rev.bytes } : {}), value, verdict: value.verdict, items: value.items.length, edits, editedBy: 'owner' });
+    this.history(run, { step: step.id, event: 'resumed', ...(rev ? { artifact: rev.id } : {}), note: `${action}: ${edits.removed} removed, ${edits.changed} changed, ${edits.added} added${noteText ? '; note added' : ''}` });
     // Routed exactly as the reviewer's turn would be (field map, visit and round budgets): the owner amends the review, never its limits.
     const computed = await this.route(run, step, g.message, Array.isArray(g.checks) ? g.checks : [], { id: g.sessionId });
     if (!computed) throw Object.assign(new Error(`no route from ${step.id} for verdict ${value.verdict}`), { status: 409 });
@@ -1010,9 +1329,9 @@ export class FlowEngine {
    * Record one round of check results: an immutable `checks` history entry, the current state, and
    * the alerts (one per failed attempt; resolved, never deleted, when that failure is resolved).
    */
-  recordChecks(run, step, checks, { sessionId = null, retry = false, note } = {}) {
+  recordChecks(run, step, checks, { sessionId = null, retry = false, note, execution = null } = {}) {
     if (!checks.length) return [];
-    const entry = { ts: Date.now(), step: step.id, sessionId, event: 'checks', checks, ...(retry ? { retry: true, note: note || 'manual retry' } : {}) };
+    const entry = { ts: Date.now(), step: step.id, sessionId, event: 'checks', checks, ...(execution ? { execution } : {}), ...(retry ? { retry: true, note: note || 'manual retry' } : {}) };
     run.history.push(entry);
     if (run.history.length > 500) run.history.splice(0, run.history.length - 500);
     const changes = applyChecks(this.checkState(run), entry, { retry });
@@ -1046,7 +1365,8 @@ export class FlowEngine {
 
   /** `contexts`: checkId -> { cwd, command } to run a shell / git-clean check exactly where an earlier attempt ran (a retry). */
   /** `basis`: when the message the message checks read was written (a retry re-reads an older one); command checks use their start. */
-  async runChecks(run, step, message, session, { retry = false, only = null, role = null, contexts = {}, basis = null } = {}) {
+  /** `artifactId`: the turn was completed through the API with that published revision, which the schema checks judge instead of the message; `interrupted`: command checks are not run (the hub restarted while they ran) and record this text as their unknown result. */
+  async runChecks(run, step, message, session, { retry = false, only = null, role = null, contexts = {}, basis = null, artifactId = null, execution = null, interrupted = null } = {}) {
     const results = [];
     const state = this.checkState(run);
     const who = role || this.roleOf(run, session?.id) || this.resolveRole(run, step, { fromSession: session?.id });
@@ -1067,7 +1387,8 @@ export class FlowEngine {
           const cwd = contexts[id]?.cwd || render(def.cwd || '', ctx) || this.cwdOfSession(run, session?.id) || session?.cwd;
           res.context = { cwd: canonicalDir(cwd), command: cmd }; keyed();
           const mismatches = this.workspaceMismatches(run).filter((m) => m.sessionId === session?.id);
-          if (mismatches.length) { res.skipped = true; res.workspaceMismatch = true; res.detail = this.workspaceMismatchText(mismatches); }
+          if (interrupted) { res.skipped = true; res.interrupted = true; res.detail = interrupted; }
+          else if (mismatches.length) { res.skipped = true; res.workspaceMismatch = true; res.detail = this.workspaceMismatchText(mismatches); }
           else if (!cmd) { res.skipped = true; res.detail = def.skipIfEmpty ? 'no command configured' : 'empty command'; }
           else if (!cwd || !fs.existsSync(cwd)) { res.pass = false; res.detail = `cwd missing: ${cwd}`; }
           else { const r = await runShell(cmd, cwd, (def.timeoutSec || 300) * 1000); res.pass = r.code === 0; res.detail = `$ ${cmd}\nexit ${r.code}${r.timedOut ? ' (timed out)' : ''}\n${r.output.slice(-1500)}`; }
@@ -1084,9 +1405,20 @@ export class FlowEngine {
         } else if (def.type === 'schema') {
           keyed();
           const schema = SCHEMAS.get(def.schema);
-          const ex = extractJson(message);
+          const ex = artifactId ? null : extractJson(message);
           if (!schema) { res.skipped = true; res.detail = `unknown schema ${def.schema}`; }
-          else if (!ex) {
+          else if (artifactId) {
+            // Completed through the API with a published revision: that stored content is what is judged, never the message.
+            const rev = this.hub.artifacts?.get(artifactId, { content: true });
+            if (!rev) { res.pass = false; res.detail = `artifact ${artifactId} is not stored on this hub`; }
+            else if (rev.schema !== def.schema) { res.pass = false; res.detail = `artifact ${rev.id} follows ${rev.schema}, not ${def.schema}. Publish a ${def.schema} artifact and complete the step with it.`; }
+            else {
+              const errs = [...validateArtifact(schema, rev.content), ...consistency(schema.kind, rev.content)];
+              res.artifact = rev.id;
+              if (errs.length) { res.pass = false; res.detail = `${def.schema} (artifact ${rev.id}): ${errs.length} problem(s)\n${errs.map((e) => `${e.path}: ${e.message}`).join('\n')}`; }
+              else { res.pass = true; if (!retry) this.recordArtifact(run, step, session, schema.kind, rev.content, rev); res.detail = `${def.schema} ok (artifact ${rev.id})${schema.kind === 'review' ? ` — ${rev.content.verdict}, ${(rev.content.items || []).length} item(s)` : schema.kind === 'plan' ? ` — ${(rev.content.steps || []).length} step(s)` : ''}`; }
+            }
+          } else if (!ex) {
             if (def.strict === false) { res.skipped = true; res.lenient = true; res.detail = `no \`\`\`json block in the message (lenient: not required)`; }
             else { res.pass = false; res.detail = `no \`\`\`json block found. End the message with one fenced json block that follows ${def.schema}.`; }
           } else if (ex.error) {
@@ -1094,13 +1426,18 @@ export class FlowEngine {
           } else {
             const errs = [...validateArtifact(schema, ex.value), ...consistency(schema.kind, ex.value)];
             if (errs.length) { res.pass = false; res.detail = `${def.schema}: ${errs.length} problem(s)\n${errs.map((e) => `${e.path}: ${e.message}`).join('\n')}`; }
-            else { res.pass = true; if (!retry) this.storeArtifact(run, step, session, schema.kind, ex.value); res.detail = `${def.schema} ok${schema.kind === 'review' ? ` — ${ex.value.verdict}, ${(ex.value.items || []).length} item(s)` : schema.kind === 'plan' ? ` — ${(ex.value.steps || []).length} step(s)` : ''}`; }
+            else {
+              res.pass = true;
+              if (!retry) { const entry = this.storeArtifact(run, step, session, schema.kind, ex.value, { executionId: execution?.id || null, messageId: execution?.completion?.messageId ?? null }); if (entry.revisionId) res.artifact = entry.revisionId; }
+              res.detail = `${def.schema} ok${res.artifact ? ` (artifact ${res.artifact})` : ''}${schema.kind === 'review' ? ` — ${ex.value.verdict}, ${(ex.value.items || []).length} item(s)` : schema.kind === 'plan' ? ` — ${(ex.value.steps || []).length} step(s)` : ''}`;
+            }
           }
         } else if (def.type === 'git-clean') {
           const cwd = contexts[id]?.cwd || render(def.cwd || '', ctx) || this.cwdOfSession(run, session?.id) || session?.cwd;
           res.context = { cwd: canonicalDir(cwd) }; keyed();
           const mismatches = this.workspaceMismatches(run).filter((m) => m.sessionId === session?.id);
-          if (mismatches.length) { res.skipped = true; res.workspaceMismatch = true; res.detail = this.workspaceMismatchText(mismatches); }
+          if (interrupted) { res.skipped = true; res.interrupted = true; res.detail = interrupted; }
+          else if (mismatches.length) { res.skipped = true; res.workspaceMismatch = true; res.detail = this.workspaceMismatchText(mismatches); }
           else if (!cwd || !fs.existsSync(cwd)) { res.pass = false; res.detail = `cwd missing: ${cwd}`; }
           else {
             const r = await runShell('git status --porcelain', cwd, 20_000);
@@ -1170,6 +1507,7 @@ export class FlowEngine {
     this.endCheckGate(run, 'stopped');
     run.gate = null;
     if (wasStarting) { clearTimeout(this.launchTimers.get(run.id)); this.launchTimers.delete(run.id); }
+    this.closeExecution(run, 'cancelled', reason);
     run.status = 'stopped'; run.outcome = 'stopped'; run.endedAt = Date.now(); run.expecting = null;
     this.bump(run);
     this.history(run, { event: 'stopped', note: reason });
@@ -1197,6 +1535,7 @@ export class FlowEngine {
     if (run.status === 'paused') { this.endCheckGate(run, 'advanced'); run.gate = null; run.status = 'running'; }
     const target = run.bindings[this.resolveRole(run, step, { fromSession: run.expecting?.sessionId })];
     for (const sid of Object.values(run.bindings)) if (sid !== target) this.hub.releaseHold(sid, null);
+    this.closeExecution(run, 'cancelled', `advanced by user to "${stepId}"`);
     this.bump(run);
     this.history(run, { step: run.step, event: 'routed', route: { to: stepId, by: 'manual', reason: 'advanced by user' } });
     await this.enter(run, stepId, { message: run.lastMessage || '', checksText: formatChecks(run.lastChecks || []), fromSession: run.expecting?.sessionId || null, fromStep: run.step });
@@ -1212,6 +1551,12 @@ export class FlowEngine {
     for (const role of [a, b]) { this.hub.db?.unbindRole(run.id, role, at); this.hub.db?.bind(run.id, role, run.bindings[role], { at, launched: !!this.launchOf(run, run.bindings[role]) }); }
     this.bump(run);
     if (run.expecting) { const step = this.stepOf(run, run.expecting.stepId); const role = this.roleOf(run, run.expecting.sessionId) === a ? b : this.roleOf(run, run.expecting.sessionId) === b ? a : step.role; run.expecting = { stepId: step.id, sessionId: run.bindings[role] || run.expecting.sessionId, listen: (step.listen || [role]).map((r) => run.bindings[r]).filter(Boolean), since: run.expecting.since || Date.now() }; }
+    // The open execution was opened for a session that no longer holds its role: it is reassigned, a new one waits on the role's new session.
+    if (run.execution?.state === 'open' && (run.execution.role === a || run.execution.role === b)) {
+      const step = this.stepOf(run, run.execution.step); const role = run.execution.role; const prev = run.execution.id;
+      this.closeExecution(run, 'reassigned', `${a} ⇄ ${b}`);
+      if (step) this.openExecution(run, step, role, run.bindings[role], { kind: 'reassigned', parentId: prev, note: `${role} is now ${run.bindings[role]} (${a} ⇄ ${b})` });
+    }
     this.history(run, { event: 'swapped', note: `${a} ⇄ ${b}` });
     this.touch(run);
     return run;
@@ -1290,7 +1635,7 @@ export class FlowEngine {
       if (!cwd || !fs.existsSync(cwd)) throw conflict(`check ${c} has no working directory to run in (${cwd || 'its session and launch folder are unknown'})`);
     }
     const gen = this.genOf(run); const wasStep = run.step; const wasStatus = run.status;
-    const checks = await this.runChecks(run, step, src?.message || '', session, { retry: true, only: ids, role, contexts, basis: src?.ts || null });
+    const checks = await this.runChecks(run, step, src?.message || '', session, { retry: true, only: ids, role, contexts, basis: src?.ts || null, artifactId: src?.artifactId || null });
     if (this.runs[run.id] !== run) { this.hub.log(`run ${run.id}: deleted while its checks were retried; result dropped`); return { checks, dropped: true }; }
     const changes = this.recordChecks(run, step, checks, { sessionId: fromSid, retry: true, note: `manual retry of ${step.id}${checkId ? ` / ${checkId}` : ''}` });
     const effects = checks.map((c) => ({ id: c.id, attempt: c.attempt, ...effectOf(this.checkState(run), changes, c, step.id) }));

@@ -340,12 +340,12 @@ function seedRuns() {
     artifacts: {
       plan: null, design: null,
       reviews: [
-        { kind: 'review', step: 'review', role: 'reviewer', round: 1, ts: Date.now() - 50 * 60000, subject: 'code', verdict: 'changes_requested', items: 2,
+        { kind: 'review', step: 'review', role: 'reviewer', round: 1, ts: Date.now() - 50 * 60000, subject: 'code', verdict: 'changes_requested', items: 2, revisionId: 'a0f1e2d3c4b5', hash: '9c2b7a1e0d4f6b8a3c5e7d9f1b3a5c7e9d1f3b5a7c9e1d3f5b7a9c1e3d5f7b9a', bytes: 912, executionId: 'x1a2b3c4d5',
           value: { schema: 'review.v1', subject: 'code', verdict: 'changes_requested', summary: 'The limiter works but one path bypasses it and bursts are untested.',
             items: [
               { id: 'r1', severity: 'major', kind: 'bug', file: 'server/hub.mjs', lines: [412, 418], step: null, title: 'Mailbox posts skip the bucket', detail: 'handleMailbox calls addMessage directly, so a runaway poller is not limited.', suggestion: 'Route it through the bucket check.' },
               { id: 'r2', severity: 'minor', kind: 'missing-test', file: 'test/hub.test.mjs', lines: null, step: null, title: 'No burst test', detail: 'Nothing exercises the 429 path.', suggestion: 'Post 100 events and assert the tail gets 429.' } ], notes: null } },
-        { kind: 'review', step: 'review', role: 'reviewer', round: 2, ts: Date.now() - 20 * 60000, subject: 'code', verdict: 'approve', items: 1,
+        { kind: 'review', step: 'review', role: 'reviewer', round: 2, ts: Date.now() - 20 * 60000, subject: 'code', verdict: 'approve', items: 1, revisionId: 'a6e5d4c3b2a1', hash: '1d3f5b7a9c1e3d5f7b9a1c3e5d7f9b1a3c5e7d9f1b3a5c7e9d1f3b5a7c9e1d3f', bytes: 540, executionId: 'x6f7e8d9c0',
           value: { schema: 'review.v1', subject: 'code', verdict: 'approve', summary: 'Both items addressed; the burst test covers the limit.',
             items: [ { id: 'r3', severity: 'nit', kind: 'clarity', file: 'server/hub.mjs', lines: [401], step: null, title: 'Name the constant', detail: 'BUCKET_SIZE reads better than 60.', suggestion: null } ], notes: null } } ] },
     history: [
@@ -1192,6 +1192,18 @@ async function route(req, res, url) {
     if (titleOf(r).source === 'manual') throw new HttpError(409, 'this run was named by hand; edit the title instead');
     if (!generateTitle(r, 300)) throw new HttpError(409, llm.enabled ? 'this run has no task to name it from' : 'llm disabled: the mock LLM is off');
     return send(res, 200, { title: titleOf(r) });
+  }
+  if ((m = p.match(/^\/api\/artifacts\/([^/]+)$/)) && M === 'GET') {
+    // The stored revision behind an artifact card: found by its id on any run (the hub keeps them in artifact_revisions).
+    for (const r of runs.values()) {
+      for (const e of [r.artifacts?.plan, r.artifacts?.design, ...(r.artifacts?.reviews || [])]) {
+        if (!e || e.revisionId !== m[1]) continue;
+        const meta = { id: e.revisionId, runId: r.id, executionId: e.executionId || null, step: e.step, role: e.role, sessionId: e.sessionId || null, kind: e.kind, schema: e.value?.schema || `${e.kind}.v1`, hash: e.hash || null, bytes: e.bytes || null, summary: '', parentId: null, source: 'message', messageId: null, createdAt: e.ts };
+        if (url.searchParams.get('download') === '1') { res.writeHead(200, { 'content-type': 'application/json', 'content-disposition': `attachment; filename="${e.kind}-${e.revisionId}.json"` }); return res.end(JSON.stringify(e.value, null, 2)); }
+        return send(res, 200, { ...meta, content: e.value });
+      }
+    }
+    return send(res, 404, { error: 'unknown artifact', code: 'unknown_artifact' });
   }
   if ((m = p.match(/^\/api\/runs\/([^/]+)\/summaries$/)) && M === 'GET') { getRun(m[1]); return send(res, 200, { items: [], hasMore: false, next: { since: Number(url.searchParams.get('since')) || 0, sinceId: Number(url.searchParams.get('sinceId')) || 0 } }); }
   if ((m = p.match(/^\/api\/messages\/(\d+)$/)) && M === 'GET') {

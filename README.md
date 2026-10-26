@@ -45,7 +45,11 @@ implementer / reviewer loops between two sessions across the two tools.
   `{{artifacts.design}}`); `route.field` routes on a field of it, e.g. the review `verdict`
   (`approve` / `changes_requested` / `blocked`). A malformed block loops back to a short
   "fix the format" step with the validator's itemised errors; no model judges content, and the
-  hub's own model is never asked whether a plan or a review is good.
+  hub's own model is never asked whether a plan or a review is good. Every validated artifact is
+  stored as an immutable revision addressed by id (`/api/artifacts`; an owner amendment is a new
+  revision with the original kept), and every step visit is a step execution that is completed
+  exactly once — by the turn-final message or through `POST /api/runs/:id/executions/:xid/complete`
+  with a published artifact — with its effects resumed after a hub restart instead of repeated.
 * **Human gate.** The `humanReview` select offers `off`, `findings` (non-approval or any items), and
   `all` across the three structured built-ins; `plan-implement-review` also offers `plan-findings`
   and `plan-all`. Findings appear as readable cards with reversible Keep/Drop, on-demand Edit,

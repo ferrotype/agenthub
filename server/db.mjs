@@ -64,9 +64,26 @@ const MIGRATIONS = [
   // 4: a tool call and its result share the agent's own call id (Claude tool_use.id / tool_use_id, Codex call_id)
   `ALTER TABLE transcript_entries ADD COLUMN call_id TEXT;
    CREATE INDEX transcript_call ON transcript_entries(session_id, call_id);`,
+  // 5: step executions (each visit of a step that waits for an answer has an identity: the role, the session and
+  //    the generation it was opened for, its completion receipt and the state of its effects) and immutable artifact
+  //    revisions (a plan, review or design exactly as validated, addressed by id, never by a mutable "latest")
+  `CREATE TABLE step_executions (
+     id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), step TEXT NOT NULL, role TEXT NOT NULL, session_id TEXT,
+     round INTEGER NOT NULL, generation INTEGER NOT NULL, kind TEXT NOT NULL, parent_id TEXT, state TEXT NOT NULL,
+     started_at INTEGER NOT NULL, ended_at INTEGER, completion TEXT, effects TEXT, note TEXT);
+   CREATE INDEX step_executions_run ON step_executions(run_id, started_at);
+   CREATE TABLE artifact_revisions (
+     id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), execution_id TEXT REFERENCES step_executions(id), step TEXT, role TEXT, session_id TEXT,
+     kind TEXT NOT NULL, schema TEXT NOT NULL, content TEXT NOT NULL, hash TEXT NOT NULL, bytes INTEGER NOT NULL, summary TEXT NOT NULL,
+     parent_id TEXT REFERENCES artifact_revisions(id), source TEXT NOT NULL, message_id INTEGER, idempotency_key TEXT, audit TEXT, created_at INTEGER NOT NULL);
+   CREATE INDEX artifact_revisions_run ON artifact_revisions(run_id, created_at);
+   CREATE UNIQUE INDEX artifact_revisions_key ON artifact_revisions(run_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+   CREATE TRIGGER artifact_revisions_immutable BEFORE UPDATE ON artifact_revisions
+     BEGIN SELECT RAISE(ABORT, 'an artifact revision is immutable'); END;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 const LISTING_META_CHARS = 4000;
+const ARTIFACT_META = 'id, run_id, execution_id, step, role, session_id, kind, schema, hash, bytes, summary, parent_id, source, message_id, idempotency_key, audit, created_at';
 
 const n = (v) => (v === undefined || v === null || Number.isNaN(v) ? null : typeof v === 'boolean' ? Number(v) : v);
 const j = (v) => (v === undefined || v === null ? null : JSON.stringify(v));
@@ -147,6 +164,21 @@ export class Db {
       sumSinceRun: q(`SELECT s.*, m.session_id AS session_id FROM message_summaries s JOIN messages m ON s.source = 'message' AND m.id = s.ref_id
         WHERE m.run_id = ? AND (s.updated_at > ? OR (s.updated_at = ? AND s.ref_id > ?)) ORDER BY s.updated_at, s.ref_id LIMIT ?`),
       sumMaxUpdated: q('SELECT max(updated_at) AS t FROM message_summaries'),
+      xInsert: q(`INSERT INTO step_executions (id, run_id, step, role, session_id, round, generation, kind, parent_id, state, started_at, ended_at, completion, effects, note)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      xUpdate: q('UPDATE step_executions SET state = coalesce(?, state), ended_at = coalesce(?, ended_at), completion = coalesce(?, completion), effects = coalesce(?, effects), note = coalesce(?, note) WHERE id = ?'),
+      xGet: q('SELECT * FROM step_executions WHERE id = ?'),
+      xRun: q('SELECT * FROM step_executions WHERE run_id = ? ORDER BY started_at, rowid'),
+      xOpen: q("SELECT * FROM step_executions WHERE state = 'open' ORDER BY started_at, rowid"),
+      // Completed executions whose effects (checks, routing, the next prompt) were not recorded as finished: resumed after a restart.
+      xPending: q(`SELECT x.* FROM step_executions x JOIN runs r ON r.id = x.run_id WHERE x.state = 'completed' AND x.effects IS NOT NULL
+        AND json_extract(x.effects, '$.state') IN ('pending', 'checked', 'routed') AND r.deleted_at IS NULL ORDER BY x.started_at, x.rowid`),
+      aInsert: q(`INSERT INTO artifact_revisions (id, run_id, execution_id, step, role, session_id, kind, schema, content, hash, bytes, summary, parent_id, source, message_id, idempotency_key, audit, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      aGet: q('SELECT * FROM artifact_revisions WHERE id = ?'),
+      aMeta: q(`SELECT ${ARTIFACT_META} FROM artifact_revisions WHERE id = ?`),
+      aByKey: q(`SELECT ${ARTIFACT_META} FROM artifact_revisions WHERE run_id = ? AND idempotency_key = ?`),
+      aRun: q(`SELECT ${ARTIFACT_META} FROM artifact_revisions WHERE run_id = ? ORDER BY created_at, rowid`),
     };
     this.sessionRunsDirty = true; this.sessionRunsCache = new Map();
     this.lastSummaryAt = this.q.sumMaxUpdated.get().t || 0;
@@ -506,4 +538,38 @@ export class Db {
   }
   /** Every run/role this session held, with its interval (unboundAt null while still bound). */
   sessionBindings(sessionId) { return this.q.sessionBindings.all(sessionId); }
+
+  // ------------------------------------------------------------ step executions and artifact revisions
+  insertExecution(x) {
+    this.q.xInsert.run(x.id, x.runId, x.step, x.role, n(x.sessionId), x.round, x.generation, x.kind, n(x.parentId), x.state, x.startedAt, n(x.endedAt), j(x.completion), j(x.effects), n(x.note));
+  }
+  /** Only the fields given change (null leaves a field as it is). */
+  updateExecution(id, { state = null, endedAt = null, completion = null, effects = null, note = null } = {}) {
+    this.q.xUpdate.run(n(state), n(endedAt), j(completion), j(effects), n(note), id);
+  }
+  execution(id) { const r = this.q.xGet.get(String(id)); return r ? this.toExecution(r) : null; }
+  executions(runId) { return this.q.xRun.all(runId).map((r) => this.toExecution(r)); }
+  openExecutions() { return this.q.xOpen.all().map((r) => this.toExecution(r)); }
+  pendingExecutions() { return this.q.xPending.all().map((r) => this.toExecution(r)); }
+  toExecution(r) {
+    return { id: r.id, runId: r.run_id, step: r.step, role: r.role, sessionId: r.session_id, round: r.round, generation: r.generation, kind: r.kind, parentId: r.parent_id, state: r.state,
+      startedAt: r.started_at, endedAt: r.ended_at, completion: parse(r.completion), effects: parse(r.effects), note: r.note };
+  }
+
+  insertArtifact(a) {
+    this.q.aInsert.run(a.id, a.runId, n(a.executionId), n(a.step), n(a.role), n(a.sessionId), a.kind, a.schema, a.content, a.hash, a.bytes, a.summary, n(a.parentId), a.source, n(a.messageId), n(a.idempotencyKey), j(a.audit), a.createdAt);
+  }
+  /** One revision: its metadata, with the stored content (parsed) when `content` is asked for. */
+  artifact(id, { content = false } = {}) {
+    const r = content ? this.q.aGet.get(String(id)) : this.q.aMeta.get(String(id));
+    return r ? this.toArtifact(r) : null;
+  }
+  artifactByKey(runId, key) { const r = this.q.aByKey.get(runId, String(key)); return r ? this.toArtifact(r) : null; }
+  artifacts(runId) { return this.q.aRun.all(runId).map((r) => this.toArtifact(r)); }
+  toArtifact(r) {
+    const a = { id: r.id, runId: r.run_id, executionId: r.execution_id, step: r.step, role: r.role, sessionId: r.session_id, kind: r.kind, schema: r.schema, hash: r.hash, bytes: r.bytes, summary: r.summary,
+      parentId: r.parent_id, source: r.source, messageId: r.message_id, idempotencyKey: r.idempotency_key || undefined, audit: parse(r.audit) || undefined, createdAt: r.created_at };
+    if (r.content !== undefined) a.content = parse(r.content);
+    return a;
+  }
 }

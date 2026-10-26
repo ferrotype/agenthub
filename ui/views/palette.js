@@ -2,7 +2,7 @@
 import { html, cls } from '../lib/html.js';
 import { icon } from '../lib/icons.js';
 import * as F from '../lib/format.js';
-import { st, invalidate, flowForRun } from '../lib/store.js';
+import { st, invalidate, flowForRun, runTitle } from '../lib/store.js';
 import { enc } from '../lib/api.js';
 import { VIEWS } from './nav.js';
 import { agentMark, lamp } from './components.js';
@@ -47,7 +47,7 @@ function allItems() {
     const flow = flowForRun(r);
     const step = F.arr(flow?.steps).find((x) => x.id === r.step);
     const task = runTask(r); const repo = runRepo(r);
-    out.push({ key: `r:${r.id}`, group: 'Runs', title: `${flow?.name || r.flowId} ${r.id}`, sub: [r.status, step ? `at ${step.label || step.id}` : '', repo?.name, task ? F.clip(task, 70) : ''].filter(Boolean).join(' · '), ic: 'runs', href: `#/runs/${enc(r.id)}`, live: r.status === 'running' || r.status === 'starting' });
+    out.push({ key: `r:${r.id}`, group: 'Runs', title: runTitle(r), sub: [flow?.name || r.flowId, r.id, r.status, step ? `at ${step.label || step.id}` : '', repo?.name, task ? F.clip(task, 70) : ''].filter(Boolean).join(' · '), ic: 'runs', href: `#/runs/${enc(r.id)}`, live: r.status === 'running' || r.status === 'starting' });
   }
   for (const f of st.flows) out.push({ key: `f:${f.id}`, group: 'Flows', title: f.name || f.id, sub: `${f.id}${f.builtin ? ' · built-in' : ''}`, ic: 'flows', href: `#/flows/${enc(f.id)}` });
   for (const r of st.repos) out.push({ key: `p:${r.root}`, group: 'Repos', title: r.name || F.basename(r.root), sub: F.shortPath(r.root), ic: 'repos', href: '#/repos' });

@@ -2,6 +2,8 @@
  * Global state, render scheduling, preferences and toasts.
  * Views read `st`; anything that changes it calls invalidate() to schedule one re-render.
  */
+import { selectTask, fallbackTitle } from './task.js';
+
 const PREFIX = 'agenthub.';
 
 export function loadPref(key, fallback) {
@@ -53,6 +55,7 @@ export const st = {
   models: null, // launch model choices from /api/launch/models (null until loaded)
   full: {}, // messageId -> { loading, data, error }: whole archived messages (tool input/result) fetched on demand
   taskSums: {}, // runId -> newest task-summary state seen from any source (ops.reconcileTaskSummary)
+  titles: {}, // runId -> the highest title revision seen from any source (ops.reconcileRunTitle)
   runArchive: {}, // runId -> { tab, messages: Page, transcript: Page, open: {} }; Page = { items, hasMore, loading, error, total, sessions }
   unread: loadPref('unread', {}),
   ui: {
@@ -79,7 +82,7 @@ export const st = {
     // narrowOpen: on a narrow window the list starts collapsed and opens only when asked (not saved).
     // expanded: runId -> its agents shown under it in the list (saved). roleOpen: `${runId}:${role}` -> launch details open.
     // taskPlain: runId -> the original task shown as plain text instead of rendered markdown.
-    runs: { filter: 'all', q: '', tab: loadPref('runTab', 'messages'), compose: {}, advanceTo: '', swapA: '', swapB: '', open: {}, listHidden: loadPref('runsListHidden', false) === true, narrowOpen: false, expanded: loadPref('runsExpanded', {}), roleOpen: {}, taskPlain: {}, taskAsked: {}, waive: {} },
+    runs: { filter: 'all', q: '', tab: loadPref('runTab', 'messages'), compose: {}, advanceTo: '', swapA: '', swapB: '', open: {}, listHidden: loadPref('runsListHidden', false) === true, narrowOpen: false, expanded: loadPref('runsExpanded', {}), roleOpen: {}, taskPlain: {}, taskAsked: {}, waive: {}, titleDraft: {}, titleEdit: {} }, // titleDraft / titleEdit: runId -> the title being typed, and { rev, error } while the header editor is open
     help: {}, // help text toggled open by its "?" button (keyboard and touch; the title is only a hover extra)
     log: { q: '', errorsOnly: false, follow: true },
     ask: { q: '', pending: false, history: [] },
@@ -156,6 +159,14 @@ export const runById = (id) => st.runDetails[id]?.data || st.runs.find((r) => r.
 export function flowForRun(run) {
   if (!run) return null;
   return run.flow || st.runDetails[run.id]?.data?.flow || flowById(run.flowId);
+}
+
+/** A run's title: the hub's (generated, named by hand, or its fallback); the same fallback computed here when a hub sends none. */
+export function runTitle(run) {
+  const text = run?.title?.text;
+  if (typeof text === 'string' && text) return text;
+  const t = selectTask(run?.params);
+  return fallbackTitle({ task: t && !t.empty ? t.text : '', flowName: flowForRun(run)?.name || run?.flowId, id: run?.id });
 }
 
 export function setBusy(key, on) {

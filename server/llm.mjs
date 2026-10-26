@@ -120,7 +120,7 @@ export class LLM {
     this.modelSpec = modelSpec; this.authFile = expandHome(authFile); this.log = log;
     this.gateway = { login: gatewayLogin, anthropicBaseUrl: anthropicGatewayUrl, openaiBaseUrl: openaiGatewayUrl };
     this.enabled = false; this.reason = 'not initialised'; this.model = null; this.models = null;
-    this.stats = { calls: 0, errors: 0, inputTokens: 0, outputTokens: 0, cost: 0, lastError: null, lastCallAt: null };
+    this.stats = { calls: 0, errors: 0, inputTokens: 0, outputTokens: 0, cost: 0, lastError: null, lastCallAt: null, purposes: {} };
     this.inFlight = 0; this.queue = [];
   }
 
@@ -159,35 +159,37 @@ export class LLM {
     return { enabled: this.enabled, model: this.modelSpec, reason: this.reason, authFile: this.authFile, ...this.stats };
   }
 
-  /** Plain text answer. */
-  async ask(prompt, { system = 'You are the agenthub assistant. Be precise and brief.', reasoning = 'low', signal } = {}) {
+  /** Plain text answer. `purpose` says what the call is for (title, summary, digest …): the stats count calls and tokens per purpose. */
+  async ask(prompt, { system = 'You are the agenthub assistant. Be precise and brief.', reasoning = 'low', signal, purpose = 'other' } = {}) {
     if (!this.enabled) throw new Error(`llm disabled: ${this.reason}`);
     await this.acquire();
+    const by = this.stats.purposes[purpose] ||= { calls: 0, errors: 0, inputTokens: 0, outputTokens: 0 };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
     if (signal) signal.addEventListener('abort', () => controller.abort(), { once: true });
     try {
-      this.stats.calls += 1; this.stats.lastCallAt = Date.now();
-      if (this.testFile) return await this.fakeAsk(prompt, controller.signal);
+      this.stats.calls += 1; by.calls += 1; this.stats.lastCallAt = Date.now();
+      if (this.testFile) return await this.fakeAsk(prompt, controller.signal, purpose);
       const res = await this.models.completeSimple(this.model, {
         systemPrompt: system,
         messages: [{ role: 'user', content: prompt, timestamp: Date.now() }],
       }, { reasoning, signal: controller.signal });
       const u = res.usage || {};
       this.stats.inputTokens += u.input || 0; this.stats.outputTokens += u.output || 0; this.stats.cost += u.cost?.total || 0;
+      by.inputTokens += u.input || 0; by.outputTokens += u.output || 0;
       if (res.stopReason === 'error') throw new Error(res.errorMessage || 'model error');
       if (res.stopReason === 'aborted') throw new Error('model call aborted (timeout)');
       return res.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
     } catch (err) {
-      this.stats.errors += 1; this.stats.lastError = `${new Date().toISOString()} ${err.message}`;
+      this.stats.errors += 1; by.errors += 1; this.stats.lastError = `${new Date().toISOString()} ${err.message}`;
       throw err;
     } finally { clearTimeout(timer); this.release(); }
   }
 
-  async fakeAsk(prompt, signal) {
+  async fakeAsk(prompt, signal, purpose = 'other') {
     const cfg = JSON.parse(await readFile(this.testFile, 'utf8'));
     const rule = (cfg.rules || []).find((r) => new RegExp(r.match, 'i').test(prompt)) || { reply: cfg.default ?? '{}' };
-    if (cfg.log) await appendFile(cfg.log, `${JSON.stringify({ ts: Date.now(), match: rule.match || null, prompt })}\n`);
+    if (cfg.log) await appendFile(cfg.log, `${JSON.stringify({ ts: Date.now(), match: rule.match || null, purpose, prompt })}\n`);
     if (rule.delayMs) await new Promise((r, j) => { const t = setTimeout(r, rule.delayMs); signal.addEventListener('abort', () => { clearTimeout(t); j(new Error('model call aborted (timeout)')); }, { once: true }); });
     if (rule.error) throw new Error(rule.error);
     return String(rule.reply ?? '');

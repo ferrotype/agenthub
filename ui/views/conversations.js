@@ -3,7 +3,7 @@ import { html, raw, cls } from '../lib/html.js';
 import { icon } from '../lib/icons.js';
 import { md } from '../lib/md.js';
 import * as F from '../lib/format.js';
-import { st, invalidate, sessionById, flowForRun, toast, isBusy, savePref } from '../lib/store.js';
+import { st, invalidate, sessionById, flowForRun, runTitle, toast, isBusy, savePref } from '../lib/store.js';
 import { api, enc } from '../lib/api.js';
 import { attempt, loadTranscript, loadSession, refreshSessionSoon, refreshSoon, persistUnreadSoon, loadOlderMessages, loadFullMessage, archiveLeft } from '../lib/ops.js';
 import { agentBadge, agentMark, statusPill, whereLine, runBadge, timeAgo, chip, transportChip, btn, empty, skeleton, lamp, convHref, runHref, unreadBadge, modelInfo } from './components.js';
@@ -156,7 +156,7 @@ function runContext(s, det) {
   const flow = run ? flowForRun(run) : null;
   const role = ref?.role || Object.entries(F.obj(run?.bindings)).find(([, sid]) => sid === s.id)?.[0];
   return html`<a class="runctx" href="${runHref(id)}">
-    <span class="runctx-text">${icon('flows', 14)}<span><strong>${F.humanize(role || 'role')}</strong> in ${flow?.name || ref?.flowId || 'a run'} <span class="mono dim">${id}</span></span></span>
+    <span class="runctx-text">${icon('flows', 14)}<span><strong>${F.humanize(role || 'role')}</strong> in ${run ? runTitle(run) : flow?.name || ref?.flowId || 'a run'} <span class="mono dim">${id}</span></span></span>
     ${flow && run ? pipelineStrip(flow, run) : ''}
   </a>`;
 }

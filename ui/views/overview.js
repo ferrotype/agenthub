@@ -3,7 +3,7 @@ import { html, raw, cls } from '../lib/html.js';
 import { icon } from '../lib/icons.js';
 import { md } from '../lib/md.js';
 import * as F from '../lib/format.js';
-import { st, invalidate, sessionById, flowForRun } from '../lib/store.js';
+import { st, invalidate, sessionById, flowForRun, runTitle } from '../lib/store.js';
 import { api, enc } from '../lib/api.js';
 import { attempt, refreshSoon } from '../lib/ops.js';
 import { btn, secHead, empty, sessionCard, timeAgo, lamp, runHref, convHref, agentMark } from './components.js';
@@ -93,7 +93,8 @@ export function runStripRow(run) {
   const step = F.arr(flow?.steps).find((s) => s.id === run.step);
   return html`<a class="runstrip" href="${runHref(run.id)}" data-key="${run.id}">
     <div class="runstrip-head">
-      <span class="runstrip-name">${flow?.name || run.flowId || 'Flow'}</span>
+      <span class="runstrip-name" title="${runTitle(run)}">${runTitle(run)}</span>
+      <span class="runstrip-flow dim" title="Flow">${flow?.name || run.flowId || 'Flow'}</span>
       <span class="mono dim">${run.id}</span>
       <span class="runstrip-cast">${Object.entries(F.obj(run.bindings)).map(([role, sid]) => {
         const s = sessionById(sid);

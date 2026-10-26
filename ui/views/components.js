@@ -2,7 +2,7 @@
 import { html, raw, cls, attr, esc } from '../lib/html.js';
 import { icon } from '../lib/icons.js';
 import * as F from '../lib/format.js';
-import { st, sessionById, flowById, isBusy } from '../lib/store.js';
+import { st, sessionById, flowById, runById, runTitle, isBusy } from '../lib/store.js';
 import { enc } from '../lib/api.js';
 
 export const convHref = (id) => `#/conversations/${enc(id)}`;
@@ -86,8 +86,10 @@ export function runBadge(s, { link = true } = {}) {
   const r = s?.run;
   if (r && r.id) {
     const flow = flowById(r.flowId);
-    const inner = html`${icon('flows', 14)}<span class="runbadge-role">${F.humanize(r.role || 'role')}</span><span class="runbadge-flow">in ${flow?.name || r.flowId || r.id}</span>`;
-    return link ? html`<a class="runbadge" href="${runHref(r.id)}" title="${`Run ${r.id}, step ${r.step || '?'}`}">${inner}</a>` : html`<span class="runbadge">${inner}</span>`;
+    const live = runById(r.id);
+    const name = live ? runTitle(live) : flow?.name || r.flowId || r.id;
+    const inner = html`${icon('flows', 14)}<span class="runbadge-role">${F.humanize(r.role || 'role')}</span><span class="runbadge-flow">in ${name}</span>`;
+    return link ? html`<a class="runbadge" href="${runHref(r.id)}" title="${`Run ${r.id} (${flow?.name || r.flowId}), step ${r.step || '?'}`}">${inner}</a>` : html`<span class="runbadge">${inner}</span>`;
   }
   if (s?.role) return html`<span class="runbadge">${icon('flows', 14)}<span class="runbadge-role">${F.humanize(s.role)}</span></span>`;
   return '';

@@ -3,7 +3,7 @@
  *
  *  - gitInfo(cwd)           project name / repo root / branch (cached)
  *  - readClaudeRegistry()   live Claude Code sessions from ~/.claude/sessions/*.json
- *  - readCodexSessionNames  thread names from ~/.codex/session_index.jsonl
+ *  - readCodexIndex()       latest thread names from ~/.codex/session_index.jsonl
  *  - codexQueue()           push a message into a running Codex session (`codex queue`)
  *  - claudeUdsSend()        push a message into a running Claude session (undocumented socket)
  *  - spawnSession()         start a new headless Claude / Codex session
@@ -83,30 +83,32 @@ export function readClaudeRegistry() {
 }
 
 // ---------------------------------------------------------------- Codex names
-let codexNamesCache = { at: 0, map: new Map() };
-/** ~/.codex/session_index.jsonl: one line per thread update → Map id -> { name, updatedAt } (last line wins). */
+let codexNamesCache = { key: null, map: new Map() };
+/**
+ * ~/.codex/session_index.jsonl: one line per thread update → Map id -> { name, updatedAt } (the newest line by updated_at wins; ties go to the later line).
+ * Parsed again only when the file changes (a rename in Codex appends a line), so every sync sees the latest title.
+ */
 export function readCodexIndex(home = HOME) {
-  if (codexNamesCache.home === home && Date.now() - codexNamesCache.at < 15_000) return codexNamesCache.map;
+  const file = path.join(home, '.codex', 'session_index.jsonl');
+  let key;
+  try { const st = fs.statSync(file); key = `${home}\0${st.ino}\0${st.size}\0${st.mtimeMs}`; } catch { key = `${home}\0missing`; }
+  if (codexNamesCache.key === key) return codexNamesCache.map;
   const map = new Map();
   try {
-    const text = fs.readFileSync(path.join(home, '.codex', 'session_index.jsonl'), 'utf8');
+    const text = fs.readFileSync(file, 'utf8');
     for (const line of text.split('\n')) {
       if (!line.trim()) continue;
       try {
         const r = JSON.parse(line);
         if (!r.id) continue;
         const prev = map.get(r.id) || {};
-        map.set(r.id, { name: r.thread_name || prev.name || null, updatedAt: Date.parse(r.updated_at || '') || prev.updatedAt || 0 });
+        const at = Date.parse(r.updated_at || '') || 0;
+        if (prev.updatedAt && at && at < prev.updatedAt) continue; // an out-of-order older line never wins
+        map.set(r.id, { name: r.thread_name || prev.name || null, updatedAt: at || prev.updatedAt || 0 });
       } catch { /* skip */ }
     }
   } catch { /* no index */ }
-  codexNamesCache = { at: Date.now(), map, home };
-  return map;
-}
-
-export function readCodexSessionNames() {
-  const map = new Map();
-  for (const [id, v] of readCodexIndex()) if (v.name) map.set(id, v.name);
+  codexNamesCache = { key, map };
   return map;
 }
 
@@ -170,7 +172,7 @@ export function readCodexThreads({ days = 3, home = HOME } = {}) {
       const meta = readRolloutMeta(file) || {};
       const id = meta.id || m[1];
       const idx = index.get(id);
-      const entry = { id, file, cwd: meta.cwd || null, originator: meta.originator || null, cliVersion: meta.cliVersion || null, startedAt: meta.startedAt || st.birthtimeMs || st.mtimeMs, lastActivityAt: Math.max(st.mtimeMs, idx?.updatedAt || 0), name: idx?.name || null, subagent: !!meta.subagent, subagentKind: meta.subagentKind || null, parentThreadId: meta.parentThreadId || null };
+      const entry = { id, file, cwd: meta.cwd || null, originator: meta.originator || null, cliVersion: meta.cliVersion || null, startedAt: meta.startedAt || st.birthtimeMs || st.mtimeMs, lastActivityAt: Math.max(st.mtimeMs, idx?.updatedAt || 0), name: idx?.name || null, nameAt: idx?.updatedAt || 0, subagent: !!meta.subagent, subagentKind: meta.subagentKind || null, parentThreadId: meta.parentThreadId || null };
       const prev = out.get(id);
       if (!prev || entry.lastActivityAt > prev.lastActivityAt) out.set(id, entry);
     }

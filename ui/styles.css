@@ -1036,6 +1036,10 @@ a.pr:hover { border-color: var(--line-strong); }
 .role-setup { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
 .role-setup-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .role-manual { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--text-2); font-size: 12.5px; }
+.role-inactive { display: grid; gap: 4px; }
+.role-inactive-status { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--wait); font-size: 12.5px; }
+.role-inactive-status > svg { flex: none; }
+.role-inactive-details dd { overflow-wrap: anywhere; }
 
 /* launched roles on the run page */
 .launch-info { flex-basis: 100%; display: flex; flex-direction: column; gap: 3px; padding-left: 2px; font-size: 12px; }

@@ -128,9 +128,72 @@ test('run start validation', async () => {
   assert.equal(again.status, 200);
   await H.api(`/api/runs/${again.body.id}/stop`, {});
   await H.hook('codex', 'v2', 'SessionEnd', { reason: 'other' });
+  // An ended (inactive) session can be bound: the run records it and waits for that session to resume.
   const ended = await H.api('/api/runs', { flowId: 'ping-pong', bindings: { a: 'claude:v1', b: 'codex:v2' } });
-  assert.equal(ended.status, 400); assert.match(ended.body.error, /has ended/);
+  assert.equal(ended.status, 200, JSON.stringify(ended.body));
+  assert.ok(ended.body.history.some((h) => h.event === 'bound-inactive' && h.role === 'b' && h.sessionId === 'codex:v2'));
+  assert.equal((await H.api('/api/sessions/codex:v2')).body.status, 'ended', 'binding does not pretend the session is live');
+  // One active run per session holds for inactive sessions too.
+  const twice = await H.api('/api/runs', { flowId: 'relay', bindings: { a: 'codex:v2', b: 'claude:v1' } });
+  assert.equal(twice.status, 409); assert.match(twice.body.error, /already in run/);
+  await H.api(`/api/runs/${ended.body.id}/stop`, {});
+  // Unknown, forgotten and helper sessions are still refused.
+  await H.hook('codex', 'v3', 'SessionStart', { source: 'startup' });
+  await H.hook('codex', 'v3', 'UserPromptSubmit', { prompt: 'This is an app-generated request: suggest a next message' });
+  const helper = await H.api('/api/runs', { flowId: 'ping-pong', bindings: { a: 'claude:v1', b: 'codex:v3' } });
+  assert.equal(helper.status, 400); assert.match(helper.body.error, /helper thread/);
+  await H.hook('codex', 'v4', 'SessionStart', { source: 'startup' });
+  await H.hook('codex', 'v4', 'SessionEnd', { reason: 'other' });
+  assert.equal((await H.api('/api/sessions/codex:v4', {}, 'DELETE')).status, 200);
+  const forgotten = await H.api('/api/runs', { flowId: 'ping-pong', bindings: { a: 'claude:v1', b: 'codex:v4' } });
+  assert.equal(forgotten.status, 400); assert.match(forgotten.body.error, /unknown session/);
+  for (const bad of ['', 42, 'claude:../x']) {
+    const r2 = await H.api('/api/runs', { flowId: 'ping-pong', bindings: { a: 'claude:v1', b: bad } });
+    assert.equal(r2.status, 400, JSON.stringify(bad));
+  }
   await H.hook('claude', 'v1', 'SessionEnd', { reason: 'other' });
+});
+
+test('an inactive session bound to a run gets its queued instruction when that same session resumes', async () => {
+  const I = 'inact-i', R = 'inact-r';
+  await H.hook('claude', I, 'SessionStart', { source: 'startup' });
+  await H.hook('claude', I, 'SessionEnd', { reason: 'prompt_input_exit' });
+  await H.hook('codex', R, 'SessionStart', { source: 'startup' });
+  const res = await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'Resume-bound task', maxRounds: 2 }, hold: false });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const run = res.body;
+  assert.equal(run.status, 'running'); assert.equal(run.step, 'implement');
+  // Queued, not delivered: the session stays ended and nothing is resumed or forked for it.
+  let impl = (await H.api(`/api/sessions/claude:${I}`)).body;
+  assert.equal(impl.status, 'ended');
+  assert.equal(impl.outbox.length, 1); assert.equal(impl.outbox[0].transport, 'outbox-next-prompt'); assert.match(impl.outbox[0].text, /Resume-bound task/);
+  const queuedId = impl.outbox[0].id;
+  assert.equal(impl.messages.find((m) => m.id === queuedId)?.deliveredAt ?? null, null);
+  const alerts = (await H.api('/api/state')).body.alerts;
+  assert.ok(alerts.some((a) => a.sessionId === `claude:${I}` && a.runId === run.id && /is inactive/.test(a.title) && /Resume this session with the same session ID/.test(a.detail)), JSON.stringify(alerts));
+  assert.equal((await H.api('/api/state')).body.sessions.filter((x) => x.id.startsWith(`claude:${I}`)).length, 1, 'no new session was started for it');
+  // A different session (a fork, or a new chat) does not answer for it.
+  await H.hook('claude', `${I}-fork`, 'SessionStart', { source: 'startup' });
+  await H.hook('claude', `${I}-fork`, 'UserPromptSubmit', { prompt: 'unrelated' });
+  await H.hook('claude', `${I}-fork`, 'Stop', { last_assistant_message: 'fork answer' });
+  assert.equal((await H.api(`/api/runs/${run.id}`)).body.step, 'implement');
+  assert.equal((await H.api(`/api/sessions/claude:${I}`)).body.outbox.length, 1, 'still queued for the bound session');
+  // The same session resumes: its SessionStart hook carries the run context and the queued instruction.
+  const resumed = await H.hook('claude', I, 'SessionStart', { source: 'resume' });
+  const ctx = resumed.body.hookSpecificOutput?.additionalContext || '';
+  assert.match(ctx, new RegExp(`flow run ${run.id}`)); assert.match(ctx, /IMPLEMENTER/); assert.match(ctx, /Resume-bound task/);
+  impl = (await H.api(`/api/sessions/claude:${I}`)).body;
+  assert.equal(impl.status, 'idle'); assert.equal(impl.endedAt, null); assert.equal(impl.outbox.length, 0);
+  assert.ok(impl.messages.find((m) => m.id === queuedId)?.deliveredAt, 'marked delivered');
+  // Its next turn is the step's answer: the run moves on to the review.
+  await H.hook('claude', I, 'UserPromptSubmit', { prompt: 'go on' });
+  await H.hook('claude', I, 'Stop', { last_assistant_message: 'Implemented after resume' });
+  const st = await H.until((s) => s.runs.find((r) => r.id === run.id)?.step === 'review');
+  assert.equal(st.runs.find((r) => r.id === run.id).step, 'review');
+  const after = (await H.api(`/api/runs/${run.id}`)).body;
+  assert.ok(after.history.some((h) => h.event === 'message' && h.sessionId === `claude:${I}` && /Implemented after resume/.test(h.message)));
+  await H.api(`/api/runs/${run.id}/stop`, {});
+  for (const [ag, id] of [['claude', I], ['codex', R], ['claude', `${I}-fork`]]) await H.hook(ag, id, 'SessionEnd', { reason: 'other' });
 });
 
 test('implement-review: exhausted path, hold timeout, stop releases hold, forget stops run', async () => {

@@ -11,7 +11,7 @@ import { api, enc } from '../lib/api.js';
 import { refreshSoon, refreshSessionSoon, loadProviders, loadModels } from '../lib/ops.js';
 import { checkFlowText, NEW_FLOW_TEMPLATE } from '../lib/flowcheck.js';
 import { paramLabel } from '../lib/task.js';
-import { agentBadge, agentMark, statusPill, whereLine, field, sessionOptions, btn, modelInfo } from './components.js';
+import { agentBadge, agentMark, statusPill, whereLine, field, btn, modelInfo, modelText } from './components.js';
 import { pipelineStrip, roleLabel } from './diagram.js';
 
 let seq = 0;
@@ -116,7 +116,7 @@ export function openStartRun(flowId = null) {
   openDialog({
     type: 'start-run',
     title: 'Start a run',
-    // Every role defaults to a fresh session the hub launches; "existing" binds a live session instead.
+    // Every role defaults to a fresh session the hub launches; "existing" binds a live or inactive session instead.
     // ws: where the fresh roles work — the folder below (default), one new shared worktree, or one per role.
     form: { flowId: flow?.id || '', bindings: {}, mode: {}, launch: {}, cwd, params: defaultParams(flow), hold: flow ? flow.hold === true : false, pickedFlow: !!flow, ws: { mode: 'folder', root: repoOf(cwd)?.root || st.repos[0]?.root || '', base: '', branch: '', suffix } },
   });
@@ -368,7 +368,7 @@ function runCheck(flow, f) {
   const existing = roles.filter((r) => roleMode(f, r) === 'existing');
   const fresh = roles.filter((r) => roleMode(f, r) === 'fresh');
   const bound = existing.map((r) => f.bindings[r]).filter(Boolean);
-  for (const r of existing) if (!f.bindings[r]) errors.push(`Bind the ${roleLabel(flow, r).toLowerCase()} role to a live session, or switch it to a fresh session.`);
+  for (const r of existing) if (!f.bindings[r]) errors.push(`Bind the ${roleLabel(flow, r).toLowerCase()} role to an existing session, or switch it to a fresh session.`);
   for (const r of fresh) {
     const L = roleLaunch(f, flow, r);
     const p = providerById(L.provider);
@@ -405,6 +405,7 @@ function runCheck(flow, f) {
     const s = sessionById(id);
     if (!s) continue;
     if (s.run?.id) notes.push(`${F.sessionTitle(s)} is already in run ${s.run.id}.`);
+    if (!F.isLive(s)) continue; // its role card says how it gets its instructions
     if (s.attention) notes.push(`${F.sessionTitle(s)} is waiting on a ${F.humanize(s.attention.type || 'prompt').toLowerCase()}; it won't act on its step until you answer it.`);
     else if (s.status === 'working' && f.bindings[firstRole] === id) notes.push(`${F.sessionTitle(s)} is working right now, so the first prompt is queued until its turn ends.`);
   }
@@ -414,7 +415,7 @@ function runCheck(flow, f) {
 function startRunDialog(d) {
   const f = d.form;
   const flow = flowById(f.flowId);
-  const live = F.sortSessions(st.sessions.filter(F.isLive));
+  const candidates = bindCandidates();
   const { errors, notes } = runCheck(flow, f);
   const flows = [...st.flows].sort((a, b) => Number(!!b.builtin) - Number(!!a.builtin) || String(a.name).localeCompare(String(b.name)));
   const step1 = html`<section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">1</span>Flow</h3>
@@ -430,8 +431,8 @@ function startRunDialog(d) {
   const body = html`${step1}
     ${workspaceStep(d, flow, anyFresh)}
     <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">3</span>Roles</h3>
-      <div class="role-setups">${roles.map(([r, def], i) => roleSetup(flow, f, r, def, live, i === 0 && f.pickedFlow, d))}</div>
-      ${st.providers !== null && !providerList().some(launchable) ? html`<p class="dim">This hub cannot launch sessions (no claude or codex CLI on its PATH, or an older hub). Bind live sessions instead.</p>` : ''}
+      <div class="role-setups">${roles.map(([r, def], i) => roleSetup(flow, f, r, def, candidates, i === 0 && f.pickedFlow, d))}</div>
+      ${st.providers !== null && !providerList().some(launchable) ? html`<p class="dim">This hub cannot launch sessions (no claude or codex CLI on its PATH, or an older hub). Bind existing sessions instead.</p>` : ''}
     </section>
     <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">4</span>Parameters</h3>
       ${params.length ? html`<div class="field-grid">${params.map(([k, p]) => paramField(k, p, f.params[k]))}</div>` : html`<p class="dim">This flow takes no parameters.</p>`}
@@ -442,11 +443,54 @@ function startRunDialog(d) {
     </section>
     ${notes.length ? html`<ul class="wiz-notes">${notes.map((n) => html`<li>${icon('info', 14)}<span>${n}</span></li>`)}</ul>` : ''}`;
   const first = F.arr(flow.steps)[0];
-  const foot = errors.length ? errors[0] : anyFresh ? `Launches the fresh sessions, then starts at ${first?.label || 'the first step'}.` : `Starts at ${first?.label || 'the first step'}: its prompt goes to the ${roleLabel(flow, first?.role).toLowerCase()} right away.`;
+  const firstBound = roleMode(f, first?.role) === 'existing' && f.bindings[first?.role] ? sessionById(f.bindings[first.role]) : null;
+  const foot = errors.length ? errors[0] : anyFresh ? `Launches the fresh sessions, then starts at ${first?.label || 'the first step'}.`
+    : firstBound && !F.isLive(firstBound) ? `Starts at ${first?.label || 'the first step'}: its prompt is queued for the ${roleLabel(flow, first?.role).toLowerCase()} until you resume that session.`
+    : `Starts at ${first?.label || 'the first step'}: its prompt goes to the ${roleLabel(flow, first?.role).toLowerCase()} right away.`;
   return frame(d, body, html`<span class="dlg-foot-note">${foot}</span><span class="grow"></span>${cancelBtn()}${submitBtn('Start run', { disabled: errors.length > 0, busy: d.busy })}`, { wide: true, extra: 'dlg-wizard' });
 }
 
-function roleSetup(flow, f, r, def, live, focus, d) {
+/**
+ * Sessions a role can be bound to: live ones first, then inactive (ended) ones. An inactive session is
+ * a saved conversation that can be resumed with the same ID; the hub queues its instructions until it
+ * resumes and never resumes or forks it itself. Helper threads and forgotten sessions never reach st.sessions.
+ */
+function bindCandidates() {
+  const all = st.sessions.filter((s) => !s.helper);
+  return {
+    live: F.sortSessions(all.filter(F.isLive)),
+    inactive: all.filter((s) => !F.isLive(s)).sort((a, b) => (F.toMs(b.lastEventAt) || 0) - (F.toMs(a.lastEventAt) || 0)),
+  };
+}
+
+function bindOptions({ live, inactive }, selected) {
+  const opt = (s, state) => html`<option value="${s.id}"${attr('selected', s.id === selected)}>${F.agentLabel(s.agent)} · ${F.sessionTitle(s)} (${state})${s.run?.id ? ` · in run ${s.run.id}` : ''} · ${modelText(s)}</option>`;
+  return html`<option value=""${attr('selected', !selected)}>Choose a session</option>
+    ${live.length ? html`<optgroup label="Live">${live.map((s) => opt(s, F.STATUS[F.statusKey(s)].label.toLowerCase()))}</optgroup>` : ''}
+    ${inactive.length ? html`<optgroup label="Inactive: needs resume">${inactive.map((s) => opt(s, `inactive, needs resume · last active ${F.rel(s.lastEventAt)}`))}</optgroup>` : ''}`;
+}
+
+function resumeCommand(s) {
+  if (!s?.sessionId) return null;
+  return s.agent === 'codex' ? `codex resume ${s.sessionId}` : s.agent === 'claude' ? `claude --resume ${s.sessionId}` : null;
+}
+
+/** Compact: a one-line status; the exact resume command, folder and end reason stay collapsed. */
+function inactiveGuidance(s) {
+  const cmd = resumeCommand(s);
+  const rows = [
+    cmd && ['Resume with', html`<span class="mono">${cmd}</span>`],
+    s.cwd && ['In folder', html`<span class="mono" title="${s.cwd}">${F.shortPath(s.cwd)}</span>`],
+    ['Ended', `${F.rel(s.endedAt || s.lastEventAt)}${s.endReason ? ` (${s.endReason})` : ''}`],
+    ['Delivery', 'Instructions are queued and delivered only when this same session resumes (or reopen the thread in its app). The hub never resumes or forks it; the run waits.'],
+  ].filter(Boolean);
+  return html`<div class="role-inactive">
+    <p class="role-inactive-status">${icon('alert', 14)}<span><span class="strong">Inactive</span> — resume this chat to receive flow instructions.</span></p>
+    <details class="disclosure role-inactive-details"><summary>Resume details</summary><dl class="kv launch-kv">${rows.map(([k, v]) => html`<div class="kv-row"><dt>${k}</dt><dd>${v}</dd></div>`)}</dl></details>
+  </div>`;
+}
+
+function roleSetup(flow, f, r, def, candidates, focus, d) {
   const mode = roleMode(f, r);
   const label = def?.label || F.humanize(r);
   const bindL = (key) => raw(`data-bind="ui.dialog.form.launch.${esc(r)}" data-bind-key="${key}"`);
@@ -454,9 +498,10 @@ function roleSetup(flow, f, r, def, live, focus, d) {
   let body;
   if (mode === 'existing') {
     const bound = f.bindings[r] ? sessionById(f.bindings[r]) : null;
-    body = html`${field('Session', html`<select id="${`rb-${r}`}" class="input" data-bind="ui.dialog.form.bindings" data-bind-key="${r}" data-rerender${focus ? raw(' data-dialog-focus') : ''}>${sessionOptions(live, f.bindings[r])}</select>`, { id: `rb-${r}`, required: true, wide: true })}
+    body = html`${field('Session', html`<select id="${`rb-${r}`}" class="input" data-bind="ui.dialog.form.bindings" data-bind-key="${r}" data-rerender${focus ? raw(' data-dialog-focus') : ''}>${bindOptions(candidates, f.bindings[r])}</select>`, { id: `rb-${r}`, required: true, wide: true })}
       ${bound ? html`<p class="role-bound dim">${modelInfo(bound)}<span class="mono" title="${bound.cwd || ''}">${F.shortPath(bound.cwd || '')}</span><span>keeps its own folder${f.ws?.mode !== 'folder' ? ' (not moved to a worktree)' : ''}</span></p>` : ''}
-      ${!live.length ? html`<p class="dim">No live sessions to bind. Use a fresh session, or start one first.</p>` : ''}`;
+      ${bound && !F.isLive(bound) ? inactiveGuidance(bound) : ''}
+      ${!candidates.live.length && !candidates.inactive.length ? html`<p class="dim">No sessions to bind. Use a fresh session, or start one first.</p>` : ''}`;
   } else {
     const L = roleLaunch(f, flow, r);
     const p = providerById(L.provider);

@@ -696,7 +696,21 @@ button.tab { border-top: 0; border-left: 0; border-right: 0; background: none; f
 .run-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .inline-form { display: inline-flex; align-items: center; gap: 6px; }
 .inline-form .input { width: auto; }
-.checkgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
+.run-checks { display: flex; flex-direction: column; gap: 18px; }
+.chkrounds { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.checkround { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.checkround-open { border-left: 3px solid var(--need); }
+.checkround-btn { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; width: 100%; padding: 8px 10px; border: 0; border-radius: 10px; background: transparent; color: var(--text); font-size: 12.5px; text-align: left; cursor: pointer; }
+.checkround-btn:hover { background: var(--hover); }
+.checkround-sum { color: var(--text-3); }
+.checkround-open .checkround-sum { color: var(--need); }
+.checkround-body { padding: 0 10px 8px; }
+.cres-prov { margin: 0 0 4px 33px; font-size: 12px; overflow-wrap: anywhere; }
+.cres-adv { display: flex; align-items: center; gap: 8px; margin: 0 0 6px 33px; font-size: 12px; }
+.chk-note { margin: 0; font-size: 12.5px; }
+.chk-unvisited { margin-top: 4px; font-size: 12.5px; }
+.chk-unvisited-list { margin: 6px 0 0; padding-left: 18px; color: var(--text-2); }
+.chkopen-note { display: flex; gap: 6px; align-items: flex-start; }
 .checkstep { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .checkstep.is-cur { border-color: color-mix(in srgb, var(--text) 30%, var(--line)); }
 .checkstep-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; font-size: 12.5px; }

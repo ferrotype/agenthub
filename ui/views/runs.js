@@ -26,7 +26,7 @@ const PROVIDER = { 'claude-cli': 'Claude CLI', 'codex-cli': 'Codex CLI', 'codex-
 const ACTIVE = new Set(['starting', 'running', 'paused']);
 const FINISHED = new Set(['done', 'failed', 'stopped']);
 export const isActiveRun = (r) => ACTIVE.has(r?.status);
-const TABS = [['messages', 'Messages', 'conversations'], ['roles', 'Roles', 'user'], ['task', 'Task', 'file'], ['params', 'Parameters', 'code'], ['history', 'History', 'clock'], ['flow', 'Flow', 'flows']];
+const TABS = [['messages', 'Messages', 'conversations'], ['roles', 'Roles', 'user'], ['task', 'Task', 'file'], ['checks', 'Checks', 'check'], ['params', 'Parameters', 'code'], ['history', 'History', 'clock'], ['flow', 'Flow', 'flows']];
 const TAB_IDS = TABS.map(([v]) => v);
 const domId = (...parts) => parts.join('-').replace(/[^\w-]/g, '_');
 
@@ -186,12 +186,6 @@ export function filteredRuns() {
 }
 
 // ------------------------------------------------------------------ detail parts
-function latestChecksByStep(run) {
-  const by = new Map();
-  for (const h of F.arr(run.history)) if (h?.event === 'checks' && Array.isArray(h.checks)) by.set(h.step, { ts: h.ts, entry: h, checks: h.checks });
-  return by;
-}
-
 // The hub's current check state (run.checkState; server/checks.mjs): history keeps every attempt, this says which failures are still open.
 const checkItems = (run) => Object.values(F.obj(run?.checkState?.items)).filter((it) => it && typeof it === 'object');
 /** Unresolved failed checks, oldest first. */
@@ -220,7 +214,21 @@ function resolutionText(r, flow) {
   return `resolved (${r.by || '?'})`;
 }
 
-function checkResult(c, key, { fate = null, flow = null } = {}) {
+/** A command check ran in a working tree as it was at that moment; a message check judged the recorded turn. */
+const verifiesWorkspace = (c) => c?.verifies === 'workspace' || (!c?.verifies && (c?.type === 'shell' || c?.type === 'git-clean'));
+/** Where and against what a recorded result was produced (its provenance, docs/api.md: Check state). */
+function provenanceLine(c) {
+  const p = F.obj(c.provenance);
+  const ws = verifiesWorkspace(c);
+  if (!ws && !c.verifies) return '';
+  return html`<p class="cres-prov dim">${ws ? 'Ran in the working tree' : 'Judged the recorded turn'}${p.commit ? html` at commit <span class="mono">${String(p.commit).slice(0, 8)}</span>` : ''}${p.dirty != null ? `, ${p.dirty ? F.plural(p.dirty, 'changed file') : 'clean'}` : ''}${c.context?.cwd ? html` in <span class="mono" title="${c.context.cwd}">${F.basename(c.context.cwd)}</span>` : ''}${p.startedAt ? ` · ${F.clock(p.startedAt)}` : ''}${c.ms ? ` · ${F.duration(c.ms)}` : ''}${p.changedDuring ? html` · <span class="err-text">the working tree changed while it ran</span>` : ''}</p>`;
+}
+
+/**
+ * One recorded check result. In the history (`history`), an expanded result also shows its provenance
+ * and, for a command check, the advanced action: run it again on the current code as a new attempt.
+ */
+function checkResult(c, key, { fate = null, flow = null, run = null, step = null, finished = false, history = false } = {}) {
   const verdict = c.skipped ? 'skipped' : c.pass ? 'pass' : 'fail';
   const resolved = verdict === 'fail' && fate?.state === 'resolved';
   const state = resolved ? 'resolved' : verdict;
@@ -234,6 +242,8 @@ function checkResult(c, key, { fate = null, flow = null } = {}) {
     </button>
     ${resolved ? html`<p class="cres-fate">${fate.resolution?.by === 'waiver' ? html`<strong>Waived</strong>: ${fate.resolution.reason || ''}` : resolutionText(fate.resolution, flow)}${fate.resolution?.ts ? html` <span class="dim">${timeAgo(fate.resolution.ts)}</span>` : ''}</p>` : ''}
     ${open && c.detail ? html`<pre class="cres-detail" id="${`${did}-detail`}">${c.detail}</pre>` : ''}
+    ${open && history ? provenanceLine(c) : ''}
+    ${open && history && run && verifiesWorkspace(c) && fate?.state !== 'open' ? html`<p class="cres-adv"><span class="dim">Advanced:</span> ${btn('Run again on current code', { act: 'run-retry', data: { id: run.id, step, check: c.id }, ic: 'retry', size: 'sm', variant: 'ghost', busyKey: `retry:${run.id}`, title: `Runs ${c.label || c.id} again now, in the working tree as it is today, and records a new attempt with its own provenance. This result stays as it is${finished ? ", and so does the run's outcome" : ''}; nothing is sent to any session.` })}</p>` : ''}
   </li>`;
 }
 
@@ -247,8 +257,9 @@ function openChecksList(run, flow, open) {
       <ul class="cres-list">${checkResult({ label: f.label, id: f.id, pass: false, detail: f.detail }, `${run.id}:open:${f.attempt}`, { fate: { state: 'open' }, flow })}</ul>
       ${f.context.unverified ? html`<p class="chkopen-meta err-text">Recorded before the hub kept where checks ran: ${f.type === 'shell' || f.type === 'git-clean' ? 'its folder or command' : 'the role it judged'} could not be recovered, so no later result (a retry included) can resolve it. Waive it with a reason once you have checked it yourself.</p>` : ''}
       <p class="chkopen-meta">on <strong>${stepName(flow, f.step)}</strong> ${timeAgo(f.ts)}${f.retry ? ' (retry)' : ''} · attempt <span class="mono">${f.attempt}</span>${f.context.cwd ? html` · <span class="mono" title="${f.context.cwd}">${F.basename(f.context.cwd)}</span>` : ''}${f.context.command ? html` · <code>${F.clip(f.context.command, 80)}</code>` : ''}${f.context.role ? html` · ${roleLabel(flow, f.context.role)}` : ''}</p>
+      ${f.type === 'schema' ? html`<p class="chkopen-meta chkopen-note">${icon('info', 13)} A format failure is resolved by a corrected block from the ${f.context.role ? roleLabel(flow, f.context.role).toLowerCase() : 'role'}: the validation errors are in the detail above, and validating the same message again cannot change them.</p>` : ''}
       <div class="chkopen-actions">
-        ${btn('Retry', { act: 'run-retry', data: { id: run.id, step: f.step, check: f.id }, ic: 'retry', size: 'sm', busyKey: `retry:${run.id}`, title: `Run ${f.label} of ${stepName(flow, f.step)} again now; nothing is sent to any session` })}
+        ${f.type === 'schema' ? '' : btn('Retry', { act: 'run-retry', data: { id: run.id, step: f.step, check: f.id }, ic: 'retry', size: 'sm', busyKey: `retry:${run.id}`, title: f.type === 'shell' || f.type === 'git-clean' ? `Runs ${f.label} again now in ${f.context.cwd ? F.basename(f.context.cwd) : 'its folder'}, on the code as it is today; a new attempt is recorded and nothing is sent to any session` : `Judges the recorded turn of ${stepName(flow, f.step)} again; nothing is sent to any session` })}
         <label class="chkopen-reason" for="${rid}"><span class="field-label">Reason to waive this failure</span>
           <input id="${rid}" class="input input-sm" data-bind="ui.runs.waive" data-bind-key="${wk}" data-rerender value="${reason}" placeholder="Why this failure is accepted (recorded in the run)"></label>
         ${btn('Waive', { act: 'run-waive', data: { id: run.id, attempt: f.attempt }, size: 'sm', disabled: !reason.trim(), busyKey: `waive:${run.id}:${f.attempt}`, title: 'Accept this failed attempt only; a later failure blocks again' })}
@@ -378,21 +389,58 @@ function artifactsSection(run) {
   </section>`;
 }
 
-function checksSection(run, flow) {
-  const by = latestChecksByStep(run);
-  const steps = F.arr(flow?.steps).filter((s) => F.arr(s.checks).length || by.has(s.id));
-  if (!steps.length) return '';
+/** One recorded check round (a turn's checks, or a retry) as a collapsed line with its counts; expanded, every result with its fate. */
+function checkRound(run, flow, h, i, { finished }) {
+  const key = `${run.id}:round:${i}`;
+  const open = !!st.ui.runs.open[key];
+  const list = F.arr(h.checks);
+  const fates = list.map((c, k) => attemptFate(run, attemptOf(h, c, k)));
+  const n = (pred) => list.filter((c, k) => pred(c, fates[k])).length;
+  const failedOpen = n((c, f) => !c.skipped && c.pass === false && f?.state === 'open');
+  const failedResolved = n((c, f) => !c.skipped && c.pass === false && f?.state !== 'open');
+  const passed = n((c) => !c.skipped && c.pass === true);
+  const skipped = n((c) => c.skipped);
+  const summary = [passed && `${passed} passed`, failedOpen && `${failedOpen} failed, unresolved`, failedResolved && `${failedResolved} failed earlier, resolved`, skipped && `${skipped} skipped`].filter(Boolean).join(' · ');
+  const kind = failedOpen ? 'open' : failedResolved ? 'resolved' : passed ? 'pass' : 'skipped';
+  const how = h.retry ? (list.every(verifiesWorkspace) ? 'ran again on current code' : list.every((c) => c.verifies === 'message') ? 're-validated the recorded turn' : 'retry') : '';
+  const did = domId('round', key);
+  return html`<li class="${cls('checkround', `checkround-${kind}`)}" data-key="${key}">
+    <button type="button" class="checkround-btn" data-act="toggle-check" data-k="${key}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${did}">
+      ${icon(open ? 'chevD' : 'chevR', 14)}<span class="strong">${stepName(flow, h.step)}</span>${h.round != null || list[0]?.round != null ? html`<span class="dim">round ${h.round ?? list[0].round}</span>` : ''}${how ? chip(how, 'muted') : ''}<span class="checkround-sum">${summary}</span><span class="grow"></span><time class="dim" title="${F.stamp(h.ts)}">${timeAgo(h.ts)}</time>
+    </button>
+    ${open ? html`<div id="${did}" class="checkround-body"><ul class="cres-list">${list.map((c, k) => checkResult(c, `${key}:${k}`, { fate: fates[k], flow, run, step: h.step, finished, history: true }))}</ul></div>` : ''}
+  </li>`;
+}
+
+/**
+ * The Checks tab: what needs you now (unresolved failures, a retry in progress), then the compact
+ * history of every recorded round, and the steps with checks that were never visited, hidden until asked.
+ */
+function checksPanel(run, flow) {
+  const defs = F.obj(flow?.checks);
+  const withChecks = F.arr(flow?.steps).filter((s) => F.arr(s.checks).length);
+  const rounds = F.arr(run.history).map((h, i) => ({ h, i })).filter(({ h }) => h?.event === 'checks' && Array.isArray(h.checks)).reverse();
+  if (!withChecks.length && !rounds.length) return empty('This flow has no checks.', 'Its steps route on their messages alone; see the Flow tab.');
   const open = openChecks(run);
   const gated = run.status === 'paused' && run.gate?.kind === 'checks';
+  const finished = FINISHED.has(run.status);
+  const attempts = rounds.reduce((n, { h }) => n + h.checks.length, 0);
+  const visited = new Set(rounds.map(({ h }) => h.step));
+  const unvisited = withChecks.filter((s) => !visited.has(s.id) && !F.obj(run.visits)[s.id] && run.step !== s.id);
+  const showUnvisited = !!st.ui.runs.showUnvisited;
   return html`<section class="run-checks">
-    ${secHead('Checks', { level: 3, meta: open.length ? html`<span class="err-text">${F.plural(open.length, 'unresolved failure')}</span>` : null })}
-    ${open.length ? html`<div class="chkopen-box"><p class="chkopen-title">${icon('alert', 14)} Unresolved failed checks${gated ? ': they hold the run (see above)' : ''}</p>${gated ? html`<ul class="dlg-list">${open.map((f) => html`<li><strong>${f.label}</strong> on ${stepName(flow, f.step)} ${timeAgo(f.ts)}</li>`)}</ul>` : openChecksList(run, flow, open)}</div>` : ''}
-    <div class="checkgrid">${steps.map((s) => {
-      const got = by.get(s.id);
-      const retry = F.arr(s.checks).length && (got || run.step === s.id) ? btn('Retry', { act: 'run-retry', data: { id: run.id, step: s.id }, ic: 'retry', size: 'sm', variant: 'ghost', busyKey: `retry:${run.id}`, title: `Re-run the checks of ${s.label || s.id} against its last turn; nothing is sent to any session` }) : '';
-      return html`<div class="${cls('checkstep', run.step === s.id && 'is-cur')}"><p class="checkstep-head"><span class="strong">${s.label || s.id}</span>${got ? html`<span class="dim">${timeAgo(got.ts)}${got.entry.retry ? ' · retry' : ''}</span>` : html`<span class="dim">not run yet</span>`}${retry}</p>
-        ${got ? html`<ul class="cres-list">${got.checks.map((c, i) => checkResult(c, `${run.id}:${s.id}:${i}`, { fate: attemptFate(run, attemptOf(got.entry, c, i)), flow }))}</ul>` : html`<p class="dim">${F.arr(s.checks).join(', ')}</p>`}</div>`;
-    })}</div>
+    <section class="chk-now" aria-labelledby="chk-now-h">
+      ${secHead('Now', { id: 'chk-now-h', level: 3, meta: open.length ? html`<span class="err-text">${F.plural(open.length, 'unresolved failure')}</span>` : 'nothing unresolved' })}
+      ${isBusy(`retry:${run.id}`) ? html`<p class="hubsum hubsum-state dim" role="status">${icon('refresh', 14, 'spin')} Running checks again…</p>` : ''}
+      ${open.length ? (gated ? html`<p class="chkopen-title">${icon('alert', 14)} These failures hold the run: retry or waive them above.</p><ul class="dlg-list">${open.map((f) => html`<li><strong>${f.label}</strong> on ${stepName(flow, f.step)} ${timeAgo(f.ts)}</li>`)}</ul>` : openChecksList(run, flow, open)) : html`<p class="dim">No failed check is unresolved${run.step && !finished ? html`; the run is at <strong>${stepName(flow, run.step)}</strong>` : ''}.</p>`}
+    </section>
+    <section class="chk-history" aria-labelledby="chk-hist-h">
+      ${secHead('History', { id: 'chk-hist-h', level: 3, meta: rounds.length ? `${F.plural(rounds.length, 'round')} · ${F.plural(attempts, 'attempt')}` : null })}
+      ${finished ? html`<p class="dim chk-note">This run has ended, so its history is read-only: running a check again records a new attempt and never changes the run's outcome.</p>` : ''}
+      ${rounds.length ? html`<ol class="chkrounds">${rounds.map(({ h, i }) => checkRound(run, flow, h, i, { finished }))}</ol>` : html`<p class="dim">No check has run yet.</p>`}
+      ${unvisited.length ? html`<div class="chk-unvisited"><label class="inline-field"><input type="checkbox" data-bind="ui.runs.showUnvisited" data-rerender${showUnvisited ? raw(' checked') : ''}> Show ${F.plural(unvisited.length, 'unvisited step')} with checks</label>
+        ${showUnvisited ? html`<ul class="chk-unvisited-list">${unvisited.map((s) => html`<li data-key="${s.id}"><strong>${s.label || s.id}</strong> <span class="dim">not visited · ${F.arr(s.checks).map((c) => defs[c]?.label || c).join(', ')}</span></li>`)}</ul>` : ''}</div>` : ''}
+    </section>
   </section>`;
 }
 
@@ -721,7 +769,7 @@ function runAlerts(run, flow, { startFailed = false } = {}) {
   }
   const gated = run.status === 'paused' && run.gate?.kind === 'checks';
   for (const f of openChecks(run)) {
-    items.push(html`<li class="ralert ralert-attn" data-key="${`chk-${f.attempt}`}">${icon('x', 14)}<span>Check <strong>${f.label || f.id}</strong> failed on ${stepName(flow, f.step)} ${timeAgo(f.ts)}, unresolved</span>${btn('Retry', { act: 'run-retry', data: { id: run.id, step: f.step, check: f.id }, ic: 'retry', size: 'sm', variant: 'ghost', busyKey: `retry:${run.id}`, title: `Run ${f.label} of ${stepName(flow, f.step)} again now; nothing is sent to any session` })}${gated ? '' : html`<button type="button" class="linkbtn" data-act="run-check-details" data-run="${run.id}" data-k="${`${run.id}:open:${f.attempt}`}">Check details</button>`}</li>`);
+    items.push(html`<li class="ralert ralert-attn" data-key="${`chk-${f.attempt}`}">${icon('x', 14)}<span>Check <strong>${f.label || f.id}</strong> failed on ${stepName(flow, f.step)} ${timeAgo(f.ts)}, unresolved</span>${f.type === 'schema' ? '' : btn('Retry', { act: 'run-retry', data: { id: run.id, step: f.step, check: f.id }, ic: 'retry', size: 'sm', variant: 'ghost', busyKey: `retry:${run.id}`, title: `Run ${f.label} of ${stepName(flow, f.step)} again now; nothing is sent to any session` })}${gated ? '' : html`<button type="button" class="linkbtn" data-act="run-check-details" data-run="${run.id}" data-k="${`${run.id}:open:${f.attempt}`}">Check details</button>`}</li>`);
   }
   return items.length ? html`<ul class="run-alerts" aria-label="Needs attention">${items}</ul>` : '';
 }
@@ -846,7 +894,7 @@ function flowPanel(run, flow) {
   return html`${flow ? html`<div class="run-strip">${pipelineStrip(flow, run)}</div><div class="panel panel-flush">${flowDiagram(flow, { run, key: `run-${run.id}` })}</div>
       <details class="disclosure"><summary>Steps and routes as text</summary>${routesText(flow)}</details>` : empty(`Flow “${run.flowId}” is not available.`, 'The run continues; only the picture is missing.')}
     ${artifactsSection(run)}
-    ${checksSection(run, flow) || html`<section>${secHead('Checks', { level: 3 })}<p class="dim">This flow has no checks.</p></section>`}`;
+    ${F.arr(flow?.steps).some((s) => F.arr(s.checks).length) ? html`<p class="dim">The checks of each step, their results and history are on the <button type="button" class="linkbtn" data-act="run-tab" data-v="checks">Checks tab</button>.</p>` : ''}`;
 }
 
 function historyPanel(run, flow, entry) {
@@ -872,12 +920,13 @@ function runDetail(run) {
     params: Object.keys(F.obj(run.params)).filter((k) => k !== t?.key).length,
     history: Array.isArray(run.history) ? history.length : null,
   };
-  const tabBtn = ([v, label, ic]) => html`<button type="button" role="tab" id="${`runtab-${v}`}" class="${cls('tab', tab === v && 'is-on')}" data-act="run-tab" data-v="${v}" aria-selected="${tab === v ? 'true' : 'false'}" aria-controls="run-tabpanel" tabindex="${tab === v ? '0' : '-1'}">${icon(ic, 15)}${label}${counts[v] != null ? html` <span class="count">${counts[v]}</span>` : ''}${v === 'flow' && failed ? html` <span class="count count-hot" title="${F.plural(failed, 'failed check')}"><span aria-hidden="true">${failed}</span><span class="sr-only">${F.plural(failed, 'failed check')}</span></span>` : ''}</button>`;
+  const tabBtn = ([v, label, ic]) => html`<button type="button" role="tab" id="${`runtab-${v}`}" class="${cls('tab', tab === v && 'is-on')}" data-act="run-tab" data-v="${v}" aria-selected="${tab === v ? 'true' : 'false'}" aria-controls="run-tabpanel" tabindex="${tab === v ? '0' : '-1'}">${icon(ic, 15)}${label}${counts[v] != null ? html` <span class="count">${counts[v]}</span>` : ''}${v === 'checks' && failed ? html` <span class="count count-hot" title="${F.plural(failed, 'failed check')}"><span aria-hidden="true">${failed}</span><span class="sr-only">${F.plural(failed, 'failed check')}</span></span>` : ''}</button>`;
   let panel;
   if (tab === 'roles') panel = rolesPanel(run, flow);
   else if (tab === 'task') panel = taskPanel(run);
   else if (tab === 'params') panel = paramsPanel(run, flow);
   else if (tab === 'history') panel = historyPanel(run, flow, entry);
+  else if (tab === 'checks') panel = checksPanel(run, flow);
   else if (tab === 'flow') panel = flowPanel(run, flow);
   else panel = html`${archiveSection(run)}${run.status === 'running' || run.status === 'paused' ? messageRole(run, flow) : ''}`;
   return html`<section class="run-detail" aria-labelledby="run-title">
@@ -1041,7 +1090,7 @@ export const runsActions = {
   },
   'run-check-details': (el) => {
     st.ui.runs.open[el.dataset.k] = true;
-    selectRunTab('flow');
+    selectRunTab('checks');
     st.ui.focus = `#${domId('chk', el.dataset.k)} .cres-btn`;
   },
   'task-sum-request': (el) => requestTaskSummary(el.dataset.id),

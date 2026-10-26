@@ -29,7 +29,10 @@ implementer / reviewer loops between two sessions across the two tools.
   `~/.agenthub/flows/`): steps bound to roles, prompts as templates, **checks** after each step
   (shell command such as the test suite, regex on the message, an LLM judgement, git-clean) and
   **routing** by speaker, verdict regex, check results, an LLM router, or a default — with bounded
-  loops. Built in: `design-review` (an architect writes a solution design, the reviewer
+  loops. A run's **Checks** tab keeps what needs you (unresolved failures: retry, or waive with a
+  reason) apart from the compact history of every recorded round; a command check records the commit
+  and working-tree state it ran against, and can be run again on the current code as a new attempt
+  that never changes the run's outcome. Built in: `design-review` (an architect writes a solution design, the reviewer
   challenges it until it approves), `plan-implement-review` (a structured plan, reviewed by the
   reviewer against the repository before the implementer executes it, then reviewed increments),
   `implement-review` (implementer / reviewer until approved, optional `gh pr review`), `ping-pong`

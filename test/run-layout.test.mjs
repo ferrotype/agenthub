@@ -84,7 +84,7 @@ test('global run action replaces duplicate flow/run headers and preserves the se
   await page.locator('.topbar [data-act=open-start-run]').waitFor();
 }));
 
-test('navigation: badges fit 1, 12 and 99+ in both rail modes; all six tabs keep an unclipped keyboard ring', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
+test('navigation: badges fit 1, 12 and 99+ in both rail modes; all seven tabs keep an unclipped keyboard ring', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
   await page.locator('.run-detail .detail-title').waitFor();
   for (const width of [1440, 1024, 390]) {
     await page.setViewportSize({ width, height: 900 });
@@ -110,9 +110,9 @@ test('navigation: badges fit 1, 12 and 99+ in both rail modes; all six tabs keep
       }
       // The phone's expanded rail is an overlay; close it before exercising the run behind it.
       if (width === 390 && !collapsed) continue;
-      assert.equal(await page.locator('.run-tabs [role=tab] > svg').count(), 6);
+      assert.equal(await page.locator('.run-tabs [role=tab] > svg').count(), 7);
       await page.locator('#runtab-messages').focus(); await page.keyboard.press('Home');
-      for (const id of ['roles', 'task', 'params', 'history', 'flow', 'messages']) {
+      for (const id of ['roles', 'task', 'checks', 'params', 'history', 'flow', 'messages']) {
         await page.keyboard.press('ArrowRight');
         await page.waitForFunction((v) => document.activeElement?.id === `runtab-${v}`, id);
         const ring = await page.locator(`#runtab-${id}`).evaluate((el) => {
@@ -220,7 +220,7 @@ test('run header: compact, the observed model and state of every role visible, n
   await page.locator('.run-detail .detail-title', { hasText: 'Per-key token-bucket rate limiting' }).waitFor();
   assert.match(await page.locator('.run-detail .detail-flow').innerText(), /^Implement → review loop$/, 'the flow name stays beside the title');
   assert.equal(await selectedTab(page), 'messages', 'Messages is the default tab');
-  assert.deepEqual(await page.locator('.run-tabs [role=tab]').evaluateAll((l) => l.map((t) => [t.dataset.v, t.tabIndex])), [['messages', 0], ['roles', -1], ['task', -1], ['params', -1], ['history', -1], ['flow', -1]], 'six tabs, roving tabindex');
+  assert.deepEqual(await page.locator('.run-tabs [role=tab]').evaluateAll((l) => l.map((t) => [t.dataset.v, t.tabIndex])), [['messages', 0], ['roles', -1], ['task', -1], ['checks', -1], ['params', -1], ['history', -1], ['flow', -1]], 'seven tabs, roving tabindex');
   const strip = page.locator('.rstrip-item');
   assert.equal(await strip.count(), 2);
   const impl = await strip.filter({ hasText: 'Implementer' }).innerText();
@@ -236,10 +236,10 @@ test('run header: compact, the observed model and state of every role visible, n
   assert.match(await line.innerText(), /Add per-API-key token-bucket rate limiting/);
   // A failed check is surfaced and leads to its details.
   await page.locator('.run-alerts .ralert', { hasText: 'Tests pass' }).getByRole('button', { name: 'Check details' }).click();
-  await page.locator('#runtab-flow[aria-selected=true]').waitFor();
+  await page.locator('#runtab-checks[aria-selected=true]').waitFor();
   await page.locator('.cres-detail', { hasText: 'refills after window' }).waitFor();
   assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('cres-btn') && document.activeElement.getAttribute('aria-expanded')), 'true', 'focus lands on the expanded check');
-  assert.match(await page.locator('#runtab-flow .count-hot').innerText(), /1/, 'the Flow tab flags the failed check');
+  assert.match(await page.locator('#runtab-checks .count-hot').innerText(), /1/, 'the Checks tab flags the failed check');
 }));
 
 test('tabs: Left/Right/Home/End with roving tabindex, aria-selected and the panel follow; links from the header select and focus a tab', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {

@@ -1270,7 +1270,8 @@ async function route(req, res, url) {
         const def = flow.checks?.[cid] || {};
         const skipped = def.skipIfEmpty && !renderTemplate(def.command, run);
         const pass = skipped ? false : Math.random() > 0.3;
-        return { id: cid, label: def.label || cid, pass, skipped, ms: skipped ? 0 : 2000 + Math.round(Math.random() * 6000), detail: skipped ? 'skipped: command is empty' : pass ? `$ ${renderTemplate(def.command, run) || '(llm)'}\n\n  ok` : `$ ${renderTemplate(def.command, run) || '(llm)'}\n\n  1 failing` };
+        const type = def.type || 'shell';
+        return { id: cid, label: def.label || cid, type, verifies: type === 'shell' || type === 'git-clean' ? 'workspace' : 'message', pass, skipped, ms: skipped ? 0 : 2000 + Math.round(Math.random() * 6000), detail: skipped ? 'skipped: command is empty' : pass ? `$ ${renderTemplate(def.command, run) || '(llm)'}\n\n  ok` : `$ ${renderTemplate(def.command, run) || '(llm)'}\n\n  1 failing` };
       });
       pushHistory(run, { step: st.id, role: st.role, sessionId: run.bindings[st.role], event: 'checks', checks, retry: true, note: 'manual retry' });
       log(`run ${run.id}: re-ran ${checks.length} check(s) on ${st.id}`);

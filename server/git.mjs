@@ -241,6 +241,23 @@ export function inspectTreeSync(root, t) {
 }
 
 /**
+ * What a command check ran against, read without changing anything: the HEAD commit, and a
+ * fingerprint of the working tree (HEAD, the status list, staged and unstaged line counts per
+ * file), so two captures around a command tell whether the tree changed while it ran. Outside a
+ * Git repository, or when git does not answer in time, every field is null.
+ */
+export function workspaceProvenanceSync(cwd) {
+  const run = (args) => { try { return execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }).toString(); } catch { return null; } };
+  const inside = run(['rev-parse', '--is-inside-work-tree']);
+  if (!inside || inside.trim() !== 'true') return { commit: null, fingerprint: null, dirty: null };
+  const commit = (run(['rev-parse', '--verify', '--quiet', 'HEAD']) || '').trim() || null;
+  const status = run(['status', '--porcelain', '--untracked-files=normal']) || '';
+  const parts = [commit || '', status, commit ? run(['diff', '--numstat']) || '' : '', commit ? run(['diff', '--cached', '--numstat']) || '' : ''];
+  const fingerprint = crypto.createHash('sha256').update(parts.join('\0')).digest('hex').slice(0, 16);
+  return { commit, fingerprint, dirty: status.split('\n').filter(Boolean).length };
+}
+
+/**
  * The real path of `p`, following symlinks; for a path that does not exist (yet, or any more), its
  * nearest existing ancestor is resolved and the rest appended, so planned and removed trees compare too.
  */

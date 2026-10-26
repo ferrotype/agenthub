@@ -240,21 +240,48 @@ export function inspectTreeSync(root, t) {
   return { branch, path: fs.existsSync(t.path), registered };
 }
 
+const PROVENANCE_MAX_PATHS = 5000; // changed and untracked files hashed per capture; beyond that the tree is reported unknown, not clean
+
+/** The entries of `git status --porcelain=v1 -z`: [{ code, path }], a rename's old path consumed with its entry. */
+function parseStatusZ(text) {
+  const tokens = text.split('\0');
+  const entries = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (!t) continue;
+    const code = t.slice(0, 2); const p = t.slice(3);
+    if (code[0] === 'R' || code[0] === 'C') i += 1; // the original path follows as its own token
+    entries.push({ code, path: p });
+  }
+  return entries;
+}
+
 /**
- * What a command check ran against, read without changing anything: the HEAD commit, and a
- * fingerprint of the working tree (HEAD, the status list, staged and unstaged line counts per
- * file), so two captures around a command tell whether the tree changed while it ran. Outside a
- * Git repository, or when git does not answer in time, every field is null.
+ * What a command check ran against, read without changing anything: the HEAD commit, how many
+ * entries `git status` lists, and a fingerprint of the working tree sensitive to content — HEAD,
+ * the status entries, the index (every tracked file's staged blob) and the blob hash of each
+ * changed or untracked file as it is on disk — so two captures around a command tell whether
+ * anything changed while it ran, including an edit that keeps a file's line count. Outside a Git
+ * repository every field is null; inside one, a read that fails, times out or overflows leaves
+ * `fingerprint` and `dirty` null (unknown), never an empty "clean" capture.
  */
 export function workspaceProvenanceSync(cwd) {
-  const run = (args) => { try { return execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }).toString(); } catch { return null; } };
-  const inside = run(['rev-parse', '--is-inside-work-tree']);
+  const git = (args, input) => { try { return execFileSync('git', args, { cwd, input, stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'ignore'], timeout: 8000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }).toString(); } catch { return null; } };
+  const inside = git(['rev-parse', '--is-inside-work-tree']);
   if (!inside || inside.trim() !== 'true') return { commit: null, fingerprint: null, dirty: null };
-  const commit = (run(['rev-parse', '--verify', '--quiet', 'HEAD']) || '').trim() || null;
-  const status = run(['status', '--porcelain', '--untracked-files=normal']) || '';
-  const parts = [commit || '', status, commit ? run(['diff', '--numstat']) || '' : '', commit ? run(['diff', '--cached', '--numstat']) || '' : ''];
-  const fingerprint = crypto.createHash('sha256').update(parts.join('\0')).digest('hex').slice(0, 16);
-  return { commit, fingerprint, dirty: status.split('\n').filter(Boolean).length };
+  const commit = (git(['rev-parse', '--verify', '--quiet', 'HEAD']) || '').trim() || null; // null in an unborn repository
+  const unknown = { commit, fingerprint: null, dirty: null };
+  const status = git(['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+  if (status == null) return unknown;
+  const entries = parseStatusZ(status);
+  const index = git(['ls-files', '-s', '-z']);
+  if (index == null) return unknown;
+  const files = entries.map((e) => e.path).filter((p) => { try { return fs.lstatSync(path.join(cwd, p)).isFile(); } catch { return false; } });
+  if (files.length > PROVENANCE_MAX_PATHS || files.some((p) => p.includes('\n'))) return unknown;
+  const blobs = files.length ? git(['hash-object', '--stdin-paths'], `${files.join('\n')}\n`) : '';
+  if (blobs == null) return unknown;
+  const fingerprint = crypto.createHash('sha256').update([commit || '', status, index, blobs].join('\0')).digest('hex').slice(0, 16);
+  return { commit, fingerprint, dirty: entries.length };
 }
 
 /**

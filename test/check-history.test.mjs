@@ -72,3 +72,72 @@ test('outside a Git repository a command check records null provenance fields, n
     assert.equal(openOf(r).length, 0);
   } finally { await H.stop(); }
 });
+
+// ------------------------------------------------------------------ the fingerprint itself (no hub process)
+import os from 'node:os';
+import { workspaceProvenanceSync } from '../server/git.mjs';
+
+test('workspace fingerprint: sensitive to a tracked edit of equal length, a rewritten untracked file and staged content; stable otherwise; unknown (null) when git cannot read the tree', () => {
+  const repo = makeRepo(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-prov-')));
+  const g = (args) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
+  try {
+    fs.writeFileSync(path.join(repo, 'tracked.txt'), '1\n'); g(['add', '-A']); g(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'tracked']);
+    const head = g(['rev-parse', 'HEAD']).toString().trim();
+    const clean = workspaceProvenanceSync(repo);
+    assert.deepEqual({ commit: clean.commit, dirty: clean.dirty }, { commit: head, dirty: 0 });
+    assert.match(clean.fingerprint, /^[0-9a-f]{16}$/);
+    assert.equal(workspaceProvenanceSync(repo).fingerprint, clean.fingerprint, 'stable across captures');
+    fs.writeFileSync(path.join(repo, 'tracked.txt'), '2\n');
+    const edited = workspaceProvenanceSync(repo);
+    assert.notEqual(edited.fingerprint, clean.fingerprint); assert.equal(edited.dirty, 1);
+    fs.writeFileSync(path.join(repo, 'tracked.txt'), '3\n');
+    const sameLength = workspaceProvenanceSync(repo);
+    assert.notEqual(sameLength.fingerprint, edited.fingerprint, 'same line count, other content'); assert.equal(sameLength.dirty, 1);
+    fs.writeFileSync(path.join(repo, 'untracked.txt'), 'a\n');
+    const added = workspaceProvenanceSync(repo);
+    assert.notEqual(added.fingerprint, sameLength.fingerprint); assert.equal(added.dirty, 2);
+    fs.writeFileSync(path.join(repo, 'untracked.txt'), 'b\n');
+    const rewritten = workspaceProvenanceSync(repo);
+    assert.notEqual(rewritten.fingerprint, added.fingerprint, 'an existing untracked file with other content'); assert.equal(rewritten.dirty, 2);
+    g(['add', 'tracked.txt']);
+    const staged = workspaceProvenanceSync(repo);
+    assert.notEqual(staged.fingerprint, rewritten.fingerprint, 'the index counts'); assert.equal(staged.dirty, 2);
+    assert.equal(workspaceProvenanceSync(repo).fingerprint, staged.fingerprint, 'stable again');
+    fs.mkdirSync(path.join(repo, 'with space')); fs.writeFileSync(path.join(repo, 'with space', 'x y.txt'), 'q\n');
+    const spaced = workspaceProvenanceSync(repo);
+    assert.notEqual(spaced.fingerprint, staged.fingerprint); assert.equal(spaced.dirty, 3, 'paths with spaces are entries like any other');
+    // A read that fails inside the repository: unknown, not clean.
+    fs.writeFileSync(path.join(repo, '.git', 'index'), 'not an index');
+    const broken = workspaceProvenanceSync(repo);
+    assert.deepEqual(broken, { commit: head, fingerprint: null, dirty: null });
+    assert.deepEqual(workspaceProvenanceSync(path.join(repo, '..')), { commit: null, fingerprint: null, dirty: null }, 'outside a repository');
+  } finally { fs.rmSync(repo, { recursive: true, force: true }); }
+});
+
+test('changes during a check are detected by content, and an unreadable tree is recorded as unknown, never as unchanged', async () => {
+  const H = await startHub();
+  try {
+    const repo = makeRepo(path.join(H.tmp, 'repo'));
+    const g = (args) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
+    fs.writeFileSync(path.join(repo, 'tracked.txt'), '1\n'); g(['add', '-A']); g(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'tracked']);
+    fs.writeFileSync(path.join(repo, 'tracked.txt'), '2\n'); // already modified before the checks run
+    fs.writeFileSync(path.join(repo, 'untracked.txt'), 'a\n'); // already present, untracked
+    const broken = makeRepo(path.join(H.tmp, 'broken'));
+    fs.writeFileSync(path.join(broken, '.git', 'index'), 'not an index');
+    const defs = {
+      sameLength: { type: 'shell', label: 'Rewrites a modified file', command: 'echo 3 > tracked.txt', cwd: repo },
+      untracked: { type: 'shell', label: 'Rewrites an untracked file', command: 'echo b > untracked.txt', cwd: repo },
+      quiet: { type: 'shell', label: 'Changes nothing', command: 'true', cwd: repo },
+      unreadable: { type: 'shell', label: 'Runs where git cannot read', command: 'true', cwd: broken },
+    };
+    const { run, I } = await setup(H, flow('ch-c', ['sameLength', 'untracked', 'quiet', 'unreadable'], defs));
+    const r = await answer(H, run.id, I, 'implement', 'implemented', checksDone(1));
+    const [sameLength, untracked, quiet, unreadable] = r.history.find((h) => h.event === 'checks').checks;
+    assert.equal(sameLength.pass, true); assert.equal(sameLength.provenance.dirty, 2);
+    assert.equal(sameLength.provenance.changedDuring, true, 'a tracked file rewritten with the same line count');
+    assert.equal(untracked.provenance.changedDuring, true, 'an untracked file rewritten in place');
+    assert.equal(quiet.provenance.changedDuring, false);
+    assert.deepEqual({ commit: typeof unreadable.provenance.commit, fingerprint: unreadable.provenance.fingerprint, dirty: unreadable.provenance.dirty, changedDuring: unreadable.provenance.changedDuring }, { commit: 'string', fingerprint: null, dirty: null, changedDuring: null }, 'an incomplete capture is unknown');
+    assert.equal(openOf(r).length, 0);
+  } finally { await H.stop(); }
+});

@@ -156,6 +156,65 @@ test('start-run wizard can still bind existing live sessions', { skip: skipNote 
   await page.getByText(/Run started/).first().waitFor();
 }));
 
+test('start-run wizard lists inactive sessions as selectable, labelled as needing a resume, with delivery guidance', { skip: skipNote }, async () => {
+  // Its own mock: the run it starts must not change the shared mock other tests search.
+  const port = await freePort();
+  const own = spawn(process.execPath, [path.join(ROOT, 'ui', 'mock', 'server.mjs'), '--port', String(port), '--still'], { stdio: 'ignore' });
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    for (let i = 0; i < 100; i++) { try { if ((await fetch(`${base}/healthz`)).ok) break; } catch { /* not yet */ } await sleep(100); }
+    await withPage(base, '#/overview', (page) => inactivePicker(page, base));
+  } finally { own.kill('SIGKILL'); }
+});
+
+async function inactivePicker(page, base) {
+  const st = await (await fetch(`${base}/api/state`)).json();
+  const inactive = st.sessions.find((x) => x.status === 'ended' && !x.run && x.agent === 'codex');
+  const live = st.sessions.find((x) => x.status !== 'ended' && !x.run);
+  assert.ok(inactive && live, 'mock has an unbound ended Codex session and an unbound live one');
+  await page.getByRole('button', { name: /Start a run/ }).first().click();
+  const dlg = page.locator('[role=dialog]');
+  await dlg.waitFor();
+  await pickFlow(dlg, 'relay');
+  await dlg.locator('label:has(#rm-left-existing)').click();
+  const pick = dlg.locator('#rb-left');
+  await pick.waitFor();
+  // Visible and labelled honestly, in its own group after the live sessions.
+  const groups = await pick.locator('optgroup').evaluateAll((els) => els.map((g) => ({ label: g.label, ids: [...g.querySelectorAll('option')].map((o) => o.value), texts: [...g.querySelectorAll('option')].map((o) => o.textContent) })));
+  assert.deepEqual(groups.map((g) => g.label), ['Live', 'Inactive: needs resume']);
+  assert.ok(groups[0].ids.includes(live.id)); assert.ok(!groups[0].ids.includes(inactive.id));
+  const text = groups[1].texts[groups[1].ids.indexOf(inactive.id)];
+  assert.match(text, /Dependency audit \(inactive, needs resume · last active /);
+  assert.doesNotMatch(text, /working|idle/i, 'not presented as working or idle');
+  assert.equal(await pick.locator(`option[value="${inactive.id}"]`).isDisabled(), false, 'selectable');
+  await pick.selectOption(inactive.id);
+  assert.equal(await pick.inputValue(), inactive.id);
+  const guide = dlg.locator('.role-inactive');
+  await guide.waitFor();
+  // Compact: a short visible status; the command, folder and end reason are collapsed by default.
+  assert.equal((await guide.locator('.role-inactive-status').innerText()).trim(), 'Inactive — resume this chat to receive flow instructions.');
+  const details = guide.locator('details.role-inactive-details');
+  assert.equal(await details.getAttribute('open'), null, 'resume details start collapsed');
+  const cmd = `codex resume ${inactive.id.split(':')[1]}`;
+  assert.equal(await details.getByText(cmd).isVisible(), false, 'the command is hidden until expanded');
+  await details.locator('summary').click();
+  await details.getByText(cmd).waitFor();
+  const d = await details.innerText();
+  assert.match(d, /In folder/); assert.match(d, /Ended/);
+  assert.match(d, /delivered only when this same session resumes/); assert.match(d, /never resumes or forks it/);
+  assert.equal(await dlg.locator('.wiz-notes', { hasText: 'inactive' }).count(), 0, 'not repeated in the wizard notes');
+  await dlg.locator('label:has(#rm-right-existing)').click();
+  await dlg.locator('#rb-right').waitFor();
+  await dlg.locator('#rb-right').selectOption(live.id);
+  await dlg.locator('.dlg-foot-note', { hasText: 'its prompt is queued for the left until you resume that session' }).waitFor();
+  assert.equal(await dlg.locator('#rb-right').inputValue(), live.id);
+  assert.equal(await dlg.locator('.role-inactive').count(), 1, 'only the inactive binding shows resume guidance');
+  const required = dlg.locator('textarea[required], input[type=text][required]');
+  for (let i = 0; i < await required.count(); i++) await required.nth(i).fill('ui test task');
+  await submitWizard(page, dlg);
+  await page.getByText(/Run started/).first().waitFor();
+}
+
 test('send-to dialog and the conversation composer deliver messages', { skip: skipNote }, async () => withPage(mockBase, '#/overview', async (page) => {
   await page.getByTitle('Send a message to any live session').click();
   const dlg = page.locator('[role=dialog]');
@@ -626,7 +685,9 @@ test('real hub: a registered desktop role shows the model its session reports, a
       assert.match(await details.innerText(), /Requested folder/);
       assert.ok((await details.innerText()).includes(actual));
       assert.ok((await details.innerText()).includes(H.tmp));
-      await H.hook('codex', 'desk', 'UserPromptSubmit', { prompt: 'working in subfolder', cwd: `${H.tmp}/wp-site/src`, model: 'gpt-desk-model' });
+      // A real subfolder of the requested one (hooks report the shell's actual directory).
+      const sub = path.join(H.tmp, 'wp-site', 'src'); fs.mkdirSync(sub, { recursive: true });
+      await H.hook('codex', 'desk', 'UserPromptSubmit', { prompt: 'working in subfolder', cwd: sub, model: 'gpt-desk-model' });
       await row.getByText('Folder differs', { exact: true }).waitFor({ state: 'hidden' });
       assert.equal(await strip.getByText('Folder differs', { exact: true }).count(), 0);
       await H.hook('codex', 'desk', 'UserPromptSubmit', { prompt: 'folder confirmed', cwd: `${H.tmp}/`, model: 'gpt-desk-model' });

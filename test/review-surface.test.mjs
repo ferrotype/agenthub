@@ -62,7 +62,12 @@ test('review context: subdirectory scope, separate roles, validation, bounded la
     const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: 'claude:sc-i', reviewer: 'codex:sc-r' }, params: { task: 'Scope review' } })).body;
     const url = `/api/runs/${run.id}`;
     const diff = (await H.api(`${url}/diff`)).body;
-    assert.equal(diff.cwd, work); assert.equal(diff.sessionId, 'claude:sc-i');
+    // The hub reads the role's real directory: on macOS the temp dir is /var/folders/… → /private/var/folders/….
+    const realWork = fs.realpathSync(work);
+    assert.equal(diff.cwd, realWork); assert.equal(diff.sessionId, 'claude:sc-i');
+    // Either spelling of the recorded workspace identifies it; a sibling with the same prefix does not.
+    for (const cwd of [work, realWork]) assert.equal((await H.api(`${url}/diff?cwd=${encodeURIComponent(cwd)}`)).status, 200, cwd);
+    assert.equal((await H.api(`${url}/diff?cwd=${encodeURIComponent(`${work}-sibling`)}`)).body.code, 'workspace_changed');
     assert.match(diff.diff, /\+staged/); assert.match(diff.diff, /\+unstaged/);
     assert.doesNotMatch(JSON.stringify(diff), /PARENT-SECRET|README|outside.txt|work\/code.js/);
     assert.deepEqual(diff.files, ['code.js']); assert.ok(diff.untracked.includes('new.txt'));

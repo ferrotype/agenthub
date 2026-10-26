@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { startHub, makeRepo } from './helpers.mjs';
+import { canonicalPath } from '../server/git.mjs';
 
 test('launched roles keep checks, prompt paths and review context in their launch workspace after shell cd', async () => {
   const H = await startHub();
@@ -92,4 +94,63 @@ test('launched roles keep checks, prompt paths and review context in their launc
     assert.equal(session.messages.find(m => m.id === redelivered.id).meta.from, sid, 'the repeated prompt retains its sender provenance');
     assert.equal((await H.api('/api/state')).body.alerts.some(a => a.key?.startsWith('workspace-gate:' + run.id) && !a.resolved), false);
   } finally { await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); }
+});
+
+test('desktop workspace containment compares canonical paths, including descendants that do not exist yet', async () => {
+  const H = await startHub();
+  try {
+    // H.tmp lives under os.tmpdir(): on macOS /var/folders/… whose real path is /private/var/folders/….
+    const repo = makeRepo(path.join(H.tmp, 'desk-requested'));
+    fs.mkdirSync(path.join(repo, 'nested'));
+    const outside = path.join(H.tmp, 'desk-outside'); fs.mkdirSync(outside);
+    const alias = path.join(H.tmp, 'desk-alias'); fs.symlinkSync(repo, alias);
+    const escape = path.join(repo, 'escape'); fs.symlinkSync(outside, escape);
+    // A link to a folder one level down outside: `link/..` is that folder's real parent, not the requested tree.
+    fs.mkdirSync(path.join(outside, 'child'));
+    const up = path.join(repo, 'up'); fs.symlinkSync(path.join(outside, 'child'), up);
+    const run = (await H.api('/api/runs', { flowId: 'review-only', launch: { reviewer: { provider: 'codex-app', cwd: repo } } })).body;
+    const prompt = new URL(run.launch.reviewer.url).searchParams.get('prompt');
+    await H.hook('codex', 'desk-canon', 'UserPromptSubmit', { prompt, cwd: repo });
+    await H.until((s) => s.runs.find((r) => r.id === run.id)?.status === 'running');
+    const cases = [
+      [repo, true], [fs.realpathSync(repo), true], [`${repo}/`, true],
+      [path.join(repo, 'nested'), true], [path.join(alias, 'nested'), true],
+      // Not created yet: compared through the nearest existing ancestor, never as a raw string.
+      [path.join(repo, 'wp-site', 'src'), true], [path.join(fs.realpathSync(repo), 'wp-site', 'src'), true], [path.join(alias, 'later'), true],
+      [`${repo}-sibling`, false], [path.join(`${repo}-sibling`, 'src'), false], [outside, false],
+      [escape, false], [path.join(escape, 'missing'), false],
+      // `..` after a symlink follows the link first (as the shell's physical cwd does), existing or missing beyond it.
+      [`${up}/..`, false], [`${up}/../missing`, false], [`${up}/../missing/deeper`, false], [`${up}/../child`, false],
+      [`${up}/../../desk-requested`, true], [`${repo}/nested/..`, true], [`${repo}/nested/../not-yet`, true], [`${alias}/nested/../later`, true],
+    ];
+    for (const [cwd, matches] of cases) {
+      await H.hook('codex', 'desk-canon', 'UserPromptSubmit', { prompt: `in ${cwd}`, cwd });
+      const ws = (await H.api('/api/sessions/codex:desk-canon')).body.launchWorkspace;
+      assert.equal(ws?.matches, matches, `${cwd} → ${JSON.stringify(ws)}`);
+      assert.equal(ws.requested, repo, 'the requested folder is reported as given');
+      // The same comparison guards the review source: a mismatch is refused, never read.
+      if (!matches) assert.equal((await H.api(`/api/runs/${run.id}/diff?role=reviewer`)).body.code, 'workspace_mismatch', cwd);
+    }
+    await H.api(`/api/runs/${run.id}/stop`, {});
+  } finally { await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); }
+});
+
+test('canonicalPath follows symlinks before applying .., keeping only a missing tail as written', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-canon-')));
+  try {
+    fs.mkdirSync(path.join(root, 'req', 'nested'), { recursive: true }); fs.mkdirSync(path.join(root, 'outside', 'child'), { recursive: true });
+    fs.symlinkSync(path.join(root, 'outside', 'child'), path.join(root, 'req', 'link'));
+    const alias = path.join(path.dirname(root), `${path.basename(root)}-alias`); fs.symlinkSync(root, alias);
+    for (const native of [false, true]) {
+      const c = (p) => canonicalPath(p, { native });
+      assert.equal(c(path.join(root, 'req', 'link')), path.join(root, 'outside', 'child'));
+      assert.equal(c(`${root}/req/link/..`), path.join(root, 'outside'), 'existing: the link target\'s parent');
+      assert.equal(c(`${root}/req/link/..`), fs.realpathSync.native(`${root}/req/link/..`), 'agrees with realpath(3) for an existing path');
+      assert.equal(c(`${root}/req/link/../missing/x`), path.join(root, 'outside', 'missing', 'x'), 'missing beyond ..');
+      assert.equal(c(`${alias}/req/nested/../not-yet`), path.join(root, 'req', 'not-yet'), 'alias + .. + missing');
+      assert.equal(c(`${alias}/req/link/../nested`), path.join(root, 'outside', 'nested'), 'not the lexical req/nested');
+      assert.equal(c(`${alias}/req/link/../../req`), path.join(root, 'req'), 'two levels up from the target');
+    }
+    fs.unlinkSync(alias);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

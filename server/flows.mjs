@@ -12,7 +12,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { detectTestCommand, planWorkspace, createPlannedWorktrees, inspectTreeSync, retainedTrees } from './git.mjs';
+import { detectTestCommand, planWorkspace, createPlannedWorktrees, inspectTreeSync, retainedTrees, canonicalPath } from './git.mjs';
 import { normalizeLaunch, launchCommand, readyPrompt, startProcess, newLaunchId, newUuid, killGroup, alive, commandOf, logTail, desktopLink, launchToken } from './launch.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -28,8 +28,12 @@ const HISTORY_MESSAGE_MAX = 20_000; // a history `message` entry is clipped to t
 const conflict = (msg) => Object.assign(new Error(msg), { status: 409 });
 const badRequest = (msg) => Object.assign(new Error(msg), { status: 400 });
 
-/** The identity of a working directory: its real path when it exists. */
-function canonicalDir(p) { if (!p) return ''; try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } }
+/**
+ * The identity of a working directory: its real path, resolving the nearest existing ancestor of a
+ * path that does not exist (yet), so a missing descendant of a symlinked folder (/var → /private/var)
+ * still compares as inside it.
+ */
+function canonicalDir(p) { return p ? canonicalPath(p, { native: true }) : ''; }
 export const SCHEMAS = loadSchemas();
 export const BLUEPRINTS = loadBlueprints();
 
@@ -262,7 +266,9 @@ export class FlowEngine {
       if (!sid) throw Object.assign(new Error(`role ${role} is not bound to a session (bind one, or launch a fresh session for it)`), { status: 400 });
       if (typeof sid !== 'string' || !Object.hasOwn(this.hub.sessions, sid)) throw Object.assign(new Error(`unknown session ${sid}`), { status: 400 });
       const s = this.hub.sessions[sid];
-      if (s.status === 'ended') throw Object.assign(new Error(`session ${sid} has ended`), { status: 400 });
+      // An ended (inactive) session can hold a role: its instruction is queued until the same session resumes.
+      // Helper threads are not conversations and never resume as one.
+      if (s.helper) throw Object.assign(new Error(`session ${sid} is a ${s.helperKind || 'helper'} thread, not a conversation; it cannot hold a role`), { status: 400 });
       const other = this.runOf(sid);
       if (other) throw Object.assign(new Error(`${sid} is already in run ${other.id}`), { status: 409 });
       clean[role] = sid;
@@ -304,6 +310,11 @@ export class FlowEngine {
     });
     this.runs[run.id] = run;
     for (const sid of Object.values(bindings)) { const s = this.hub.sessions[sid]; if (s) { s.runId = run.id; delete s.completionReply; } }
+    for (const [role, sid] of Object.entries(bindings)) {
+      if (this.hub.sessions[sid]?.status !== 'ended') continue;
+      this.history(run, { event: 'bound-inactive', role, sessionId: sid, note: `${sid} is inactive: its instructions are queued until that same session resumes` });
+      this.hub.log(`run ${run.id}: ${role}=${sid} is inactive; its instructions wait until it resumes`);
+    }
     const cast = [...Object.entries(bindings).map(([r, s]) => `${r}=${s}`), ...freshRoles.map((r) => `${r}=fresh ${fresh[r].provider}`)].join(', ');
     if (!freshRoles.length) {
       this.hub.log(`run ${run.id}: ${flowId} started with ${cast}`);
@@ -385,7 +396,7 @@ export class FlowEngine {
         session.launch = { runId: run.id, role, provider: L.provider, ready: false };
         session.requestedModel = L.model || null; // what the run asked for; `model` is what the session reports
         if (L.assisted) session.requestedModel = null;
-        if (!session.name) { session.name = `${run.flow.roles?.[role]?.label || role} · run ${run.id}`; session.nameSource = 'launch'; }
+        if (!session.name) { session.name = `${run.flow.roles?.[role]?.label || role} · run ${run.id}`; session.nameSource = 'launch'; session.nameSetAt = Date.now(); }
         this.hub.db?.bind(run.id, role, session.id, { launched: true });
         this.history(run, { event: 'registered', role, sessionId: session.id, note: `${L.provider} registered after ${((L.registeredAt - (L.startedAt || L.registeredAt)) / 1000).toFixed(1)} s` });
         this.hub.log(`run ${run.id}: ${role} registered as ${session.id}`);

@@ -98,9 +98,11 @@ test('review workspace: source switching, durable drafts, keep/drop/edit/add, pa
     const provenance = source.locator('.review-provenance');
     assert.equal(await provenance.getAttribute('open'), null, 'exact workspace details start collapsed');
     assert.match(await provenance.locator('summary').innerText(), /Implementer.*review-ui.*main/);
-    assert.doesNotMatch(await source.innerText(), /\/private\/tmp\//, 'absolute scope is not printed by default');
+    // The provenance names the directory the hub actually read: the real path of the session's folder.
+    const realRepo = fs.realpathSync(repo);
+    assert.ok(!(await source.innerText()).includes(realRepo), 'absolute scope is not printed by default');
     await provenance.locator('summary').focus(); await page.keyboard.press('Enter');
-    assert.equal(await provenance.locator('dd').first().innerText(), repo);
+    assert.equal(await provenance.locator('dd').first().innerText(), realRepo);
     assert.match(await provenance.innerText(), /claude:ws-i/);
     await page.keyboard.press('Enter');
     await card('r1').getByRole('button', { name: 'Edit', exact: true }).click();

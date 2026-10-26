@@ -241,18 +241,24 @@ export function inspectTreeSync(root, t) {
 }
 
 /**
- * The real path of `p`, following symlinks; for a path that does not exist (yet, or any more), its
- * nearest existing ancestor is resolved and the rest appended, so planned and removed trees compare too.
+ * The real path of `p`, following symlinks the way the filesystem does: components are resolved left
+ * to right and `..` applies to the real parent of what precedes it (`link/..` is the link target's
+ * parent, never collapsed away lexically). A component that does not exist (yet, or any more) and
+ * everything after it is kept as written, so planned, removed and not-yet-created paths compare too.
  */
-export function canonicalPath(p) {
-  const abs = path.resolve(String(p || ''));
-  let head = abs; const rest = [];
-  for (;;) {
-    try { return path.join(fs.realpathSync(head), ...rest); } catch { /* not there: try its parent */ }
-    const parent = path.dirname(head);
-    if (parent === head) return abs;
-    rest.unshift(path.basename(head)); head = parent;
+export function canonicalPath(p, { native = false } = {}) {
+  const real = native ? fs.realpathSync.native : fs.realpathSync;
+  const raw = String(p || '');
+  // Not path.resolve: it would collapse `..` before the symlinks in front of it are followed.
+  const parts = (path.isAbsolute(raw) ? raw : `${process.cwd()}${path.sep}${raw}`).split(path.sep);
+  let cur = real(path.sep);
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') { cur = path.dirname(cur); continue; }
+    const next = path.join(cur, part);
+    try { cur = real(next); } catch { cur = next; } // missing (or unreadable): kept as written
   }
+  return cur;
 }
 const leftSomething = (r) => !!(r && (r.branch || r.path || r.registered));
 

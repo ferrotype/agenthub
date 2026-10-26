@@ -60,3 +60,30 @@ test('first start after the rename migrates ~/.agent-hub to ~/.agenthub and leav
     assert.match(H.log(), /migrated .*\.agent-hub → .*\.agenthub/);
   } finally { await H.stop(); }
 });
+
+test('an instruction queued for an inactive bound session survives a restart and reaches the same session when it resumes', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-restart-inactive-'));
+  let H = await startHub({ home });
+  try {
+    await H.hook('codex', 'saved-chat', 'SessionStart', { source: 'startup' });
+    await H.hook('codex', 'saved-chat', 'SessionEnd', { reason: 'other' });
+    await H.hook('claude', 'live-rev', 'SessionStart', { source: 'startup' });
+    const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: 'codex:saved-chat', reviewer: 'claude:live-rev' }, params: { task: 'Task kept across restart' }, hold: false })).body;
+    assert.equal(run.status, 'running');
+    assert.equal((await H.api('/api/sessions/codex:saved-chat')).body.outbox.length, 1);
+    await H.stop();
+    H = await startHub({ home });
+    let s = (await H.api('/api/sessions/codex:saved-chat')).body;
+    assert.equal(s.status, 'ended'); assert.equal(s.run?.id, run.id);
+    assert.equal(s.outbox.length, 1); assert.match(s.outbox[0].text, /Task kept across restart/);
+    const resumed = await H.hook('codex', 'saved-chat', 'SessionStart', { source: 'resume' });
+    assert.match(resumed.body.hookSpecificOutput?.additionalContext || '', /Task kept across restart/);
+    s = (await H.api('/api/sessions/codex:saved-chat')).body;
+    assert.equal(s.status, 'idle'); assert.equal(s.outbox.length, 0);
+    await H.hook('codex', 'saved-chat', 'UserPromptSubmit', { prompt: 'continue' });
+    await H.hook('codex', 'saved-chat', 'Stop', { last_assistant_message: 'Done after restart and resume' });
+    const st = await H.until((x) => x.runs.find((r) => r.id === run.id)?.step === 'review');
+    assert.equal(st.runs.find((r) => r.id === run.id).step, 'review');
+    await H.api(`/api/runs/${run.id}/stop`, {});
+  } finally { await H.stop(); fs.rmSync(home, { recursive: true, force: true }); }
+});

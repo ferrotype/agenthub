@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { startHub, sleep } from './helpers.mjs';
 
 const RECENT = '01a1aaaa-0000-7000-8000-000000000001';
@@ -133,4 +134,110 @@ test('a persisted session whose rollout header turns out to be a sub-agent is hi
     assert.equal((await H.api(`/api/sessions/codex:${PERSISTED}`)).body.helperKind, 'guardian sub-agent');
     assert.match(H.log(), /guardian sub-agent thread; hidden/);
   } finally { await H.stop(); }
+});
+
+test('Codex index renames refresh index and legacy names on both sync paths, keep user names, never flip back, and persist', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-rename-'));
+  const fakeHome = path.join(home, 'HOME');
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-rename-cwd-'));
+  const LEG = '01a1abab-0000-7000-8000-000000000011'; // recent: renamed by discovery (syncCodexThreads) and syncRegistry
+  const USR = '01a1acac-0000-7000-8000-000000000012'; // named by hand in AgentHub
+  const OLDT = '01a1adad-0000-7000-8000-000000000013'; // outside the discovery window: only syncRegistry sees it
+  writeRollout(fakeHome, LEG, { cwd, originator: 'Codex Desktop', ageMs: 60_000, text: 'legacy' });
+  writeRollout(fakeHome, USR, { cwd, originator: 'Codex Desktop', ageMs: 60_000, text: 'user' });
+  writeRollout(fakeHome, OLDT, { cwd, originator: 'codex_exec', ageMs: 6 * 86_400_000, text: 'old' });
+  const indexFile = path.join(fakeHome, '.codex', 'session_index.jsonl');
+  let clock = Date.now() - 600_000;
+  const rename = (id, name, at = (clock += 1000)) => fs.appendFileSync(indexFile, JSON.stringify({ id, thread_name: name, updated_at: new Date(at).toISOString() }) + '\n');
+  rename(LEG, 'First title'); rename(USR, 'Index title');
+  const named = async (H, want, ms = 12_000) => {
+    const st = await H.until((s) => Object.entries(want).every(([id, name]) => s.sessions.find((x) => x.id === `codex:${id}`)?.name === name), ms);
+    for (const [id, name] of Object.entries(want)) assert.equal(st.sessions.find((x) => x.id === `codex:${id}`)?.name, name, id);
+    return st;
+  };
+  const renames = (H, id) => H.log().split('\n').filter((l) => l.includes(`codex:${id} renamed from the Codex index`)).length;
+
+  let H = await startHub({ home });
+  try {
+    await named(H, { [LEG]: 'First title', [USR]: 'Index title' });
+    await H.hook('codex', OLDT, 'SessionStart', { source: 'resume', cwd });
+    assert.equal((await H.api(`/api/sessions/codex:${USR}/name`, { name: 'My name' })).status, 200);
+    await sleep(400); // store debounce
+  } finally { await H.stop(); }
+  // A name recorded before names had a source (the old fill-only path): no nameSource, an outdated title.
+  const db = new DatabaseSync(path.join(home, 'hub', 'state.db'));
+  try {
+    const row = db.prepare('SELECT data FROM sessions WHERE id = ?').get(`codex:${LEG}`);
+    const data = JSON.parse(row.data); data.name = 'Legacy stale title'; delete data.nameSource; delete data.indexName; delete data.indexNameAt;
+    db.prepare('UPDATE sessions SET data = ? WHERE id = ?').run(JSON.stringify(data), `codex:${LEG}`);
+  } finally { db.close(); }
+
+  H = await startHub({ home });
+  const events = [];
+  const ac = new AbortController();
+  try {
+    const sse = await fetch(`${H.base}/events`, { signal: ac.signal });
+    (async () => { const dec = new TextDecoder(); try { for await (const c of sse.body) events.push(dec.decode(c)); } catch { /* aborted */ } })();
+    let st = await named(H, { [LEG]: 'First title', [USR]: 'My name' });
+    assert.equal(st.sessions.find((x) => x.id === `codex:${LEG}`).nameSource, 'index', 'a legacy name takes the index title and its source');
+    assert.equal(st.sessions.find((x) => x.id === `codex:${USR}`).nameSource, 'user');
+    // First rename in Codex: discovery and the registry pass both apply it once.
+    rename(LEG, 'Second title'); rename(USR, 'Index title 2'); rename(OLDT, 'Old thread renamed');
+    await named(H, { [LEG]: 'Second title', [USR]: 'My name', [OLDT]: 'Old thread renamed' });
+    // Second rename, then a line whose timestamp is older than the applied one: the newer title stays.
+    rename(LEG, 'Third title');
+    await named(H, { [LEG]: 'Third title' });
+    rename(LEG, 'Out-of-order older title', Date.now() - 3_600_000);
+    await sleep(6000); // more than a registry sync interval (5 s)
+    st = await named(H, { [LEG]: 'Third title', [USR]: 'My name', [OLDT]: 'Old thread renamed' }, 100);
+    assert.equal(renames(H, LEG), 3, 'legacy → first, → second, → third: each applied once, no flip-flop between the sync paths');
+    assert.equal(renames(H, USR), 0, 'a user name is never replaced');
+    assert.ok(events.join('').includes('"name":"Third title"'), 'the rename reached the UI as a session update');
+    // A SessionStart hook carrying an older title after the newer index title was applied: the index title comes back and stays.
+    await H.hook('codex', LEG, 'SessionStart', { source: 'resume', cwd, session_title: 'First title' });
+    assert.equal((await H.api(`/api/sessions/codex:${LEG}`)).body.name, 'First title');
+    st = await named(H, { [LEG]: 'Third title' });
+    assert.equal(st.sessions.find((x) => x.id === `codex:${LEG}`).nameSource, 'index');
+    await sleep(5500);
+    await named(H, { [LEG]: 'Third title' }, 100);
+    assert.equal(renames(H, LEG), 4, 'one correction back to the index title, then stable');
+    // A hand-set name survives a hook title too.
+    await H.hook('codex', USR, 'SessionStart', { source: 'resume', cwd, session_title: 'Hook title' });
+    assert.equal((await H.api(`/api/sessions/codex:${USR}`)).body.name, 'My name');
+    // Clearing the hand-set name hands the session back to the index.
+    await H.api(`/api/sessions/codex:${USR}/name`, { name: '' });
+    await named(H, { [USR]: 'Index title 2' });
+    await sleep(400);
+  } finally { ac.abort(); await H.stop(); }
+
+  // Restart: the refreshed names and the last applied titles persist; nothing is renamed again.
+  H = await startHub({ home });
+  try {
+    const st = await named(H, { [LEG]: 'Third title', [USR]: 'Index title 2', [OLDT]: 'Old thread renamed' });
+    await sleep(5500);
+    assert.equal(renames(H, LEG) + renames(H, USR) + renames(H, OLDT), 0, H.log());
+    assert.equal(st.sessions.find((x) => x.id === `codex:${OLDT}`).nameSource, 'index');
+  } finally { await H.stop(); fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(cwd, { recursive: true, force: true }); }
+});
+
+test('a launch label gives way to a Codex title recorded after the launch, never to an older one', async () => {
+  const H = await startHub();
+  const LAUNCHED = '01a1aeae-0000-7000-8000-000000000014';
+  const indexFile = path.join(H.fakeHome, '.codex', 'session_index.jsonl');
+  const title = (name, at) => fs.appendFileSync(indexFile, JSON.stringify({ id: LAUNCHED, thread_name: name, updated_at: new Date(at).toISOString() }) + '\n');
+  try {
+    title('Title from before the launch', Date.now() - 3_600_000);
+    const run = (await H.api('/api/runs', { flowId: 'review-only', launch: { reviewer: { provider: 'codex-app', cwd: H.tmp } } })).body;
+    const prompt = new URL(run.launch.reviewer.url).searchParams.get('prompt');
+    await H.hook('codex', LAUNCHED, 'UserPromptSubmit', { prompt });
+    await H.until((s) => s.runs.find((r) => r.id === run.id)?.status === 'running');
+    const label = (await H.api(`/api/sessions/codex:${LAUNCHED}`)).body;
+    assert.equal(label.nameSource, 'launch'); assert.match(label.name, new RegExp(`run ${run.id}`));
+    await sleep(5500); // a registry sync with the older index title
+    assert.equal((await H.api(`/api/sessions/codex:${LAUNCHED}`)).body.name, label.name, 'an index title older than the label does not replace it');
+    title('Renamed in Codex', Date.now());
+    const st = await H.until((s) => s.sessions.find((x) => x.id === `codex:${LAUNCHED}`)?.name === 'Renamed in Codex', 12_000);
+    assert.equal(st.sessions.find((x) => x.id === `codex:${LAUNCHED}`)?.nameSource, 'index');
+    await H.api(`/api/runs/${run.id}/stop`, {});
+  } finally { await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); }
 });

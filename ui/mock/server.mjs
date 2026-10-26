@@ -624,7 +624,17 @@ function recordMessage(s, kind, text, extra = {}) {
 const sim = { tick: 0, queue: [], phaseTicks: 0, restartAt: null, attentionToggleAt: 40 };
 
 function deliver(s, text, { kind = 'hub', meta = {} } = {}) {
-  if (s.status === 'ended') throw new HttpError(409, `${s.name || shortSid(s.id)} has ended; it can't receive messages`);
+  if (s.status === 'ended') {
+    if (!meta.runId) throw new HttpError(409, `${s.name || shortSid(s.id)} has ended; it can't receive messages`);
+    // Like the hub: a run's instruction for an inactive session waits until that same session resumes.
+    const m = { id: ++msgSeq, ts: now(), kind, text, direction: 'in', meta };
+    s.messages.push(m);
+    s.outbox.push({ id: m.id, text, transport: 'outbox-next-prompt', runId: meta.runId });
+    addAlert({ level: 'warn', sessionId: s.id, runId: meta.runId, title: `${s.agent} "${s.name || shortSid(s.id)}" is inactive — run ${meta.runId} waits for its next prompt`, detail: 'Resume this session with the same session ID to receive the queued message.' });
+    log(`→ ${shortSid(s.id)} queued (inactive): ${preview(text, 80)}`);
+    emitSession(s);
+    return 'outbox-next-prompt';
+  }
   let transport;
   if (s.held) { transport = 'stop-hook'; s.held = false; setStatus(s, 'working'); }
   else if (s.status === 'working') transport = 'outbox-at-stop';
@@ -770,7 +780,8 @@ function createRun({ flowId, bindings = {}, params = {}, hold, launch = {}, work
     if (!sid) throw new HttpError(400, `role "${role}" is not bound`);
     const s = sessions.get(sid);
     if (!s) throw new HttpError(400, `role "${role}": unknown session ${sid}`);
-    if (s.status === 'ended') throw new HttpError(400, `role "${role}": ${s.name || shortSid(sid)} has ended`);
+    // Like the hub: an ended (inactive) session may hold a role; its instructions wait until it resumes. Helpers may not.
+    if (s.helper) throw new HttpError(400, `role "${role}": ${s.name || shortSid(sid)} is a helper thread, not a conversation`);
     for (const r of runs.values()) if (r.status === 'running' && Object.values(r.bindings).includes(sid)) throw new HttpError(409, `${s.name || shortSid(sid)} is already in run ${r.id}`);
   }
   for (const [key, spec] of Object.entries(flow.params || {})) {

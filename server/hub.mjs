@@ -26,7 +26,7 @@ import { TaskSummaries } from './task-summaries.mjs';
 import { observedModel, modelCatalog } from './models.mjs';
 import { readTranscript, ingestTranscript, recordStopEntry } from './transcript.mjs';
 import { providers as launchProviders, which } from './launch.mjs';
-import { gitInfo, readClaudeRegistry, readCodexSessionNames, codexQueue, spawnSession, claudeTrusts, readCodexThreads, readRolloutMeta } from './adapters.mjs';
+import { gitInfo, readClaudeRegistry, readCodexIndex, codexQueue, spawnSession, claudeTrusts, readCodexThreads, readRolloutMeta } from './adapters.mjs';
 import { reviewContext } from './review-context.mjs';
 import { repoInfo, createWorktree, removeWorktree, repoRootOf, mainRootOf } from './git.mjs';
 
@@ -457,6 +457,30 @@ class Hub {
     if (item.type === 'final' && this.runs[item.runId]) s.completionReply = { runId: item.runId, messageId: item.id, promptHash: promptHash(deliveredText) };
   }
 
+  /**
+   * The latest title of a Codex thread in ~/.codex/session_index.jsonl: the authority for a Codex
+   * thread's name. Both discovery paths call this with the same index, and an index line older than
+   * the one already applied (by updated_at) is ignored, so a name never flips back. It replaces an
+   * index-sourced, hook (SessionStart title) or legacy unsourced name whenever they differ, and a
+   * launch label once Codex records a title after the label was set. A name set in AgentHub (user)
+   * and a helper's label are kept.
+   */
+  applyCodexIndexName(s, title, updatedAt = 0) {
+    if (s.agent !== 'codex') return false;
+    // An index line older than the title already applied: keep enforcing the newer title.
+    if (updatedAt < (s.indexNameAt || 0)) { title = s.indexName; updatedAt = s.indexNameAt; }
+    if (!title || typeof title !== 'string') return false;
+    const changed = title !== s.indexName || updatedAt !== s.indexNameAt;
+    s.indexName = title; s.indexNameAt = updatedAt;
+    if (s.name === title) { if (s.nameSource) return changed; s.nameSource = 'index'; return true; }
+    if (s.name && (s.nameSource === 'user' || s.helper)) return changed;
+    if (s.name && s.nameSource === 'launch' && !(updatedAt > (s.nameSetAt || 0))) return changed;
+    if (s.name) this.log(`${s.id} renamed from the Codex index: ${JSON.stringify(s.name)} → ${JSON.stringify(title)}`);
+    s.name = title; s.nameSource = 'index';
+    this.emit('session', s);
+    return true;
+  }
+
   /** Hide a session that is not a conversation of its own: an app helper fork or a sub-agent thread (Guardian review, spawned sub-thread, compaction). */
   markHelper(s, kind, { name = null, parent = null } = {}) {
     if (s.helper) return false;
@@ -667,7 +691,7 @@ class Hub {
     switch (key) {
       case 'sessionstart': {
         s.endedAt = null; s.endReason = null; s.source = input.source;
-        if (input.session_title) s.name = input.session_title;
+        if (input.session_title && s.nameSource !== 'user') { s.name = input.session_title; s.nameSource = 'hook'; }
         this.setStatus(s, 'idle');
         this.addMessage(s, { kind: 'event', text: `session start (${input.source || 'startup'})` });
         const ctx = [];
@@ -818,7 +842,6 @@ class Hub {
       if (!s) {
         s = this.upsert('codex', { session_id: t.id, cwd: t.cwd, transcript_path: t.file }, { fromRegistry: true, quiet: true });
         s.discovered = true; s.createdAt = t.startedAt; s.startedAt = t.startedAt; s.lastEventAt = t.lastActivityAt;
-        if (t.name) { s.name = t.name; s.nameSource = 'index'; }
         if (now() - t.lastActivityAt > STALE_MS) { s.status = 'ended'; s.endedAt = t.lastActivityAt; s.endReason = 'inactive'; }
         this.addMessage(s, { kind: 'event', text: `discovered in ~/.codex (${t.originator || 'unknown origin'}); transcript available, no hook event yet` });
         found += 1; changed = true;
@@ -826,7 +849,7 @@ class Hub {
       if (t.originator && !s.originator) { s.originator = t.originator; s.cliVersion = t.cliVersion; changed = true; }
       if (!s.transcriptPath) { s.transcriptPath = t.file; changed = true; }
       if (t.subagent && this.markHelper(s, t.subagentKind ? `${t.subagentKind} sub-agent` : 'sub-agent', { parent: t.parentThreadId })) changed = true;
-      if (t.name && !s.name) { s.name = t.name; s.nameSource = 'index'; changed = true; }
+      if (this.applyCodexIndexName(s, t.name, t.nameAt)) changed = true;
       if (!s.helper && (!s.model || s.modelSeenAt !== t.lastActivityAt)) { s.modelSeenAt = t.lastActivityAt; try { if (this.observeModel(s)) changed = true; } catch { /* unreadable */ } }
       // Activity without hooks (hooks not trusted yet, or an older thread resumed): keep it from going stale.
       if (!s.hookSeen && t.lastActivityAt > (s.lastEventAt || 0)) {
@@ -864,9 +887,10 @@ class Hub {
         if (s.status !== 'ended') { s.status = 'ended'; s.endedAt = now(); s.endReason = 'process gone'; this.releaseHold(s.id, null); changed = true; }
       }
     }
-    const names = readCodexSessionNames();
+    const index = readCodexIndex();
     for (const s of Object.values(this.sessions)) {
-      if (s.agent === 'codex' && !s.name && names.get(s.sessionId)) { s.name = names.get(s.sessionId); changed = true; }
+      const entry = s.agent === 'codex' ? index.get(s.sessionId) : null;
+      if (entry && this.applyCodexIndexName(s, entry.name, entry.updatedAt)) changed = true;
       // Sessions we cannot see a process for (Codex, simulations) go stale after STALE_MS without any hook event.
       if (s.status !== 'ended' && s.agent !== 'claude' && !this.holds.has(s.id) && !this.flows.runOf(s.id) && now() - (s.lastEventAt || 0) > STALE_MS) {
         s.status = 'ended'; s.endedAt = now(); s.endReason = 'stale (no events for a long time)'; this.releaseHold(s.id, null); changed = true;

@@ -256,3 +256,60 @@ test('bridge round trip over stdio with the MCP SDK client: tools, connect, prob
     await H.api(`/api/runs/${run.id}/stop`, {});
   } finally { try { await mcp?.close(); } catch { /* closed */ } await H.stop(); }
 });
+
+test('a completion retry after the role\'s next step opened returns the first receipt; before its probe a role completes nothing: its Stop is recorded and not routed, the API answers awaiting_connect', async () => {
+  const { H, client } = await hubWithCredential();
+  try {
+    const flow = { id: 'same-role-twice', name: 'Same role twice', roles: { a: { label: 'A' }, b: { label: 'B' } }, params: {}, checks: {},
+      steps: [{ id: 's1', role: 'a', prompt: 'First task', next: 's2' }, { id: 's2', role: 'a', prompt: 'Second task', next: 'end' }, { id: 'end', role: 'b', terminal: true }] };
+    assert.equal((await H.api(`/api/flows/${flow.id}`, flow, 'PUT')).status, 200);
+    for (const id of ['rt-a', 'rt-b']) await H.hook('claude', id, 'SessionStart', { source: 'startup' });
+    let r = await H.api('/api/runs', { flowId: flow.id, bindings: { a: 'claude:rt-a', b: 'claude:rt-b' }, artifacts: 'mcp' });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); const run = r.body;
+    assert.equal(run.awaiting?.stepId, 's1');
+    const token = tokenIn((await outboxOf(H, 'claude:rt-a'))[0].text); assert.ok(token);
+    // the role reads its enrollment handoff and replies without connecting: not the answer to s1
+    await H.hook('claude', 'rt-a', 'UserPromptSubmit', { prompt: 'Begin' });
+    await H.hook('claude', 'rt-a', 'Stop', { last_assistant_message: 'MCP tools are unavailable. I cannot connect.' });
+    await sleep(200);
+    let R0 = (await H.api(`/api/runs/${run.id}`)).body;
+    assert.equal(R0.status, 'running'); assert.equal(R0.step, 's1'); assert.equal(R0.awaiting?.role, 'a'); assert.equal(R0.execution.state, 'open'); assert.equal(R0.execution.step, 's1');
+    const nr = R0.history.find((h) => h.event === 'not-routed');
+    assert.ok(nr, 'the reply is recorded'); assert.equal(nr.role, 'a'); assert.match(nr.note, /MCP tools are unavailable/); assert.match(nr.note, /still held/);
+    assert.ok(!R0.history.some((h) => h.event === 'message' || h.event === 'routed'), 'nothing completed, nothing routed');
+    // connected but not probed: still nothing to complete, by Stop or by the API
+    r = await client('/api/mcp/connect', { token, requestId: 'c1' }); assert.equal(r.status, 200, JSON.stringify(r.body)); const hA = r.body.handle;
+    r = await client(`/api/runs/${run.id}/executions/current/complete`, { requestId: 'early', summary: 'Done before probing.' }, 'POST', hA);
+    assert.equal(r.status, 409); assert.equal(r.body.code, 'awaiting_connect'); assert.deepEqual(r.body.connection, { verified: false, awaiting: 's1' });
+    r = await client(`/api/runs/${run.id}/executions/${R0.execution.id}/complete`, { requestId: 'early2', summary: 'Done before probing.' }, 'POST', hA);
+    assert.equal(r.status, 409); assert.equal(r.body.code, 'awaiting_connect', 'the explicit execution id changes nothing');
+    await H.hook('claude', 'rt-a', 'Stop', { last_assistant_message: 'Connected; here is my work anyway.' });
+    await sleep(200);
+    R0 = (await H.api(`/api/runs/${run.id}`)).body;
+    assert.equal(R0.step, 's1'); assert.equal(R0.history.filter((h) => h.event === 'not-routed').length, 2); assert.equal(R0.execution.state, 'open');
+    // the probe releases the instruction; now the completion counts
+    r = await client('/api/mcp/probe', {}, 'POST', hA); assert.equal(r.status, 200, JSON.stringify(r.body));
+    let st = await H.until((s) => pendingCount(s, 'claude:rt-a') >= 1);
+    assert.equal(runOf(st, run.id).awaiting, null);
+    assert.ok((await outboxOf(H, 'claude:rt-a')).some((it) => /First task/.test(it.text)), 'the s1 prompt went out');
+    const first = await client(`/api/runs/${run.id}/executions/current/complete`, { requestId: 'finish-once', summary: 'First task completed' }, 'POST', hA);
+    assert.equal(first.status, 200, JSON.stringify(first.body)); assert.equal(first.body.repeated, undefined); assert.equal(first.body.receipt.step, 's1');
+    st = await H.until((s) => runOf(s, run.id)?.step === 's2');
+    const x2 = runOf(st, run.id).execution; assert.equal(x2.state, 'open'); assert.equal(x2.step, 's2'); assert.equal(x2.role, 'a'); assert.notEqual(x2.id, first.body.receipt.executionId);
+    // the same request again (its answer lost on the way back): the first receipt, and s2 stays open
+    const again = await client(`/api/runs/${run.id}/executions/current/complete`, { requestId: 'finish-once', summary: 'First task completed' }, 'POST', hA);
+    assert.equal(again.status, 200, JSON.stringify(again.body)); assert.equal(again.body.repeated, true); assert.equal(again.body.receipt.executionId, first.body.receipt.executionId); assert.equal(again.body.receipt.step, 's1');
+    await sleep(200);
+    R0 = (await H.api(`/api/runs/${run.id}`)).body;
+    assert.equal(R0.status, 'running'); assert.equal(R0.step, 's2'); assert.equal(R0.execution.id, x2.id); assert.equal(R0.execution.state, 'open');
+    assert.deepEqual(R0.history.filter((h) => h.event === 'message').map((h) => h.step), ['s1'], 'one completion, not two');
+    // a new request completes s2
+    r = await client(`/api/runs/${run.id}/executions/current/complete`, { requestId: 'finish-two', summary: 'Second task completed' }, 'POST', hA);
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.receipt.executionId, x2.id);
+    st = await H.until((s) => runOf(s, run.id)?.status === 'done');
+    assert.deepEqual(runOf(st, run.id).history.filter((h) => h.event === 'message').map((h) => [h.step, h.message]), [['s1', 'First task completed'], ['s2', 'Second task completed']]);
+    // once the run ended, the retry still answers with its receipt (the handle is gone with the run: by the owner's API)
+    r = await H.api(`/api/runs/${run.id}/executions/${first.body.receipt.executionId}/complete`, { requestId: 'finish-once', role: 'a', summary: 'First task completed' });
+    assert.equal(r.status, 200); assert.equal(r.body.repeated, true);
+  } finally { await H.stop(); }
+});

@@ -290,7 +290,15 @@ add` with the `user` or `local` scope, and the `project` scope (tracked
 its probe succeeds. `agenthub_snapshot_get` is listed and answers
 `snapshot_unavailable` until slice E. The role-scoped API is reachable by the
 hub's owner credential with a handle header too, which is how the hub's own
-tests exercise it.
+tests exercise it. The installed command names the hub home (`--home`) because
+a GUI client inherits no `AGENTHUB_HOME`, and `doctor` runs that command with
+no `AGENTHUB_*` variable at all; lines a user adds to the installed entry are
+kept through upgrades, and an entry whose command or args were changed by hand
+is a conflict (`--force` overrides). Until a role's probe succeeds nothing it
+says completes its step: such a Stop is recorded as `not-routed`, an API
+completion is refused (`awaiting_connect`), and a completion retry is matched
+to its receipt by `requestId` before the role's current execution is looked
+at, so a retry never completes the role's next step.
 
 ## 2. Review workspace and immutable evidence
 

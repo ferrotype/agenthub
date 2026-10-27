@@ -26,13 +26,14 @@ Commands
   agenthub mcp status --client <client> [options]   what is installed and whether the hub accepts it
   agenthub mcp doctor --client <client> [options]   status plus a live check of the installed bridge
   agenthub mcp uninstall --client <client> [options]
-  agenthub mcp serve [--profile <name>]             run the MCP bridge on stdio
+  agenthub mcp serve [--home <dir>] [--profile <name>]  run the MCP bridge on stdio
   agenthub artifact publish --file <json> --handle <handle> [--execution <id>] [--schema <id>] [--parent <id>] [--key <idempotency key>]
   agenthub help | version
 
 Clients: codex (CLI and the ChatGPT/Codex app share ~/.codex/config.toml), claude-code (claude mcp add; --scope user or local),
 claude-desktop (claude_desktop_config.json). Options: --scope user|local, --project <dir> (for local), --dry-run, --json,
---hub-url <url> (default http://127.0.0.1:4777), --home <dir> (default $AGENTHUB_HOME or ~/.agenthub).
+--hub-url <url> (default http://127.0.0.1:4777), --home <dir> (default $AGENTHUB_HOME or ~/.agenthub), --force (rewrite or
+remove an entry of ours that was changed by hand or carries lines of yours; never one this installer did not write).
 `;
 
 function fail(msg, code = 2) { process.stderr.write(`agenthub: ${msg}\n`); process.exit(code); }

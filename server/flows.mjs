@@ -795,6 +795,18 @@ export class FlowEngine {
     // whether the queue holds a step prompt, an owner note or a direct session message.
     if (hadQueuedInput || session.outbox?.length) { this.hub.log(`run ${run.id}: ${session.id} ended a turn before its queued input was delivered; not routed`); return null; }
     if (late) { this.hub.log(`run ${run.id}: ${session.id}'s turn was completed through the API; its Stop is not routed`); return null; }
+    // The step's instruction is still held until its role verifies its MCP connection: nothing has been asked of this
+    // session yet, so its turn (a report that the tools are missing, a reply to the enrollment handoff) answers nothing.
+    // It is recorded on the run; the hold for the instruction stands until the probe succeeds or the owner intervenes.
+    const x0 = this.currentExecution(run);
+    if (x0?.state === 'open' && this.awaitingConnect(run, x0)) {
+      const excerpt = message.length > 200 ? `${message.slice(0, 200)}…` : message;
+      const held = run.awaiting?.stepId === run.expecting.stepId;
+      this.history(run, { step: run.expecting.stepId, role: this.roleOf(run, session.id), sessionId: session.id, event: 'not-routed', execution: x0.id, note: `the ${this.roleOf(run, session.id) || 'session'} ended a turn before its MCP connection was verified; its reply is not the answer to "${run.expecting.stepId}" (${held ? 'the instruction is still held until its probe succeeds' : 'its enrollment was reissued: it must connect and probe again'}): ${JSON.stringify(excerpt)}` });
+      this.hub.log(`run ${run.id}: ${session.id} ended a turn while the instruction of "${run.expecting.stepId}" waits for its MCP connection; not routed`);
+      this.persistAll(); this.touch(run);
+      return null;
+    }
     if (this.routing.has(run.id)) { this.hub.log(`run ${run.id}: a turn is already being routed; ignoring a second Stop from ${session.id}`); return null; }
     const step = this.stepOf(run, run.expecting.stepId);
     if (this.workspaceStatus(run, session.id)?.matches === false) {
@@ -1014,6 +1026,20 @@ export class FlowEngine {
     return { executionId: x.id, runId: x.runId, step: x.step, role: x.role, state: x.state, completion: x.completion ? { by: x.completion.by, requestId: x.completion.requestId, at: x.completion.at, sessionId: x.completion.sessionId, artifactId: x.completion.artifactId || null, summary: x.completion.summary || null } : null, effects: x.effects ? { state: x.effects.state, ...(x.effects.route ? { route: x.effects.route } : {}), ...(x.effects.outcome ? { outcome: x.effects.outcome } : {}), ...(x.effects.why ? { why: x.effects.why } : {}) } : null };
   }
 
+  /** The execution this role already completed through the API with this requestId (the live one, else its row), or null. */
+  priorCompletion(run, role, requestId) {
+    const live = this.executions.get(run.id);
+    if (live && live.runId === run.id && live.role === role && live.completion?.by === 'api' && live.completion.requestId === requestId) return live;
+    return (this.hub.db?.executions?.(run.id) || []).find((e) => e.role === role && e.completion?.by === 'api' && e.completion.requestId === requestId) || null;
+  }
+
+  /** Is this execution's instruction withheld until its role verifies its MCP connection (docs/api.md: Holding the first instruction)? */
+  awaitingConnect(run, x) {
+    if (run.transport !== 'mcp' || !x) return false;
+    if (run.awaiting && run.awaiting.stepId === x.step && run.awaiting.role === x.role) return true;
+    return !run.capabilities?.[x.role]?.verifiedAt;
+  }
+
   /** The row of one execution of a run, as the API returns it (404 for another run's). */
   execution(runId, xid) {
     const live = this.executions.get(runId);
@@ -1037,13 +1063,13 @@ export class FlowEngine {
       if (principal.runId !== run.id) throw apiError(403, 'wrong_run', `this session handle belongs to run ${principal.runId}, not ${run.id}`);
       role = principal.role; sessionId = principal.sessionId;
       if (xid == null || xid === '' || xid === 'current') {
+        // A retry of a completion already accepted (its answer lost on the way back) gets that receipt, before the
+        // role's current execution is even considered: once the run moved on to this role's next step, the retry
+        // must not complete that step with the old summary.
+        const prior = this.priorCompletion(run, role, requestId);
+        if (prior) return { receipt: this.receiptOf(prior), repeated: true };
         xid = run.execution?.state === 'open' && run.execution.role === role ? run.execution.id : null;
-        if (!xid) {
-          // A retry after a lost answer, once the run has moved on: the receipt of this role's completion with that requestId.
-          const prior = (this.hub.db?.executions?.(run.id) || []).find((e) => e.role === role && e.completion?.by === 'api' && e.completion.requestId === requestId);
-          if (prior) return { receipt: this.receiptOf(prior), repeated: true };
-          throw apiError(409, 'no_execution', `run ${run.id} is not waiting on the ${role} right now`);
-        }
+        if (!xid) throw apiError(409, 'no_execution', `run ${run.id} is not waiting on the ${role} right now`);
       }
     }
     if (typeof artifactId === 'string' && artifactId.startsWith('probe_')) throw apiError(400, 'probe_not_artifact', `${artifactId} is a preflight probe, not an artifact; publish the artifact and complete the step with its id`);
@@ -1057,6 +1083,9 @@ export class FlowEngine {
     const sid = run.bindings[role];
     if (sid !== x.sessionId) throw apiError(409, 'role_reassigned', `the ${role} is no longer the session execution ${x.id} was opened for`);
     if (sessionId != null && sessionId !== sid) throw apiError(403, 'wrong_session', `${sessionId} does not hold the ${role} of run ${run.id}`);
+    // In an MCP run the step's instruction is held until the role's probe succeeds: nothing has been asked of the role
+    // yet, so there is nothing to complete (and a role whose capability was revoked since must probe again).
+    if (this.awaitingConnect(run, x)) throw apiError(409, 'awaiting_connect', `the instruction of "${x.step}" has not been delivered to the ${x.role}: its MCP connection is not verified yet (agenthub_session_probe releases it)`, { connection: { verified: !!run.capabilities?.[x.role]?.verifiedAt, awaiting: run.awaiting?.role === x.role ? run.awaiting.stepId : null } });
     const step = this.stepOf(run, x.step);
     const text = String(summary ?? '').trim();
     if (text.length > 20_000) throw apiError(400, 'summary', 'summary must be at most 20000 characters');

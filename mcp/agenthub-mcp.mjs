@@ -6,8 +6,9 @@
  * install` copies this file to <AGENTHUB_HOME>/mcp and points the client at it, so the client never depends on
  * a checkout that may move; the system Node runs it.
  *
- *   agenthub-mcp.mjs --profile local        # <AGENTHUB_HOME>/mcp/profiles/local.json: { hubUrl, credentialFile }
- *   agenthub-mcp.mjs --self-test            # reach the hub with the profile's credential; JSON report on stdout
+ *   agenthub-mcp.mjs --home <dir> --profile local   # <dir>/mcp/profiles/local.json: { hubUrl, credentialFile }
+ *                                                   # (--home beats AGENTHUB_HOME; the installer writes it into the client's command)
+ *   agenthub-mcp.mjs --self-test                    # reach the hub with the profile's credential; JSON report on stdout
  *
  * Every tool except agenthub_session_connect takes the role's session `handle` (from connect): nothing about
  * "the current role" is kept on the connection, so several threads may share one server process.
@@ -20,7 +21,7 @@ import https from 'node:https';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
-export const BRIDGE_VERSION = '0.2.0';
+export const BRIDGE_VERSION = '0.2.1';
 export const PROTOCOL = 'agenthub-mcp/1';
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 const GET_BUDGET_CHARS = 60_000;
@@ -30,8 +31,12 @@ const opt = (name, dflt = null) => { const i = argv.indexOf(`--${name}`); return
 export const hubHome = (env = process.env) => env.AGENTHUB_HOME || env.AGENT_HUB_HOME || path.join(os.homedir(), '.agenthub');
 const log = (...a) => { try { process.stderr.write(`[agenthub-mcp] ${a.join(' ')}\n`); } catch { /* stderr gone */ } };
 
-/** The profile names the hub and the credential file; the environment overrides both (AGENTHUB_URL, AGENTHUB_MCP_CREDENTIAL_FILE). */
-export function loadProfile({ home = hubHome(), name = opt('profile', 'local'), env = process.env } = {}) {
+/**
+ * The profile names the hub and the credential file; the environment overrides both (AGENTHUB_URL,
+ * AGENTHUB_MCP_CREDENTIAL_FILE). The hub home comes from `--home` first (the installer writes it into every client's
+ * command: a GUI client inherits no AGENTHUB_HOME), else from the environment, else ~/.agenthub.
+ */
+export function loadProfile({ home = opt('home') || hubHome(), name = opt('profile', 'local'), env = process.env } = {}) {
   let p = {};
   const file = path.join(home, 'mcp', 'profiles', `${name}.json`);
   try { p = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { p = {}; }
@@ -39,7 +44,7 @@ export function loadProfile({ home = hubHome(), name = opt('profile', 'local'), 
   const credentialFile = env.AGENTHUB_MCP_CREDENTIAL_FILE || p.credentialFile || path.join(home, 'mcp', 'client.token');
   let credential = null;
   try { credential = fs.readFileSync(credentialFile, 'utf8').trim() || null; } catch { credential = null; }
-  return { name, file, hubUrl, credentialFile, credential };
+  return { name, home, file, hubUrl, credentialFile, credential };
 }
 
 /** JSON over the hub's HTTP API with the client credential and, per call, the role's handle. */
@@ -180,7 +185,7 @@ export function serve({ profile = loadProfile(), input = process.stdin, output =
 
 /** `--self-test`: can this profile reach the hub, and does the hub accept the credential? A JSON line on stdout. */
 export async function selfTest(profile = loadProfile()) {
-  const out = { bridge: BRIDGE_VERSION, profile: profile.name, hubUrl: profile.hubUrl, credentialFile: profile.credentialFile, credential: !!profile.credential, hub: null, accepted: null, ok: false };
+  const out = { bridge: BRIDGE_VERSION, profile: profile.name, home: profile.home, profileFile: profile.file, hubUrl: profile.hubUrl, credentialFile: profile.credentialFile, credential: !!profile.credential, hub: null, accepted: null, ok: false };
   const hub = new HubClient(profile);
   try { const h = await hub.request('GET', '/healthz', { timeoutMs: 5000 }); out.hub = h.status === 200 ? { reachable: true, version: h.body.version } : { reachable: false, status: h.status }; }
   catch (err) { out.hub = { reachable: false, error: err.message }; }

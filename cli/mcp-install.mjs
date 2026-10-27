@@ -7,7 +7,12 @@
  * PATH. One bounded manifest (<home>/mcp/install.json) records each entry written, so upgrade and uninstall
  * touch exactly those; nothing accumulates.
  *
- * Adapters edit only the AgentHub entry and preserve everything else:
+ * Adapters edit only the AgentHub entry and preserve everything else, lines the user added to our entry included
+ * (`enabled = false`, `env = {…}`, a timeout): an upgrade rewrites our lines and keeps theirs; an entry whose command
+ * or args no longer match what the manifest says we wrote was edited by hand and is a conflict (exit 3), as is
+ * uninstalling an entry that carries the user's lines; `--force` replaces our lines (keeping theirs) or removes the
+ * whole entry anyway. Claude Code's entry lives in `claude mcp`, which edits nothing partially: it is replaced whole.
+ *
  *   codex          ~/.codex/config.toml, table [mcp_servers.agenthub] (comments and other tables kept byte for byte;
  *                  the CLI and the ChatGPT/Codex app read the same file)
  *   claude-code    the supported `claude mcp add|get|remove` with --scope user or local (project scope is refused:
@@ -54,8 +59,12 @@ export function claudeDesktopConfigPath(userHome = os.homedir(), platform = proc
   return path.join(env.XDG_CONFIG_HOME || path.join(userHome, '.config'), 'Claude', 'claude_desktop_config.json');
 }
 
-/** The command every client runs: this Node by absolute path, the installed bridge, the profile. */
-export function bridgeCommand(P, { node = process.execPath, profile = 'local' } = {}) { return { command: node, args: [P.bridge, '--profile', profile] }; }
+/**
+ * The command every client runs: this Node by absolute path, the installed bridge, the hub home it belongs to and the
+ * profile. The home travels as an argument because a GUI client inherits no AGENTHUB_HOME: without it the bridge would
+ * read ~/.agenthub and miss a custom home's profile and credential.
+ */
+export function bridgeCommand(P, { node = process.execPath, profile = 'local' } = {}) { return { command: node, args: [P.bridge, '--home', P.home, '--profile', profile] }; }
 const fingerprintOf = (c) => sha(JSON.stringify([c.command, ...c.args])).slice(0, 16);
 
 const writeAtomic = (file, text, mode) => { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, text, mode !== undefined ? { mode } : undefined); fs.renameSync(tmp, file); };
@@ -106,7 +115,36 @@ export function findCodexBlock(lines) {
   return { start, end };
 }
 
-export function codexPlan(file, c, { uninstall = false } = {}) {
+const CODEX_OUR_KEY = /^\s*(command|args)\s*=/;
+const norm = (lines) => lines.map((l) => l.trim()).join('\n');
+/** A table we wrote, split: our key lines (command, args) and the user's (anything else but the header and the mark). */
+function codexParts(blockLines) {
+  const ours = []; const users = [];
+  for (const l of blockLines.slice(1)) { if (l.trim() === MARK) continue; (CODEX_OUR_KEY.test(l) ? ours : users).push(l); }
+  return { ours, users, kept: users.filter((l) => l.trim()).map((l) => l.trim()) };
+}
+/** Our lines rewritten in place, the user's lines and their order kept (the header as the user has it, the mark once, missing keys after it). */
+function codexMerge(blockLines, want) {
+  const w = want.split('\n'); const byKey = { command: w[2], args: w[3] };
+  const out = [blockLines[0]]; const seen = new Set(); let mark = false;
+  for (const l of blockLines.slice(1)) {
+    if (l.trim() === MARK) { if (!mark) { out.push(MARK); mark = true; } continue; }
+    const m = l.match(CODEX_OUR_KEY);
+    if (m) { if (!seen.has(m[1])) { out.push(byKey[m[1]]); seen.add(m[1]); } continue; }
+    out.push(l);
+  }
+  if (!mark) out.splice(1, 0, MARK);
+  out.splice(2, 0, ...['command', 'args'].filter((k) => !seen.has(k)).map((k) => byKey[k]));
+  return out.join('\n');
+}
+const describeKept = (kept) => (kept.length ? `${kept.length} line${kept.length === 1 ? '' : 's'} of yours (${kept.join('; ')})` : '');
+
+/**
+ * What to do to ~/.codex/config.toml. `recorded` is the manifest entry of the last install (its `entry` is the table
+ * exactly as we wrote it): our lines are compared with it, so a table whose command or args were changed by hand is
+ * reported instead of overwritten, and the user's own lines in our table are kept through an upgrade.
+ */
+export function codexPlan(file, c, { uninstall = false, recorded = null, force = false } = {}) {
   let text = ''; let exists = true;
   try { text = fs.readFileSync(file, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') throw new CliError(`cannot read ${file}: ${err.message}`, 1); exists = false; }
   const lines = text.split('\n');
@@ -116,49 +154,79 @@ export function codexPlan(file, c, { uninstall = false } = {}) {
   const current = block ? lines.slice(block.start, block.end).join('\n') : null;
   const ours = current !== null && current.split('\n').some((l) => l.trim() === MARK);
   const want = codexBlock(c);
+  const none = (note) => ({ file, exists, changed: false, action: 'none', before: text, after: text, note });
+  // The table as it is against the table as we wrote it (by the manifest): our lines changed by hand, or an args
+  // value we cannot rewrite in place (spread over several lines), make it edited.
+  const parts = ours ? codexParts(current.split('\n')) : null;
+  const rec = typeof recorded?.entry === 'string' ? codexParts(recorded.entry.split('\n')) : null;
+  const unparsed = !!parts && parts.ours.some((l) => /^\s*args\s*=/.test(l) && !l.includes(']'));
+  const edited = !!parts && (unparsed || (!!rec && norm(parts.ours) !== norm(rec.ours)));
+  const kept = parts ? parts.kept : [];
   if (uninstall) {
-    if (!block) return { file, exists, changed: false, action: 'none', before: text, after: text, note: 'no agenthub table in the file' };
+    if (!block) return none('no agenthub table in the file');
     if (!ours) throw new CliError(`${file} has a [mcp_servers.${SERVER_NAME}] table that this installer did not write; it is left alone. Remove it by hand if it is yours to remove.`, 3, { conflict: true });
+    if ((edited || kept.length) && !force) throw new CliError(`${file}: the [mcp_servers.${SERVER_NAME}] table was changed since this installer wrote it${kept.length ? ` and carries ${describeKept(kept)}` : ' (its command or args differ from what was installed)'}; it is left alone. Remove it by hand, or run again with --force to remove the whole table.`, 3, { conflict: true, edited: true });
     const out = [...lines.slice(0, block.start), ...lines.slice(block.end)];
     while (out.length > 1 && out[out.length - 1].trim() === '' && out[out.length - 2].trim() === '') out.pop();
-    return { file, exists, changed: true, action: 'remove', before: text, after: out.join('\n'), note: 'remove the agenthub table' };
+    return { file, exists, changed: true, action: 'remove', before: text, after: out.join('\n'), note: `remove the agenthub table${kept.length ? ` with ${describeKept(kept)}` : ''}` };
   }
   if (block && !ours) {
-    if (current.trim() === want.trim()) return { file, exists, changed: false, action: 'none', before: text, after: text, note: 'an identical table is already there' };
+    if (current.trim() === want.trim()) return none('an identical table is already there');
     throw new CliError(`${file} already has a [mcp_servers.${SERVER_NAME}] table that this installer did not write:\n${current}\nIt is left alone. Remove or rename it, then install again.`, 3, { conflict: true });
   }
-  if (block && current === want) return { file, exists, changed: false, action: 'none', before: text, after: text, note: 'the agenthub table is up to date' };
+  if (block && current === want) return none('the agenthub table is up to date');
   let out;
-  if (block) out = [...lines.slice(0, block.start), ...want.split('\n'), ...lines.slice(block.end)];
-  else { out = [...lines]; while (out.length && out[out.length - 1].trim() === '') out.pop(); if (out.length) out.push(''); out.push(...want.split('\n'), ''); }
-  return { file, exists, changed: true, action: block ? 'update' : 'add', before: text, after: out.join('\n'), note: block ? 'update the agenthub table' : 'add the agenthub table' };
+  if (block) {
+    if (edited && !force) throw new CliError(`${file}: the [mcp_servers.${SERVER_NAME}] table was changed since this installer wrote it (${unparsed ? 'its args value spans several lines' : 'its command or args differ from what was installed'}):\n${current}\nIt is left alone. Restore or remove it, or run again with --force to rewrite the command and args (your other lines are kept).`, 3, { conflict: true, edited: true });
+    const merged = unparsed ? want : codexMerge(current.split('\n'), want);
+    if (merged === current) return none(`the agenthub table is up to date${kept.length ? `, ${describeKept(kept)} kept` : ''}`);
+    out = [...lines.slice(0, block.start), ...merged.split('\n'), ...lines.slice(block.end)];
+    return { file, exists, changed: true, action: 'update', before: text, after: out.join('\n'), note: `update the agenthub table${kept.length ? `, keeping ${describeKept(kept)}` : ''}` };
+  }
+  out = [...lines]; while (out.length && out[out.length - 1].trim() === '') out.pop(); if (out.length) out.push(''); out.push(...want.split('\n'), '');
+  return { file, exists, changed: true, action: 'add', before: text, after: out.join('\n'), note: 'add the agenthub table' };
 }
 
 // ------------------------------------------------------------------ claude desktop: claude_desktop_config.json
-export function desktopPlan(file, c, { uninstall = false } = {}) {
+const DESKTOP_OUR_KEYS = ['command', 'args', 'agenthub'];
+/** Our entry, exactly. */
+export function desktopEntry(c) { return { command: c.command, args: c.args, agenthub: { managed: true, fingerprint: fingerprintOf(c) } }; }
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/** What to do to claude_desktop_config.json; `recorded` as for codexPlan (keys the user added to our entry, such as `env`, are kept). */
+export function desktopPlan(file, c, { uninstall = false, recorded = null, force = false } = {}) {
   let text = ''; let exists = true; let data = {};
   try { text = fs.readFileSync(file, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') throw new CliError(`cannot read ${file}: ${err.message}`, 1); exists = false; }
   if (exists && text.trim()) { try { data = JSON.parse(text); } catch (err) { throw new CliError(`${file} is not valid JSON (${err.message}); fix or move it first. Nothing was changed.`, 3); } }
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new CliError(`${file} does not hold a JSON object; nothing was changed.`, 3);
   const servers = data.mcpServers && typeof data.mcpServers === 'object' && !Array.isArray(data.mcpServers) ? data.mcpServers : {};
   const have = servers[SERVER_NAME];
-  const want = { command: c.command, args: c.args, agenthub: { managed: true, fingerprint: fingerprintOf(c) } };
-  const ours = !!(have && have.agenthub && have.agenthub.managed === true);
+  const want = desktopEntry(c);
+  const ours = !!(have && typeof have === 'object' && have.agenthub && have.agenthub.managed === true);
   const render = (d) => `${JSON.stringify(d, null, 2)}\n`;
+  const none = (note) => ({ file, exists, changed: false, action: 'none', before: text, after: text, note });
+  let rec = null; try { rec = typeof recorded?.entry === 'string' ? JSON.parse(recorded.entry) : null; } catch { rec = null; }
+  const kept = ours ? Object.keys(have).filter((k) => !DESKTOP_OUR_KEYS.includes(k)) : [];
+  const edited = ours && !!rec && !(have.command === rec.command && same(have.args || [], rec.args || []));
+  const describe = () => (kept.length ? `${kept.length} key${kept.length === 1 ? '' : 's'} of yours (${kept.join(', ')})` : '');
   if (uninstall) {
-    if (!have) return { file, exists, changed: false, action: 'none', before: text, after: text, note: 'no agenthub entry in the file' };
+    if (!have) return none('no agenthub entry in the file');
     if (!ours) throw new CliError(`${file} has an mcpServers.${SERVER_NAME} entry that this installer did not write; it is left alone.`, 3, { conflict: true });
+    if ((edited || kept.length) && !force) throw new CliError(`${file}: the mcpServers.${SERVER_NAME} entry was changed since this installer wrote it${kept.length ? ` and carries ${describe()}` : ' (its command or args differ from what was installed)'}; it is left alone. Remove it by hand, or run again with --force to remove the whole entry.`, 3, { conflict: true, edited: true });
     const next = { ...data, mcpServers: Object.fromEntries(Object.entries(servers).filter(([k]) => k !== SERVER_NAME)) };
     if (!Object.keys(next.mcpServers).length && !(data.mcpServers && Object.keys(data.mcpServers).length > 1)) delete next.mcpServers;
-    return { file, exists, changed: true, action: 'remove', before: text, after: render(next), note: 'remove the agenthub entry' };
+    return { file, exists, changed: true, action: 'remove', before: text, after: render(next), note: `remove the agenthub entry${kept.length ? ` with ${describe()}` : ''}` };
   }
   if (have && !ours) {
-    if (have.command === c.command && JSON.stringify(have.args || []) === JSON.stringify(c.args)) return { file, exists, changed: false, action: 'none', before: text, after: text, note: 'an identical entry is already there' };
+    if (have.command === c.command && same(have.args || [], c.args)) return none('an identical entry is already there');
     throw new CliError(`${file} already has an mcpServers.${SERVER_NAME} entry that this installer did not write:\n${JSON.stringify(have, null, 2)}\nIt is left alone. Remove or rename it, then install again.`, 3, { conflict: true });
   }
-  if (have && JSON.stringify(have) === JSON.stringify(want)) return { file, exists, changed: false, action: 'none', before: text, after: text, note: 'the agenthub entry is up to date' };
-  const next = { ...data, mcpServers: { ...servers, [SERVER_NAME]: want } };
-  return { file, exists, changed: true, action: have ? 'update' : 'add', before: text, after: render(next), note: have ? 'update the agenthub entry' : 'add the agenthub entry' };
+  if (have && same(have, want)) return none('the agenthub entry is up to date');
+  if (have && edited && !force) throw new CliError(`${file}: the mcpServers.${SERVER_NAME} entry was changed since this installer wrote it (its command or args differ from what was installed):\n${JSON.stringify(have, null, 2)}\nIt is left alone. Restore or remove it, or run again with --force to rewrite the command and args (your other keys are kept).`, 3, { conflict: true, edited: true });
+  const merged = have ? { ...have, ...want } : want;
+  if (have && same(merged, have)) return none(`the agenthub entry is up to date${kept.length ? `, ${describe()} kept` : ''}`);
+  const next = { ...data, mcpServers: { ...servers, [SERVER_NAME]: merged } };
+  return { file, exists, changed: true, action: have ? 'update' : 'add', before: text, after: render(next), note: have ? `update the agenthub entry${kept.length ? `, keeping ${describe()}` : ''}` : 'add the agenthub entry' };
 }
 
 // ------------------------------------------------------------------ claude code: the claude CLI
@@ -199,7 +267,7 @@ export async function mcpCommand(sub, rawArgs, { stdout = process.stdout, stderr
     if (client === 'claude-code' && scope === 'project') throw new CliError('Claude Code\'s project scope writes .mcp.json, a tracked file that would carry this machine\'s Node and hub paths. Use --scope local --project <dir> (this folder only, kept in your user configuration) or --scope user.', 2, { unsupported: true });
     if (client === 'claude-code' && !['user', 'local'].includes(scope)) throw new CliError(`--scope must be user or local for claude-code`);
     if (client === 'claude-code' && scope === 'local' && !project) throw new CliError('--scope local needs --project <dir>: the folder the entry applies to');
-    const dry = a.flags.has('dry-run');
+    const dry = a.flags.has('dry-run'); const force = a.flags.has('force');
     const hubUrl = a.values['hub-url'] || readHubUrl(P);
     const c = bridgeCommand(P, { node });
     const key = entryKey(client, scope, project);
@@ -207,13 +275,15 @@ export async function mcpCommand(sub, rawArgs, { stdout = process.stdout, stderr
       const uninstall = sub === 'uninstall';
       const inst = uninstall ? { version: null, changes: [] } : ensureInstalled(P, { hubUrl, dry });
       const manifest = readManifest(P);
+      const recorded = manifest.entries[key] || null;
       let result;
-      if (client === 'codex') result = applyFilePlan(codexPlan(P.codexConfig, c, { uninstall }), dry);
-      else if (client === 'claude-desktop') result = applyFilePlan(desktopPlan(P.claudeDesktopConfig, c, { uninstall }), dry);
-      else result = applyClaudeCode({ c, scope, project, uninstall, dry, env });
+      if (client === 'codex') result = applyFilePlan(codexPlan(P.codexConfig, c, { uninstall, recorded, force }), dry);
+      else if (client === 'claude-desktop') result = applyFilePlan(desktopPlan(P.claudeDesktopConfig, c, { uninstall, recorded, force }), dry);
+      else result = applyClaudeCode({ c, scope, project, uninstall, dry, env, recorded, force });
       if (!dry) {
         if (uninstall) delete manifest.entries[key];
-        else manifest.entries[key] = { client, scope, project, file: result.file || null, command: c.command, args: c.args, fingerprint: fingerprintOf(c), bridgeVersion: inst.version, installedAt: manifest.entries[key]?.installedAt || Date.now(), updatedAt: Date.now() };
+        // `entry` is our part of the entry exactly as written: the next install or uninstall compares the file with it.
+        else manifest.entries[key] = { client, scope, project, file: result.file || null, command: c.command, args: c.args, fingerprint: fingerprintOf(c), entry: client === 'codex' ? codexBlock(c) : client === 'claude-desktop' ? JSON.stringify(desktopEntry(c)) : null, bridgeVersion: inst.version, installedAt: recorded?.installedAt || Date.now(), updatedAt: Date.now() };
         manifest.bridgeVersion = inst.version || manifest.bridgeVersion || null;
         writeManifest(P, manifest);
       }
@@ -255,26 +325,36 @@ function applyFilePlan(plan, dry) {
   return { file: plan.file, changed: plan.changed, note: plan.note, diff };
 }
 
-function applyClaudeCode({ c, scope, project, uninstall, dry, env }) {
+/**
+ * Claude Code keeps its entries in `claude mcp`, which adds and removes whole entries: ours is replaced whole on an
+ * upgrade. An entry that still names our bridge but no longer shows the command and args the manifest recorded was
+ * changed by hand (`claude mcp add` again, or the file edited): reported unless --force.
+ */
+function applyClaudeCode({ c, scope, project, uninstall, dry, env, recorded = null, force = false }) {
   const bin = claudeBin(env);
   if (!bin) throw new CliError('the claude command is not on PATH: install Claude Code (or put its folder on PATH) and run this again; `claude mcp add` is the supported way to configure it', 4, { unsupported: true });
   const cwd = scope === 'local' ? project : undefined;
   const have = claudeEntry(bin, c, cwd);
+  const file = `claude mcp (${scope})`;
+  const rec = recorded && typeof recorded.command === 'string' && Array.isArray(recorded.args) ? recorded : null;
+  const edited = have.present && have.ours && !!rec && !(have.text.includes(rec.command) && have.text.includes(rec.args.join(' ')));
   if (uninstall) {
-    if (!have.present) return { file: `claude mcp (${scope})`, changed: false, action: 'none', note: 'no agenthub entry' };
+    if (!have.present) return { file, changed: false, action: 'none', note: 'no agenthub entry' };
     if (!have.ours) throw new CliError(`claude mcp has an ${SERVER_NAME} entry that this installer did not write; it is left alone:\n${have.text.trim()}`, 3, { conflict: true });
+    if (edited && !force) throw new CliError(`claude mcp: the ${SERVER_NAME} entry was changed since this installer wrote it:\n${have.text.trim()}\nIt is left alone. Remove it with \`claude mcp remove --scope ${scope} ${SERVER_NAME}\`, or run again with --force.`, 3, { conflict: true, edited: true });
     if (!dry) { const r = runClaude(bin, ['mcp', 'remove', '--scope', scope, SERVER_NAME], { cwd }); if (r.code !== 0) throw new CliError(`claude mcp remove failed: ${r.out.trim()}`, 1); }
-    return { file: `claude mcp (${scope})`, changed: true, action: 'remove', note: 'remove the agenthub entry', diff: `claude mcp remove --scope ${scope} ${SERVER_NAME}` };
+    return { file, changed: true, action: 'remove', note: 'remove the agenthub entry', diff: `claude mcp remove --scope ${scope} ${SERVER_NAME}` };
   }
   if (have.present && !have.ours) throw new CliError(`claude mcp already has an ${SERVER_NAME} entry that this installer did not write:\n${have.text.trim()}\nIt is left alone. Remove or rename it, then install again.`, 3, { conflict: true });
   const args = ['mcp', 'add', '--scope', scope, SERVER_NAME, '--', c.command, ...c.args];
-  if (have.present && have.text.includes(c.args[0]) && have.text.includes(c.command)) return { file: `claude mcp (${scope})`, changed: false, action: 'none', note: 'the agenthub entry is up to date' };
+  if (have.present && have.text.includes(c.command) && have.text.includes(c.args.join(' '))) return { file, changed: false, action: 'none', note: 'the agenthub entry is up to date' };
+  if (edited && !force) throw new CliError(`claude mcp: the ${SERVER_NAME} entry was changed since this installer wrote it:\n${have.text.trim()}\nIt is left alone. Restore or remove it, or run again with --force to replace it (claude mcp keeps no part of an entry).`, 3, { conflict: true, edited: true });
   if (!dry) {
     if (have.present) runClaude(bin, ['mcp', 'remove', '--scope', scope, SERVER_NAME], { cwd });
     const r = runClaude(bin, args, { cwd });
     if (r.code !== 0) throw new CliError(`claude mcp add failed: ${r.out.trim()}`, 1);
   }
-  return { file: `claude mcp (${scope})`, changed: true, action: have.present ? 'update' : 'add', note: have.present ? 'update the agenthub entry' : 'add the agenthub entry', diff: `${bin} ${args.map((x) => (/\s/.test(x) ? JSON.stringify(x) : x)).join(' ')}` };
+  return { file, changed: true, action: have.present ? 'update' : 'add', note: have.present ? 'update the agenthub entry' : 'add the agenthub entry', diff: `${bin} ${args.map((x) => (/\s/.test(x) ? JSON.stringify(x) : x)).join(' ')}` };
 }
 
 async function status({ P, client, scope, project, c, hubUrl, env }) {
@@ -282,8 +362,9 @@ async function status({ P, client, scope, project, c, hubUrl, env }) {
   const entry = manifest.entries[entryKey(client, scope, project)] || null;
   let installed; let note = null; let clientLoaded = null;
   const describe = (plan, file) => (plan.action === 'add' ? `no agenthub entry in ${file}` : plan.action === 'update' ? `an older agenthub entry is in ${file}` : plan.note);
-  if (client === 'codex') { try { const plan = codexPlan(P.codexConfig, c); installed = !plan.changed && fs.existsSync(P.codexConfig); note = describe(plan, P.codexConfig); } catch (err) { installed = false; note = err.conflict ? 'a different agenthub entry is there' : err.message; } }
-  else if (client === 'claude-desktop') { try { const plan = desktopPlan(P.claudeDesktopConfig, c); installed = !plan.changed && fs.existsSync(P.claudeDesktopConfig); note = describe(plan, P.claudeDesktopConfig); } catch (err) { installed = false; note = err.conflict ? 'a different agenthub entry is there' : err.message; } }
+  const failed = (err) => (err.edited ? 'the agenthub entry was changed since it was installed (install --force rewrites it)' : err.conflict ? 'a different agenthub entry is there' : err.message);
+  if (client === 'codex') { try { const plan = codexPlan(P.codexConfig, c, { recorded: entry }); installed = !plan.changed && fs.existsSync(P.codexConfig); note = describe(plan, P.codexConfig); } catch (err) { installed = false; note = failed(err); } }
+  else if (client === 'claude-desktop') { try { const plan = desktopPlan(P.claudeDesktopConfig, c, { recorded: entry }); installed = !plan.changed && fs.existsSync(P.claudeDesktopConfig); note = describe(plan, P.claudeDesktopConfig); } catch (err) { installed = false; note = failed(err); } }
   else { const bin = claudeBin(env); if (!bin) { installed = null; note = 'claude is not on PATH'; } else { const have = claudeEntry(bin, c, scope === 'local' ? project : undefined); installed = have.present && have.ours; note = have.present ? (have.ours ? 'claude mcp get lists it' : 'a different agenthub entry is there') : 'claude mcp get does not list it'; clientLoaded = installed || null; } }
   if (!fs.existsSync(P.bridge)) { installed = false; note = `${note ? `${note}; ` : ''}the bridge is not installed at ${P.bridge}`; }
   const hub = { url: hubUrl, reachable: false, version: null, error: null };
@@ -304,12 +385,17 @@ async function status({ P, client, scope, project, c, hubUrl, env }) {
   return { client, scope, project, installed, entry: entry ? { ...entry, note } : { note }, bridge: null, hub, credential, clientLoaded, verified, restart, manifest: P.manifest };
 }
 
-/** Start the installed bridge the way a client would, do the MCP handshake, list the tools and run its self-test. */
+/**
+ * Start the installed bridge exactly the way a client would — the generated command, with no AGENTHUB_* variable in
+ * its environment (a GUI client passes none) — do the MCP handshake, list the tools and run its self-test; then check
+ * that the bridge read this installation's profile and credential, and that its hub is the one checked here.
+ */
 async function bridgeCheck(P, c, { env, hubUrl }) {
   const out = { ok: false, tools: 0, protocol: null, error: null, stdoutClean: true };
   if (!fs.existsSync(P.bridge)) { out.error = `the bridge is not installed at ${P.bridge}`; return out; }
+  const clientEnv = Object.fromEntries(Object.entries(env).filter(([k]) => !/^AGENT_?HUB_/.test(k)));
   const run = (args, input) => new Promise((resolve) => {
-    const child = spawn(c.command, args, { env: { ...env, AGENTHUB_HOME: P.home, AGENTHUB_URL: hubUrl }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(c.command, args, { env: clientEnv, stdio: ['pipe', 'pipe', 'pipe'] });
     let so = ''; let se = '';
     child.stdout.on('data', (d) => { so += d; });
     child.stderr.on('data', (d) => { se += d; });
@@ -328,7 +414,13 @@ async function bridgeCheck(P, c, { env, hubUrl }) {
     else if (!out.tools) out.error = 'tools/list returned no tools';
     const self = await run([c.args[0], '--self-test', ...c.args.slice(1)], '');
     let st = null; try { st = JSON.parse(self.so.trim().split('\n').pop() || 'null'); } catch { st = null; }
-    if (st && !st.ok) out.error = out.error || st.error || 'self-test failed';
+    if (!st) out.error = out.error || `no self-test report (stderr: ${self.se.trim().slice(0, 300) || 'empty'})`;
+    else {
+      const origin = (u) => { try { return new URL(u).origin; } catch { return String(u); } };
+      if (st.credentialFile && path.resolve(st.credentialFile) !== path.resolve(P.credential)) out.error = out.error || `the bridge reads the credential at ${st.credentialFile}, not the installed ${P.credential}: the client's command does not name this hub home`;
+      else if (st.hubUrl && origin(st.hubUrl) !== origin(hubUrl)) out.error = out.error || `the installed profile points at ${st.hubUrl}, not ${hubUrl} (install again with --hub-url to change it)`;
+      else if (!st.ok) out.error = out.error || st.error || 'self-test failed';
+    }
     out.selfTest = st;
     out.ok = !out.error && out.stdoutClean && !!st?.ok;
   } catch (err) { out.error = err.message; }

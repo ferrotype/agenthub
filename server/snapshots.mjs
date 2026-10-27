@@ -194,8 +194,9 @@ export class Snapshots {
         const m = this.fileManifest(real, this.rulesFor(real));
         const text = Buffer.from(JSON.stringify(m.files));
         const put = this.blobs.put(text);
-        ws.base = { kind: 'file-manifest', commit: null, ref: null, source: 'head-at-start', at: now, manifest: { hash: put.hash, bytes: text.length, files: m.files.length, truncated: m.truncated } };
+        ws.base = { kind: 'file-manifest', commit: null, ref: null, source: 'head-at-start', at: now, manifest: { hash: put.hash, bytes: text.length, files: m.files.length, truncated: m.truncated, unhashed: m.unhashed } };
         ws.initial = { dirty: 0, entries: [], truncated: false, note: 'not a Git repository: no pre-existing change can be told from the folder itself' };
+        ws.coverage = m.unhashed ? { unhashed: m.unhashed, note: `${m.unhashed} file(s) over the hashing limits are compared by size and modification time only` } : null;
         if (m.truncated) ws.error = `the folder has more than ${this.limits.manifestFiles} files (or more bytes than the limit); the baseline manifest is incomplete`;
       } catch (err) { ws.error = `the folder could not be listed: ${err.message}`; }
       return ws;
@@ -218,9 +219,13 @@ export class Snapshots {
     return ws;
   }
 
-  /** Every regular file under `dir` (links not followed, runtime folders skipped) with its size and hash, bounded. */
+  /**
+   * Every regular file under `dir` (links not followed, runtime folders skipped) with its size, modification time and
+   * hash, bounded: a file over the limits keeps its size and time and says why it was not hashed (`unhashed`), so it is
+   * compared by those alone, never taken as unchanged because two hashes are missing.
+   */
   fileManifest(dir, rules = DEFAULT_RULES) {
-    const files = []; let bytes = 0; let truncated = false;
+    const files = []; let bytes = 0; let truncated = false; let unhashed = 0;
     const walk = (rel) => {
       if (truncated) return;
       let names = []; try { names = fs.readdirSync(path.join(dir, rel)).sort(); } catch { return; }
@@ -231,25 +236,33 @@ export class Snapshots {
         if (st.kind === 'dir') { if (!SKIP_DIRS.has(name)) walk(p); continue; }
         if (st.kind !== 'file') continue;
         if (files.length >= this.limits.manifestFiles) { truncated = true; return; }
-        let hash = null;
-        if (excludedBy(p, rules)) { files.push({ path: p, bytes: st.size, hash, excluded: true }); continue; } // credentials and runtime files: listed by size, never read
-        if (st.size <= this.limits.fileBytes && bytes + st.size <= this.limits.totalBytes) { const buf = readRegular(path.join(dir, p), this.limits.fileBytes); if (buf) { hash = sha256(buf); bytes += buf.length; } }
-        files.push({ path: p, bytes: st.size, hash });
+        if (excludedBy(p, rules)) { files.push({ path: p, bytes: st.size, mtimeNs: st.mtimeNs, hash: null, excluded: true }); continue; } // credentials and runtime files: listed by size, never read
+        let hash = null; let why = null;
+        if (st.size > this.limits.fileBytes) why = 'oversized';
+        else if (bytes + st.size > this.limits.totalBytes) why = 'limit';
+        else { const buf = readRegular(path.join(dir, p), this.limits.fileBytes); if (buf) { hash = sha256(buf); bytes += buf.length; } else why = 'unreadable'; }
+        if (why) unhashed += 1;
+        files.push({ path: p, bytes: st.size, mtimeNs: st.mtimeNs, hash, ...(why ? { unhashed: why } : {}) });
       }
     };
     walk('');
-    return { files, bytes, truncated };
+    return { files, bytes, truncated, unhashed };
   }
 
   // ------------------------------------------------------------------ capture
-  /** Take and store the snapshot of the workspace `role` works in, as evidence for `execution`. Returns the stored row. */
-  async capture(run, { role, sessionId, cwd, execution, exclude = [] }) {
+  /**
+   * Take and store the snapshot of the workspace `role` works in, as evidence for `execution`. Returns the stored row,
+   * or null when `wanted()` says the execution is no longer waiting for it (the run was stopped or moved on while the
+   * capture ran): nothing is then published, and the blobs written meanwhile are swept with the unreferenced ones.
+   */
+  async capture(run, { role, sessionId, cwd, execution, exclude = [], wanted = () => true }) {
     if (!this.db) throw new Error('no database: snapshots cannot be stored');
     const ws = await this.ensureBaseline(run, role, sessionId, { cwd });
     if (!ws) throw new Error(`no workspace is known for the ${role}`);
     const rules = this.rulesFor(ws.path, Array.isArray(exclude) ? exclude : []);
     const id = `sn${rnd(6)}`;
     const result = await this.enqueue(() => this.captureWorkspace(ws, { rules }));
+    if (!wanted()) { this.hub.log(`run ${run.id}: the snapshot of ${ws.path} for "${execution?.step || '?'}" is discarded: the run moved on while it was taken`); return null; }
     const row = { id, runId: run.id, executionId: execution?.id || null, role, sessionId: sessionId || null, workspaceId: ws.id, path: ws.path, kind: ws.kind, state: result.state, files: result.manifest.files.length, bytes: result.manifest.totals.bytes, manifest: result.manifest, createdAt: Date.now() };
     this.db.tx(() => { this.db.insertSnapshot(row); for (const [hash, bytes] of result.blobs) this.db.addBlobRef(id, hash, bytes); });
     this.hub.log(`run ${run.id}: snapshot ${id} of ${ws.path} for "${execution?.step || '?'}": ${result.state}, ${row.files} file(s), ${row.bytes} bytes${result.manifest.incomplete ? ` (${result.manifest.incomplete.reason})` : ''}`);
@@ -266,6 +279,8 @@ export class Snapshots {
     const failed = (reason, detail) => ({ state: 'failed', manifest: { ...manifest, durationMs: Date.now() - t0, incomplete: { reason, detail } }, blobs: new Map() });
     if (ws.kind === 'unknown') return failed('no baseline', ws.error || 'the workspace could not be examined when the run first saw it');
     if (ws.kind === 'files' && !ws.base.manifest?.hash) return failed('no baseline', ws.error || 'no file manifest was recorded for this folder');
+    const delay = Number(process.env.AGENTHUB_TEST_SNAPSHOT_DELAY_MS) || 0; // tests only: a capture slow enough to stop or kill the hub during it
+    if (delay) await new Promise((r) => setTimeout(r, delay));
     let listing;
     try {
       for (let pass = 1; pass <= limits.passes; pass += 1) {
@@ -276,16 +291,18 @@ export class Snapshots {
         const again = await this.listChanges(ws, { scopeRef: listing.scopeRef, rules });
         if (listing.fingerprint !== again.fingerprint) continue; // something wrote meanwhile: what was read may mix two states
         manifest.scope = { ref: listing.scopeRef, truncated: listing.truncated };
+        manifest.coverage = listing.coverage || null;
         manifest.head = listing.head;
         manifest.files = files;
         manifest.omitted = files.filter((f) => f.omitted).map((f) => ({ path: f.path, reason: f.omitted.reason, detail: f.omitted.detail }));
         let bytes = 0; for (const b of blobs.values()) bytes += b;
         manifest.totals = { files: files.length, captured: files.filter((f) => !f.omitted).length, bytes, blobs: blobs.size, added: files.reduce((n, f) => n + (f.lines?.added || 0), 0), removed: files.reduce((n, f) => n + (f.lines?.removed || 0), 0) };
         manifest.durationMs = Date.now() - t0;
-        const limited = files.filter((f) => f.omitted?.reason === 'limit').length;
+        const limited = files.filter((f) => f.omitted?.reason === 'limit' || f.before?.omitted === 'limit' || f.patch?.omitted === 'limit').length;
+        const unhashed = listing.coverage?.unhashed || 0;
         manifest.incomplete = ws.base.kind === 'unknown' ? { reason: 'no baseline', detail: `${ws.error || 'the base is unknown'}; the changes are measured from ${short(listing.scopeRef)} as it was at capture` }
           : listing.truncated ? { reason: 'listing truncated', detail: 'Git listed more changes than the hub reads; files past the limit are not captured' }
-          : limited ? { reason: 'limits', detail: `${limited} file(s) beyond the limits were not captured (${limits.maxFiles} files, ${limits.totalBytes} bytes)` } : null;
+          : limited || unhashed ? { reason: 'limits', detail: [limited ? `${limited} file(s) have content, base content or a patch left out by the limits (${limits.maxFiles} files, ${limits.totalBytes} bytes)` : '', unhashed ? `${unhashed} file(s) over the hashing limits are compared by size and modification time only` : ''].filter(Boolean).join('; ') } : null;
         return { state: manifest.incomplete ? 'incomplete' : 'complete', manifest, blobs };
       }
     } catch (err) { return failed('capture failed', err.message); }
@@ -303,11 +320,19 @@ export class Snapshots {
       const baseline = new Map(JSON.parse(this.blobs.get(ws.base.manifest.hash)?.toString('utf8') || '[]').map((f) => [f.path, f]));
       const now = this.fileManifest(ws.path, rules);
       const current = new Map(now.files.map((f) => [f.path, f]));
-      const entries = [];
-      for (const [p, f] of current) { const b = baseline.get(p); if (!b) entries.push(this.entry(ws, p, 'added', { hash: f.hash })); else if (b.hash !== f.hash || b.bytes !== f.bytes) entries.push(this.entry(ws, p, 'modified', { hash: f.hash })); }
+      const entries = []; const unhashed = [];
+      for (const [p, f] of current) {
+        const b = baseline.get(p);
+        if (!b) { entries.push(this.entry(ws, p, 'added', { hash: f.hash })); continue; }
+        // Two hashes decide; a file not hashed on either side (over the limits) is compared by size and time, and said so.
+        const hashed = !!(b.hash && f.hash);
+        if (!hashed && !f.excluded && !excludedBy(p, rules)) unhashed.push(p);
+        const changed = hashed ? b.hash !== f.hash : (b.bytes !== f.bytes || (b.mtimeNs != null && f.mtimeNs != null && b.mtimeNs !== f.mtimeNs));
+        if (changed) entries.push(this.entry(ws, p, 'modified', { hash: f.hash, byMetadata: !hashed }));
+      }
       for (const p of baseline.keys()) if (!current.has(p)) entries.push(this.entry(ws, p, 'deleted', {}));
       entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)); mark(entries);
-      return { head: null, scopeRef: null, entries, truncated: now.truncated, fingerprint: print(entries, (e) => [e.path, e.status, e.hash, e.stat.size, e.stat.mtimeNs, e.stat.ino]) };
+      return { head: null, scopeRef: null, entries, truncated: now.truncated, coverage: unhashed.length ? { unhashed: unhashed.length, paths: unhashed.slice(0, 50) } : null, fingerprint: print(entries, (e) => [e.path, e.status, e.hash, e.stat.size, e.stat.mtimeNs, e.stat.ino]) };
     }
     const head = await headOf(ws.path);
     const ref = scopeRef || ws.base.commit || head.commit || await emptyTreeOf(ws.path);
@@ -340,17 +365,18 @@ export class Snapshots {
     for (const [i, e] of listing.entries.entries()) {
       const rec = { path: e.path, oldPath: e.oldPath || null, status: e.status, committed: !!e.committed, staged: !!e.staged, unstaged: !!e.unstaged, untracked: !!e.untracked, unmerged: !!e.unmerged, preexisting: !!e.preexisting, binary: false, before: null, after: null, patch: null, lines: null, omitted: null };
       files.push(rec);
-      if (i >= limits.maxFiles) { rec.omitted = { reason: 'limit', detail: `beyond the ${limits.maxFiles}-file limit` }; if (e.stat.kind === 'file') rec.after = { bytes: e.stat.size }; continue; }
+      const sized = e.stat.kind === 'file' ? { bytes: e.stat.size, mtimeNs: e.stat.mtimeNs } : null; // what is known of a file that is not read
+      if (i >= limits.maxFiles) { rec.omitted = { reason: 'limit', detail: `beyond the ${limits.maxFiles}-file limit` }; rec.after = sized; continue; }
       const rule = e.excluded;
-      if (rule) { rec.omitted = { reason: 'excluded', detail: `${rule.reason}: ${rule.pattern}` }; if (e.stat.kind === 'file') rec.after = { bytes: e.stat.size }; continue; }
+      if (rule) { rec.omitted = { reason: 'excluded', detail: `${rule.reason}: ${rule.pattern}` }; rec.after = sized; continue; }
       // after: the file as it is now
       if (e.status !== 'deleted') {
         const st = e.stat; const file = path.join(ws.path, e.path);
         if (st.kind === 'missing') rec.omitted = { reason: 'missing', detail: 'listed as changed but not found when read' };
         else if (st.kind === 'symlink') { let target = null; try { target = fs.readlinkSync(file); } catch { target = null; } rec.after = { symlink: target }; rec.omitted = { reason: 'symlink', detail: 'a symbolic link: recorded, never followed' }; }
         else if (st.kind !== 'file') rec.omitted = { reason: 'device', detail: 'not a regular file' };
-        else if (st.size > limits.fileBytes) { rec.after = { bytes: st.size }; rec.omitted = { reason: 'oversized', detail: `${st.size} bytes is over the ${limits.fileBytes}-byte limit` }; }
-        else if (total + st.size > limits.totalBytes) { rec.after = { bytes: st.size }; rec.omitted = { reason: 'limit', detail: `the ${limits.totalBytes}-byte capture limit was reached` }; }
+        else if (st.size > limits.fileBytes) { rec.after = sized; rec.omitted = { reason: 'oversized', detail: `${st.size} bytes is over the ${limits.fileBytes}-byte limit${e.byMetadata ? '; changed by size or time since the baseline, content unknown' : ''}` }; }
+        else if (total + st.size > limits.totalBytes) { rec.after = sized; rec.omitted = { reason: 'limit', detail: `the ${limits.totalBytes}-byte capture limit was reached` }; }
         else {
           const buf = readRegular(file, limits.fileBytes);
           if (!buf) rec.omitted = { reason: 'unreadable', detail: 'the file could not be read as a regular file' };
@@ -374,7 +400,11 @@ export class Snapshots {
       // patch: Git's own, for text files
       if (git && !rec.omitted && !rec.binary) {
         const p = e.untracked ? await untrackedPatch(ws.path, e.path, { limit: limits.patchBytes }) : await filePatch(ws.path, listing.scopeRef, [e.oldPath, e.path].filter(Boolean), { limit: limits.patchBytes });
-        if (p.text) { const buf = Buffer.from(p.text); const counts = patchLines(p.text); rec.patch = { hash: put(buf), bytes: buf.length, lines: counts.total, truncated: p.truncated }; rec.lines = { added: counts.added, removed: counts.removed }; }
+        if (p.text) {
+          const buf = Buffer.from(p.text); const counts = patchLines(p.text); rec.lines = { added: counts.added, removed: counts.removed };
+          if (total + buf.length <= limits.totalBytes) { rec.patch = { hash: put(buf), bytes: buf.length, lines: counts.total, truncated: p.truncated }; total += buf.length; }
+          else rec.patch = { omitted: 'limit', bytes: buf.length, lines: counts.total }; // the patch counts against the same budget as the content
+        }
       }
     }
     return files;
@@ -400,8 +430,9 @@ export class Snapshots {
       if (listing.entries.length > 50_000) return no(`too many changed files to compare (${listing.entries.length})`);
       const current = new Map();
       listing.entries.forEach((e, i) => { if (!e.excluded) current.set(e.path, this.fingerprint(ws, e, { read: i < this.limits.maxFiles })); });
-      const was = new Map(snap.manifest.files.filter((f) => f.omitted?.reason !== 'excluded').map((f) => [f.path, { status: f.status, hash: f.after?.hash || null, bytes: f.after?.bytes ?? null, symlink: f.after?.symlink ?? null, kind: f.omitted?.reason || null }]));
-      const same = (w, c) => w.status === c.status && (w.hash && c.hash ? w.hash === c.hash : w.symlink != null || c.symlink != null ? w.symlink === c.symlink : (w.bytes ?? null) === (c.bytes ?? null));
+      const was = new Map(snap.manifest.files.filter((f) => f.omitted?.reason !== 'excluded').map((f) => [f.path, { status: f.status, hash: f.after?.hash || null, bytes: f.after?.bytes ?? null, mtimeNs: f.after?.mtimeNs ?? null, symlink: f.after?.symlink ?? null, kind: f.omitted?.reason || null }]));
+      // Hashes decide; a file that was not read on either side is compared by size and modification time, never taken as the same for lack of a hash.
+      const same = (w, c) => w.status === c.status && (w.hash && c.hash ? w.hash === c.hash : w.symlink != null || c.symlink != null ? w.symlink === c.symlink : (w.bytes ?? null) === (c.bytes ?? null) && (w.mtimeNs == null || c.mtimeNs == null || w.mtimeNs === c.mtimeNs));
       const changed = [];
       for (const [p, c] of current) { const w = was.get(p); if (!w) changed.push({ path: p, change: 'added' }); else if (!same(w, c)) changed.push({ path: p, change: c.status === 'deleted' && w.status !== 'deleted' ? 'deleted' : 'modified' }); }
       for (const p of was.keys()) if (!current.has(p)) changed.push({ path: p, change: 'reverted' });
@@ -416,11 +447,11 @@ export class Snapshots {
     const file = path.join(ws.path, e.path); const st = e.stat;
     if (!read || st.kind !== 'file' || st.size > this.limits.fileBytes) {
       let symlink = null; if (st.kind === 'symlink') { try { symlink = fs.readlinkSync(file); } catch { symlink = null; } }
-      return { status: e.status, hash: null, bytes: st.kind === 'file' ? st.size : null, symlink };
+      return { status: e.status, hash: null, bytes: st.kind === 'file' ? st.size : null, mtimeNs: st.kind === 'file' ? st.mtimeNs : null, symlink };
     }
-    if (e.hash) return { status: e.status, hash: e.hash, bytes: st.size, symlink: null };
+    if (e.hash) return { status: e.status, hash: e.hash, bytes: st.size, mtimeNs: st.mtimeNs, symlink: null };
     const buf = readRegular(file, this.limits.fileBytes);
-    return buf ? { status: e.status, hash: sha256(buf), bytes: buf.length, symlink: null } : { status: e.status, hash: null, bytes: st.size, symlink: null };
+    return buf ? { status: e.status, hash: sha256(buf), bytes: buf.length, mtimeNs: st.mtimeNs, symlink: null } : { status: e.status, hash: null, bytes: st.size, mtimeNs: st.mtimeNs, symlink: null };
   }
 
   // ------------------------------------------------------------------ reads
@@ -476,6 +507,7 @@ export class Snapshots {
         if (!f) return fail(404, 'not_in_snapshot', `${p} is not a changed file of snapshot ${id}`, { ...head, path: p });
         if (f.omitted) return fail(422, 'omitted', `${p} was not captured: ${f.omitted.reason} (${f.omitted.detail})`, { ...head, path: p, omitted: f.omitted });
         if (f.binary) return fail(415, 'binary_file', 'Binary file: no patch', { ...head, path: p });
+        if (f.patch?.omitted) return fail(422, 'omitted', `the patch of ${p} was not stored: ${f.patch.omitted} (${f.patch.bytes} bytes)`, { ...head, path: p, omitted: { reason: f.patch.omitted } });
         if (!f.patch) return { status: 200, body: { ...head, path: f.path, oldPath: f.oldPath, status: f.status, lines: [], total: 0, from: 1, hasMore: false, note: 'no patch was recorded for this file' } };
         const buf = this.blobs.get(f.patch.hash);
         if (!buf) return fail(410, 'blob_missing', `the stored patch of ${p} is missing from the blob store`, { ...head, path: p });

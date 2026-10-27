@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { startHub, makeRepo, sleep } from './helpers.mjs';
 import { globToRegExp, patchLines, excerpt, DEFAULT_EXCLUDES } from '../server/snapshots.mjs';
@@ -184,7 +185,7 @@ test('snapshot: every kind of change in a repository subdirectory, with content,
     assert.deepEqual([by['staged.txt'].status, by['staged.txt'].staged, by['staged.txt'].untracked, by['staged.txt'].before], ['added', true, false, null]);
     assert.deepEqual([by['new.txt'].status, by['new.txt'].untracked, by['new.txt'].lines], ['added', true, { added: 1, removed: 0 }]);
     assert.deepEqual([by['bin.dat'].binary, by['bin.dat'].patch, by['bin.dat'].after.hash, by['bin.dat'].omitted], [true, null, sha256(Buffer.from([0, 1, 2, 255])), null]);
-    assert.deepEqual([by['.env'].omitted, by['.env'].after], [{ reason: 'excluded', detail: 'credential: **/.env' }, { bytes: 9 }]);
+    assert.deepEqual([by['.env'].omitted, by['.env'].after.bytes, typeof by['.env'].after.mtimeNs], [{ reason: 'excluded', detail: 'credential: **/.env' }, 9, 'string'], 'never read: size and time only');
     assert.deepEqual(by['out.generated'].omitted, { reason: 'excluded', detail: 'step: *.generated' });
     assert.deepEqual([by.link.omitted.reason, by.link.after], ['symlink', { symlink: '/etc/hosts' }]);
     assert.deepEqual([by['pre.txt'].preexisting, by['pre.txt'].status], [true, 'modified']);
@@ -388,6 +389,127 @@ test('files changed during review: the evidence gate; a repeated completion retu
     r = await H.api(`/api/runs/${run2.id}/gate`, { action: 'accept', since: run2.gate.since }); assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.equal(r.body.status, 'running'); assert.equal(r.body.step, 'fix', 'no review gate: routed as the review said');
     assert.match(await lastPrompt(H, 'claude:g-i', /Review round 1 from the REVIEWER/), /b\.txt is wrong/);
+  } finally { await H.stop(); rmrf(H.tmp); }
+});
+
+test('a capture interrupted by a restart is taken before the recovered prompt goes out; an evidence step entered without a capture outcome is never verified by omission; a stop during a capture sends nothing', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-evidence-capture-'));
+  const slow = { AGENTHUB_TEST_SNAPSHOT_DELAY_MS: '4000' };
+  let H = await startHub({ home, env: slow });
+  let run, repo;
+  try {
+    repo = makeRepo(path.join(home, 'c')); write(repo, 'c.txt', 'c1\n'); git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'base');
+    await H.hook('claude', 'c-i', 'SessionStart', { cwd: repo }); await H.hook('codex', 'c-r', 'SessionStart');
+    run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: 'claude:c-i', reviewer: 'codex:c-r' }, params: { task: 'T', maxRounds: 2, humanReview: 'off' } })).body;
+    await H.hook('claude', 'c-i', 'UserPromptSubmit', { prompt: 'go', cwd: repo }); write(repo, 'c.txt', 'c1\nc2\n'); await H.hook('claude', 'c-i', 'Stop', { last_assistant_message: 'Implemented', cwd: repo });
+    // the review step is entered (its execution is open) while its capture is still running
+    const st = await H.until((s) => runOf(s, run.id)?.step === 'review' && runOf(s, run.id)?.execution?.step === 'review');
+    const R = runOf(st, run.id); assert.equal(R.execution.state, 'open'); assert.equal(R.execution.evidence, undefined, 'no capture outcome yet'); assert.equal(pendingCount(st, 'codex:c-r'), 0, 'no prompt yet');
+    await killHard(H);
+  } catch (err) { await H.stop(); throw err; }
+  H = await startHub({ home });
+  try {
+    await H.until((s) => pendingCount(s, 'codex:c-r') > 0, 20000);
+    const R = (await H.api(`/api/runs/${run.id}`)).body;
+    assert.equal(R.status, 'running'); assert.equal(R.step, 'review');
+    const snap = R.execution.evidence?.snapshotId; assert.ok(snap, `the capture was taken after the restart: ${JSON.stringify(R.execution)}`); assert.equal(R.execution.evidence.state, 'complete');
+    const events = R.history.map((h) => h.event); const i = events.lastIndexOf('resumed');
+    assert.ok(i > 0 && events.indexOf('snapshot', i) > i && events.indexOf('delivered', i) > events.indexOf('snapshot', i), `resumed, then the snapshot, then the prompt: ${JSON.stringify(events)}`);
+    assert.equal(R.history.filter((h) => h.event === 'delivered' && h.step === 'review').length, 1, 'delivered once');
+    assert.match(await lastPrompt(H, 'codex:c-r', /REVIEWER in flow run/), new RegExp(`review snapshot ${snap} `));
+    assert.deepEqual((await H.api(`/api/snapshots/${snap}`)).body.files.map((f) => f.path), ['c.txt']);
+    // the review completes against that snapshot: a change made meanwhile is drift
+    write(repo, 'c.txt', 'c1\nc2\nc3\n');
+    await H.hook('codex', 'c-r', 'UserPromptSubmit', { prompt: 'review' }); await H.hook('codex', 'c-r', 'Stop', { last_assistant_message: 'APPROVED' });
+    let P = await paused(H, run.id); assert.equal(P.gate.kind, 'evidence'); assert.deepEqual(P.gate.verification.changed, [{ path: 'c.txt', change: 'modified' }]);
+    assert.equal((await H.api(`/api/runs/${run.id}/gate`, { action: 'accept', since: P.gate.since })).status, 200);
+    await H.until((s) => runOf(s, run.id)?.status === 'done');
+    // a row recorded without any capture outcome (a hub from before evidence existed): the completion cannot claim a comparison it never made
+    await H.hook('claude', 'n-i', 'SessionStart', { cwd: repo }); await H.hook('codex', 'n-r', 'SessionStart');
+    let run2 = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: 'claude:n-i', reviewer: 'codex:n-r' }, params: { task: 'T', maxRounds: 2, humanReview: 'off' } })).body;
+    await H.hook('claude', 'n-i', 'UserPromptSubmit', { prompt: 'go', cwd: repo }); await H.hook('claude', 'n-i', 'Stop', { last_assistant_message: 'Implemented', cwd: repo });
+    run2 = await reach(H, run2.id, 'review', 'codex:n-r'); const xid = run2.execution.id; assert.ok(run2.execution.evidence?.snapshotId);
+    await killHard(H);
+    const db = new DatabaseSync(path.join(home, 'hub', 'state.db'));
+    try { db.prepare('UPDATE step_executions SET evidence = NULL WHERE id = ?').run(xid); const data = JSON.parse(db.prepare('SELECT data FROM runs WHERE id = ?').get(run2.id).data); delete data.execution.evidence; db.prepare('UPDATE runs SET data = ? WHERE id = ?').run(JSON.stringify(data), run2.id); } finally { db.close(); }
+    H = await startHub({ home });
+    await H.hook('codex', 'n-r', 'UserPromptSubmit', { prompt: 'review' }); await H.hook('codex', 'n-r', 'Stop', { last_assistant_message: 'APPROVED' });
+    P = await paused(H, run2.id);
+    assert.equal(P.gate.kind, 'evidence'); assert.equal(P.gate.verification.state, 'unverifiable'); assert.match(P.gate.verification.error, /no snapshot was recorded for this review/);
+    assert.equal((await executions(H, run2.id)).find((e) => e.id === xid).evidence.state, 'failed');
+    await H.api(`/api/runs/${run2.id}/stop`, {});
+  } finally { await H.stop(); }
+  // a stop while the capture runs: the execution is cancelled and no prompt follows the capture
+  H = await startHub({ home, env: slow });
+  try {
+    await H.hook('claude', 's-i', 'SessionStart', { cwd: repo }); await H.hook('codex', 's-r', 'SessionStart');
+    let run3 = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: 'claude:s-i', reviewer: 'codex:s-r' }, params: { task: 'T', maxRounds: 2 } })).body;
+    await H.hook('claude', 's-i', 'UserPromptSubmit', { prompt: 'go', cwd: repo }); write(repo, 'c.txt', 'c1\nc2\nc3\nc4\n'); await H.hook('claude', 's-i', 'Stop', { last_assistant_message: 'Implemented', cwd: repo });
+    await H.until((s) => runOf(s, run3.id)?.step === 'review' && runOf(s, run3.id)?.execution?.step === 'review');
+    const stopped = await H.api(`/api/runs/${run3.id}/stop`, {}); assert.equal(stopped.status, 200); assert.equal(stopped.body.status, 'stopped');
+    await sleep(5500); // past the capture delay
+    run3 = (await H.api(`/api/runs/${run3.id}`)).body;
+    const events = run3.history.map((h) => h.event); const at = events.indexOf('stopped');
+    assert.ok(at > 0 && !events.slice(at).some((e) => ['delivered', 'snapshot', 'waiting'].includes(e)), `nothing after the stop: ${JSON.stringify(events)}`);
+    assert.equal(run3.execution.state, 'cancelled'); assert.equal(run3.execution.evidence, undefined);
+    assert.equal((await H.api('/api/sessions/codex:s-r')).body.outbox.length, 0, 'the reviewer was sent nothing');
+    assert.deepEqual((await H.api(`/api/runs/${run3.id}/snapshots`)).body.items, [], 'nothing was published as evidence of a stopped run');
+  } finally { await H.stop(); rmrf(home); }
+});
+
+test('budgets: patches count against the total and every omission makes the snapshot incomplete; a non-Git file over the hashing limit is compared by size and time, listed when it changed and never taken as unchanged', async () => {
+  let H = await startHub({ env: { AGENTHUB_SNAPSHOT_TOTAL_BYTES: '120' } });
+  try {
+    assert.equal((await H.api(`/api/flows/${FLOW.id}`, FLOW, 'PUT')).status, 200);
+    const repo = makeRepo(path.join(H.tmp, 'budget')); write(repo, 'a.txt', 'a\n'); write(repo, 'big.txt', 'x'.repeat(199) + '\n'); git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'base');
+    await H.hook('claude', 'bd-w', 'SessionStart', { cwd: repo }); await H.hook('codex', 'bd-r', 'SessionStart');
+    let run = (await H.api('/api/runs', { flowId: FLOW.id, bindings: { w: 'claude:bd-w', r: 'codex:bd-r' } })).body;
+    await H.hook('claude', 'bd-w', 'UserPromptSubmit', { prompt: 'go', cwd: repo }); write(repo, 'a.txt', 'a\nb\n'); git(repo, 'rm', '-q', 'big.txt');
+    await H.hook('claude', 'bd-w', 'Stop', { last_assistant_message: 'done', cwd: repo });
+    run = await reach(H, run.id, 'review', 'codex:bd-r');
+    const s = (await H.api(`/api/snapshots/${run.execution.evidence.snapshotId}`)).body;
+    const by = Object.fromEntries(s.files.map((f) => [f.path, f]));
+    assert.ok(by['a.txt'].patch.hash && by['a.txt'].after.hash && by['a.txt'].before.hash, 'the small change fits whole');
+    assert.equal(by['big.txt'].status, 'deleted'); assert.equal(by['big.txt'].before.omitted, 'limit'); assert.equal(by['big.txt'].patch.omitted, 'limit'); assert.equal(by['big.txt'].patch.bytes > 120, true);
+    assert.ok(s.totals.bytes <= 120, `stored ${s.totals.bytes} bytes within the budget`);
+    assert.equal(s.state, 'incomplete'); assert.equal(s.incomplete.reason, 'limits'); assert.match(s.incomplete.detail, /1 file\(s\) have content, base content or a patch left out/);
+    const d = await H.api(`/api/snapshots/${s.id}/diff?path=big.txt`); assert.equal(d.status, 422); assert.equal(d.body.omitted.reason, 'limit');
+    assert.equal((await H.api(`/api/snapshots/${s.id}/source?path=big.txt&side=before`)).status, 422);
+    assert.match(await lastPrompt(H, 'codex:bd-r', /^review sn/), /incomplete: limits/);
+    await H.api(`/api/runs/${run.id}/stop`, {});
+  } finally { await H.stop(); rmrf(H.tmp); }
+  H = await startHub({ env: { AGENTHUB_SNAPSHOT_FILE_BYTES: '100' } });
+  try {
+    assert.equal((await H.api(`/api/flows/${FLOW.id}`, FLOW, 'PUT')).status, 200);
+    const plain = path.join(H.tmp, 'plain'); fs.mkdirSync(plain); write(plain, 'small.txt', 'small\n'); write(plain, 'huge.txt', 'A'.repeat(149) + '\n');
+    await H.hook('claude', 'hg-w', 'SessionStart', { cwd: plain }); await H.hook('codex', 'hg-r', 'SessionStart');
+    let run = (await H.api('/api/runs', { flowId: FLOW.id, bindings: { w: 'claude:hg-w', r: 'codex:hg-r' } })).body;
+    const ws = Object.values((await H.api(`/api/runs/${run.id}`)).body.workspaces)[0];
+    assert.equal(ws.base.manifest.unhashed, 1); assert.match(ws.coverage.note, /1 file\(s\) over the hashing limits are compared by size and modification time only/); assert.equal(ws.error, null);
+    // the same length, other content: a hash would tell, and so does the modification time
+    await H.hook('claude', 'hg-w', 'UserPromptSubmit', { prompt: 'go', cwd: plain }); await sleep(20); write(plain, 'huge.txt', 'B'.repeat(149) + '\n');
+    await H.hook('claude', 'hg-w', 'Stop', { last_assistant_message: 'done', cwd: plain });
+    run = await reach(H, run.id, 'review', 'codex:hg-r');
+    let s = (await H.api(`/api/snapshots/${run.execution.evidence.snapshotId}`)).body;
+    assert.deepEqual(s.files.map((f) => [f.path, f.status, f.omitted?.reason, f.after.bytes, typeof f.after.mtimeNs]), [['huge.txt', 'modified', 'oversized', 150, 'string']]);
+    assert.match(s.files[0].omitted.detail, /changed by size or time since the baseline, content unknown/);
+    assert.equal(s.state, 'incomplete'); assert.deepEqual(s.coverage, { unhashed: 1, paths: ['huge.txt'] }); assert.match(s.incomplete.detail, /compared by size and modification time only/);
+    // rewritten again during the review: drift, by time alone
+    await sleep(20); write(plain, 'huge.txt', 'C'.repeat(149) + '\n');
+    await H.hook('codex', 'hg-r', 'UserPromptSubmit', { prompt: 'r' }); await H.hook('codex', 'hg-r', 'Stop', { last_assistant_message: 'APPROVED' });
+    run = await paused(H, run.id); assert.equal(run.gate.kind, 'evidence'); assert.deepEqual(run.gate.verification.changed, [{ path: 'huge.txt', change: 'modified' }]);
+    assert.equal((await H.api(`/api/runs/${run.id}/gate`, { action: 'accept', since: run.gate.since })).status, 200);
+    await H.until((st) => runOf(st, run.id)?.status === 'done');
+    // untouched, the oversized file is still a coverage gap, not drift
+    await H.hook('claude', 'hq-w', 'SessionStart', { cwd: plain }); await H.hook('codex', 'hq-r', 'SessionStart');
+    let run2 = (await H.api('/api/runs', { flowId: FLOW.id, bindings: { w: 'claude:hq-w', r: 'codex:hq-r' } })).body;
+    await H.hook('claude', 'hq-w', 'UserPromptSubmit', { prompt: 'go', cwd: plain }); write(plain, 'small.txt', 'small, edited\n'); await H.hook('claude', 'hq-w', 'Stop', { last_assistant_message: 'done', cwd: plain });
+    run2 = await reach(H, run2.id, 'review', 'codex:hq-r');
+    s = (await H.api(`/api/snapshots/${run2.execution.evidence.snapshotId}`)).body;
+    assert.deepEqual(s.files.map((f) => f.path), ['small.txt']); assert.equal(s.state, 'incomplete'); assert.equal(s.coverage.unhashed, 1);
+    await H.hook('codex', 'hq-r', 'UserPromptSubmit', { prompt: 'r' }); await H.hook('codex', 'hq-r', 'Stop', { last_assistant_message: 'APPROVED' });
+    await H.until((st) => runOf(st, run2.id)?.status === 'done'); assert.equal((await H.api(`/api/runs/${run2.id}`)).body.outcome, 'done');
+    assert.equal((await executions(H, run2.id)).find((e) => e.step === 'review').evidence.verification.state, 'verified');
   } finally { await H.stop(); rmrf(H.tmp); }
 });
 

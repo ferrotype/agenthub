@@ -661,7 +661,10 @@ export class FlowEngine {
     this.entering.add(run.id); this.busy(run.id);
     try {
     // A step that reviews a workspace gets its snapshot now, before its role is prompted (docs/api.md: Review evidence).
+    // The capture reads disk and Git: the run may have been stopped, advanced or swapped meanwhile, and then nothing is sent.
+    const g0 = this.genOf(run); const x0 = run.execution?.id || null;
     if (!step.terminal) await this.captureEvidence(run, step, extra);
+    if (run.status !== 'running' || this.genOf(run) !== g0 || run.expecting?.stepId !== stepId || (run.execution?.id || null) !== x0) { this.hub.log(`run ${run.id}: changed while the evidence of "${stepId}" was captured; its prompt is not sent`); return run; }
     const ctx = this.ctxFor(run, step, extra);
     if (step.terminal) {
       if (step.prompt) {
@@ -747,7 +750,9 @@ export class FlowEngine {
   async deliverStep(run, step, role, sid, ctx, extra = {}) {
     const xid = run.execution?.state === 'open' ? run.execution.id : null;
     // The role's workspace gets its baseline before its first instruction (docs/api.md: Review evidence); a failure is recorded, never a substitute base.
+    const g0 = this.genOf(run);
     try { await this.hub.snapshots?.ensureBaseline(run, role, sid); } catch (err) { this.hub.log(`run ${run.id}: the baseline of the ${role}'s workspace could not be recorded: ${err.message}`); }
+    if (run.status !== 'running' || this.genOf(run) !== g0 || (xid && run.execution?.id !== xid)) { this.hub.log(`run ${run.id}: changed while the baseline of the ${role}'s workspace was recorded; the prompt of "${step.id}" is not sent`); this.persistAll(); return; }
     const skip = step.skipPromptIfEmpty && !truthy(resolve(ctx, step.skipPromptIfEmpty));
     if (step.prompt && !skip) {
       const transport = await this.hub.deliver(sid, { kind: 'partner', text: render(step.prompt, ctx), meta: { runId: run.id, type: 'step', step: step.id, from: extra.fromSession || null, passive: !!step.passive, ...(xid ? { execution: xid } : {}) } });
@@ -916,7 +921,8 @@ export class FlowEngine {
     if (!cwd) evidence = { role, sessionId: sid, state: 'failed', error: `no workspace is known for the ${role}`, snapshotId: null, handoff };
     else {
       try {
-        const s = await this.hub.snapshots.capture(run, { role, sessionId: sid, cwd, execution: x, exclude: step.evidence.exclude });
+        const s = await this.hub.snapshots.capture(run, { role, sessionId: sid, cwd, execution: x, exclude: step.evidence.exclude, wanted: () => run.status === 'running' && x.state === 'open' && this.currentExecution(run)?.id === x.id });
+        if (!s) return; // the run was stopped or moved on while the capture ran: nothing is recorded for an execution that is gone
         evidence = { role, sessionId: sid, workspaceId: s.workspaceId, snapshotId: s.id, state: s.state, files: s.files, bytes: s.bytes, incomplete: s.manifest.incomplete || null, handoff };
       } catch (err) { evidence = { role, sessionId: sid, state: 'failed', error: err.message, snapshotId: null, handoff }; this.hub.log(`run ${run.id}: the snapshot for "${step.id}" could not be taken: ${err.message}`); }
     }
@@ -1049,6 +1055,10 @@ export class FlowEngine {
       // read, holds the run for the owner before the review goes anywhere. Recorded on the execution, so a restart never
       // compares twice; an accepted warning is not raised again.
       const toRepair = route.by === 'checks' && checks.some((c) => c.type === 'schema' && c.pass === false);
+      if (step.evidence && !x.evidence && !toRepair && this.hub.snapshots) {
+        // Entered without a recorded capture (a row from before evidence existed, or a restart that lost it): that is a coverage gap to show, never a pass.
+        this.setEvidence(run, x, { role: step.evidence.role, sessionId: run.bindings[step.evidence.role] || null, state: 'failed', error: 'no snapshot was recorded for this review (the step was entered without a capture outcome)', snapshotId: null, handoff: { fromStep: null, fromSession: null, message: '', checksText: '' } });
+      }
       if (x.evidence && !toRepair && this.hub.snapshots) {
         if (!x.evidence.verification) {
           const v = await this.hub.snapshots.verify(run, x);
@@ -1082,7 +1092,12 @@ export class FlowEngine {
       else {
         this.hub.log(`run ${run.id}: "${route.to}" was entered before the restart but its prompt was not recorded; delivering it`);
         const ns = this.stepOf(run, route.to);
-        if (ns && nx.state === 'open') await this.deliverStep(run, ns, nx.role, nx.sessionId, this.ctxFor(run, ns, handoff), handoff);
+        if (ns && nx.state === 'open') {
+          // The restart came before the step's snapshot was recorded: it is taken now, before the prompt that names it.
+          if (!this.currentExecution(run)?.evidence) await this.captureEvidence(run, ns, handoff);
+          if (run.status === 'running' && run.execution?.id === nx.id && run.execution.state === 'open') await this.deliverStep(run, ns, nx.role, nx.sessionId, this.ctxFor(run, ns, handoff), handoff);
+          else this.hub.log(`run ${run.id}: changed while the evidence of "${route.to}" was captured after the restart; its prompt is not sent`);
+        }
       }
     } else await this.enter(run, route.to, { ...handoff, executionKind: repair ? 'repair' : 'visit', executionParent: repair ? x.id : null });
     done('routed');

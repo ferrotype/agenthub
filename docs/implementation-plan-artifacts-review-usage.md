@@ -394,7 +394,13 @@ commits are not drift; it runs after the checks and only once the turn is a revi
 at an `evidence` gate whose Accept resumes the existing review gate or route and whose
 Re-review enters the step again as a `rereview` execution under `maxVisits`. Excluded files (the defaults, `AGENTHUB_SNAPSHOT_EXCLUDE`, a step's
 `exclude`, and the hub's or the user's home when a workspace contains them) are
-listed as omitted but never decide consistency or drift. The
+listed as omitted but never decide consistency or drift; files never read (over the
+limits, past the count) are compared by size and modification time, and a non-Git
+baseline that could not hash a file says so (`coverage`) rather than calling it
+unchanged. Patches are charged to the same byte budget as content, and any budget
+omission makes the snapshot incomplete. The capture is awaited inside the step
+transition, so a stop or restart meanwhile is handled there: nothing is sent after a
+stop, and a restart retakes the capture before the recovered prompt. The
 `/code` and `/diff` endpoints stay the live adapter; `agenthub_snapshot_get` reads the
 snapshot endpoints with the role's handle. Storage sizes are reported on `/api/state`;
 a scoped cleanup preview of abandoned snapshots is left for the dogfood slice.

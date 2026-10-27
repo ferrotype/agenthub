@@ -7,11 +7,14 @@
  * PATH. One bounded manifest (<home>/mcp/install.json) records each entry written, so upgrade and uninstall
  * touch exactly those; nothing accumulates.
  *
- * Adapters edit only the AgentHub entry and preserve everything else, lines the user added to our entry included
- * (`enabled = false`, `env = {…}`, a timeout): an upgrade rewrites our lines and keeps theirs; an entry whose command
- * or args no longer match what the manifest says we wrote was edited by hand and is a conflict (exit 3), as is
- * uninstalling an entry that carries the user's lines; `--force` replaces our lines (keeping theirs) or removes the
- * whole entry anyway. Claude Code's entry lives in `claude mcp`, which edits nothing partially: it is replaced whole.
+ * Adapters edit only the AgentHub entry and preserve everything else, what the user added to our entry included
+ * (`enabled = false`, `env = {…}`, a `[mcp_servers.agenthub.env]` subtable, a timeout): an upgrade rewrites our two
+ * values (command, args) in place, by their real TOML boundaries, and keeps the rest; an entry whose command or args
+ * no longer match what the manifest says we wrote was edited by hand and is a conflict (exit 3), as is uninstalling an
+ * entry that carries the user's settings; `--force` rewrites our values (keeping theirs) or removes the whole entry,
+ * subtables included. A value this installer cannot read (a multi-line string, a non-string element) is never
+ * rewritten, `--force` or not. Claude Code's entry lives in `claude mcp`, which edits nothing partially: it is replaced
+ * whole.
  *
  *   codex          ~/.codex/config.toml, table [mcp_servers.agenthub] (comments and other tables kept byte for byte;
  *                  the CLI and the ChatGPT/Codex app read the same file)
@@ -33,6 +36,7 @@ export const SERVER_NAME = 'agenthub';
 const MARK = '# managed by `agenthub mcp install`; `agenthub mcp uninstall --client codex` removes it';
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 export class CliError extends Error { constructor(msg, code = 2, extra = {}) { super(msg); this.exitCode = code; Object.assign(this, extra); } }
 
 // ------------------------------------------------------------------ arguments and paths
@@ -97,8 +101,10 @@ const entryKey = (client, scope, project) => `${client}:${scope}:${project || '-
 
 // ------------------------------------------------------------------ codex: ~/.codex/config.toml
 const CODEX_HEADER = /^\s*\[\s*mcp_servers\s*\.\s*(?:"agenthub"|'agenthub'|agenthub)\s*\]\s*(#.*)?$/;
+const CODEX_SUBTABLE = /^\s*\[\[?\s*mcp_servers\s*\.\s*(?:"agenthub"|'agenthub'|agenthub)\s*\.[^\]]*\]\]?\s*(#.*)?$/;
 const ANY_HEADER = /^\s*\[/;
 const CODEX_INLINE = /^\s*mcp_servers\s*\.\s*(?:"agenthub"|'agenthub'|agenthub)\s*(\.|=)/;
+const CODEX_OUR_KEY = /^(\s*)(command|args)(\s*=\s*)/;
 const tomlStr = (s) => JSON.stringify(String(s)); // TOML basic strings accept JSON's escapes for the characters paths contain
 
 /** Our table, exactly. */
@@ -108,41 +114,126 @@ export function codexBlock(c) { return [`[mcp_servers.${SERVER_NAME}]`, MARK, `c
 export function findCodexBlock(lines) {
   const start = lines.findIndex((l) => CODEX_HEADER.test(l));
   if (start < 0) return null;
+  return { start, end: tableEnd(lines, start) };
+}
+/** Every [mcp_servers.agenthub.<sub>] table in the file (the user's: `env`, …): [start, end) each, with its header. */
+export function findCodexSubtables(lines) {
+  const out = [];
+  lines.forEach((l, i) => { if (CODEX_SUBTABLE.test(l)) out.push({ start: i, end: tableEnd(lines, i), header: l.trim().replace(/\s*#.*$/, '') }); });
+  return out;
+}
+/** A table runs to the next header; trailing blank lines belong to the gap, not to the table. */
+function tableEnd(lines, start) {
   let end = start + 1;
   while (end < lines.length && !ANY_HEADER.test(lines[end])) end += 1;
-  // trailing blank lines belong to the gap, not to the table
   while (end > start + 1 && lines[end - 1].trim() === '') end -= 1;
-  return { start, end };
+  return end;
 }
 
-const CODEX_OUR_KEY = /^\s*(command|args)\s*=/;
-const norm = (lines) => lines.map((l) => l.trim()).join('\n');
-/** A table we wrote, split: our key lines (command, args) and the user's (anything else but the header and the mark). */
-function codexParts(blockLines) {
-  const ours = []; const users = [];
-  for (const l of blockLines.slice(1)) { if (l.trim() === MARK) continue; (CODEX_OUR_KEY.test(l) ? ours : users).push(l); }
-  return { ours, users, kept: users.filter((l) => l.trim()).map((l) => l.trim()) };
+/** A single-line TOML string at s[i] (basic, with its escapes, or literal): { value, end } or null for anything else (multi-line strings included). */
+function tomlString(s, i) {
+  const q = s[i];
+  if (q !== '"' && q !== "'") return null;
+  if (s.startsWith(q + q + q, i)) return null;
+  if (q === "'") { const j = s.indexOf("'", i + 1); return j < 0 || s.slice(i + 1, j).includes('\n') ? null : { value: s.slice(i + 1, j), end: j + 1 }; }
+  const esc = { b: '\b', t: '\t', n: '\n', f: '\f', r: '\r', '"': '"', '\\': '\\' };
+  let out = ''; let j = i + 1;
+  while (j < s.length) {
+    const ch = s[j];
+    if (ch === '"') return { value: out, end: j + 1 };
+    if (ch === '\n') return null;
+    if (ch !== '\\') { out += ch; j += 1; continue; }
+    const e = s[j + 1];
+    if (e in esc) { out += esc[e]; j += 2; continue; }
+    const n = e === 'u' ? 4 : e === 'U' ? 8 : 0; const hex = s.slice(j + 2, j + 2 + n);
+    if (!n || hex.length < n || !/^[0-9A-Fa-f]+$/.test(hex)) return null;
+    try { out += String.fromCodePoint(parseInt(hex, 16)); } catch { return null; }
+    j += 2 + n;
+  }
+  return null;
 }
-/** Our lines rewritten in place, the user's lines and their order kept (the header as the user has it, the mark once, missing keys after it). */
-function codexMerge(blockLines, want) {
+/** A TOML array of strings at s[i] === '[' (over several lines, with comments and a trailing comma, if the user likes): { value: string[], end } or null. */
+function tomlStringArray(s, i) {
+  if (s[i] !== '[') return null;
+  const out = []; let j = i + 1; let expect = 'value';
+  while (j < s.length) {
+    const ch = s[j];
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') { j += 1; continue; }
+    if (ch === '#') { const nl = s.indexOf('\n', j); if (nl < 0) return null; j = nl; continue; }
+    if (ch === ']') return { value: out, end: j + 1 };
+    if (ch === ',') { if (expect !== 'comma') return null; expect = 'value'; j += 1; continue; }
+    if (expect !== 'value') return null;
+    const str = tomlString(s, j); if (!str) return null;
+    out.push(str.value); j = str.end; expect = 'comma';
+  }
+  return null;
+}
+
+/**
+ * A table we wrote, read: our two values (command, args) with the line ranges they occupy, the user's lines (anything
+ * else but the header and the mark), and `unparsed` when a value could not be read — one we never write (a multi-line
+ * string, a non-string element, a key set twice, something after the value): such a table is never rewritten.
+ */
+function codexParts(blockLines) {
+  const text = blockLines.join('\n');
+  const starts = []; let o = 0; for (const l of blockLines) { starts.push(o); o += l.length + 1; }
+  const lineAt = (off) => { let k = 0; while (k + 1 < starts.length && starts[k + 1] <= off) k += 1; return k; };
+  const inRange = (ranges, k) => ranges.some((r) => k >= r.start && k < r.end);
+  const values = {}; const ranges = []; let unparsed = null;
+  for (let k = 1; k < blockLines.length && !unparsed; k += 1) {
+    if (inRange(ranges, k)) continue;
+    const m = blockLines[k].match(CODEX_OUR_KEY); if (!m) continue;
+    const key = m[2];
+    if (key in values) { unparsed = `${key} is set twice`; break; }
+    const at = starts[k] + m[0].length;
+    const v = key === 'command' ? tomlString(text, at) : tomlStringArray(text, at);
+    if (!v) { unparsed = `the value of ${key} could not be read (this installer understands single-line strings and arrays of strings)`; break; }
+    const nl = text.indexOf('\n', v.end); const rest = text.slice(v.end, nl < 0 ? text.length : nl);
+    if (!/^[ \t]*(#.*)?$/.test(rest)) { unparsed = `something follows the value of ${key} on its line`; break; }
+    values[key] = v.value; ranges.push({ key, start: k, end: lineAt(v.end - 1) + 1 });
+  }
+  const users = [];
+  for (let k = 1; k < blockLines.length; k += 1) { if (inRange(ranges, k) || blockLines[k].trim() === MARK) continue; users.push(blockLines[k]); }
+  return { command: values.command ?? null, args: values.args ?? null, ranges, unparsed, users, kept: users.filter((l) => l.trim()).map((l) => l.trim()) };
+}
+/** Our values rewritten in place (each over the lines its old value occupied), the user's lines and their order kept, the header as the user has it, the mark once, missing keys after it. */
+function codexMerge(blockLines, want, parts) {
   const w = want.split('\n'); const byKey = { command: w[2], args: w[3] };
   const out = [blockLines[0]]; const seen = new Set(); let mark = false;
-  for (const l of blockLines.slice(1)) {
-    if (l.trim() === MARK) { if (!mark) { out.push(MARK); mark = true; } continue; }
-    const m = l.match(CODEX_OUR_KEY);
-    if (m) { if (!seen.has(m[1])) { out.push(byKey[m[1]]); seen.add(m[1]); } continue; }
-    out.push(l);
+  for (let k = 1; k < blockLines.length; k += 1) {
+    const r = parts.ranges.find((x) => k >= x.start && k < x.end);
+    if (r) { if (k === r.start) { out.push(byKey[r.key]); seen.add(r.key); } continue; }
+    if (blockLines[k].trim() === MARK) { if (!mark) { out.push(MARK); mark = true; } continue; }
+    out.push(blockLines[k]);
   }
   if (!mark) out.splice(1, 0, MARK);
   out.splice(2, 0, ...['command', 'args'].filter((k) => !seen.has(k)).map((k) => byKey[k]));
   return out.join('\n');
 }
-const describeKept = (kept) => (kept.length ? `${kept.length} line${kept.length === 1 ? '' : 's'} of yours (${kept.join('; ')})` : '');
+/** What this installer wrote last time, by the manifest: the table it recorded (`entry`), else the command and args it recorded (manifests written before `entry` existed). */
+function codexBaseline(recorded) {
+  if (!recorded) return null;
+  if (typeof recorded.entry === 'string') { const p = codexParts(recorded.entry.split('\n')); if (!p.unparsed && p.command != null && p.args) return { command: p.command, args: p.args }; }
+  if (typeof recorded.command === 'string' && Array.isArray(recorded.args)) return { command: recorded.command, args: recorded.args };
+  return null;
+}
+const describeKept = (kept) => (kept.length ? `${kept.length} setting${kept.length === 1 ? '' : 's'} of yours (${kept.join('; ')})` : '');
+/** The lines without the given ranges; a blank line left next to another blank line goes with them, as do trailing blanks. */
+function withoutRanges(lines, ranges) {
+  const out = [...lines];
+  for (const r of [...ranges].sort((a, b) => b.start - a.start)) {
+    out.splice(r.start, r.end - r.start);
+    if (r.start > 0 && r.start < out.length && out[r.start].trim() === '' && out[r.start - 1].trim() === '') out.splice(r.start, 1);
+  }
+  while (out.length > 1 && out[out.length - 1].trim() === '' && out[out.length - 2].trim() === '') out.pop();
+  return out;
+}
 
 /**
- * What to do to ~/.codex/config.toml. `recorded` is the manifest entry of the last install (its `entry` is the table
- * exactly as we wrote it): our lines are compared with it, so a table whose command or args were changed by hand is
- * reported instead of overwritten, and the user's own lines in our table are kept through an upgrade.
+ * What to do to ~/.codex/config.toml. `recorded` is the manifest entry of the last install: our values are compared
+ * with what it says we wrote, so a table whose command or args were changed by hand is reported instead of
+ * overwritten, and the user's own lines in our table — and their [mcp_servers.agenthub.<sub>] tables — are kept
+ * through an upgrade and never left behind by an uninstall.
  */
 export function codexPlan(file, c, { uninstall = false, recorded = null, force = false } = {}) {
   let text = ''; let exists = true;
@@ -151,47 +242,48 @@ export function codexPlan(file, c, { uninstall = false, recorded = null, force =
   const inline = lines.findIndex((l) => CODEX_INLINE.test(l));
   if (inline >= 0) throw new CliError(`${file} defines mcp_servers.${SERVER_NAME} inline at line ${inline + 1}; that entry is yours, not one this installer wrote. Remove or rename it, then install again.`, 3, { conflict: true });
   const block = findCodexBlock(lines);
+  const subs = findCodexSubtables(lines);
   const current = block ? lines.slice(block.start, block.end).join('\n') : null;
   const ours = current !== null && current.split('\n').some((l) => l.trim() === MARK);
   const want = codexBlock(c);
   const none = (note) => ({ file, exists, changed: false, action: 'none', before: text, after: text, note });
-  // The table as it is against the table as we wrote it (by the manifest): our lines changed by hand, or an args
-  // value we cannot rewrite in place (spread over several lines), make it edited.
   const parts = ours ? codexParts(current.split('\n')) : null;
-  const rec = typeof recorded?.entry === 'string' ? codexParts(recorded.entry.split('\n')) : null;
-  const unparsed = !!parts && parts.ours.some((l) => /^\s*args\s*=/.test(l) && !l.includes(']'));
-  const edited = !!parts && (unparsed || (!!rec && norm(parts.ours) !== norm(rec.ours)));
-  const kept = parts ? parts.kept : [];
+  const rec = codexBaseline(recorded);
+  const edited = !!parts && !parts.unparsed && !!rec && (parts.command !== rec.command || !same(parts.args, rec.args));
+  const kept = [...(parts ? parts.kept : []), ...subs.map((t) => `${t.header} table`)];
+  const removed = () => ({ file, exists, changed: true, action: 'remove', before: text, after: withoutRanges(lines, [...(block ? [block] : []), ...subs]).join('\n'), note: `remove the agenthub table${subs.length ? ` and its ${subs.length === 1 ? 'subtable' : 'subtables'}` : ''}${kept.length ? ` with ${describeKept(kept)}` : ''}` });
   if (uninstall) {
-    if (!block) return none('no agenthub table in the file');
+    if (!block) {
+      if (!subs.length) return none('no agenthub table in the file');
+      if (!force) throw new CliError(`${file} has no [mcp_servers.${SERVER_NAME}] table but ${subs.length === 1 ? 'a table' : `${subs.length} tables`} of it (${subs.map((t) => t.header).join(', ')}), which Codex cannot load without it; run again with --force to remove ${subs.length === 1 ? 'it' : 'them'}, or \`agenthub mcp install --client codex\` to restore the table.`, 3, { conflict: true, edited: true });
+      return { ...removed(), note: `remove ${subs.length === 1 ? 'the orphan agenthub subtable' : `${subs.length} orphan agenthub subtables`}` };
+    }
     if (!ours) throw new CliError(`${file} has a [mcp_servers.${SERVER_NAME}] table that this installer did not write; it is left alone. Remove it by hand if it is yours to remove.`, 3, { conflict: true });
-    if ((edited || kept.length) && !force) throw new CliError(`${file}: the [mcp_servers.${SERVER_NAME}] table was changed since this installer wrote it${kept.length ? ` and carries ${describeKept(kept)}` : ' (its command or args differ from what was installed)'}; it is left alone. Remove it by hand, or run again with --force to remove the whole table.`, 3, { conflict: true, edited: true });
-    const out = [...lines.slice(0, block.start), ...lines.slice(block.end)];
-    while (out.length > 1 && out[out.length - 1].trim() === '' && out[out.length - 2].trim() === '') out.pop();
-    return { file, exists, changed: true, action: 'remove', before: text, after: out.join('\n'), note: `remove the agenthub table${kept.length ? ` with ${describeKept(kept)}` : ''}` };
+    if ((edited || parts.unparsed || kept.length) && !force) throw new CliError(`${file}: the [mcp_servers.${SERVER_NAME}] table was changed since this installer wrote it${kept.length ? ` and carries ${describeKept(kept)}` : parts.unparsed ? ` (${parts.unparsed})` : ' (its command or args differ from what was installed)'}; it is left alone. Remove it by hand, or run again with --force to remove the whole entry${subs.length ? ', subtables included' : ''}.`, 3, { conflict: true, edited: true });
+    return removed();
   }
   if (block && !ours) {
     if (current.trim() === want.trim()) return none('an identical table is already there');
     throw new CliError(`${file} already has a [mcp_servers.${SERVER_NAME}] table that this installer did not write:\n${current}\nIt is left alone. Remove or rename it, then install again.`, 3, { conflict: true });
   }
-  if (block && current === want) return none('the agenthub table is up to date');
+  if (block && current === want) return none(`the agenthub table is up to date${kept.length ? `, ${describeKept(kept)} kept` : ''}`);
   let out;
   if (block) {
-    if (edited && !force) throw new CliError(`${file}: the [mcp_servers.${SERVER_NAME}] table was changed since this installer wrote it (${unparsed ? 'its args value spans several lines' : 'its command or args differ from what was installed'}):\n${current}\nIt is left alone. Restore or remove it, or run again with --force to rewrite the command and args (your other lines are kept).`, 3, { conflict: true, edited: true });
-    const merged = unparsed ? want : codexMerge(current.split('\n'), want);
+    if (parts.unparsed) throw new CliError(`${file}: the [mcp_servers.${SERVER_NAME}] table cannot be rewritten in place: ${parts.unparsed}. It is left alone, --force or not: fix it by hand, or remove it and install again.\n${current}`, 3, { conflict: true, edited: true });
+    if (edited && !force) throw new CliError(`${file}: the [mcp_servers.${SERVER_NAME}] table was changed since this installer wrote it (its command or args differ from what was installed):\n${current}\nIt is left alone. Restore or remove it, or run again with --force to rewrite the command and args (your other settings are kept).`, 3, { conflict: true, edited: true });
+    const merged = codexMerge(current.split('\n'), want, parts);
     if (merged === current) return none(`the agenthub table is up to date${kept.length ? `, ${describeKept(kept)} kept` : ''}`);
     out = [...lines.slice(0, block.start), ...merged.split('\n'), ...lines.slice(block.end)];
     return { file, exists, changed: true, action: 'update', before: text, after: out.join('\n'), note: `update the agenthub table${kept.length ? `, keeping ${describeKept(kept)}` : ''}` };
   }
   out = [...lines]; while (out.length && out[out.length - 1].trim() === '') out.pop(); if (out.length) out.push(''); out.push(...want.split('\n'), '');
-  return { file, exists, changed: true, action: 'add', before: text, after: out.join('\n'), note: 'add the agenthub table' };
+  return { file, exists, changed: true, action: 'add', before: text, after: out.join('\n'), note: `add the agenthub table${subs.length ? ` (${describeKept(kept)} stay${kept.length === 1 ? 's' : ''})` : ''}` };
 }
 
 // ------------------------------------------------------------------ claude desktop: claude_desktop_config.json
 const DESKTOP_OUR_KEYS = ['command', 'args', 'agenthub'];
 /** Our entry, exactly. */
 export function desktopEntry(c) { return { command: c.command, args: c.args, agenthub: { managed: true, fingerprint: fingerprintOf(c) } }; }
-const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 /** What to do to claude_desktop_config.json; `recorded` as for codexPlan (keys the user added to our entry, such as `env`, are kept). */
 export function desktopPlan(file, c, { uninstall = false, recorded = null, force = false } = {}) {
@@ -205,10 +297,12 @@ export function desktopPlan(file, c, { uninstall = false, recorded = null, force
   const ours = !!(have && typeof have === 'object' && have.agenthub && have.agenthub.managed === true);
   const render = (d) => `${JSON.stringify(d, null, 2)}\n`;
   const none = (note) => ({ file, exists, changed: false, action: 'none', before: text, after: text, note });
+  // What we wrote last time: the entry the manifest recorded, else the command and args it recorded (older manifests).
   let rec = null; try { rec = typeof recorded?.entry === 'string' ? JSON.parse(recorded.entry) : null; } catch { rec = null; }
+  if (!(rec && typeof rec.command === 'string') && recorded && typeof recorded.command === 'string' && Array.isArray(recorded.args)) rec = { command: recorded.command, args: recorded.args };
   const kept = ours ? Object.keys(have).filter((k) => !DESKTOP_OUR_KEYS.includes(k)) : [];
   const edited = ours && !!rec && !(have.command === rec.command && same(have.args || [], rec.args || []));
-  const describe = () => (kept.length ? `${kept.length} key${kept.length === 1 ? '' : 's'} of yours (${kept.join(', ')})` : '');
+  const describe = () => (kept.length ? `${kept.length} setting${kept.length === 1 ? '' : 's'} of yours (${kept.join(', ')})` : '');
   if (uninstall) {
     if (!have) return none('no agenthub entry in the file');
     if (!ours) throw new CliError(`${file} has an mcpServers.${SERVER_NAME} entry that this installer did not write; it is left alone.`, 3, { conflict: true });

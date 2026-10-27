@@ -77,7 +77,7 @@ test('codex: the table is added after the user\'s config byte for byte, idempote
     const withUser = `${after}enabled = false\n`;
     fs.writeFileSync(file, withUser);
     const keep = cli(F, ['mcp', 'install', '--client', 'codex']);
-    assert.equal(keep.code, 0, keep.err); assert.match(keep.out, /up to date, 1 line of yours \(enabled = false\) kept/); assert.equal(fs.readFileSync(file, 'utf8'), withUser);
+    assert.equal(keep.code, 0, keep.err); assert.match(keep.out, /up to date, 1 setting of yours \(enabled = false\) kept/); assert.equal(fs.readFileSync(file, 'utf8'), withUser);
     // an older install (the args as the manifest recorded them): the upgrade rewrites our lines in place and keeps theirs
     const manifestFile = path.join(F.hubHome, 'mcp', 'install.json');
     const oldArgs = `args = [${JSON.stringify(path.join(F.hubHome, 'mcp', 'agenthub-mcp.mjs'))}, "--profile", "local"]`;
@@ -85,7 +85,7 @@ test('codex: the table is added after the user\'s config byte for byte, idempote
     fs.writeFileSync(file, withUser.replace(ourArgs, oldArgs));
     const m0 = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); m0.entries['codex:user:-'].entry = m0.entries['codex:user:-'].entry.replace(ourArgs, oldArgs); fs.writeFileSync(manifestFile, JSON.stringify(m0));
     const up = cli(F, ['mcp', 'install', '--client', 'codex']);
-    assert.equal(up.code, 0, up.err); assert.match(up.out, /updated the agenthub table, keeping 1 line of yours \(enabled = false\)/);
+    assert.equal(up.code, 0, up.err); assert.match(up.out, /updated the agenthub table, keeping 1 setting of yours \(enabled = false\)/);
     assert.equal(fs.readFileSync(file, 'utf8'), withUser, 'our lines rewritten in place, theirs kept');
     // our lines changed by hand: refused (status says so); --force rewrites them and still keeps their line
     fs.writeFileSync(file, withUser.replace(ourCommand, 'command = "/somewhere/else/node"'));
@@ -97,10 +97,52 @@ test('codex: the table is added after the user\'s config byte for byte, idempote
     assert.equal(forced.code, 0, forced.err); assert.equal(fs.readFileSync(file, 'utf8'), withUser);
     // uninstall never drops their line silently: refused, --force removes the whole table
     const unKeep = cli(F, ['mcp', 'uninstall', '--client', 'codex']);
-    assert.equal(unKeep.code, 3); assert.match(unKeep.err, /1 line of yours \(enabled = false\)/); assert.equal(fs.readFileSync(file, 'utf8'), withUser);
+    assert.equal(unKeep.code, 3); assert.match(unKeep.err, /1 setting of yours \(enabled = false\)/); assert.equal(fs.readFileSync(file, 'utf8'), withUser);
     assert.equal(cli(F, ['mcp', 'uninstall', '--client', 'codex', '--force']).code, 0);
     assert.equal(fs.readFileSync(file, 'utf8'), CODEX_TOML);
     assert.equal(cli(F, ['mcp', 'install', '--client', 'codex']).code, 0);
+    // a subtable of ours ([mcp_servers.agenthub.env]) is the user's: kept through a reinstall, never left behind by an uninstall
+    fs.appendFileSync(file, '\n[mcp_servers.agenthub.env]\nMY_SETTING = "keep me"\n');
+    const withEnv = fs.readFileSync(file, 'utf8');
+    const sub = cli(F, ['mcp', 'install', '--client', 'codex']);
+    assert.equal(sub.code, 0, sub.err); assert.match(sub.out, /up to date, 1 setting of yours \(\[mcp_servers\.agenthub\.env\] table\) kept/); assert.equal(fs.readFileSync(file, 'utf8'), withEnv);
+    const unSub = cli(F, ['mcp', 'uninstall', '--client', 'codex']);
+    assert.equal(unSub.code, 3); assert.match(unSub.err, /\[mcp_servers\.agenthub\.env\] table/); assert.equal(fs.readFileSync(file, 'utf8'), withEnv);
+    const unSubF = cli(F, ['mcp', 'uninstall', '--client', 'codex', '--force']);
+    assert.equal(unSubF.code, 0, unSubF.err); assert.match(unSubF.out, /removed the agenthub table and its subtable/); assert.equal(fs.readFileSync(file, 'utf8'), CODEX_TOML, 'the table and its subtable go together');
+    // an orphan subtable (what a careless uninstall would leave, and Codex cannot load): install restores the table, uninstall refuses, --force removes it
+    fs.writeFileSync(file, `${CODEX_TOML}\n[mcp_servers.agenthub.env]\nMY_SETTING = "keep me"\n`);
+    const orphan = cli(F, ['mcp', 'uninstall', '--client', 'codex']);
+    assert.equal(orphan.code, 3); assert.match(orphan.err, /no \[mcp_servers\.agenthub\] table but a table of it/);
+    assert.equal(cli(F, ['mcp', 'install', '--client', 'codex']).code, 0);
+    assert.match(fs.readFileSync(file, 'utf8'), /\[mcp_servers\.agenthub\]\n# managed/); assert.match(fs.readFileSync(file, 'utf8'), /MY_SETTING = "keep me"/);
+    assert.equal(cli(F, ['mcp', 'uninstall', '--client', 'codex', '--force']).code, 0); assert.equal(fs.readFileSync(file, 'utf8'), CODEX_TOML);
+    // args spread over several lines (the same values): rewritten on one line by its real boundaries, the user's line kept
+    assert.equal(cli(F, ['mcp', 'install', '--client', 'codex']).code, 0);
+    const multi = `${fs.readFileSync(file, 'utf8').replace(ourArgs, (line) => `args = [ # mine\n${JSON.parse(line.slice('args = '.length)).map((x) => `  ${JSON.stringify(x)},`).join('\n')}\n]`)}enabled = false\n`;
+    fs.writeFileSync(file, multi);
+    const ml = cli(F, ['mcp', 'install', '--client', 'codex']);
+    assert.equal(ml.code, 0, ml.err); assert.match(ml.out, /updated the agenthub table, keeping 1 setting of yours \(enabled = false\)/); assert.equal(fs.readFileSync(file, 'utf8'), withUser);
+    // multi-line args with another element: changed by hand; --force rewrites our values and still keeps their line
+    fs.writeFileSync(file, multi.replace('"--profile",', '"--profile",\n  "--verbose",'));
+    assert.equal(cli(F, ['mcp', 'install', '--client', 'codex']).code, 3);
+    const mlf = cli(F, ['mcp', 'install', '--client', 'codex', '--force']);
+    assert.equal(mlf.code, 0, mlf.err); assert.equal(fs.readFileSync(file, 'utf8'), withUser, 'their line survives the forced rewrite');
+    // a value this installer cannot read is never rewritten, --force or not; uninstall --force still removes the whole table
+    const unreadable = withUser.replace(ourCommand, 'command = """\n/multi/line\n"""');
+    fs.writeFileSync(file, unreadable);
+    const ur = cli(F, ['mcp', 'install', '--client', 'codex', '--force']);
+    assert.equal(ur.code, 3); assert.match(ur.err, /could not be read/); assert.equal(fs.readFileSync(file, 'utf8'), unreadable);
+    assert.equal(cli(F, ['mcp', 'uninstall', '--client', 'codex']).code, 3); assert.equal(fs.readFileSync(file, 'utf8'), unreadable);
+    assert.equal(cli(F, ['mcp', 'uninstall', '--client', 'codex', '--force']).code, 0); assert.equal(fs.readFileSync(file, 'utf8'), CODEX_TOML);
+    // a manifest from the previous installer (command and args, no entry) still protects a hand-edited command
+    assert.equal(cli(F, ['mcp', 'install', '--client', 'codex']).code, 0);
+    const m1 = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); delete m1.entries['codex:user:-'].entry; fs.writeFileSync(manifestFile, JSON.stringify(m1));
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(ourCommand, 'command = "/my/wrapper/node"'));
+    const legacy = cli(F, ['mcp', 'install', '--client', 'codex']);
+    assert.equal(legacy.code, 3, legacy.out); assert.match(legacy.err, /changed since this installer wrote it/); assert.match(fs.readFileSync(file, 'utf8'), /my\/wrapper/);
+    assert.equal(cli(F, ['mcp', 'install', '--client', 'codex', '--force']).code, 0);
+    assert.equal(fs.readFileSync(file, 'utf8'), after);
     const un = cli(F, ['mcp', 'uninstall', '--client', 'codex']);
     assert.equal(un.code, 0, un.err); assert.equal(fs.readFileSync(file, 'utf8'), CODEX_TOML, 'uninstall leaves the user\'s file as it was');
     assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(F.hubHome, 'mcp', 'install.json'), 'utf8')).entries), []);
@@ -131,7 +173,7 @@ test('claude desktop: other keys kept, invalid JSON refused untouched; claude co
     // a key the user adds to our entry survives; our args changed by hand are refused unless --force (their key still kept)
     j.mcpServers.agenthub.env = { AGENTHUB_LOG: '1' }; fs.writeFileSync(cfg, JSON.stringify(j, null, 2));
     const keep = cli(F, ['mcp', 'install', '--client', 'claude-desktop']);
-    assert.equal(keep.code, 0, keep.err); assert.match(keep.out, /up to date, 1 key of yours \(env\) kept/);
+    assert.equal(keep.code, 0, keep.err); assert.match(keep.out, /up to date, 1 setting of yours \(env\) kept/);
     assert.deepEqual(JSON.parse(fs.readFileSync(cfg, 'utf8')).mcpServers.agenthub.env, { AGENTHUB_LOG: '1' });
     j = JSON.parse(fs.readFileSync(cfg, 'utf8')); j.mcpServers.agenthub.args = ['/elsewhere/agenthub-mcp.mjs']; fs.writeFileSync(cfg, JSON.stringify(j, null, 2));
     const ed = cli(F, ['mcp', 'install', '--client', 'claude-desktop']);
@@ -140,10 +182,17 @@ test('claude desktop: other keys kept, invalid JSON refused untouched; claude co
     assert.equal(forced.code, 0, forced.err);
     j = JSON.parse(fs.readFileSync(cfg, 'utf8')); assert.equal(j.mcpServers.agenthub.args[0], path.join(F.hubHome, 'mcp', 'agenthub-mcp.mjs')); assert.deepEqual(j.mcpServers.agenthub.env, { AGENTHUB_LOG: '1' }, 'their key survives --force'); assert.equal(j.theme, 'dark');
     const unKeep = cli(F, ['mcp', 'uninstall', '--client', 'claude-desktop']);
-    assert.equal(unKeep.code, 3); assert.match(unKeep.err, /1 key of yours \(env\)/); assert.ok(JSON.parse(fs.readFileSync(cfg, 'utf8')).mcpServers.agenthub);
+    assert.equal(unKeep.code, 3); assert.match(unKeep.err, /1 setting of yours \(env\)/); assert.ok(JSON.parse(fs.readFileSync(cfg, 'utf8')).mcpServers.agenthub);
     assert.equal(cli(F, ['mcp', 'uninstall', '--client', 'claude-desktop', '--force']).code, 0);
     assert.equal(JSON.parse(fs.readFileSync(cfg, 'utf8')).mcpServers.agenthub, undefined);
     assert.equal(cli(F, ['mcp', 'install', '--client', 'claude-desktop']).code, 0);
+    // a manifest from the previous installer (no entry) still protects a hand-edited command
+    const dm = path.join(F.hubHome, 'mcp', 'install.json'); const m1 = JSON.parse(fs.readFileSync(dm, 'utf8')); delete m1.entries['claude-desktop:user:-'].entry; fs.writeFileSync(dm, JSON.stringify(m1));
+    j = JSON.parse(fs.readFileSync(cfg, 'utf8')); j.mcpServers.agenthub.command = '/my/wrapper/node'; fs.writeFileSync(cfg, JSON.stringify(j, null, 2));
+    const legacy = cli(F, ['mcp', 'install', '--client', 'claude-desktop']);
+    assert.equal(legacy.code, 3, legacy.out); assert.equal(JSON.parse(fs.readFileSync(cfg, 'utf8')).mcpServers.agenthub.command, '/my/wrapper/node');
+    assert.equal(cli(F, ['mcp', 'install', '--client', 'claude-desktop', '--force']).code, 0);
+    assert.equal(JSON.parse(fs.readFileSync(cfg, 'utf8')).mcpServers.agenthub.command, process.execPath);
     assert.equal(cli(F, ['mcp', 'uninstall', '--client', 'claude-desktop']).code, 0);
     j = JSON.parse(fs.readFileSync(cfg, 'utf8')); assert.equal(j.mcpServers.agenthub, undefined); assert.equal(j.mcpServers.other.command, 'o');
     fs.writeFileSync(cfg, '{ not json');

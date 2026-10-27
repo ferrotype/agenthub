@@ -225,11 +225,13 @@ The bridge (`mcp/agenthub-mcp.mjs`, no dependencies) is copied to `~/.agenthub/m
 and a client credential (mode 0600) that never enters an agent prompt; the client is pointed at that
 copy with this Node's absolute path and the hub home as an argument (`--home`), so a GUI client that
 inherits no `AGENTHUB_HOME` still finds a custom home's profile and credential. Other tables and keys
-in the client's configuration are kept as they are, and so are lines you add to the installed entry
-(`enabled = false`, `env = {…}`): an upgrade rewrites only the command and args. An existing
-`agenthub` entry the installer did not write is reported, never overwritten; one whose command or
-args were changed by hand since it was installed is reported too, as is uninstalling an entry that
-carries lines of yours (`--force` rewrites or removes it anyway); `--dry-run` previews the change.
+in the client's configuration are kept as they are, and so is what you add to the installed entry
+(`enabled = false`, `env = {…}`, a `[mcp_servers.agenthub.env]` table): an upgrade rewrites only the
+command and args. An existing `agenthub` entry the installer did not write is reported, never
+overwritten; one whose command or args were changed by hand since it was installed is reported too,
+as is uninstalling an entry that carries settings of yours (`--force` rewrites our values or removes
+the whole entry, subtables included); a value the installer cannot read is left for you to fix;
+`--dry-run` previews the change.
 Then start a run with *Artifacts: through the AgentHub MCP server*
 (or `artifacts: "mcp"` on `POST /api/runs`): each role gets a one-use enrollment token in its first
 prompt, calls `agenthub_session_connect` and `agenthub_session_probe`, and receives its first

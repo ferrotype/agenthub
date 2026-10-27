@@ -232,7 +232,7 @@ test('bridge round trip over stdio with the MCP SDK client: tools, connect, prob
     assert.equal(r.body.total, 300); assert.equal(r.body.items.length, 100); assert.equal(r.body.hasMore, true); assert.equal(r.body.next, 'f100');
     r = await call('agenthub_artifact_list_findings', { handle: hR, artifactId: rev.id, after: 'f250', limit: 100 }); assert.equal(r.body.items.length, 50); assert.equal(r.body.hasMore, false);
     r = await call('agenthub_artifact_get_finding', { handle: hR, artifactId: rev.id, itemId: 'f17' }); assert.equal(r.body.item.file, 'src/m16.js');
-    r = await call('agenthub_snapshot_get', { handle: hR, snapshotId: 's1' }); assert.equal(r.isError, true); assert.equal(r.body.code, 'snapshot_unavailable');
+    r = await call('agenthub_snapshot_get', { handle: hR, snapshotId: 's1' }); assert.equal(r.isError, true); assert.equal(r.body.code, 'unknown_snapshot');
     r = await call('agenthub_step_complete', { handle: hR, requestId: 'b4', artifactId: rev.id, summary: 'Changes requested.' }); assert.equal(r.isError, false);
     st = await H.until((s) => runOf(s, run.id)?.step === 'fix');
     let R0 = runOf(st, run.id);

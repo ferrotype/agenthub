@@ -15,7 +15,8 @@ for (const agent of ['claude', 'codex']) {
   fs.chmodSync(f, 0o755);
 }
 const QUEUE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-gatequeue-'));
-const ENV = { PATH: `${BIN}:/usr/bin:/bin`, AGENTHUB_HOLD_SECONDS: '30', AGENTHUB_LAUNCH_TIMEOUT_SECONDS: '30', FAKE_QUEUE_DIR: QUEUE_DIR };
+// The fake agents write their argv and transcript into the (non-Git) work folder: not evidence, excluded hub-wide.
+const ENV = { PATH: `${BIN}:/usr/bin:/bin`, AGENTHUB_HOLD_SECONDS: '30', AGENTHUB_LAUNCH_TIMEOUT_SECONDS: '30', FAKE_QUEUE_DIR: QUEUE_DIR, AGENTHUB_SNAPSHOT_EXCLUDE: '**/fake-*,**/transcript-*.jsonl' };
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const waitFor = async (pred, ms = 15000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await pred()) return true; await sleep(100); } return !!(await pred()); };
 const workdir = (cfg) => { const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-gaterole-'))); fs.writeFileSync(path.join(d, 'fake-agent.json'), JSON.stringify(cfg)); return d; };

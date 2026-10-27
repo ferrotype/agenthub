@@ -1289,6 +1289,9 @@ a.rkid-name:hover .rkid-sess { text-decoration: underline; }
 .gate-drop{margin-left:auto;display:flex;gap:.3rem;align-items:center}
 .gate-tools{display:flex;gap:.8rem;align-items:center;margin:.3rem 0 .6rem}
 .gate-actions{margin-top:.6rem}
+.gate-evidence{border-left-color:#c0392b}
+.evidence-changes{list-style:none;padding:0;margin:.3rem 0 .6rem;display:grid;gap:.15rem}
+.evidence-changes li{display:flex;gap:.5rem;align-items:baseline;flex-wrap:wrap}
 
 /* run archive: summaries carry the agent's colour; originals the same colour, much softer; no labels */
 .hubsum { padding: 6px 10px; }

@@ -117,6 +117,7 @@ export function validateFlow(flow) {
     if (r.field !== undefined && (typeof r.field !== 'object' || typeof r.field.path !== 'string' || !r.field.map || typeof r.field.map !== 'object')) errors.push(`step ${s.id}: route.field needs { path, map }`);
     if (s.listen !== undefined && !Array.isArray(s.listen)) errors.push(`step ${s.id}: listen must be an array of roles`);
     if (s.gate !== undefined && s.gate !== true && (typeof s.gate !== 'object' || typeof s.gate.param !== 'string' || (s.gate.values !== undefined && !Array.isArray(s.gate.values)))) errors.push(`step ${s.id}: gate must be true or { param, values? }`);
+    if (s.evidence !== undefined && (!s.evidence || typeof s.evidence !== 'object' || typeof s.evidence.role !== 'string' || !flow.roles?.[s.evidence.role] || (s.evidence.exclude !== undefined && !(Array.isArray(s.evidence.exclude) && s.evidence.exclude.every((p) => typeof p === 'string'))))) errors.push(`step ${s.id}: evidence must be { role: <a role of this flow>, exclude?: [glob…] }`);
     if (s.checks !== undefined && !Array.isArray(s.checks)) errors.push(`step ${s.id}: checks must be an array of check ids`);
     if (s.progress !== undefined && !Array.isArray(s.progress)) errors.push(`step ${s.id}: progress must be an array of step ids`);
     if (s.budgetOf !== undefined && (typeof s.budgetOf !== 'string' || !ids.has(s.budgetOf))) errors.push(`step ${s.id}: budgetOf must name a step`);
@@ -271,6 +272,9 @@ export class FlowEngine {
     // Validated before anything is created or launched: a bad workspace is a 400 with nothing left behind.
     const ws = await this.planWorkspace(flow, workspace, Object.keys(flow.roles).filter((r) => launch[r] && !bindings[r]));
     if (ws?.errors.length) throw Object.assign(new Error(`workspace: ${ws.errors.join('; ')}`), { status: 400, plan: ws });
+    // In folder mode an explicit `base` names the commit the run's changes are measured from (docs/api.md: Review evidence); resolved once per workspace when the role starts.
+    const explicitBase = workspace && typeof workspace === 'object' && !Array.isArray(workspace) && (workspace.mode == null || workspace.mode === 'folder') && typeof workspace.base === 'string' && workspace.base.trim() ? workspace.base.trim() : null;
+    if (explicitBase && (!/^[\w./@^~-]+$/.test(explicitBase) || explicitBase.startsWith('-'))) throw badRequest(`workspace.base ${JSON.stringify(explicitBase)} is not a valid ref`);
     const clean = {};
     const fresh = {};
     for (const role of Object.keys(flow.roles)) {
@@ -309,6 +313,7 @@ export class FlowEngine {
       bindings: { ...bindings }, params: p, step: null, expecting: null, visits: {},
       createdAt: Date.now(), endedAt: null, hold: hold ?? flow.hold === true, history: [], lastMessage: '', lastChecks: null, checkState: emptyCheckState(), stepMessages: {},
       artifacts: { plan: null, design: null, reviews: [] }, lastArtifact: null, execution: null,
+      workspaces: {}, evidenceBase: explicitBase ? { ref: explicitBase } : null,
       transport, ...(transport === 'mcp' ? { enrollment: {}, capabilities: {}, awaiting: null } : {}),
       launch: freshRoles.length ? {} : null,
       workspace: ws ? { mode: ws.mode, root: ws.root, repoName: ws.repoName, base: ws.base, baseCommit: ws.baseCommit, branch: ws.branch, trees: ws.trees.map((t) => ({ roles: t.roles, branch: t.branch, path: t.path, state: 'planned' })) } : null,
@@ -533,9 +538,20 @@ export class FlowEngine {
       artifacts: this.artifactsCtx(run, extra), artifact: run.lastArtifact ? renderArtifact(run.lastArtifact.kind, run.lastArtifact.value) : '',
       artifactId: run.lastArtifact?.revisionId || '',
       execution: { id: run.execution?.state === 'open' ? run.execution.id : '' },
+      snapshot: this.snapshotCtx(run),
       mcp: run.transport === 'mcp' ? 'mcp' : '',
       blueprint: run.transport === 'mcp' ? MCP_BLUEPRINTS : BLUEPRINTS,
     };
+  }
+
+  /** The review snapshot of the current execution for prompts ({{snapshot.id}}, {{snapshot.summary}}): empty when the step reviews no workspace. */
+  snapshotCtx(run) {
+    const ev = this.currentExecution(run)?.evidence;
+    if (!ev) return { id: '', state: '', summary: '' };
+    if (!ev.snapshotId) return { id: '', state: ev.state || 'failed', summary: `no snapshot: ${ev.error || 'not captured'}` };
+    const ws = run.workspaces?.[ev.workspaceId];
+    const base = ws?.base?.kind === 'commit' ? `base ${String(ws.base.commit).slice(0, 8)} (${ws.base.source})` : ws?.base?.kind === 'empty-tree' ? 'the empty tree (unborn branch)' : ws?.base?.kind === 'file-manifest' ? 'the folder as it was when the run started (not a Git repository)' : 'an unknown base';
+    return { id: ev.snapshotId, state: ev.state, summary: `${ev.files ?? 0} changed file(s) since ${base}; ${ev.state}${ev.incomplete ? `: ${ev.incomplete.reason}` : ''}` };
   }
 
   /**
@@ -639,12 +655,17 @@ export class FlowEngine {
     // The visit's identity: what its answer (a Stop, or a completion through the API) completes. A terminal step waits for nothing.
     if (step.terminal) this.closeExecution(run, 'cancelled', `the run moved to the terminal step "${stepId}"`);
     else this.openExecution(run, step, role, sid, { kind: extra.executionKind || 'visit', parentId: extra.executionParent || null, note: extra.executionNote || null });
-    const ctx = this.ctxFor(run, step, extra);
     this.history(run, { step: stepId, role, sessionId: sid, event: 'entered', round: run.visits[stepId], execution: run.execution?.id || null });
     // Decided with no await since the check above: until the run has ended no retry is admitted.
     if (success) this.ending.add(run.id);
     this.entering.add(run.id); this.busy(run.id);
     try {
+    // A step that reviews a workspace gets its snapshot now, before its role is prompted (docs/api.md: Review evidence).
+    // The capture reads disk and Git: the run may have been stopped, advanced or swapped meanwhile, and then nothing is sent.
+    const g0 = this.genOf(run); const x0 = run.execution?.id || null;
+    if (!step.terminal) await this.captureEvidence(run, step, extra);
+    if (run.status !== 'running' || this.genOf(run) !== g0 || run.expecting?.stepId !== stepId || (run.execution?.id || null) !== x0) { this.hub.log(`run ${run.id}: changed while the evidence of "${stepId}" was captured; its prompt is not sent`); return run; }
+    const ctx = this.ctxFor(run, step, extra);
     if (step.terminal) {
       if (step.prompt) {
         const g = this.genOf(run);
@@ -728,6 +749,10 @@ export class FlowEngine {
    */
   async deliverStep(run, step, role, sid, ctx, extra = {}) {
     const xid = run.execution?.state === 'open' ? run.execution.id : null;
+    // The role's workspace gets its baseline before its first instruction (docs/api.md: Review evidence); a failure is recorded, never a substitute base.
+    const g0 = this.genOf(run);
+    try { await this.hub.snapshots?.ensureBaseline(run, role, sid); } catch (err) { this.hub.log(`run ${run.id}: the baseline of the ${role}'s workspace could not be recorded: ${err.message}`); }
+    if (run.status !== 'running' || this.genOf(run) !== g0 || (xid && run.execution?.id !== xid)) { this.hub.log(`run ${run.id}: changed while the baseline of the ${role}'s workspace was recorded; the prompt of "${step.id}" is not sent`); this.persistAll(); return; }
     const skip = step.skipPromptIfEmpty && !truthy(resolve(ctx, step.skipPromptIfEmpty));
     if (step.prompt && !skip) {
       const transport = await this.hub.deliver(sid, { kind: 'partner', text: render(step.prompt, ctx), meta: { runId: run.id, type: 'step', step: step.id, from: extra.fromSession || null, passive: !!step.passive, ...(xid ? { execution: xid } : {}) } });
@@ -750,6 +775,7 @@ export class FlowEngine {
   finish(run, { release = true } = {}) {
     this.closeExecution(run, 'cancelled', `the run ${run.status === 'done' ? 'ended' : run.status}`);
     if (run.transport === 'mcp') { try { this.hub.mcp?.revoke(run, null, `run ${run.status === 'done' ? 'ended' : run.status}`); } catch (err) { this.hub.log(`run ${run.id}: revoking its MCP handles failed: ${err.message}`); } run.awaiting = null; }
+    this.hub.snapshots?.closeMemberships(run);
     this.bump(run);
     this.hub.dropRunMessages(run.id);
     // Last transcript pass while the bindings are known (late flushes are picked up by delayed passes).
@@ -843,7 +869,68 @@ export class FlowEngine {
   /** What the run carries about its current execution (the row has the rest: GET /api/runs/:id/executions). */
   executionView(x) {
     return { id: x.id, step: x.step, role: x.role, sessionId: x.sessionId, round: x.round, kind: x.kind, parentId: x.parentId, state: x.state, startedAt: x.startedAt,
-      ...(x.completion ? { completedAt: x.completion.at, by: x.completion.by, artifactId: x.completion.artifactId || null } : {}), ...(x.effects ? { effects: x.effects.state } : {}) };
+      ...(x.completion ? { completedAt: x.completion.at, by: x.completion.by, artifactId: x.completion.artifactId || null } : {}), ...(x.effects ? { effects: x.effects.state } : {}),
+      ...(x.evidence ? { evidence: this.evidenceView(x.evidence) } : {}) };
+  }
+
+  /** An execution's review evidence as the API shows it (the handoff it keeps for a re-review stays on the row). */
+  evidenceView(ev) {
+    const v = ev.verification;
+    return { role: ev.role, sessionId: ev.sessionId || null, workspaceId: ev.workspaceId || null, snapshotId: ev.snapshotId || null, state: ev.state, files: ev.files ?? null, bytes: ev.bytes ?? null, incomplete: ev.incomplete || null, error: ev.error || null, inherited: ev.inherited || null,
+      verification: v ? { state: v.state, at: v.at, changed: v.changed || [], error: v.error || null, head: v.head || null } : null, accepted: ev.accepted || null };
+  }
+
+  /**
+   * The new execution reviews the same code as `parent` (a repair, a returned review, a swap): it gets that snapshot and,
+   * when the owner already accepted a warning about it, that decision (the same snapshot is not warned about twice);
+   * its own comparison is made and recorded when it completes.
+   */
+  inheritEvidence(run, x, parent) {
+    if (!parent?.evidence) return false;
+    const { verification, ...rest } = parent.evidence;
+    this.setEvidence(run, x, { ...rest, inherited: parent.id });
+    return true;
+  }
+
+  /** Record (and publish) what an execution carries as evidence, in one transaction with the run. */
+  setEvidence(run, x, evidence) {
+    x.evidence = evidence;
+    if (run.execution?.id === x.id) run.execution = this.executionView(x);
+    this.hub.db?.tx(() => { this.hub.db.updateExecution(x.id, { evidence }); this.hub.db.saveRun(run); });
+  }
+
+  /**
+   * The evidence a step reviews (docs/api.md: Review evidence): a snapshot of `step.evidence.role`'s workspace taken
+   * now, before the step's role is prompted, so the review is given exactly this code and is checked against it when
+   * it completes. A format repair or a review the owner returned inherits its parent's snapshot: the same code is
+   * reviewed. What the capture leaves out, and a capture that fails, is recorded, never papered over.
+   */
+  async captureEvidence(run, step, extra = {}) {
+    const x = this.currentExecution(run);
+    if (!x || x.state !== 'open' || !this.hub.snapshots) return;
+    let parent = null;
+    if (x.parentId && (x.kind === 'repair' || x.kind === 'returned')) { try { parent = this.execution(run.id, x.parentId); } catch { parent = null; } }
+    if (this.inheritEvidence(run, x, parent)) {
+      this.history(run, { step: step.id, role: x.evidence.role, sessionId: x.evidence.sessionId || null, event: 'snapshot', execution: x.id, snapshot: x.evidence.snapshotId || null, note: `${x.kind === 'repair' ? 'the format repair' : 'the returned review'} reviews the same code: ${x.evidence.snapshotId ? `snapshot ${x.evidence.snapshotId}` : 'no snapshot'} of execution ${parent.id}` });
+      return;
+    }
+    if (!step.evidence) return;
+    const role = step.evidence.role; const sid = run.bindings[role] || null; const cwd = this.cwdOfSession(run, sid);
+    const handoff = { fromStep: extra.fromStep || null, fromSession: extra.fromSession || null, message: String(extra.message || '').slice(0, HISTORY_MESSAGE_MAX), checksText: String(extra.checksText || '').slice(0, HISTORY_MESSAGE_MAX) };
+    let evidence;
+    if (!cwd) evidence = { role, sessionId: sid, state: 'failed', error: `no workspace is known for the ${role}`, snapshotId: null, handoff };
+    else {
+      try {
+        const s = await this.hub.snapshots.capture(run, { role, sessionId: sid, cwd, execution: x, exclude: step.evidence.exclude, wanted: () => run.status === 'running' && x.state === 'open' && this.currentExecution(run)?.id === x.id });
+        if (!s) return; // the run was stopped or moved on while the capture ran: nothing is recorded for an execution that is gone
+        evidence = { role, sessionId: sid, workspaceId: s.workspaceId, snapshotId: s.id, state: s.state, files: s.files, bytes: s.bytes, incomplete: s.manifest.incomplete || null, handoff };
+      } catch (err) { evidence = { role, sessionId: sid, state: 'failed', error: err.message, snapshotId: null, handoff }; this.hub.log(`run ${run.id}: the snapshot for "${step.id}" could not be taken: ${err.message}`); }
+    }
+    if (this.currentExecution(run)?.id !== x.id || x.state !== 'open') return; // the run moved on while the capture ran
+    this.setEvidence(run, x, evidence);
+    this.history(run, { step: step.id, role, sessionId: sid, event: 'snapshot', execution: x.id, snapshot: evidence.snapshotId, note: evidence.snapshotId
+      ? `snapshot ${evidence.snapshotId} of ${cwd}: ${evidence.state}, ${evidence.files} changed file(s), ${evidence.bytes} bytes${evidence.incomplete ? ` (${evidence.incomplete.reason}: ${evidence.incomplete.detail})` : ''}`
+      : `no snapshot of the ${role}'s workspace: ${evidence.error}` });
   }
 
   /** The live copy of the run's current execution (read from its row after a restart). */
@@ -963,6 +1050,28 @@ export class FlowEngine {
         if (this.endBlocked(run, null)) { this.checkGate(run, null, { message, checksText: formatChecks(checks), fromSession: sid, fromStep: step.id }); done('check-gate'); return { hold: false }; }
         this.finishDone(run, step.id); done('ended'); return { hold: false };
       }
+      // A review of a workspace is checked against the snapshot it was given (docs/api.md: Review evidence) once it is a
+      // review (not a format failure on its way to repair): a difference still present, or a workspace that cannot be
+      // read, holds the run for the owner before the review goes anywhere. Recorded on the execution, so a restart never
+      // compares twice; an accepted warning is not raised again.
+      const toRepair = route.by === 'checks' && checks.some((c) => c.type === 'schema' && c.pass === false);
+      if (step.evidence && !x.evidence && !toRepair && this.hub.snapshots) {
+        // Entered without a recorded capture (a row from before evidence existed, or a restart that lost it): that is a coverage gap to show, never a pass.
+        this.setEvidence(run, x, { role: step.evidence.role, sessionId: run.bindings[step.evidence.role] || null, state: 'failed', error: 'no snapshot was recorded for this review (the step was entered without a capture outcome)', snapshotId: null, handoff: { fromStep: null, fromSession: null, message: '', checksText: '' } });
+      }
+      if (x.evidence && !toRepair && this.hub.snapshots) {
+        if (!x.evidence.verification) {
+          const v = await this.hub.snapshots.verify(run, x);
+          if (this.genOf(run) !== gen || run.status !== 'running') return dropped('changed while its evidence was checked');
+          this.setEvidence(run, x, { ...x.evidence, verification: v });
+          this.history(run, { step: step.id, role, sessionId: sid, event: 'evidence', execution: x.id, snapshot: x.evidence.snapshotId || null, note: v.state === 'verified' ? `the workspace still matches snapshot ${x.evidence.snapshotId}${v.head?.moved ? ' (HEAD moved; the files are the same)' : ''}` : v.state === 'drift' ? `files changed during the review: ${v.changed.map((c) => `${c.path} (${c.change})`).join(', ')}` : `could not check for file changes: ${v.error}` });
+        }
+        if (x.evidence.verification.state !== 'verified' && !x.evidence.accepted) {
+          this.pauseEvidence(run, step, x, route, message, checks);
+          done('evidence-gate', { route });
+          return { hold: false };
+        }
+      }
       if (run.lastArtifact?.kind === 'review' && run.lastArtifact.step === step.id && this.gateActive(run, step, run.lastArtifact.value)) {
         const paused = this.pause(run, step, { id: sid }, route, message, checks, x.id);
         done('review-gate', { route });
@@ -983,7 +1092,12 @@ export class FlowEngine {
       else {
         this.hub.log(`run ${run.id}: "${route.to}" was entered before the restart but its prompt was not recorded; delivering it`);
         const ns = this.stepOf(run, route.to);
-        if (ns && nx.state === 'open') await this.deliverStep(run, ns, nx.role, nx.sessionId, this.ctxFor(run, ns, handoff), handoff);
+        if (ns && nx.state === 'open') {
+          // The restart came before the step's snapshot was recorded: it is taken now, before the prompt that names it.
+          if (!this.currentExecution(run)?.evidence) await this.captureEvidence(run, ns, handoff);
+          if (run.status === 'running' && run.execution?.id === nx.id && run.execution.state === 'open') await this.deliverStep(run, ns, nx.role, nx.sessionId, this.ctxFor(run, ns, handoff), handoff);
+          else this.hub.log(`run ${run.id}: changed while the evidence of "${route.to}" was captured after the restart; its prompt is not sent`);
+        }
       }
     } else await this.enter(run, route.to, { ...handoff, executionKind: repair ? 'repair' : 'visit', executionParent: repair ? x.id : null });
     done('routed');
@@ -1023,7 +1137,8 @@ export class FlowEngine {
 
   /** The completion receipt of an execution, as the API returns it. */
   receiptOf(x) {
-    return { executionId: x.id, runId: x.runId, step: x.step, role: x.role, state: x.state, completion: x.completion ? { by: x.completion.by, requestId: x.completion.requestId, at: x.completion.at, sessionId: x.completion.sessionId, artifactId: x.completion.artifactId || null, summary: x.completion.summary || null } : null, effects: x.effects ? { state: x.effects.state, ...(x.effects.route ? { route: x.effects.route } : {}), ...(x.effects.outcome ? { outcome: x.effects.outcome } : {}), ...(x.effects.why ? { why: x.effects.why } : {}) } : null };
+    return { executionId: x.id, runId: x.runId, step: x.step, role: x.role, state: x.state, completion: x.completion ? { by: x.completion.by, requestId: x.completion.requestId, at: x.completion.at, sessionId: x.completion.sessionId, artifactId: x.completion.artifactId || null, summary: x.completion.summary || null } : null, effects: x.effects ? { state: x.effects.state, ...(x.effects.route ? { route: x.effects.route } : {}), ...(x.effects.outcome ? { outcome: x.effects.outcome } : {}), ...(x.effects.why ? { why: x.effects.why } : {}) } : null,
+      evidence: x.evidence ? this.evidenceView(x.evidence) : null };
   }
 
   /** The execution this role already completed through the API with this requestId (the live one, else its row), or null. */
@@ -1154,7 +1269,7 @@ export class FlowEngine {
       run: { id: run.id, flowId: run.flowId, name: run.flow?.name || run.flowId, status: run.status, step: run.step, transport: run.transport || 'message', expecting: run.expecting ? { step: run.expecting.stepId, sessionId: run.expecting.sessionId } : null },
       role, sessionId: run.bindings[role] || null,
       ...(run.transport === 'mcp' ? { connection: { verified: !!run.capabilities?.[role]?.verifiedAt, awaiting: run.awaiting?.role === role ? run.awaiting.stepId : null } } : {}),
-      execution: x ? { id: x.id, step: x.step, label: step?.label || x.step, round: x.round, kind: x.kind, startedAt: x.startedAt, expects } : null,
+      execution: x ? { id: x.id, step: x.step, label: step?.label || x.step, round: x.round, kind: x.kind, startedAt: x.startedAt, expects, evidence: x.evidence || null } : null,
       inputs: { plan: ref(a.plan), design: ref(a.design), review: ref(Array.isArray(a.reviews) ? a.reviews.at(-1) : null) },
     };
   }
@@ -1242,8 +1357,9 @@ export class FlowEngine {
   pause(run, step, session, route, message, checks, executionId = null) {
     const art = run.lastArtifact.value;
     const items = Array.isArray(art.items) ? art.items.length : 0;
+    const x = executionId ? (() => { try { return this.execution(run.id, executionId); } catch { return null; } })() : null;
     run.status = 'paused'; run.expecting = null;
-    run.gate = { step: step.id, sessionId: session.id, role: this.roleOf(run, session.id), since: Date.now(), route, executionId, artifactId: run.lastArtifact.revisionId || null, message: (message || '').slice(0, 20_000), checks: Array.isArray(checks) ? checks : [], checksText: formatChecks(checks), original: structuredClone(art), review: structuredClone(art) };
+    run.gate = { step: step.id, sessionId: session.id, role: this.roleOf(run, session.id), since: Date.now(), route, executionId, artifactId: run.lastArtifact.revisionId || null, message: (message || '').slice(0, 20_000), checks: Array.isArray(checks) ? checks : [], checksText: formatChecks(checks), original: structuredClone(art), review: structuredClone(art), evidence: x?.evidence ? this.evidenceView(x.evidence) : null };
     this.bump(run);
     this.history(run, { step: step.id, role: run.gate.role, sessionId: session.id, event: 'paused', note: `waiting for the owner: ${art.verdict} with ${items} item(s)` });
     this.hub.log(`run ${run.id}: paused at "${step.id}" for the owner's review`);
@@ -1295,10 +1411,60 @@ export class FlowEngine {
     try { return await fn(); } finally { release(); if (this.checkLocks.get(runId) === tail) this.checkLocks.delete(runId); }
   }
 
-  /** A check gate ended (continued, advanced past or stopped): its alert is over. */
+  /** A check or evidence gate ended (continued, accepted, advanced past or stopped): its alert is over. */
   endCheckGate(run, by) {
     const g = run.gate;
     if (g?.kind === 'checks') this.hub.resolveAlerts?.((a) => a.runId === run.id && a.key === `checks-gate:${run.id}:${g.since}`, { by });
+    if (g?.kind === 'evidence') this.hub.resolveAlerts?.((a) => a.runId === run.id && a.key === `evidence-gate:${run.id}:${g.since}`, { by });
+  }
+
+  /**
+   * Hold the run at a review whose evidence does not stand: files changed during the review (`drift`, the paths), or
+   * the workspace could not be compared (`unverifiable`, why). The review and its snapshot are kept as submitted; the
+   * owner accepts (an optional note) or asks for a re-review (docs/api.md: Review evidence).
+   */
+  pauseEvidence(run, step, x, route, message, checks) {
+    const v = x.evidence.verification; const drift = v.state === 'drift';
+    run.status = 'paused'; run.expecting = null;
+    run.gate = { kind: 'evidence', step: step.id, sessionId: x.completion?.sessionId || null, role: x.completion?.role || x.role, since: Date.now(), route, executionId: x.id, snapshotId: x.evidence.snapshotId || null, verification: v,
+      message: (message || '').slice(0, 20_000), checks: Array.isArray(checks) ? checks : [], checksText: formatChecks(checks), artifact: run.lastArtifact && run.lastArtifact.step === step.id ? structuredClone(run.lastArtifact) : null };
+    this.bump(run);
+    const what = drift ? `${v.changed.length} file(s) changed during the review: ${v.changed.slice(0, 10).map((c) => c.path).join(', ')}${v.changed.length > 10 ? ', …' : ''}` : `could not check for file changes: ${v.error}`;
+    this.history(run, { step: step.id, role: run.gate.role, sessionId: run.gate.sessionId, event: 'paused', kind: 'evidence', execution: x.id, snapshot: run.gate.snapshotId, note: what });
+    this.hub.log(`run ${run.id}: paused at "${step.id}": ${what}`);
+    this.hub.alert({ level: 'warn', runId: run.id, sessionId: run.gate.sessionId, title: drift ? `Run ${run.id}: files changed during the review` : `Run ${run.id}: the review could not be checked against its snapshot`, detail: `${what}. The review and its snapshot are kept as submitted. Accept to continue with the review as it stands (a note is optional), or ask for a re-review on a new snapshot.`, key: `evidence-gate:${run.id}:${run.gate.since}` });
+    this.touch(run);
+  }
+
+  /** accept: the review goes on as submitted (the warning and the snapshot stay in history); re-review: a new snapshot and a new review of the same step, under its round limit. */
+  async resolveEvidenceGate(run, { action, note }) {
+    const g = run.gate; const step = this.stepOf(run, g.step);
+    if (!['accept', 're-review'].includes(action)) throw badRequest('the run waits for your decision on the review evidence: accept the review as submitted, or ask for a re-review');
+    const noteText = String(note || '').trim().slice(0, 4000);
+    let x = null; if (g.executionId) { try { x = this.execution(run.id, g.executionId); } catch { x = null; } }
+    if (action === 'accept') {
+      if (x) this.setEvidence(run, x, { ...x.evidence, accepted: { at: Date.now(), note: noteText || null } });
+      this.endCheckGate(run, 'accepted');
+      run.gate = null; run.status = 'running'; this.bump(run);
+      this.history(run, { step: step.id, role: g.role, sessionId: g.sessionId, event: 'evidence-accepted', execution: g.executionId, snapshot: g.snapshotId, note: noteText ? `the owner accepted the review as submitted: ${noteText}` : 'the owner accepted the review as submitted' });
+      this.hub.log(`run ${run.id}: owner accepted the review evidence at "${step.id}"${noteText ? ` (${noteText.split('\n')[0].slice(0, 120)})` : ''}`);
+      // The review goes on exactly as it would have: the owner's review gate if it is on, else the route already decided.
+      run.lastArtifact = g.artifact || null;
+      if (g.artifact?.kind === 'review' && this.gateActive(run, step, g.artifact.value)) { this.pause(run, step, { id: g.sessionId }, g.route, g.message, g.checks, g.executionId); return run; }
+      this.history(run, { step: step.id, event: 'routed', route: g.route, execution: g.executionId });
+      this.hub.log(`run ${run.id}: "${step.id}" → "${g.route.to}" by ${g.route.by} (evidence accepted)`);
+      await this.enter(run, g.route.to, { message: g.message, checksText: g.checksText, fromSession: g.sessionId, fromStep: step.id });
+      this.touch(run); return run;
+    }
+    const visits = run.visits[step.id] || 0; const max = Number(render(String(step.maxVisits ?? ''), this.ctxFor(run, step))) || 0;
+    if (max && visits >= max) throw conflict(`"${step.id}" was visited ${visits}× (max ${max}): no further review round is allowed; accept the review or stop the run`);
+    const h = x?.evidence?.handoff || {};
+    this.endCheckGate(run, 're-review');
+    run.gate = null; run.status = 'running'; this.bump(run);
+    this.history(run, { step: step.id, role: g.role, sessionId: g.sessionId, event: 'evidence-rereview', execution: g.executionId, snapshot: g.snapshotId, note: noteText ? `the owner asked for a re-review on a new snapshot: ${noteText}` : 'the owner asked for a re-review on a new snapshot' });
+    this.hub.log(`run ${run.id}: owner asked for a re-review at "${step.id}"`);
+    await this.enter(run, step.id, { message: h.message || g.message || '', checksText: h.checksText || '', fromSession: h.fromSession || null, fromStep: h.fromStep || null, executionKind: 'rereview', executionParent: g.executionId || null, executionNote: 'the owner asked for a re-review on a new snapshot' });
+    this.touch(run); return run;
   }
 
   /** pass: the edited review goes on as if the reviewer had sent it; approve: verdict set to approve; return: back to the reviewer with a note; continue: a check gate's pending step. */
@@ -1330,6 +1496,7 @@ export class FlowEngine {
       await this.enter(run, target.id, { message: g.message, checksText: g.checksText, fromSession: g.sessionId, fromStep: g.step });
       this.touch(run); return run;
     }
+    if (run.gate.kind === 'evidence') return this.resolveEvidenceGate(run, { action, note });
     if (!['pass', 'approve', 'return'].includes(action)) throw Object.assign(new Error('action must be pass, approve or return'), { status: 400 });
     const g = run.gate; const step = this.stepOf(run, g.step);
     const noteText = String(note || '').trim().slice(0, 4000);
@@ -1337,7 +1504,9 @@ export class FlowEngine {
       run.gate = null; run.status = 'running'; this.bump(run);
       const sid = g.sessionId;
       run.expecting = { stepId: step.id, sessionId: sid, listen: (step.listen || [g.role]).map((r) => run.bindings[r]).filter(Boolean), since: Date.now() };
-      this.openExecution(run, step, g.role, sid, { kind: 'returned', parentId: g.executionId || null, note: noteText ? 'the owner returned the review with a note' : 'the owner returned the review' });
+      const nx = this.openExecution(run, step, g.role, sid, { kind: 'returned', parentId: g.executionId || null, note: noteText ? 'the owner returned the review with a note' : 'the owner returned the review' });
+      let prior = null; if (g.executionId) { try { prior = this.execution(run.id, g.executionId); } catch { prior = null; } }
+      this.inheritEvidence(run, nx, prior); // the reviewer looks at the same code again
       this.history(run, { step: step.id, event: 'returned', sessionId: sid, execution: run.execution?.id || null, note: noteText || 'returned to the reviewer' });
       const text = `[agent-hub] The owner returned your review${noteText ? ` with this note:\n---\n${noteText}\n---` : '.'}\nSend a revised review in the same format (review.v1); keep the ids of the items you keep.`;
       const transport = await this.hub.deliver(sid, { kind: 'hub', text, meta: { runId: run.id, type: 'step', step: step.id } });
@@ -1762,8 +1931,12 @@ export class FlowEngine {
     // The open execution was opened for a session that no longer holds its role: it is reassigned, a new one waits on the role's new session.
     if (run.execution?.state === 'open' && (run.execution.role === a || run.execution.role === b)) {
       const step = this.stepOf(run, run.execution.step); const role = run.execution.role; const prev = run.execution.id;
+      const old = this.currentExecution(run);
       this.closeExecution(run, 'reassigned', `${a} ⇄ ${b}`);
-      if (step) this.openExecution(run, step, role, run.bindings[role], { kind: 'reassigned', parentId: prev, note: `${role} is now ${run.bindings[role]} (${a} ⇄ ${b})` });
+      if (step) {
+        const nx = this.openExecution(run, step, role, run.bindings[role], { kind: 'reassigned', parentId: prev, note: `${role} is now ${run.bindings[role]} (${a} ⇄ ${b})` });
+        this.inheritEvidence(run, nx, old); // the same code is still under review: the new session gets the snapshot the step was entered with
+      }
     }
     this.history(run, { event: 'swapped', note: `${a} ⇄ ${b}` });
     this.touch(run);

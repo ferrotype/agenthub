@@ -513,6 +513,46 @@ test('budgets: patches count against the total and every omission makes the snap
   } finally { await H.stop(); rmrf(H.tmp); }
 });
 
+test('a file over the size limit alone makes the snapshot incomplete; a captured file that cannot be read at completion makes the comparison unverifiable, never a size match', async () => {
+  const H = await startHub({ env: { AGENTHUB_SNAPSHOT_FILE_BYTES: '100' } });
+  const restore = [];
+  try {
+    assert.equal((await H.api(`/api/flows/${FLOW.id}`, FLOW, 'PUT')).status, 200);
+    // Git: one oversized untracked file and nothing else left out
+    const repo = makeRepo(path.join(H.tmp, 'ovs')); write(repo, 's.txt', '1111\n'); git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'base');
+    await H.hook('claude', 'ov-w', 'SessionStart', { cwd: repo }); await H.hook('codex', 'ov-r', 'SessionStart');
+    let run = (await H.api('/api/runs', { flowId: FLOW.id, bindings: { w: 'claude:ov-w', r: 'codex:ov-r' } })).body;
+    await H.hook('claude', 'ov-w', 'UserPromptSubmit', { prompt: 'go', cwd: repo }); write(repo, 's.txt', '1112\n'); write(repo, 'big.txt', 'x'.repeat(149) + '\n');
+    await H.hook('claude', 'ov-w', 'Stop', { last_assistant_message: 'done', cwd: repo });
+    run = await reach(H, run.id, 'review', 'codex:ov-r');
+    let s = (await H.api(`/api/snapshots/${run.execution.evidence.snapshotId}`)).body;
+    assert.deepEqual(s.files.map((f) => [f.path, f.omitted?.reason || null, !!f.after.hash, typeof f.after.mtimeNs]), [['big.txt', 'oversized', false, 'string'], ['s.txt', null, true, 'string']]);
+    assert.equal(s.state, 'incomplete'); assert.equal(s.incomplete.reason, 'limits'); assert.match(s.incomplete.detail, /1 file\(s\) have content, base content or a patch left out by the limits \(100 bytes per file/); assert.equal(s.coverage, null);
+    // the captured file is rewritten at the same length and made unreadable: the comparison fails, it does not pass on size
+    await sleep(20); write(repo, 's.txt', '2222\n'); fs.chmodSync(path.join(repo, 's.txt'), 0o000); restore.push(path.join(repo, 's.txt'));
+    await H.hook('codex', 'ov-r', 'UserPromptSubmit', { prompt: 'r' }); await H.hook('codex', 'ov-r', 'Stop', { last_assistant_message: 'APPROVED' });
+    run = await paused(H, run.id);
+    assert.equal(run.gate.kind, 'evidence'); assert.equal(run.gate.verification.state, 'unverifiable'); assert.match(run.gate.verification.error, /1 file\(s\) could not be read for the comparison: s\.txt/);
+    fs.chmodSync(path.join(repo, 's.txt'), 0o644);
+    assert.equal((await H.api(`/api/runs/${run.id}/gate`, { action: 'accept', since: run.gate.since })).status, 200);
+    await H.until((st) => runOf(st, run.id)?.status === 'done');
+    // not Git: the same, with the folder's manifest as the base
+    const plain = path.join(H.tmp, 'unr'); fs.mkdirSync(plain); write(plain, 'p.txt', '1111\n');
+    await H.hook('claude', 'un-w', 'SessionStart', { cwd: plain }); await H.hook('codex', 'un-r', 'SessionStart');
+    let run2 = (await H.api('/api/runs', { flowId: FLOW.id, bindings: { w: 'claude:un-w', r: 'codex:un-r' } })).body;
+    await H.hook('claude', 'un-w', 'UserPromptSubmit', { prompt: 'go', cwd: plain }); await sleep(20); write(plain, 'p.txt', '1112\n');
+    await H.hook('claude', 'un-w', 'Stop', { last_assistant_message: 'done', cwd: plain });
+    run2 = await reach(H, run2.id, 'review', 'codex:un-r');
+    s = (await H.api(`/api/snapshots/${run2.execution.evidence.snapshotId}`)).body; assert.equal(s.state, 'complete'); assert.ok(s.files[0].after.hash);
+    await sleep(20); write(plain, 'p.txt', '2222\n'); fs.chmodSync(path.join(plain, 'p.txt'), 0o000); restore.push(path.join(plain, 'p.txt'));
+    await H.hook('codex', 'un-r', 'UserPromptSubmit', { prompt: 'r' }); await H.hook('codex', 'un-r', 'Stop', { last_assistant_message: 'APPROVED' });
+    run2 = await paused(H, run2.id);
+    assert.equal(run2.gate.kind, 'evidence'); assert.equal(run2.gate.verification.state, 'unverifiable'); assert.match(run2.gate.verification.error, /could not be read for the comparison: p\.txt/);
+    fs.chmodSync(path.join(plain, 'p.txt'), 0o644);
+    await H.api(`/api/runs/${run2.id}/stop`, {});
+  } finally { for (const f of restore) { try { fs.chmodSync(f, 0o644); } catch { /* gone */ } } await H.stop(); rmrf(H.tmp); }
+});
+
 test('a hub killed at the evidence gate restarts paused with the gate, the execution\'s evidence and the snapshot; Accept then continues', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-evidence-kill-'));
   let H = await startHub({ home });

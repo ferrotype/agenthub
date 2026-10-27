@@ -298,11 +298,11 @@ export class Snapshots {
         let bytes = 0; for (const b of blobs.values()) bytes += b;
         manifest.totals = { files: files.length, captured: files.filter((f) => !f.omitted).length, bytes, blobs: blobs.size, added: files.reduce((n, f) => n + (f.lines?.added || 0), 0), removed: files.reduce((n, f) => n + (f.lines?.removed || 0), 0) };
         manifest.durationMs = Date.now() - t0;
-        const limited = files.filter((f) => f.omitted?.reason === 'limit' || f.before?.omitted === 'limit' || f.patch?.omitted === 'limit').length;
+        const limited = files.filter((f) => ['limit', 'oversized'].includes(f.omitted?.reason) || ['limit', 'oversized'].includes(f.before?.omitted) || f.patch?.omitted === 'limit').length;
         const unhashed = listing.coverage?.unhashed || 0;
         manifest.incomplete = ws.base.kind === 'unknown' ? { reason: 'no baseline', detail: `${ws.error || 'the base is unknown'}; the changes are measured from ${short(listing.scopeRef)} as it was at capture` }
           : listing.truncated ? { reason: 'listing truncated', detail: 'Git listed more changes than the hub reads; files past the limit are not captured' }
-          : limited || unhashed ? { reason: 'limits', detail: [limited ? `${limited} file(s) have content, base content or a patch left out by the limits (${limits.maxFiles} files, ${limits.totalBytes} bytes)` : '', unhashed ? `${unhashed} file(s) over the hashing limits are compared by size and modification time only` : ''].filter(Boolean).join('; ') } : null;
+          : limited || unhashed ? { reason: 'limits', detail: [limited ? `${limited} file(s) have content, base content or a patch left out by the limits (${limits.fileBytes} bytes per file, ${limits.totalBytes} bytes in all, ${limits.maxFiles} files)` : '', unhashed ? `${unhashed} file(s) over the hashing limits are compared by size and modification time only` : ''].filter(Boolean).join('; ') } : null;
         return { state: manifest.incomplete ? 'incomplete' : 'complete', manifest, blobs };
       }
     } catch (err) { return failed('capture failed', err.message); }
@@ -380,7 +380,7 @@ export class Snapshots {
         else {
           const buf = readRegular(file, limits.fileBytes);
           if (!buf) rec.omitted = { reason: 'unreadable', detail: 'the file could not be read as a regular file' };
-          else { rec.after = { hash: sha256(buf), bytes: buf.length }; if (isBinary(buf)) rec.binary = true; else { put(buf); total += buf.length; } }
+          else { rec.after = { hash: sha256(buf), bytes: buf.length, mtimeNs: st.mtimeNs }; if (isBinary(buf)) rec.binary = true; else { put(buf); total += buf.length; } }
         }
       }
       // before: the file at the base
@@ -430,9 +430,17 @@ export class Snapshots {
       if (listing.entries.length > 50_000) return no(`too many changed files to compare (${listing.entries.length})`);
       const current = new Map();
       listing.entries.forEach((e, i) => { if (!e.excluded) current.set(e.path, this.fingerprint(ws, e, { read: i < this.limits.maxFiles })); });
+      const unreadable = [...current].filter(([, c]) => c.unreadable).map(([p]) => p);
+      if (unreadable.length) return no(`${unreadable.length} file(s) could not be read for the comparison: ${unreadable.slice(0, 10).join(', ')}${unreadable.length > 10 ? ', …' : ''}`);
       const was = new Map(snap.manifest.files.filter((f) => f.omitted?.reason !== 'excluded').map((f) => [f.path, { status: f.status, hash: f.after?.hash || null, bytes: f.after?.bytes ?? null, mtimeNs: f.after?.mtimeNs ?? null, symlink: f.after?.symlink ?? null, kind: f.omitted?.reason || null }]));
-      // Hashes decide; a file that was not read on either side is compared by size and modification time, never taken as the same for lack of a hash.
-      const same = (w, c) => w.status === c.status && (w.hash && c.hash ? w.hash === c.hash : w.symlink != null || c.symlink != null ? w.symlink === c.symlink : (w.bytes ?? null) === (c.bytes ?? null) && (w.mtimeNs == null || c.mtimeNs == null || w.mtimeNs === c.mtimeNs));
+      // Hashes decide; a file that was not read on either side is compared by size and modification time, both of which must be known and equal: a missing hash or time is never evidence of equality.
+      const same = (w, c) => {
+        if (w.status !== c.status) return false;
+        if (w.status === 'deleted') return true; // gone on both sides: nothing to compare
+        if (w.hash && c.hash) return w.hash === c.hash;
+        if (w.symlink != null || c.symlink != null) return w.symlink === c.symlink;
+        return (w.bytes ?? null) === (c.bytes ?? null) && w.mtimeNs != null && c.mtimeNs != null && w.mtimeNs === c.mtimeNs;
+      };
       const changed = [];
       for (const [p, c] of current) { const w = was.get(p); if (!w) changed.push({ path: p, change: 'added' }); else if (!same(w, c)) changed.push({ path: p, change: c.status === 'deleted' && w.status !== 'deleted' ? 'deleted' : 'modified' }); }
       for (const p of was.keys()) if (!current.has(p)) changed.push({ path: p, change: 'reverted' });
@@ -451,7 +459,8 @@ export class Snapshots {
     }
     if (e.hash) return { status: e.status, hash: e.hash, bytes: st.size, mtimeNs: st.mtimeNs, symlink: null };
     const buf = readRegular(file, this.limits.fileBytes);
-    return buf ? { status: e.status, hash: sha256(buf), bytes: buf.length, mtimeNs: st.mtimeNs, symlink: null } : { status: e.status, hash: null, bytes: st.size, mtimeNs: st.mtimeNs, symlink: null };
+    // A regular file within the limits that cannot be read now (permissions, replaced meanwhile) fails the comparison; it is never compared by size instead.
+    return buf ? { status: e.status, hash: sha256(buf), bytes: buf.length, mtimeNs: st.mtimeNs, symlink: null } : { status: e.status, hash: null, bytes: st.size, mtimeNs: st.mtimeNs, symlink: null, unreadable: true };
   }
 
   // ------------------------------------------------------------------ reads

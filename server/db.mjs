@@ -126,6 +126,7 @@ export class Db {
       sessionInsertIfNew: q('INSERT INTO sessions (id, agent, session_id, cwd, status, created_at, last_event_at, forgotten_at, data) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?) ON CONFLICT(id) DO NOTHING'),
       sessionForget: q('UPDATE sessions SET forgotten_at = ? WHERE id = ?'),
       sessionsLive: q('SELECT id, data FROM sessions WHERE forgotten_at IS NULL'),
+      sessionsForgotten: q('SELECT id FROM sessions WHERE forgotten_at IS NOT NULL'),
       runUpsert: q(`INSERT INTO runs (id, flow_id, status, created_at, ended_at, deleted_at, flow_snapshot, data) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
         ON CONFLICT(id) DO UPDATE SET status = excluded.status, ended_at = excluded.ended_at, data = excluded.data`),
       runInsertIfNew: q('INSERT INTO runs (id, flow_id, status, created_at, ended_at, deleted_at, flow_snapshot, data) VALUES (?, ?, ?, ?, ?, NULL, ?, ?) ON CONFLICT(id) DO NOTHING'),
@@ -423,6 +424,7 @@ export class Db {
   }
 
   forgetSession(id) { this.q.sessionForget.run(Date.now(), id); this.remember(this.cache.sessions, id, undefined); }
+  forgottenSessionIds() { return new Set(this.q.sessionsForgotten.all().map((r) => r.id)); }
   deleteRun(id) { this.q.runDelete.run(Date.now(), id); this.remember(this.cache.runs, id, undefined); this.sessionRunsDirty = true; }
   /** Write a run row now (start, startup failure): a crash before the next flush must not lose it. */
   saveRun(r) { this.sessionRunsDirty = true; const { flow, ...rest } = r; const data = JSON.stringify(rest); this.q.runUpsert.run(r.id, r.flowId, r.status, r.createdAt, n(r.endedAt), JSON.stringify(flow), data); this.remember(this.cache.runs, r.id, data); }

@@ -4,6 +4,7 @@
  *  - gitInfo(cwd)           project name / repo root / branch (cached)
  *  - readClaudeRegistry()   live Claude Code sessions from ~/.claude/sessions/*.json
  *  - readCodexIndex()       latest thread names from ~/.codex/session_index.jsonl
+ *  - readCodexCatalog()     Codex's own thread catalog (~/.codex/state_*.sqlite), read-only
  *  - codexQueue()           push a message into a running Codex session (`codex queue`)
  *  - claudeUdsSend()        push a message into a running Claude session (undocumented socket)
  *  - spawnSession()         start a new headless Claude / Codex session
@@ -14,17 +15,26 @@ import os from 'node:os';
 import net from 'node:net';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { DatabaseSync } from 'node:sqlite';
 
 const execFileP = promisify(execFile);
 const HOME = os.homedir();
 
 // ---------------------------------------------------------------- git info
 const gitCache = new Map(); // cwd -> { at, value }
+const gitPending = new Map(); // cwd -> promise: many sessions discovered at once in one folder share one lookup
 
-export async function gitInfo(cwd) {
-  if (!cwd) return { project: null, repoRoot: null, branch: null };
+export function gitInfo(cwd) {
+  if (!cwd) return Promise.resolve({ project: null, repoRoot: null, branch: null });
   const hit = gitCache.get(cwd);
-  if (hit && Date.now() - hit.at < 30_000) return hit.value;
+  if (hit && Date.now() - hit.at < 30_000) return Promise.resolve(hit.value);
+  if (gitPending.has(cwd)) return gitPending.get(cwd);
+  const p = readGitInfo(cwd).finally(() => gitPending.delete(cwd));
+  gitPending.set(cwd, p);
+  return p;
+}
+
+async function readGitInfo(cwd) {
   let value = { project: path.basename(cwd), repoRoot: null, mainRoot: null, branch: null, worktree: null };
   try {
     const { stdout: root } = await execFileP('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], { timeout: 3000 });
@@ -113,6 +123,21 @@ export function readCodexIndex(home = HOME) {
 }
 
 // ---------------------------------------------------------------- Codex thread discovery
+/**
+ * A thread Codex started for itself: its `source` names a sub-agent (`{"subagent": …}`, as an object
+ * or the catalog's JSON text) or its `thread_source` says so (`subagent`, `guardian_review`). → the
+ * sub-agent kind (`guardian`, `thread_spawn`, …), or null for a user thread (`user`, or none recorded).
+ */
+function subagentKind(source, threadSource = null) {
+  let src = source;
+  if (typeof src === 'string' && src.trimStart().startsWith('{')) { try { src = JSON.parse(src); } catch { /* plain text */ } }
+  const sub = src && typeof src === 'object' && 'subagent' in src ? src.subagent : null;
+  if (sub != null) return typeof sub === 'string' ? sub : typeof sub === 'object' ? (Object.values(sub).find((v) => typeof v === 'string') || Object.keys(sub)[0] || 'subagent') : 'subagent';
+  if (typeof src === 'string' && /subagent/i.test(src)) return 'subagent'; // the plain-string form
+  if (typeof threadSource === 'string' && /subagent|guardian/i.test(threadSource)) return threadSource;
+  return null;
+}
+
 const rolloutMetaCache = new Map(); // file -> meta; a rollout's first line (session_meta) never changes
 
 /** First line of a rollout: { id, cwd, originator, cliVersion, startedAt } or null. */
@@ -129,16 +154,16 @@ export function readRolloutMeta(file) {
         const j = JSON.parse(line); const p = j.payload || j;
         if (p && (j.type === 'session_meta' || p.id)) {
           // Sub-agent threads (Guardian reviews, spawned sub-threads, compaction) carry a `subagent` source and a parent thread.
+          // A fork the user made is a `user` thread (it names the thread it was forked from, not a parent) and stays visible.
           const src = p.source;
-          const sub = src && typeof src === 'object' && 'subagent' in src ? src.subagent : null;
-          const subagentKind = sub == null ? null : typeof sub === 'string' ? sub : typeof sub === 'object' ? (Object.values(sub).find((v) => typeof v === 'string') || Object.keys(sub)[0] || 'subagent') : 'subagent';
+          const kind = subagentKind(src, p.thread_source);
           meta = {
             id: p.id || null, cwd: p.cwd || null, originator: p.originator || null, cliVersion: p.cli_version || null,
             startedAt: Date.parse(p.timestamp || j.timestamp || '') || null,
             source: typeof src === 'string' ? src : src ? JSON.stringify(src) : null,
             parentThreadId: p.parent_thread_id || null,
-            subagent: sub != null || !!p.parent_thread_id,
-            subagentKind,
+            subagent: kind != null || (!!p.parent_thread_id && p.thread_source !== 'user'),
+            subagentKind: kind,
           };
         }
       }
@@ -148,15 +173,70 @@ export function readRolloutMeta(file) {
   return meta;
 }
 
+const CATALOG_COLUMNS = ['id', 'rollout_path', 'created_at', 'created_at_ms', 'updated_at', 'updated_at_ms', 'source', 'thread_source', 'archived', 'cwd', 'model', 'originator', 'cli_version'];
+const CATALOG_TEXT = ['name', 'title']; // clipped: a title is the raw first prompt
+const CLASS_KEYS = ['threadSource', 'subagentKind', 'parentThreadId']; // a row's thread classification
+
+/** Catalog timestamps: `*_ms` columns, else seconds (older rows). */
+const catalogTime = (ms, s) => (Number(ms) > 0 ? Number(ms) : Number(s) > 0 ? (Number(s) < 1e12 ? Number(s) * 1000 : Number(s)) : null);
+
 /**
- * Codex threads active in the last `days` days, from the rollout files under ~/.codex/sessions/YYYY/MM/DD
- * (local dates) joined with the index for names. Codex keeps no live registry, so this is the best
- * "what threads exist" source; liveness comes from hooks once they fire.
+ * Codex's own thread catalog: `~/.codex/state_<n>.sqlite` (the desktop app) and
+ * `~/.codex/sqlite/state_<n>.sqlite` (older builds and the CLI). It lists every thread, including
+ * ones whose rollout file is gone or was never stored locally. Opened read-only, metadata columns
+ * only (never messages), each connection closed at once; a file that is missing, locked or has no
+ * usable `threads` table is skipped. Columns differ between builds, so only those present are read.
+ * → Map id -> { id, file, cwd, model, originator, cliVersion, startedAt, updatedAt, name, title, archived, subagentKind, parentThreadId }
+ * (the same id in two catalogs: the newer row, completed from the other).
  */
-export function readCodexThreads({ days = 3, home = HOME } = {}) {
+export function readCodexCatalog(home = HOME) {
+  const out = new Map();
+  for (const dir of [path.join(home, '.codex'), path.join(home, '.codex', 'sqlite')]) {
+    let files; try { files = fs.readdirSync(dir).filter((f) => /^state_\d+\.sqlite$/.test(f)).sort().reverse(); } catch { continue; }
+    for (const f of files) {
+      let rows;
+      try {
+        const db = new DatabaseSync(path.join(dir, f), { readOnly: true, timeout: 500 });
+        try {
+          const have = new Set(db.prepare('PRAGMA table_info(threads)').all().map((c) => c.name));
+          if (!have.has('id')) continue;
+          const cols = [...CATALOG_COLUMNS.filter((c) => have.has(c)), ...CATALOG_TEXT.filter((c) => have.has(c)).map((c) => `substr(${c}, 1, 300) AS ${c}`)];
+          rows = db.prepare(`SELECT ${cols.join(', ')} FROM threads`).all();
+        } finally { db.close(); }
+      } catch { continue; }
+      for (const r of rows) {
+        if (typeof r.id !== 'string' || !r.id) continue;
+        let parent = null;
+        try { const src = JSON.parse(r.source); parent = src?.subagent?.thread_spawn?.parent_thread_id || null; } catch { /* plain source */ }
+        const t = {
+          id: r.id,
+          file: typeof r.rollout_path === 'string' && path.isAbsolute(r.rollout_path) ? r.rollout_path : null,
+          cwd: r.cwd || null, model: r.model || null, originator: r.originator || null, cliVersion: r.cli_version || null,
+          startedAt: catalogTime(r.created_at_ms, r.created_at), updatedAt: catalogTime(r.updated_at_ms, r.updated_at) || 0,
+          name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : null,
+          title: typeof r.title === 'string' && r.title.trim() ? r.title.trim().split('\n')[0].slice(0, 120) : null,
+          archived: 'archived' in r ? Number(r.archived) === 1 : null, threadSource: r.thread_source ?? null,
+          subagentKind: subagentKind(r.source, r.thread_source), parentThreadId: parent,
+        };
+        const prev = out.get(t.id);
+        if (!prev) { out.set(t.id, t); continue; }
+        const [a, b] = t.updatedAt > prev.updatedAt ? [t, prev] : [prev, t];
+        // Classification is one unit: the newer row's when it states one, else the older row's (never a mix of the two).
+        const classified = (x) => x.threadSource != null || x.subagentKind != null;
+        const cls = classified(a) || !classified(b) ? a : b;
+        for (const k of Object.keys(a)) if (a[k] == null && !CLASS_KEYS.includes(k)) a[k] = b[k];
+        for (const k of CLASS_KEYS) a[k] = cls[k];
+        out.set(t.id, a);
+      }
+    }
+  }
+  return out;
+}
+
+/** Rollout files under ~/.codex/sessions/YYYY/MM/DD (local dates) modified in the last `days` days → Map id -> { id, file, mtimeMs, birthtimeMs, meta }. */
+function readRecentRollouts(home, days) {
   const sessionsDir = path.join(home, '.codex', 'sessions');
   const since = Date.now() - days * 86_400_000;
-  const index = readCodexIndex(home);
   const two = (n) => String(n).padStart(2, '0');
   const out = new Map();
   for (let t = since - 86_400_000; t <= Date.now() + 86_400_000; t += 86_400_000) {
@@ -171,13 +251,52 @@ export function readCodexThreads({ days = 3, home = HOME } = {}) {
       if (st.mtimeMs < since) continue;
       const meta = readRolloutMeta(file) || {};
       const id = meta.id || m[1];
-      const idx = index.get(id);
-      const entry = { id, file, cwd: meta.cwd || null, originator: meta.originator || null, cliVersion: meta.cliVersion || null, startedAt: meta.startedAt || st.birthtimeMs || st.mtimeMs, lastActivityAt: Math.max(st.mtimeMs, idx?.updatedAt || 0), name: idx?.name || null, nameAt: idx?.updatedAt || 0, subagent: !!meta.subagent, subagentKind: meta.subagentKind || null, parentThreadId: meta.parentThreadId || null };
       const prev = out.get(id);
-      if (!prev || entry.lastActivityAt > prev.lastActivityAt) out.set(id, entry);
+      if (!prev || st.mtimeMs > prev.mtimeMs) out.set(id, { id, file, mtimeMs: st.mtimeMs, birthtimeMs: st.birthtimeMs, meta });
     }
   }
-  return [...out.values()].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+  return out;
+}
+
+/**
+ * Codex threads to list: every unarchived user thread in Codex's thread catalog, whatever its age
+ * and whether or not its rollout file exists, plus rollouts modified in the last `days` days (the
+ * fallback when no catalog can be read, and the source for threads the catalog does not have yet).
+ * One entry per thread id. `archived`: true / false as a readable catalog reports it, null when no
+ * catalog row says (no catalog, or the thread is not in it). Archived threads and catalog sub-agents
+ * without a recent rollout come with `create: false`: the hub only reconciles a session it already
+ * has with them (hide it, mark it a helper), it never records a new one. `catalogClass`: 'helper'
+ * (a sub-agent source or helper thread_source), 'user' (thread_source user) or null (no catalog row,
+ * or one that does not say). 'user' overrides whatever its rollout header says (a fork names a parent; a chat promoted from a spawned
+ * thread keeps its old `thread_spawn` header). `file` is set only when the rollout exists. Names: `catalogName` (the name the desktop app shows), `indexName` (the
+ * newest ~/.codex/session_index.jsonl line), `title` (the catalog's first-prompt title, a last resort).
+ * Codex keeps no live registry; liveness comes from hooks once they fire.
+ */
+export function readCodexThreads({ days = 3, home = HOME } = {}) {
+  const index = readCodexIndex(home);
+  let catalog = new Map(); try { catalog = readCodexCatalog(home); } catch { /* rollouts only */ }
+  const rollouts = readRecentRollouts(home, days);
+  const out = [];
+  for (const id of new Set([...catalog.keys(), ...rollouts.keys()])) {
+    const c = catalog.get(id); const r = rollouts.get(id); const meta = r?.meta || {};
+    const catalogClass = c?.subagentKind ? 'helper' : c?.threadSource === 'user' ? 'user' : null;
+    const kind = catalogClass === 'user' ? null : c?.subagentKind || meta.subagentKind || null;
+    const subagent = catalogClass !== 'user' && (kind != null || !!meta.subagent);
+    const archived = c ? c.archived ?? null : null;
+    let file = r?.file || null;
+    if (!file && c?.file) { try { if (fs.statSync(c.file).isFile()) file = c.file; } catch { /* not stored locally */ } }
+    const idx = index.get(id);
+    out.push({
+      id, archived, create: !archived && (!subagent || !!r), catalogClass, file, cwd: c?.cwd || meta.cwd || null, model: c?.model || null,
+      originator: meta.originator || c?.originator || null, cliVersion: meta.cliVersion || c?.cliVersion || null,
+      startedAt: c?.startedAt || meta.startedAt || r?.birthtimeMs || r?.mtimeMs || c?.updatedAt || null,
+      lastActivityAt: Math.max(r?.mtimeMs || 0, c?.updatedAt || 0, idx?.updatedAt || 0),
+      catalogName: c?.name || null, catalogNameAt: c?.name ? c.updatedAt : 0,
+      indexName: idx?.name || null, indexNameAt: idx?.updatedAt || 0, title: c?.title || null,
+      subagent, subagentKind: kind, parentThreadId: meta.parentThreadId || c?.parentThreadId || null,
+    });
+  }
+  return out.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
 }
 
 // ---------------------------------------------------------------- Codex push

@@ -46,7 +46,7 @@ const HOLD_MAX_MS = Number(env('HOLD_SECONDS', 3300)) * 1000;
 const MAILBOX_MAX_MS = Number(env('MAILBOX_SECONDS', 1500)) * 1000;
 const REPO_REFRESH_MS = Number(env('REPO_REFRESH_SECONDS', 30)) * 1000;
 const STALE_MS = Number(env('STALE_MINUTES', 180)) * 60_000;
-const CODEX_DISCOVER_DAYS = Number(env('CODEX_DISCOVER_DAYS', 3)); // scan ~/.codex for threads active this many days back (0 = off)
+const CODEX_DISCOVER_DAYS = Number(env('CODEX_DISCOVER_DAYS', 3)); // Codex discovery: every unarchived catalog thread + rollouts modified this many days back (0 = off)
 const HOLD_ALERT_MS = Number(env('HOLD_ALERT_MINUTES', 20)) * 60_000;
 const LAUNCH_TIMEOUT_MS = Number(env('LAUNCH_TIMEOUT_SECONDS', 120)) * 1000; // a launched role must send its first hook within this
 const ASSISTED_LAUNCH_TIMEOUT_MS = Number(env('ASSISTED_LAUNCH_TIMEOUT_SECONDS', 900)) * 1000; // a desktop role: a person opens the link and presses Send
@@ -132,7 +132,8 @@ class Hub {
     this.digest = d.digest;
     this.msgSeq = d.msgSeq;
     // Sessions recorded before helper detection existed: mark them from their first prompt or their rollout header.
-    for (const x of Object.values(this.sessions)) if (!x.helper && (x.messages || []).some((m) => m.kind === 'user' && HELPER_PROMPT.test(m.text || ''))) { x.helper = true; x.helperKind = 'app helper'; if (!x.name) x.name = 'app helper (suggested next message)'; }
+    // `appHelper` records the prompt even on a session already hidden for another reason, so lifting that other mark keeps it hidden.
+    for (const x of Object.values(this.sessions)) if (!x.appHelper && (x.messages || []).some((m) => m.kind === 'user' && HELPER_PROMPT.test(m.text || ''))) { x.appHelper = true; if (!x.helper) { x.helper = true; x.helperKind = 'app helper'; if (!x.name) x.name = 'app helper (suggested next message)'; } }
     for (const x of Object.values(this.sessions)) if (x.agent === 'codex' && x.transcriptPath) { try { this.applyRolloutMeta(x); } catch { /* header unreadable */ } }
     this.startedAt = now();
     this.llm = new LLM({ log: (t) => this.log(t) });
@@ -266,8 +267,9 @@ class Hub {
   emit(type, payload) {
     if (type === 'session' || type === 'run') this.reconcileAttentionAlerts();
     // App helper threads (see helperPrompt) never reach the UI: not as sessions, not as messages.
-    if (type === 'session' && payload?.helper) return;
-    if (type === 'message') { const sid = payload?.sessionId ?? payload?.session?.id ?? payload?.id; if (sid && this.sessions[sid]?.helper) return; }
+    // Codex threads archived in Codex (codexArchived) are hidden the same way.
+    if (type === 'session' && (payload?.helper || payload?.codexArchived)) return;
+    if (type === 'message') { const sid = payload?.sessionId ?? payload?.session?.id ?? payload?.id; if (sid && (this.sessions[sid]?.helper || this.sessions[sid]?.codexArchived)) return; }
     const body = type === 'session' ? this.publicSession(payload) : payload;
     const data = `event: ${type}\ndata: ${JSON.stringify(body)}\n\n`;
     for (const res of this.sse) { try { res.write(data); } catch { this.sse.delete(res); } }
@@ -346,7 +348,8 @@ class Hub {
     if (typeof input.cwd === 'string' && input.cwd && input.cwd !== s.cwd) { s.cwd = input.cwd; this.enrich(s); }
     if (input.transcript_path) s.transcriptPath = input.transcript_path;
     if (agent === 'codex' && s.transcriptPath && (!s.originator || !s.helper)) this.applyRolloutMeta(s);
-    if (typeof input.model === 'string' && input.model && input.model !== s.model) { s.model = input.model; s.modelSource = 'hook'; s.modelObservedAt = now(); }
+    if (typeof input.model === 'string' && input.model && (input.model !== s.model || s.modelSource === 'catalog')) { s.model = input.model; s.modelSource = 'hook'; s.modelObservedAt = now(); }
+    if (!fromRegistry && s.codexArchived) delete s.codexArchived; // its hooks fire: live again, whatever the catalog says
     if (input.permission_mode) s.permissionMode = input.permission_mode;
     if (input.hub_env) {
       const e = input.hub_env;
@@ -482,9 +485,19 @@ class Hub {
   }
 
   /**
-   * The latest title of a Codex thread in ~/.codex/session_index.jsonl: the authority for a Codex
-   * thread's name. Both discovery paths call this with the same index, and an index line older than
-   * the one already applied (by updated_at) is ignored, so a name never flips back. It replaces an
+   * The Codex title to apply, the same on both sync paths: the name Codex's thread catalog holds
+   * once one was seen (the name the desktop app shows; session_index.jsonl can lag behind it, so the
+   * index is not consulted for that thread any more), else the newest index line. → [title, at]
+   */
+  codexTitle(s, indexEntry) {
+    if (s.catalogName) return [s.catalogName, Math.max(s.catalogNameAt || 0, s.indexNameAt || 0)];
+    return indexEntry ? [indexEntry.name, indexEntry.updatedAt] : [null, 0];
+  }
+
+  /**
+   * The latest Codex title of a thread (see codexTitle): the authority for a Codex thread's name.
+   * Both discovery paths call this with the same title, and a title older than the one already
+   * applied (by its timestamp) is ignored, so a name never flips back. It replaces an
    * index-sourced, hook (SessionStart title) or legacy unsourced name whenever they differ, and a
    * launch label once Codex records a title after the label was set. A name set in AgentHub (user)
    * and a helper's label are kept.
@@ -514,13 +527,13 @@ class Hub {
     return true;
   }
 
-  /** Codex rollout header → origin, and sub-agent threads become helpers. */
+  /** Codex rollout header → origin, and sub-agent threads become helpers (unless Codex's catalog calls it a user thread: see syncCodexThreads). */
   applyRolloutMeta(s) {
     if (s.agent !== 'codex' || !s.transcriptPath) return false;
     const meta = readRolloutMeta(s.transcriptPath); if (!meta) return false;
     let changed = false;
     if (meta.originator && !s.originator) { s.originator = meta.originator; s.cliVersion = meta.cliVersion; changed = true; }
-    if (meta.subagent && this.markHelper(s, meta.subagentKind ? `${meta.subagentKind} sub-agent` : 'sub-agent', { parent: meta.parentThreadId })) changed = true;
+    if (meta.subagent && !s.catalogUser && this.markHelper(s, meta.subagentKind ? `${meta.subagentKind} sub-agent` : 'sub-agent', { parent: meta.parentThreadId })) changed = true;
     return changed;
   }
 
@@ -731,10 +744,10 @@ class Hub {
         this.setStatus(s, 'working');
         const meta = this.awaitingReady(s) ? { launchPrompt: true, runId: s.launch.runId, role: s.launch.role } : null;
         this.addMessage(s, { kind: 'user', text: input.prompt || '', ...(meta ? { meta } : {}) });
-        if (!s.helper && HELPER_PROMPT.test(input.prompt || '')) {
+        if (HELPER_PROMPT.test(input.prompt || '')) {
           // The ChatGPT app forks a short helper thread per turn ("suggest a next message"); it is not a conversation.
-          this.markHelper(s, 'app helper', { name: 'app helper (suggested next message)' });
-          this.emit('state', {}); // the UI already saw its SessionStart: make it reload the filtered list
+          s.appHelper = true; // recorded even when already a helper (e.g. from its rollout header): a catalog promotion never lifts it
+          if (this.markHelper(s, 'app helper', { name: 'app helper (suggested next message)' })) this.emit('state', {}); // the UI already saw its SessionStart: make it reload the filtered list
         }
         const pending = this.awaitingReady(s) ? null : this.takeOutbox(s);
         return pending ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: pending } } : {};
@@ -851,32 +864,61 @@ class Hub {
 
   // ------------------------------------------------------------------ registry sync (Claude live sessions)
   /**
-   * Codex keeps no live registry, so recent threads are discovered from ~/.codex (rollouts + index):
-   * they appear like Claude's registry sessions (idle while recently active, ended when not) and
-   * become live the moment one of their hooks fires. Pushing into one works whenever a Codex
-   * process still has the thread loaded (ChatGPT app, TUI); otherwise the message waits for its
-   * next prompt.
+   * Codex keeps no live registry, so its threads are discovered from ~/.codex: every unarchived user
+   * thread in its thread catalog (any age, with or without a local rollout) and recently modified
+   * rollouts. They appear like Claude's registry sessions (idle while recently active, ended when
+   * not) and become live the moment one of their hooks fires. A forgotten session is not brought
+   * back by discovery (only by its own hooks). Pushing into one works whenever a Codex process still
+   * has the thread loaded (ChatGPT app, TUI); otherwise the message waits for its next prompt.
    */
   syncCodexThreads() {
     if (!(CODEX_DISCOVER_DAYS > 0)) return;
     let changed = false; let found = 0;
     let threads = [];
     try { threads = readCodexThreads({ days: CODEX_DISCOVER_DAYS }); } catch (err) { this.log(`codex discovery: ${err.message}`); return; }
+    let forgotten = new Set(); try { forgotten = this.db.forgottenSessionIds(); } catch { /* keep discovering */ }
     for (const t of threads) {
       const id = `codex:${t.id}`;
       let s = this.sessions[id];
       if (!s) {
-        s = this.upsert('codex', { session_id: t.id, cwd: t.cwd, transcript_path: t.file }, { fromRegistry: true, quiet: true });
-        s.discovered = true; s.createdAt = t.startedAt; s.startedAt = t.startedAt; s.lastEventAt = t.lastActivityAt;
+        if (forgotten.has(id) || !t.create) continue;
+        s = this.upsert('codex', { session_id: t.id, cwd: t.cwd }, { fromRegistry: true, quiet: true }); // the transcript path is set below, after the catalog's classification
+        s.discovered = true; s.createdAt = t.startedAt || t.lastActivityAt; s.startedAt = s.createdAt; s.lastEventAt = t.lastActivityAt;
         if (now() - t.lastActivityAt > STALE_MS) { s.status = 'ended'; s.endedAt = t.lastActivityAt; s.endReason = 'inactive'; }
-        this.addMessage(s, { kind: 'event', text: `discovered in ~/.codex (${t.originator || 'unknown origin'}); transcript available, no hook event yet` });
+        this.addMessage(s, { kind: 'event', text: `discovered in ~/.codex (${t.originator || 'unknown origin'}); ${t.file ? 'transcript available' : 'no local transcript'}, no hook event yet` });
         found += 1; changed = true;
       }
       if (t.originator && !s.originator) { s.originator = t.originator; s.cliVersion = t.cliVersion; changed = true; }
-      if (!s.transcriptPath) { s.transcriptPath = t.file; changed = true; }
-      if (t.subagent && this.markHelper(s, t.subagentKind ? `${t.subagentKind} sub-agent` : 'sub-agent', { parent: t.parentThreadId })) changed = true;
-      if (this.applyCodexIndexName(s, t.name, t.nameAt)) changed = true;
-      if (!s.helper && (!s.model || s.modelSeenAt !== t.lastActivityAt)) { s.modelSeenAt = t.lastActivityAt; try { if (this.observeModel(s)) changed = true; } catch { /* unreadable */ } }
+      if (!s.transcriptPath && t.file) { s.transcriptPath = t.file; changed = true; }
+      if (!s.cwd && t.cwd) { s.cwd = t.cwd; this.enrich(s); changed = true; }
+      // Codex's catalog calls it a user thread: that outranks its rollout header (a fork names its parent; a chat promoted from a
+      // spawned thread keeps its thread_spawn header), now and at later header reads, and lifts a sub-agent mark recorded from
+      // that header earlier. An app helper (recognised by its prompt) stays one.
+      // Follows the catalog's explicit classification; a row that does not say (no thread_source) leaves the last one standing.
+      if (t.catalogClass === 'user' && !s.catalogUser) { s.catalogUser = true; changed = true; }
+      if (t.catalogClass === 'helper' && s.catalogUser) { delete s.catalogUser; changed = true; }
+      if (s.catalogUser && s.helper && !s.appHelper && /sub-agent$/.test(s.helperKind || '')) {
+        delete s.helper; delete s.helperKind;
+        this.log(`${s.id} is a user thread in the Codex catalog; listed again`);
+        changed = true;
+      }
+      // The last catalog classification stands while no catalog row says otherwise (an unreadable catalog leaves only the header).
+      if (t.subagent && !s.catalogUser && this.markHelper(s, t.subagentKind ? `${t.subagentKind} sub-agent` : 'sub-agent', { parent: t.parentThreadId })) changed = true;
+      // Archived in Codex: hidden from the lists (record and history kept) unless it is live through its hooks or holds a role;
+      // shown again only when a readable catalog says it is not archived (no catalog data: unchanged).
+      const hide = t.archived === true ? !(s.hookSeen && s.status !== 'ended') && !this.flows.runOf(s.id) : t.archived === false ? false : !!s.codexArchived;
+      if (hide !== !!s.codexArchived) {
+        if (hide) s.codexArchived = true; else delete s.codexArchived;
+        this.log(`${s.id} ${hide ? 'archived in Codex; hidden from the session lists' : 'no longer archived in Codex'}`);
+        changed = true;
+      }
+      if (t.archived) continue;
+      if (t.catalogName && (t.catalogName !== s.catalogName || t.catalogNameAt > (s.catalogNameAt || 0))) { s.catalogName = t.catalogName; s.catalogNameAt = t.catalogNameAt; changed = true; }
+      if (this.applyCodexIndexName(s, ...this.codexTitle(s, t.indexName ? { name: t.indexName, updatedAt: t.indexNameAt } : null))) changed = true;
+      if (!s.name && t.title && !s.helper) { s.name = t.title; changed = true; } // unsourced: any Codex title replaces it
+      // The catalog's model fills in until a hook or the transcript reports one.
+      if (t.model && (!s.model || s.modelSource === 'catalog') && t.model !== s.model) { s.model = t.model; s.modelSource = 'catalog'; s.modelObservedAt = now(); changed = true; }
+      if (!s.helper && s.transcriptPath && (!s.model || s.modelSeenAt !== t.lastActivityAt)) { s.modelSeenAt = t.lastActivityAt; try { if (this.observeModel(s)) changed = true; } catch { /* unreadable */ } }
       // Activity without hooks (hooks not trusted yet, or an older thread resumed): keep it from going stale.
       if (!s.hookSeen && t.lastActivityAt > (s.lastEventAt || 0)) {
         s.lastEventAt = t.lastActivityAt;
@@ -884,7 +926,7 @@ class Hub {
         changed = true;
       }
     }
-    if (found) this.log(`discovered ${found} codex thread(s) from ~/.codex (last ${CODEX_DISCOVER_DAYS} days)`);
+    if (found) this.log(`discovered ${found} codex thread(s) from ~/.codex (thread catalog, rollouts of the last ${CODEX_DISCOVER_DAYS} days)`);
     if (changed) { this.save(); this.emit('state', {}); }
   }
 
@@ -915,8 +957,7 @@ class Hub {
     }
     const index = readCodexIndex();
     for (const s of Object.values(this.sessions)) {
-      const entry = s.agent === 'codex' ? index.get(s.sessionId) : null;
-      if (entry && this.applyCodexIndexName(s, entry.name, entry.updatedAt)) changed = true;
+      if (s.agent === 'codex' && this.applyCodexIndexName(s, ...this.codexTitle(s, index.get(s.sessionId)))) changed = true;
       // Sessions we cannot see a process for (Codex, simulations) go stale after STALE_MS without any hook event.
       if (s.status !== 'ended' && s.agent !== 'claude' && !this.holds.has(s.id) && !this.flows.runOf(s.id) && now() - (s.lastEventAt || 0) > STALE_MS) {
         s.status = 'ended'; s.endedAt = now(); s.endReason = 'stale (no events for a long time)'; this.releaseHold(s.id, null); changed = true;
@@ -954,7 +995,7 @@ class Hub {
 
   // ------------------------------------------------------------------ views
   stateView() {
-    const sessions = Object.values(this.sessions).filter((s) => !s.helper).map((s) => this.publicSession(s)).sort((a, b) => (b.lastEventAt || 0) - (a.lastEventAt || 0));
+    const sessions = Object.values(this.sessions).filter((s) => !s.helper && !s.codexArchived).map((s) => this.publicSession(s)).sort((a, b) => (b.lastEventAt || 0) - (a.lastEventAt || 0));
     return {
       hub: { version: VERSION, startedAt: this.startedAt, home: HOME, archivePending: this.archiveQueue.length, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], liveStreams: this.sse.size, hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status(), mcp: { configured: this.mcp.configured(), fingerprint: this.mcp.credential.fingerprint(), file: this.mcp.credential.file } },
       sessions,
@@ -1419,12 +1460,12 @@ process.on('uncaughtException', (err) => { hub.log(`uncaught exception: ${err?.s
 server.listen(PORT, HOST, async () => {
   hub.log(`agenthub ${VERSION} listening on http://${HOST}:${PORT} (state in ${path.join(HOME, 'state.db')})`);
   hub.reportStartup();
+  hub.syncCodexThreads(); // first: it records catalog names, which the registry pass then keeps
+  setInterval(() => hub.syncCodexThreads(), 30_000).unref();
   hub.syncRegistry();
   setInterval(() => hub.syncRegistry(), 5000).unref();
   hub.observeModels({ limit: 200 }); // sessions known before this start: their models without a new turn
   setInterval(() => hub.observeModels({ limit: 20 }), 5000).unref();
-  hub.syncCodexThreads();
-  setInterval(() => hub.syncCodexThreads(), 30_000).unref();
   setInterval(() => hub.checkStalls(), 60_000).unref();
   setInterval(() => hub.brain.refreshActive().catch((err) => hub.log(`brain: refresh failed: ${err.message}`)), 15_000).unref();
   if (MIGRATION_NOTE) hub.log(MIGRATION_NOTE);

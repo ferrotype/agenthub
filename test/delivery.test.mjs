@@ -40,7 +40,7 @@ test('long Unicode deliveries survive mailbox, held Stop, queued batches and arc
     assert.equal((await H.api('/api/sessions/claude:long/send', { text })).body.transport, 'stop-hook');
     assert.equal(recover((await held).body.reason), text);
     await H.api(`/api/runs/${run.id}/stop`, {});
-    db = new DatabaseSync(path.join(home, 'hub/state.db'));
+    db = new DatabaseSync(path.join(home, 'hub/state.db'), { timeout: 5000 }); // the hub may still be committing the stopped run: wait for its lock (bounded)
     db.exec("CREATE TRIGGER fail_msgs BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'fixture disk failure'); END;");
     await H.api('/api/sessions/claude:long/send', { text });
     assert.equal((await H.hook('claude', 'long', 'Stop', { last_assistant_message: 'last turn', turn_id: 'archive-failure' })).body.reason, text, 'unavailable archive falls back to full inline text, never a broken pointer');

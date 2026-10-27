@@ -21,7 +21,7 @@ import https from 'node:https';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
-export const BRIDGE_VERSION = '0.2.1';
+export const BRIDGE_VERSION = '0.3.0';
 export const PROTOCOL = 'agenthub-mcp/1';
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 const GET_BUDGET_CHARS = 60_000;
@@ -113,9 +113,15 @@ export const TOOLS = [
   { name: 'agenthub_step_complete', description: 'Complete your current step execution: with the artifact you published when the step asks for one, and a one-line summary. Accepted exactly once; the same requestId again returns the same receipt. The hub then runs the step\'s checks and routes the run.',
     inputSchema: obj({ handle: S.handle, requestId: S.requestId, artifactId: { type: 'string' }, summary: { type: 'string', description: 'What was done, in a line or two (at most 20000 characters).' }, executionId: { type: 'string', description: 'Defaults to your current execution.' } }, ['handle', 'requestId']),
     call: async (hub, a, who) => hub.request('POST', `/api/runs/${enc(who.runId)}/executions/${enc(a.executionId || 'current')}/complete`, { handle: a.handle, body: { requestId: a.requestId, artifactId: a.artifactId ?? null, summary: a.summary ?? '' } }) },
-  { name: 'agenthub_snapshot_get', description: 'Read an immutable review snapshot (manifest, or a file\'s source or diff). Not available on this hub yet: snapshots arrive with the review evidence work; until then the live workspace named in your instruction is what you review.',
-    inputSchema: obj({ handle: S.handle, snapshotId: { type: 'string' }, path: { type: 'string' }, part: { type: 'string', enum: ['manifest', 'source', 'diff'] } }, ['handle', 'snapshotId']),
-    call: async () => ({ status: 501, body: { error: 'review snapshots are not available on this hub yet; review the live workspace named in your instruction', code: 'snapshot_unavailable' } }) },
+  { name: 'agenthub_snapshot_get', description: 'Read the immutable review snapshot named in your instruction: its manifest (the base and head it was taken against, every changed file with its status, whether it is committed, staged, unstaged or untracked, and what was left out and why), one file\'s source at the snapshot (side "after": as reviewed; "before": at the base) by line range, or one file\'s patch by line range (no path: every patch together, bounded). The snapshot is exactly what the review is checked against and never changes; the live workspace is not read.',
+    inputSchema: obj({ handle: S.handle, snapshotId: { type: 'string' }, part: { type: 'string', enum: ['manifest', 'source', 'diff'], description: 'Default manifest.' }, path: { type: 'string', description: 'A changed file (workspace-relative) for source or diff.' }, side: { type: 'string', enum: ['after', 'before'], description: 'source: after (default) or before the change.' }, from: { type: 'integer', minimum: 1, description: 'source: first line of interest; diff: first patch line (paged).' }, to: { type: 'integer', minimum: 1, description: 'source: last line of interest (lines around them are included).' }, context: { type: 'integer', minimum: 0, maximum: 60, description: 'source: lines of context around from..to (default 8).' }, limit: { type: 'integer', minimum: 1, maximum: 2000, description: 'diff: patch lines per page (default 500); manifest: files per page (default 200).' }, after: { type: 'string', description: 'manifest: continue the file list after this path.' } }, ['handle', 'snapshotId']),
+    call: async (hub, a) => {
+      const part = a.part || 'manifest';
+      if (part === 'manifest') return hub.request('GET', `/api/snapshots/${enc(a.snapshotId)}?${qs({ after: a.after, limit: a.limit })}`, { handle: a.handle });
+      if (!a.path && part === 'source') return { status: 400, body: { error: 'path is required to read a file\'s source', code: 'invalid_arguments' } };
+      if (part === 'source') return hub.request('GET', `/api/snapshots/${enc(a.snapshotId)}/source?${qs({ path: a.path, side: a.side, from: a.from, to: a.to, context: a.context })}`, { handle: a.handle });
+      return hub.request('GET', `/api/snapshots/${enc(a.snapshotId)}/diff?${qs({ path: a.path, from: a.from, limit: a.limit })}`, { handle: a.handle });
+    } },
 ];
 const enc = encodeURIComponent;
 const qs = (o) => Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v]) => `${enc(k)}=${enc(v)}`).join('&');
@@ -157,7 +163,7 @@ export function serve({ profile = loadProfile(), input = process.stdin, output =
     const { id, method, params = {} } = msg;
     if (id === undefined) return; // notifications (notifications/initialized, notifications/cancelled): nothing to answer
     try {
-      if (method === 'initialize') return reply(id, { protocolVersion: typeof params.protocolVersion === 'string' ? params.protocolVersion : DEFAULT_PROTOCOL_VERSION, capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'agenthub', version: BRIDGE_VERSION }, instructions: 'AgentHub flow roles: connect with the enrollment token from your startup prompt (agenthub_session_connect), probe (agenthub_session_probe), then publish artifacts and complete steps with your handle.' });
+      if (method === 'initialize') return reply(id, { protocolVersion: typeof params.protocolVersion === 'string' ? params.protocolVersion : DEFAULT_PROTOCOL_VERSION, capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'agenthub', version: BRIDGE_VERSION }, instructions: 'AgentHub flow roles: connect with the enrollment token from your startup prompt (agenthub_session_connect), probe (agenthub_session_probe), then publish artifacts and complete steps with your handle. A review instruction may name a snapshot: read it with agenthub_snapshot_get.' });
       if (method === 'ping') return reply(id, {});
       if (method === 'tools/list') return reply(id, { tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
       if (method === 'tools/call') return reply(id, await callTool(hub, params.name, params.arguments || {}));

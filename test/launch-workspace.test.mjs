@@ -51,7 +51,8 @@ test('launched roles keep checks, prompt paths and review context in their launc
       if (index) await H.api(`/api/runs/${run.id}/advance`, { stepId: 'work' });
       await H.hook('codex', 'launched-workspace', 'UserPromptSubmit', { prompt: `work ${index}`, cwd });
       await H.hook('codex', 'launched-workspace', 'Stop', { last_assistant_message: `finished ${index}`, cwd, turn_id: `work-${index}` });
-      const state = await H.until(s => s.runs.find(r => r.id === run.id)?.step === 'review');
+      // The reviewer's prompt follows its workspace baseline: wait for the prompt, not only for the step.
+      const state = await H.until(s => s.runs.find(r => r.id === run.id)?.step === 'review' && (s.sessions.find(x => x.id === 'claude:reviewer')?.pendingCount || 0) > 0);
       const result = (await H.api(`/api/runs/${run.id}`)).body;
       assert.equal(state.runs.find(r => r.id === run.id).step, 'review');
       const checks = result.history.filter(h => h.event === 'checks').at(-1).checks;

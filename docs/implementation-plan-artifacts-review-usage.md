@@ -372,6 +372,34 @@ reviewed revision. Live mode shows its identity and explicit refresh. Old review
 without captured evidence show "historical source unavailable"; never fabricate
 a snapshot of old code from today's files.
 
+Implementation notes (slice E, `docs/api.md`: Review evidence; README: Review
+evidence): baselines live on the run (`run.workspaces`, one record per canonical
+folder with its base, the pre-existing changes and the roles' membership intervals)
+and are taken in `deliverStep`, the moment before a role's first instruction goes out,
+in every mode (a planned worktree's commit, an explicit `workspace.base` in folder
+mode, else HEAD then; the empty tree on an unborn branch; a hashed file manifest, stored
+as a blob, outside Git). A step declares what it reviews (`evidence: { role, exclude? }`;
+the built-in code review steps do), and `enter()` captures the snapshot right after the
+execution opens, before the prompt is rendered, so `{{snapshot.id}}` is in it; a
+repair or returned execution inherits its parent's. Captures are Git reads only
+(`git diff --name-status -M <base>` against the working tree, `status
+--untracked-files=all`, `ls-tree`, `cat-file`, per-file `git diff`, `--no-index` for
+untracked files), one at a time, with a listing taken before and after the content
+read; blobs are content-addressed files written whole, the manifest a row that a
+trigger keeps immutable, references in `blob_refs` for a reference-aware sweep.
+Verification at completion recomputes the same listing from the same base and
+compares statuses and hashes, so edits reverted during the review and content-neutral
+commits are not drift; it runs after the checks and only once the turn is a review
+(not a format failure), is recorded on the execution before routing, and pauses the run
+at an `evidence` gate whose Accept resumes the existing review gate or route and whose
+Re-review enters the step again as a `rereview` execution under `maxVisits`. Excluded files (the defaults, `AGENTHUB_SNAPSHOT_EXCLUDE`, a step's
+`exclude`, and the hub's or the user's home when a workspace contains them) are
+listed as omitted but never decide consistency or drift. The
+`/code` and `/diff` endpoints stay the live adapter; `agenthub_snapshot_get` reads the
+snapshot endpoints with the role's handle. Storage sizes are reported on `/api/state`;
+a scoped cleanup preview of abandoned snapshots is left for the dogfood slice.
+
+
 ### Navigation and rendering
 
 - A resizable, collapsible file rail with folder tree and flat list, fuzzy filename

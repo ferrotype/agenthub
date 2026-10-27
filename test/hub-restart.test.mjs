@@ -27,10 +27,13 @@ test('state survives restart; running runs keep going; token auth', async () => 
   const archived = (await H.api('/api/sessions/claude:p1/messages')).body;
   assert.ok(archived.items.some((m) => m.kind === 'assistant' && m.text === 'line 1'), 'messages survive the restart in the archive');
   assert.ok((await H.api(`/api/runs/${run.id}`)).body.flow?.steps?.length, 'the run keeps its flow snapshot');
-  // the partner answers after the restart → continues
-  await H.hook('codex', 'p2', 'UserPromptSubmit', { prompt: 'x' });
+  // the partner answers after the restart → continues (its instruction is queued again by the recovery when the stop came before it was recorded)
+  await H.until((s) => (s.sessions.find((x) => x.id === 'codex:p2')?.pendingCount || 0) >= 1);
+  const up = await H.hook('codex', 'p2', 'UserPromptSubmit', { prompt: 'x' });
+  assert.match(up.body?.hookSpecificOutput?.additionalContext || '', /line 1/, 'the prompt hook hands the queued b-turn instruction over');
   const r = await H.hook('codex', 'p2', 'Stop', { last_assistant_message: 'DONE all good' });
   assert.deepEqual(r.body, {});
+  await H.until((s) => s.runs.find((x) => x.id === run.id)?.status === 'done'); // the hook is answered first; routing finishes in the background
   assert.equal((await H.api(`/api/runs/${run.id}`)).body.status, 'done');
   } finally { await H.stop(); }
   // token auth

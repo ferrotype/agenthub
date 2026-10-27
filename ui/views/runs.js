@@ -234,7 +234,7 @@ function checkResult(c, key, { fate = null, flow = null, run = null, step = null
   const glyph = verdict === 'pass' ? icon('check', 14) : verdict === 'fail' ? icon('x', 14) : raw('<span class="skip-dash" aria-hidden="true">–</span>');
   const open = !!st.ui.runs.open[key];
   const did = domId('chk', key);
-  const label = verdict === 'pass' ? 'passed' : verdict === 'skipped' ? 'skipped' : resolved ? 'failed earlier' : fate?.state === 'open' ? 'failed · unresolved' : 'failed';
+  const label = verdict === 'pass' ? 'passed' : verdict === 'skipped' ? (c.interrupted ? 'interrupted · result unknown' : 'skipped') : resolved ? 'failed earlier' : fate?.state === 'open' ? 'failed · unresolved' : 'failed';
   return html`<li class="${cls('cres', `cres-${state}`)}" id="${did}">
     <button type="button" class="cres-btn" data-act="toggle-check" data-k="${key}" aria-expanded="${open ? 'true' : 'false'}"${c.detail ? raw(` aria-controls="${did}-detail"`) : raw(' disabled')}>
       <span class="cres-glyph">${glyph}</span><span class="cres-label">${c.label || c.id}</span><span class="cres-state">${label}</span>${c.ms ? html`<span class="dim">${F.duration(c.ms)}</span>` : ''}${c.detail ? icon(open ? 'chevD' : 'chevR', 14) : ''}
@@ -374,7 +374,15 @@ function gateSection(run, flow) {
   </section>`;
 }
 
-/** Structured artifacts (plan, design, latest review) when the flow uses schema checks. */
+/** The stored revision behind an artifact entry: its id, schema, hash and a download of the exact JSON (nothing when the entry predates revisions). */
+function revisionLine(e) {
+  if (!e?.revisionId) return html`<p class="art-rev dim">Recorded before artifact revisions existed: no stored revision.</p>`;
+  const href = `/api/artifacts/${enc(e.revisionId)}?download=1${apiToken ? `&token=${enc(apiToken)}` : ''}`;
+  const size = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
+  return html`<p class="art-rev dim"><span class="mono" title="artifact revision id">${e.revisionId}</span> · <span class="mono">${e.value?.schema || e.kind}</span>${e.hash ? html` · <span class="mono" title="SHA-256 of the canonical JSON">${String(e.hash).slice(0, 12)}</span>` : ''}${e.bytes ? html` · ${size(e.bytes)}` : ''}${e.executionId ? html` · <span class="mono" title="step execution">${e.executionId}</span>` : ''}${e.editedBy ? html` · ${chip(`edited by ${e.editedBy}`, 'muted')}` : ''} · <a href="${href}" download>JSON</a></p>`;
+}
+
+/** Structured artifacts (plan, design, latest review) when the flow uses schema checks: each card shows its stored revision. */
 function artifactsSection(run) {
   const a = run.artifacts;
   const reviews = F.arr(a?.reviews);
@@ -382,9 +390,9 @@ function artifactsSection(run) {
   const last = reviews.at(-1);
   return html`<section class="run-artifacts">
     ${secHead('Artifacts', { level: 3, meta: reviews.length ? F.plural(reviews.length, 'review') : null })}
-    ${a.design?.value ? html`<details class="art" open><summary>Design: ${a.design.value.title || ''}</summary>${designView(a.design.value)}</details>` : ''}
-    ${a.plan?.value ? html`<details class="art" open><summary>Plan: ${a.plan.value.title || ''} <span class="dim">(${F.plural(F.arr(a.plan.value.steps).length, 'step')})</span></summary>${planView(a.plan.value)}</details>` : ''}
-    ${last?.value ? html`<details class="art" open><summary>Review${last.subject ? ` of the ${last.subject}` : ''} round ${last.round}: <strong>${String(last.verdict || '').replace('_', ' ')}</strong> <span class="dim">(${F.plural(F.arr(last.value.items).length, 'item')})</span></summary><p>${last.value.summary || ''}</p>${reviewItems(last.value.items)}</details>` : ''}
+    ${a.design?.value ? html`<details class="art" open><summary>Design: ${a.design.value.title || ''}</summary>${revisionLine(a.design)}${designView(a.design.value)}</details>` : ''}
+    ${a.plan?.value ? html`<details class="art" open><summary>Plan: ${a.plan.value.title || ''} <span class="dim">(${F.plural(F.arr(a.plan.value.steps).length, 'step')})</span></summary>${revisionLine(a.plan)}${planView(a.plan.value)}</details>` : ''}
+    ${last?.value ? html`<details class="art" open><summary>Review${last.subject ? ` of the ${last.subject}` : ''} round ${last.round}: <strong>${String(last.verdict || '').replace('_', ' ')}</strong> <span class="dim">(${F.plural(F.arr(last.value.items).length, 'item')})</span></summary>${revisionLine(last)}<p>${last.value.summary || ''}</p>${reviewItems(last.value.items)}</details>` : ''}
   </section>`;
 }
 
@@ -464,7 +472,7 @@ function histItem(h, run, flow, i, isLast) {
       body = h.message ? html`<details class="hist-prompt"><summary>Prompt</summary>${msg(h.message, 100000)}</details>` : '';
       break;
     case 'message':
-      title = html`${who || (s ? F.sessionTitle(s) : 'The session')} answered on <strong>${stepName}</strong>`;
+      title = html`${who || (s ? F.sessionTitle(s) : 'The session')} ${h.via === 'api' ? html`completed <strong>${stepName}</strong> through the API${h.artifact ? html` with artifact <span class="mono">${h.artifact}</span>` : ''}` : html`answered on <strong>${stepName}</strong>`}`;
       body = msg(h.message);
       break;
     case 'checks': {

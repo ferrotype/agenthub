@@ -265,6 +265,17 @@ The UI renders an artifact card with summary, schema/version and open/download
 actions. Validation uses stored structured data, not the summary. Reading full
 artifacts still consumes model tokens; storage does not make model context free.
 
+Implementation notes (slice C, `docs/api.md`: Artifact revision, Step execution):
+a completion is acknowledged as soon as its receipt is committed; its effects
+(checks, routing, the next prompt) run afterwards and their stage is readable on
+the execution (`effects.state`), resumed after a restart from the last recorded
+stage. The HTTP API identifies the writer by the hub credential plus the declared
+role and execution until slice D replaces that with role-scoped session handles.
+Finding pagination covers review items and plan steps. Built-in prompts keep
+rendering artifacts in full for the message transport; the ids are available to
+templates (`{{artifacts.planId}}`, `{{execution.id}}`) for the compact handoffs
+that slice D introduces with MCP-capable roles.
+
 ## 2. Review workspace and immutable evidence
 
 ### Capture the code that a review refers to

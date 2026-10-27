@@ -18,7 +18,8 @@ import { fileURLToPath } from 'node:url';
 import { Db } from './db.mjs';
 import { attentionResolutions, stallActivity } from './attention.mjs';
 import { deliveryText } from './delivery.mjs';
-import { FlowEngine } from './flows.mjs';
+import { FlowEngine, SCHEMAS } from './flows.mjs';
+import { Artifacts } from './artifacts.mjs';
 import { Brain } from './brain.mjs';
 import { LLM } from './llm.mjs';
 import { MessageSummaries } from './summaries.mjs';
@@ -138,6 +139,7 @@ class Hub {
     this.summaries = new MessageSummaries(this, this.llm);
     this.taskSummaries = new TaskSummaries(this, this.llm);
     this.runTitles = new RunTitles(this, this.llm);
+    this.artifacts = new Artifacts(this, SCHEMAS); // immutable plan / review / design revisions (server/artifacts.mjs)
     this.flows = new FlowEngine(this, this.brain, {
       userDir: path.join(HOME, 'flows'),
       // Launched sessions use this checkout's hook client: it forwards AGENTHUB_LAUNCH_ID, an older installed copy may not.
@@ -162,6 +164,7 @@ class Hub {
       if (s.runId && (!r || (r.status !== 'running' && r.status !== 'paused'))) s.runId = null;
     }
     for (const r of Object.values(this.runs)) if (r.status === 'running' && !r.expecting) { r.status = 'stopped'; r.outcome = 'stopped'; }
+    this.flows.reconcileExecutions(); // executions and artifact revisions of runs recorded before they existed; rows an interrupted transition left open
     this.reconcileAttentionAlerts();
     this.startupNotes = [];
     if (imported.note) this.startupNotes.push({ level: imported.status === 'imported' && !imported.rejected ? 'info' : imported.status === 'already-imported' ? null : 'warn', text: imported.note, key: `import:${imported.status}` });
@@ -188,17 +191,26 @@ class Hub {
   flush() {
     clearTimeout(this.saveTimer); this.saveTimer = null;
     try {
-      // Session/run state is written even while archive writes fail; updates of still-queued messages are already in their queued rows.
-      const archived = this.drainArchive();
-      const queued = archived ? null : new Set(this.archiveQueue.map((x) => x.id));
-      const updates = queued ? [...this.messageUpdates].filter(([id]) => !queued.has(id)) : this.messageUpdates;
-      this.db.persist({ sessions: this.sessions, runs: this.runs, alerts: this.alerts, repos: this.extraRepos, digest: this.digest, msgSeq: this.msgSeq, messageUpdates: updates });
-      this.messageUpdates.clear();
+      this.persistNow();
       if (this.writeFailing) { this.writeFailing = false; this.log('state writes work again'); }
     } catch (err) {
       if (!this.writeFailing) { this.writeFailing = true; this.log(`state write failed (retrying every 2 s): ${err.message}`); }
       this.save(2000);
     }
+  }
+
+  /**
+   * Write every changed session, run and alert and the pending message updates now. Inside a caller's
+   * transaction it joins it (the flow engine commits a queued instruction together with the step that
+   * queued it); a failure throws to the caller.
+   */
+  persistNow() {
+    // Session/run state is written even while archive writes fail; updates of still-queued messages are already in their queued rows.
+    const archived = this.drainArchive();
+    const queued = archived ? null : new Set(this.archiveQueue.map((x) => x.id));
+    const updates = queued ? [...this.messageUpdates].filter(([id]) => !queued.has(id)) : [...this.messageUpdates];
+    this.db.persist({ sessions: this.sessions, runs: this.runs, alerts: this.alerts, repos: this.extraRepos, digest: this.digest, msgSeq: this.msgSeq, messageUpdates: updates });
+    this.db.onCommit(() => { for (const [id, u] of updates) if (this.messageUpdates.get(id) === u) this.messageUpdates.delete(id); });
   }
 
   /** A recorded message changed after it was archived (delivered, superseded, evaluated): update both copies. */
@@ -443,9 +455,17 @@ class Hub {
       this.noteMessage(it.id, { deliveredAt: t, transport: transport || it.transport || 'outbox' }, s);
       this.expectCompletionReply(s, it, text);
     }
+    this.noteHandoff(s);
     this.save();
     return text;
   }
+
+  /**
+   * The hub handed this session an instruction (through its Stop hook as blocking feedback, a held hook, the
+   * mailbox, the Codex queue or at its next prompt): counted with the provider turn it happened in, so the flow
+   * engine can tell a reply to that instruction from the lingering Stop of a turn completed through the API.
+   */
+  noteHandoff(s) { s.handoff = { n: (s.handoff?.n || 0) + 1, at: now(), turnSeq: s.turns || 0, turnId: s.turnId || null }; }
 
   deliveryText(s, items) {
     return deliveryText(items, { db: this.db, dbPath: path.resolve(HOME, 'state.db'), sessionId: s.id });
@@ -592,7 +612,7 @@ class Hub {
     }
     const m = this.addMessage(s, { kind, text, meta, direction: 'in' });
     const deliveredText = this.deliveryText(s, [{ id: m.id, text: asText(text) }]);
-    const done = (transport) => { const f = { transport, deliveredAt: now() }; this.noteMessage(m.id, f, s); this.expectCompletionReply(s, { id: m.id, ...meta }, deliveredText); this.save(); this.emit('session', s); this.log(`→ ${sessionId} via ${transport}: ${preview(text, 80)}`); return transport; };
+    const done = (transport) => { const f = { transport, deliveredAt: now() }; this.noteMessage(m.id, f, s); this.expectCompletionReply(s, { id: m.id, ...meta }, deliveredText); this.noteHandoff(s); this.save(); this.emit('session', s); this.log(`→ ${sessionId} via ${transport}: ${preview(text, 80)}`); return transport; };
     const queued = (transport) => { this.noteMessage(m.id, { transport }, s); return transport; };
     const notYet = this.awaitingReady(s); // a launched session's READY turn: queue for its Stop, never wake or push
 
@@ -705,7 +725,7 @@ class Hub {
         return ctx.length ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: ctx.join('\n\n') } } : {};
       }
       case 'userpromptsubmit': {
-        s.turns += 1; s.attention = null;
+        s.turns += 1; s.turnId = input.turn_id || null; s.attention = null;
         this.setStatus(s, 'working');
         const meta = this.awaitingReady(s) ? { launchPrompt: true, runId: s.launch.runId, role: s.launch.role } : null;
         this.addMessage(s, { kind: 'user', text: input.prompt || '', ...(meta ? { meta } : {}) });
@@ -748,6 +768,8 @@ class Hub {
         if (s.mainRoot) this.scheduleRepoRefresh(s.mainRoot);
         this.captureStop(s, msg, text);
         this.stopping.add(s.id);
+        // What the flow needs to know about this turn: its archived message and the provider turn it ends (a completion through the API names the same turn).
+        const stopMeta = { messageId: msg.id, turn: { seq: s.turns || 0, id: input.turn_id || s.turnId || null } };
         try {
           let decision = null;
           let relay = null;
@@ -757,10 +779,10 @@ class Hub {
           else if (readyTurn) { this.log(`${s.id} finished its READY turn${run?.status === 'starting' ? ' (run still starting)' : ''}; not routed`); if (run) this.flows.touch(run); }
           else if (run?.status === 'running' && !held) {
             // No hold: answer the hook now; checks and routing go on in the background so the agent is not frozen.
-            const routed = this.flows.onStop(s, text).catch((err) => { this.log(`flow error on ${s.id}: ${err.message}`); return null; });
+            const routed = this.flows.onStop(s, text, stopMeta).catch((err) => { this.log(`flow error on ${s.id}: ${err.message}`); return null; });
             await Promise.race([routed, new Promise((r) => setTimeout(r, 50))]); // the synchronous part (busy-target guard) has run by then
           } else if (run?.status === 'running') {
-            try { relay = await this.flows.onStop(s, text); } catch (err) { this.log(`flow error on ${s.id}: ${err.message}`); }
+            try { relay = await this.flows.onStop(s, text, stopMeta); } catch (err) { this.log(`flow error on ${s.id}: ${err.message}`); }
           }
           const pending = this.takeOutbox(s);
           if (pending) decision = { decision: 'block', reason: pending };
@@ -1216,6 +1238,43 @@ const server = http.createServer(async (req, res) => {
       for (const it of page.items) if (!sessions[it.sessionId]) { const s = hub.sessions[it.sessionId]; sessions[it.sessionId] = s ? { agent: s.agent, name: s.name, status: s.status, forgotten: false } : { agent: it.sessionId.split(':')[0], name: null, status: null, forgotten: true }; }
       return send(res, 200, { ...page, sessions, run: { id, status: row.status, deleted: !!row.deleted_at } });
     }
+    // ---- artifact revisions and step executions (docs/api.md: Artifact revision, Step execution)
+    if (p === '/api/artifacts' && req.method === 'POST') { const rev = hub.flows.publishArtifact(await json(req)); return send(res, 201, { artifact: rev }); }
+    if ((m = p.match(/^\/api\/artifacts\/([\w-]+)$/)) && req.method === 'GET') {
+      const rev = hub.artifacts.get(m[1], { content: url.searchParams.get('content') !== '0' });
+      if (!rev) return send(res, 404, { error: 'unknown artifact', code: 'unknown_artifact' });
+      if (url.searchParams.get('download') === '1') return send(res, 200, JSON.stringify(rev.content, null, 2), { 'content-type': 'application/json', 'content-disposition': `attachment; filename="${rev.kind}-${rev.id}.json"` });
+      return send(res, 200, rev);
+    }
+    if ((m = p.match(/^\/api\/artifacts\/([\w-]+)\/findings$/)) && req.method === 'GET') {
+      const page = hub.artifacts.findings(m[1], { after: url.searchParams.get('after'), limit: url.searchParams.get('limit') });
+      return page ? send(res, 200, page) : send(res, 404, { error: 'unknown artifact', code: 'unknown_artifact' });
+    }
+    if ((m = p.match(/^\/api\/artifacts\/([\w-]+)\/findings\/([^/]+)$/)) && req.method === 'GET') {
+      if (!hub.artifacts.get(m[1])) return send(res, 404, { error: 'unknown artifact', code: 'unknown_artifact' });
+      const f = hub.artifacts.finding(m[1], decodeURIComponent(m[2]));
+      return f ? send(res, 200, f) : send(res, 404, { error: `no item ${decodeURIComponent(m[2])} in ${m[1]}`, code: 'unknown_item' });
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/artifacts$/)) && req.method === 'GET') {
+      if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });
+      return send(res, 200, { items: hub.artifacts.list(m[1]) });
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/executions$/)) && req.method === 'GET') {
+      if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });
+      return send(res, 200, { items: hub.db.executions(m[1]) });
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/executions\/([\w-]+)$/)) && req.method === 'GET') {
+      if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });
+      return send(res, 200, hub.flows.execution(m[1], m[2]));
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/executions\/([\w-]+)\/complete$/)) && req.method === 'POST') {
+      if (!hub.runs[m[1]]) return send(res, 404, { error: 'unknown run' });
+      return send(res, 200, await hub.flows.completeByApi(m[1], m[2], await json(req)));
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/context$/)) && req.method === 'GET') {
+      if (!hub.runs[m[1]]) return send(res, 404, { error: 'unknown run' });
+      return send(res, 200, hub.flows.runContext(m[1], url.searchParams.get('role')));
+    }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/(stop|advance|swap|retry-checks|waive-check|message|gate|delete)$/)) && req.method === 'POST') {
       const [, id, action] = m; const body = await json(req);
       if (!hub.runs[id]) return send(res, 404, { error: 'unknown run' });
@@ -1311,7 +1370,7 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     const status = err.status || (err instanceof SyntaxError || err.code === 'ERR_INVALID_URL' ? 400 : 500);
     hub.log(`error ${req.method} ${p || req.url}: ${err.message}`);
-    if (!res.headersSent) send(res, status, { error: status === 400 ? `bad request: ${err.message}` : err.message });
+    if (!res.headersSent) send(res, status, { error: status === 400 ? `bad request: ${err.message}` : err.message, ...(err.body && typeof err.body === 'object' ? err.body : {}), ...(err.problems ? { problems: err.problems } : {}), ...(err.code && !err.body ? { code: err.code } : {}) });
     else res.destroy();
   }
 });
@@ -1333,6 +1392,7 @@ server.listen(PORT, HOST, async () => {
   setInterval(() => hub.brain.refreshActive().catch((err) => hub.log(`brain: refresh failed: ${err.message}`)), 15_000).unref();
   if (MIGRATION_NOTE) hub.log(MIGRATION_NOTE);
   hub.llm.init().then(() => { hub.emit('state', { reason: 'llm' }); if (hub.llm.enabled) hub.brain.markDirty(); });
+  hub.flows.resumeExecutions().catch((err) => hub.log(`resuming step executions failed: ${err.message}`)); // turns accepted before a restart whose effects did not finish
   hub.refreshRepos().catch(() => {});
   setInterval(() => hub.refreshRepos().catch(() => {}), REPO_REFRESH_MS).unref();
 });

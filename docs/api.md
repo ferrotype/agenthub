@@ -44,13 +44,13 @@ hidden ("Paused") or unloading, and resyncs when shown; several *visible* fallba
 {
   "id": "claude:540fdf71-…",          "agent": "claude" | "codex",
   "sessionId": "540fdf71-…",           "name": "Live app editing" | null,
-  "nameSource": "user" | "index" | "hook" | "launch" | null,   // user: set in AgentHub (never replaced; clearing it returns to the index title); index: the newest Codex ~/.codex/session_index.jsonl title by updated_at, which replaces a differing hook (SessionStart title) or unsourced name and never goes back to an older title; launch: the hub's label for a launched role, replaced once Codex records a title after the launch
+  "nameSource": "user" | "index" | "hook" | "launch" | null,   // user: set in AgentHub (never replaced; clearing it returns to the index title); index: the Codex title — the name in Codex's thread catalog (`~/.codex/state_<n>.sqlite`, what the desktop app shows) once one was seen, otherwise the newest ~/.codex/session_index.jsonl title by updated_at; it replaces a differing hook (SessionStart title) or unsourced name and never goes back to an older title (a session_index.jsonl line, however new, does not override a catalog name); null with a name: unsourced, e.g. the first line of the catalog's first-prompt title for a thread Codex never named, replaced by any Codex title; launch: the hub's label for a launched role, replaced once Codex records a title after the launch
   "status": "working" | "idle" | "waiting" | "ended",   // "waiting": held Stop hook, or idle while its run expects the partner (see waitingFor)
   "statusAt": 1792617000000,           "attention": { "type": "permission_prompt", "message": "…", "ts": … } | null,
   "cwd": "/Users/me/git/app",          "project": "app", "repoRoot": "/Users/me/git/app", "branch": "feat/x",
   "worktree": { "path": "/Users/me/git/app/.claude/worktrees/foo", "isMain": false } | null,
   "model": "gpt-6.1-sol" | null,       // the model the session reports (never the hub's own summarizer model)
-  "modelSource": "hook" | "transcript" | null,   // hook input.model, or the newest model named in its transcript (Claude message.model, Codex turn_context.model), read incrementally from where the last read stopped (bounded; a replaced or truncated file is read afresh); known sessions are checked at startup and every 5 s (a read only when the transcript changed), so no new turn is needed
+  "modelSource": "hook" | "transcript" | "catalog" | null,   // catalog: the model Codex's thread catalog records for a discovered thread, used until a hook or the transcript reports one; hook input.model, or the newest model named in its transcript (Claude message.model, Codex turn_context.model), read incrementally from where the last read stopped (bounded; a replaced or truncated file is read afresh); known sessions are checked at startup and every 5 s (a read only when the transcript changed), so no new turn is needed
   "requestedModel": "sonnet" | null,   // what the hub asked for when it launched/spawned it; null = the CLI's default (or a desktop app's own choice)
   "repoKey": "/Users/me/git/app" | null,   // canonical repository: the main checkout (mainRoot, else repoRoot); worktrees of one repo share it, two repos with the same folder name do not
   "topic": { "label": "Rate limiter middleware", "source": "llm" | "user", "model"?: "…", "ts": … } | null,   // stable grouping topic; null = Uncategorized
@@ -64,7 +64,9 @@ hidden ("Paused") or unloading, and resyncs when shown; several *visible* fallba
   "summary": { "ts": …, "headline": "Wiring the hub UI", "summary": "…≤80 words…", "state": "implementing", "needsHuman": false, "openQuestions": [] } | null,
   "run": { "id": "r1", "flowId": "implement-review", "role": "reviewer", "step": "review", "status": "running" } | null,
   "launch": { "runId": "r1", "role": "reviewer", "provider": "codex-cli", "ready": true, "readyAt": … } | undefined,   // only on sessions the hub launched
-  "transcriptPath": "/Users/me/.claude/projects/…/x.jsonl"
+  "transcriptPath": "/Users/me/.claude/projects/…/x.jsonl",   // absent for a discovered Codex thread whose rollout file is not stored locally
+  "discovered": true | undefined,   // a Codex thread found in ~/.codex rather than through its hooks (see Codex discovery in the README)
+  "codexArchived": true | undefined   // archived in Codex's thread catalog: left out of /api/state and the event stream (still under /api/sessions/:id) until unarchived or one of its hooks fires
 }
 ```
 

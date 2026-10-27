@@ -85,7 +85,7 @@ addFlow({
     task: { type: 'text', label: 'Task', required: false },
     testCommand: { type: 'text', label: 'Test command (shell check)', default: '' },
     maxRounds: { type: 'number', label: 'Max review rounds', default: 5 },
-    postToGithub: { type: 'boolean', label: 'Post each review on the GitHub PR', default: false },
+    postToGithub: { mcp: { configured: true, fingerprint: 'deadbeef1234' }, type: 'boolean', label: 'Post each review on the GitHub PR', default: false },
   },
   steps: [
     { id: 'implement', role: 'implementer', label: 'Implement', prompt: '{{params.task}}\n\nWhen you are done, end your turn with a short summary of what changed and how you tested it.', next: 'review' },
@@ -1240,6 +1240,7 @@ async function route(req, res, url) {
     const page = older.slice(-limit);
     return send(res, 200, { items: page.map((x) => ({ ...x, sessionId: s.id, chars: String(x.text || '').length })), hasMore: older.length > page.length, total: s.messages.length });
   }
+  if ((m = p.match(/^\/api\/runs\/([^/]+)\/enroll$/)) && M === 'POST') { const run = getRun(m[1]); const body = await readJson(req); if (run.transport !== 'mcp') return send(res, 409, { error: 'this run hands artifacts over in messages', code: 'not_mcp' }); run.enrollment = { ...(run.enrollment || {}), [body.role]: { id: `e${Date.now().toString(16)}`, state: 'issued', issuedAt: Date.now(), expiresAt: Date.now() + 900_000, generation: 2 } }; run.capabilities = { ...(run.capabilities || {}), [body.role]: null }; return send(res, 200, runFullView(run)); }
   if ((m = p.match(/^\/api\/runs\/([^/]+)\/(stop|advance|swap|retry-checks|waive-check|message)$/)) && M === 'POST') {
     const run = getRun(m[1]);
     const action = m[2];

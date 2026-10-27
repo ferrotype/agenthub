@@ -182,6 +182,33 @@ lives. `node install.mjs --uninstall` removes exactly the entries it added.
 * If the hub is not running, the hooks exit silently and nothing changes for the agents.
 * Hooks installed both user-level and project-level fire twice; the hub ignores the duplicate.
 
+## MCP server (artifact handoffs by id)
+
+Roles can publish plans, reviews and designs through AgentHub's MCP server and read them by id,
+instead of pasting JSON blocks into every handoff. Install the server for the client you use (one
+client at a time; the installer never edits every application at once):
+
+```bash
+node cli/agenthub.mjs mcp install --client codex             # Codex CLI and the ChatGPT/Codex app: ~/.codex/config.toml
+node cli/agenthub.mjs mcp install --client claude-code       # claude mcp add --scope user (or --scope local --project <dir>)
+node cli/agenthub.mjs mcp install --client claude-desktop    # claude_desktop_config.json; restart the app
+node cli/agenthub.mjs mcp doctor --client codex              # installed, hub reachable, credential accepted, bridge handshake
+node cli/agenthub.mjs mcp uninstall --client codex           # removes exactly the entry it wrote
+```
+
+The bridge (`mcp/agenthub-mcp.mjs`, no dependencies) is copied to `~/.agenthub/mcp/` with a profile
+and a client credential (mode 0600) that never enters an agent prompt; the client is pointed at that
+copy with this Node's absolute path. Other tables and keys in the client's configuration are kept as
+they are; an existing `agenthub` entry the installer did not write is reported, never overwritten;
+`--dry-run` previews the change. Then start a run with *Artifacts: through the AgentHub MCP server*
+(or `artifacts: "mcp"` on `POST /api/runs`): each role gets a one-use enrollment token in its first
+prompt, calls `agenthub_session_connect` and `agenthub_session_probe`, and receives its first
+instruction once the probe round-tripped. Steps that ask for a plan or review are finished with
+`agenthub_artifact_publish` + `agenthub_step_complete`; later prompts name the artifact by id and the
+role reads it with `agenthub_artifact_get` or pages its items. Tokens and handles are revoked on
+swaps and at the end of the run; *Reissue enrollment* on the run page sends a fresh token.
+`docs/api.md` (MCP) has the contracts and error codes.
+
 ## Using it
 
 1. Start a Codex session and a Claude session (any way you like: the Claude desktop app, `claude`,
@@ -270,7 +297,13 @@ server/adapters.mjs   git info per cwd, Claude registry, Codex names, codex queu
 server/transcript.mjs on-disk transcript readers (Claude jsonl, Codex rollout) and the run transcript cache
 server/db.mjs         SQLite state + archive (node:sqlite), migrations, one-time state.json import
 server/launch.mjs     fresh sessions for flow roles: providers, command lines, sandbox policy, process cleanup
+server/artifacts.mjs  immutable plan / review / design revisions: validation, storage, paged reads, legacy import
+server/mcp.mjs        MCP role identity: client credential, enrollment tokens, role handles, preflight probes
+mcp/agenthub-mcp.mjs  the stdio MCP bridge the clients start (dependency-free; installed under ~/.agenthub/mcp)
+cli/agenthub.mjs      the agenthub command: start, mcp install/status/doctor/uninstall/serve, artifact publish
+cli/mcp-install.mjs   client adapters (codex TOML, claude mcp, claude desktop JSON), manifest, status, doctor
 flows/*.json          built-in flow definitions
+flows/blueprints/*.md format guides injected into prompts ({{blueprint.plan}} …; *.mcp.md for MCP runs)
 hooks/hook-client.mjs the command hook both tools run (stdin → hub → stdout)
 hooks/mailbox.mjs     Claude asyncRewake poller (wakes an idle session)
 ui/index.html         the web UI

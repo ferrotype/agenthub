@@ -21,6 +21,7 @@ import { loadSchemas, loadBlueprints, validate as validateArtifact, extractJson,
 import { emptyCheckState, checkKey, applyChecks, waiveCheck, openFailures, effectOf } from './checks.mjs';
 import { initialTitle } from './run-titles.mjs';
 import { summaryOf } from './artifacts.mjs';
+import { enrollmentText } from './mcp.mjs';
 
 const CHECK_TYPES = ['shell', 'regex', 'llm', 'git-clean', 'schema'];
 /** Terminal outcomes that are not a success: only the others are held back by an unresolved failed check. */
@@ -41,6 +42,8 @@ const newExecutionId = () => `x${crypto.randomBytes(5).toString('hex')}`;
 function canonicalDir(p) { return p ? canonicalPath(p, { native: true }) : ''; }
 export const SCHEMAS = loadSchemas();
 export const BLUEPRINTS = loadBlueprints();
+/** The format guides of an MCP run: publish through the tools instead of a fenced block (`<name>.mcp.md`, falling back to the message variant). */
+const MCP_BLUEPRINTS = Object.fromEntries(Object.entries(BLUEPRINTS).filter(([k]) => !k.endsWith('.mcp')).map(([k, v]) => [k, BLUEPRINTS[`${k}.mcp`] || v]));
 
 // ---------------------------------------------------------------- templating
 function lookup(ctx, p) { return p.split('.').reduce((o, k) => (o == null ? undefined : o[k]), ctx); }
@@ -254,9 +257,13 @@ export class FlowEngine {
     return planWorkspace({ mode: workspace.mode, root: workspace.root, base: workspace.base, branch: workspace.branch, suffix: workspace.suffix, baseCommit: workspace.baseCommit, roles: freshRoles, flowId: flow.id });
   }
 
-  async start({ flowId, bindings = {}, params = {}, hold, launch = {}, workspace = null }) {
+  async start({ flowId, bindings = {}, params = {}, hold, launch = {}, workspace = null, artifacts = 'message' }) {
     const flow = this.get(flowId);
     if (!flow) { const e = new Error(`unknown flow ${flowId}`); e.status = 404; throw e; }
+    // How roles hand plans, reviews and designs over: in the message (a fenced block, the default) or through the MCP tools.
+    const transport = artifacts == null || artifacts === '' || artifacts === 'message' ? 'message' : artifacts === 'mcp' ? 'mcp' : null;
+    if (!transport) throw badRequest('artifacts must be "message" (fenced blocks in the turn-final message) or "mcp" (published through the AgentHub MCP server)');
+    if (transport === 'mcp' && !this.hub.mcp?.configured()) throw Object.assign(badRequest('MCP handoffs need the bridge credential on this hub: run `agenthub mcp install --client <codex|claude-code|claude-desktop>` first'), { code: 'mcp_not_installed' });
     if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) throw Object.assign(new Error('bindings must be an object'), { status: 400 });
     if (launch == null) launch = {};
     if (typeof launch !== 'object' || Array.isArray(launch)) throw Object.assign(new Error('launch must be an object of role → { provider, cwd, … }'), { status: 400 });
@@ -302,6 +309,7 @@ export class FlowEngine {
       bindings: { ...bindings }, params: p, step: null, expecting: null, visits: {},
       createdAt: Date.now(), endedAt: null, hold: hold ?? flow.hold === true, history: [], lastMessage: '', lastChecks: null, checkState: emptyCheckState(), stepMessages: {},
       artifacts: { plan: null, design: null, reviews: [] }, lastArtifact: null, execution: null,
+      transport, ...(transport === 'mcp' ? { enrollment: {}, capabilities: {}, awaiting: null } : {}),
       launch: freshRoles.length ? {} : null,
       workspace: ws ? { mode: ws.mode, root: ws.root, repoName: ws.repoName, base: ws.base, baseCommit: ws.baseCommit, branch: ws.branch, trees: ws.trees.map((t) => ({ roles: t.roles, branch: t.branch, path: t.path, state: 'planned' })) } : null,
     };
@@ -324,6 +332,8 @@ export class FlowEngine {
       this.hub.log(`run ${run.id}: ${role}=${sid} is inactive; its instructions wait until it resumes`);
     }
     const cast = [...Object.entries(bindings).map(([r, s]) => `${r}=${s}`), ...freshRoles.map((r) => `${r}=fresh ${fresh[r].provider}`)].join(', ');
+    // MCP run: every bound role gets its enrollment token now (launched roles get theirs in the READY prompt); their first instruction waits for the probe.
+    if (transport === 'mcp') for (const role of Object.keys(bindings)) await this.enroll(run, role, { reason: 'run started' });
     if (!freshRoles.length) {
       this.hub.log(`run ${run.id}: ${flowId} started with ${cast}`);
       this.history(run, { event: 'started', step: flow.steps[0].id });
@@ -365,10 +375,13 @@ export class FlowEngine {
 
   async spawnLaunch(run, role) {
     const L = run.launch[role];
+    const en = run.transport === 'mcp' ? this.hub.mcp.issue(run, role, { ttlMs: this.startupTimeoutMs(run) + 10 * 60_000, reason: 'launch' }) : null;
+    const enroll = en ? enrollmentText({ run, role, label: run.flow.roles?.[role]?.label, token: en.token, expiresAt: en.expiresAt, ready: true }) : null;
+    if (en) this.history(run, { event: 'enrollment-issued', role, note: `enrollment ${en.id} (expires ${new Date(en.expiresAt).toISOString()}) goes with the READY prompt` });
     if (L.assisted) {
       // Desktop app: build the documented deep link with the READY prompt and its startup token; the user opens it and presses Send.
       L.token = launchToken(L.launchId);
-      L.url = desktopLink(L.provider, { cwd: L.cwd, prompt: readyPrompt({ run, role, label: run.flow.roles?.[role]?.label, token: L.token }) });
+      L.url = desktopLink(L.provider, { cwd: L.cwd, prompt: readyPrompt({ run, role, label: run.flow.roles?.[role]?.label, token: L.token, enroll }) });
       L.state = 'awaiting-user'; L.startedAt = Date.now();
       this.history(run, { event: 'launch-link', role, note: `${L.provider}: open the link on the run page, then press Send in the app (the role registers when its prompt reaches the hub)` });
       this.hub.log(`run ${run.id}: ${role} waits for the user to send the prefilled ${L.provider} prompt`);
@@ -376,7 +389,7 @@ export class FlowEngine {
       this.touch(run);
       return;
     }
-    const prompt = readyPrompt({ run, role, label: run.flow.roles?.[role]?.label });
+    const prompt = readyPrompt({ run, role, label: run.flow.roles?.[role]?.label, enroll });
     const cmd = launchCommand(L, { hookClient: this.launchOpts.hookClient, hubUrl: this.launchOpts.hubUrl, launchId: L.launchId, sessionUuid: L.sessionUuid, prompt });
     L.state = 'launching'; L.startedAt = Date.now();
     const p = await startProcess(cmd, { cwd: L.cwd, logDir: this.launchOpts.logDir, label: `run-${run.id}-${role}`, onExit: (x) => this.onLaunchExit(run.id, role, x) });
@@ -400,6 +413,7 @@ export class FlowEngine {
         if (this.runOf(session.id)) { this.hub.log(`run ${run.id}: ${session.id} claims the ${role} launch but is already in run ${this.runOf(session.id).id}; ignored`); return null; }
         L.state = 'registered'; L.registeredAt = Date.now(); L.sessionId = session.id;
         run.bindings[role] = session.id;
+        if (run.transport === 'mcp') this.hub.mcp.bindSession(run, role, session.id); // the token is bound to the observed provider session
         session.runId = run.id;
         session.launch = { runId: run.id, role, provider: L.provider, ready: false };
         session.requestedModel = L.model || null; // what the run asked for; `model` is what the session reports
@@ -519,15 +533,33 @@ export class FlowEngine {
       artifacts: this.artifactsCtx(run, extra), artifact: run.lastArtifact ? renderArtifact(run.lastArtifact.kind, run.lastArtifact.value) : '',
       artifactId: run.lastArtifact?.revisionId || '',
       execution: { id: run.execution?.state === 'open' ? run.execution.id : '' },
-      blueprint: BLUEPRINTS,
+      mcp: run.transport === 'mcp' ? 'mcp' : '',
+      blueprint: run.transport === 'mcp' ? MCP_BLUEPRINTS : BLUEPRINTS,
     };
   }
 
-  /** Latest artifact of each kind, rendered as markdown for prompts ({{artifacts.plan}} …). */
+  /**
+   * Latest artifact of each kind for prompts ({{artifacts.plan}} …): rendered as markdown in a message run; in an
+   * MCP run a compact reference (id, schema, summary, the items' ids and titles) that the role reads through the tools.
+   */
   artifactsCtx(run, extra = {}) {
     const a = run.artifacts || {};
     // The review a prompt refers to is the one that caused this transition; a plain-text review must not resurface an older structured one.
     const cur = run.lastArtifact && run.lastArtifact.kind === 'review' && (!extra.fromStep || run.lastArtifact.step === extra.fromStep) ? run.lastArtifact.value : null;
+    if (run.transport === 'mcp') {
+      const ref = (kind, id, value) => {
+        if (!value) return '';
+        if (!id) return renderArtifact(kind, value); // recorded without a revision (never for an MCP run, kept for safety)
+        const items = kind === 'review' ? (Array.isArray(value.items) ? value.items : []).map((it) => `${it.id}: [${it.severity}] ${it.title}`) : kind === 'plan' ? (Array.isArray(value.steps) ? value.steps : []).map((st) => `${st.id}: ${st.title}`) : [];
+        const head = `${kind[0].toUpperCase()}${kind.slice(1)} artifact ${id} (${value.schema || kind}; ${summaryOf(kind, value)})`;
+        const list = items.length ? `\n${items.slice(0, 40).map((x) => `- ${x}`).join('\n')}${items.length > 40 ? `\n- … ${items.length - 40} more` : ''}` : '';
+        return `${head}${kind === 'review' && value.summary ? `: ${value.summary}` : ''}${list}\nRead it with agenthub_artifact_get("${id}")${items.length ? `; one ${kind === 'review' ? 'item' : 'step'} in full with agenthub_artifact_get_finding("${id}", "<id>")` : ''}.`;
+      };
+      return {
+        plan: ref('plan', a.plan?.revisionId, a.plan?.value), design: ref('design', a.design?.revisionId, a.design?.value), review: cur ? ref('review', run.lastArtifact.revisionId, cur) : '',
+        planId: a.plan?.revisionId || '', designId: a.design?.revisionId || '', reviewId: cur ? (run.lastArtifact.revisionId || '') : '',
+      };
+    }
     return {
       plan: a.plan ? renderArtifact('plan', a.plan.value) : '',
       design: a.design ? renderArtifact('design', a.design.value) : '',
@@ -603,6 +635,7 @@ export class FlowEngine {
     // A bound session may be temporarily inactive and later resume with the same ID.
     // deliver() keeps its step prompt in the outbox until that session returns.
     if (!session) return this.fail(run, `session for role ${role} (${sid}) no longer exists`);
+    run.awaiting = null; // a new step supersedes an instruction held for a connection
     // The visit's identity: what its answer (a Stop, or a completion through the API) completes. A terminal step waits for nothing.
     if (step.terminal) this.closeExecution(run, 'cancelled', `the run moved to the terminal step "${stepId}"`);
     else this.openExecution(run, step, role, sid, { kind: extra.executionKind || 'visit', parentId: extra.executionParent || null, note: extra.executionNote || null });
@@ -625,10 +658,67 @@ export class FlowEngine {
       this.hub.alert({ level: run.outcome === 'failed' ? 'warn' : 'info', runId: run.id, title: `Run ${run.id} (${run.flow.name}) ${run.outcome}`, detail: (extra.message || '').slice(0, 300), key: `run-end:${run.id}` });
       return this.finish(run);
     }
+    // An MCP run releases a role's instruction only once that role verified its connection (server/mcp.mjs: probe).
+    if (run.transport === 'mcp' && !run.capabilities?.[role]?.verifiedAt) { this.holdForConnect(run, step, role, sid, extra); this.touch(run); return run; }
     await this.deliverStep(run, step, role, sid, ctx, extra);
     this.touch(run);
     return run;
     } finally { this.entering.delete(run.id); this.ending.delete(run.id); this.maybeSettled(run.id); }
+  }
+
+  // ------------------------------------------------------------------ MCP handoffs
+  /** Issue the role's enrollment token and deliver it to its session as the startup handoff (an instruction of its own, never superseded by a step). */
+  async enroll(run, role, { reason = 'reissued' } = {}) {
+    const sid = run.bindings[role];
+    const en = this.hub.mcp.issue(run, role, { reason });
+    const text = enrollmentText({ run, role, label: run.flow.roles?.[role]?.label, token: en.token, expiresAt: en.expiresAt });
+    this.history(run, { event: 'enrollment-issued', role, sessionId: sid, note: `enrollment ${en.id} (expires ${new Date(en.expiresAt).toISOString()}): ${reason}` });
+    this.hub.db?.tx(() => this.hub.db.saveRun(run));
+    if (!sid) return en;
+    const transport = await this.hub.deliver(sid, { kind: 'hub', text, meta: { runId: run.id, type: 'enroll', role } });
+    this.history(run, { event: 'delivered', role, sessionId: sid, transport, note: 'enrollment handoff' });
+    this.persistAll();
+    this.touch(run);
+    return en;
+  }
+
+  /** The owner reissues a role's enrollment (POST /api/runs/:id/enroll): the previous token and handle are revoked, the role must connect and probe again. */
+  async reissueEnrollment(runId, role) {
+    const run = this.run(runId); if (!run) throw apiError(404, 'unknown_run', 'unknown run');
+    if (run.transport !== 'mcp') throw apiError(409, 'not_mcp', 'this run hands artifacts over in messages; there is nothing to enroll');
+    if (typeof role !== 'string' || !Object.hasOwn(run.flow.roles || {}, role)) throw apiError(400, 'role', `unknown role ${JSON.stringify(role ?? null)}`);
+    if (!['starting', 'running', 'paused'].includes(run.status)) throw apiError(409, 'run_ended', `run is ${run.status}`);
+    if (run.launch?.[role] && run.launch[role].state !== 'registered') throw apiError(409, 'registration_pending', `the ${role} has not registered yet; its token travels with the READY prompt`);
+    if (!run.bindings[role]) throw apiError(409, 'registration_pending', `the ${role} is not bound to a session yet`);
+    await this.enroll(run, role, { reason: 'reissued by the owner' });
+    this.hub.log(`run ${run.id}: enrollment of the ${role} reissued by the owner`);
+    return run;
+  }
+
+  /** The step's instruction waits until the role's probe succeeds; the owner sees why. */
+  holdForConnect(run, step, role, sid, extra = {}) {
+    const since = Date.now();
+    run.awaiting = { stepId: step.id, role, sessionId: sid, since, extra: { message: extra.message || '', checksText: extra.checksText || '', fromSession: extra.fromSession || null, fromStep: extra.fromStep || null } };
+    this.history(run, { step: step.id, role, sessionId: sid, event: 'awaiting-connect', note: `the instruction of "${step.label || step.id}" waits until the ${role} connects through MCP and its probe succeeds` });
+    this.hub.alert({ level: 'info', runId: run.id, sessionId: sid, title: `Run ${run.id} waits for the ${run.flow.roles?.[role]?.label || role} to connect through MCP`, detail: `Its enrollment token went with its first prompt. Once it calls agenthub_session_connect and agenthub_session_probe, the instruction of "${step.label || step.id}" is delivered. Reissue the token from the run page if it expired.`, key: `mcp-connect:${run.id}:${role}:${since}` });
+    this.hub.log(`run ${run.id}: "${step.id}" waits for the ${role} (${sid}) to verify its MCP connection`);
+    this.persistAll();
+  }
+
+  /** The role's probe succeeded: deliver the instruction held for it (nothing when the run moved on meanwhile). */
+  async releaseAwaiting(run, role) {
+    const a = run.awaiting;
+    if (!a || a.role !== role || run.status !== 'running' || run.step !== a.stepId || run.bindings[role] !== a.sessionId) return false;
+    const step = this.stepOf(run, a.stepId); if (!step) return false;
+    run.awaiting = null;
+    this.entering.add(run.id); this.busy(run.id);
+    try {
+      this.history(run, { step: step.id, role, sessionId: a.sessionId, event: 'released', note: `the ${role} verified its MCP connection; its instruction follows` });
+      await this.deliverStep(run, step, role, a.sessionId, this.ctxFor(run, step, a.extra), a.extra);
+      this.hub.resolveAlerts?.((x) => x.runId === run.id && x.key === `mcp-connect:${run.id}:${role}:${a.since}`, { by: 'verified' });
+      this.touch(run);
+      return true;
+    } finally { this.entering.delete(run.id); this.maybeSettled(run.id); }
   }
 
   /**
@@ -659,6 +749,7 @@ export class FlowEngine {
 
   finish(run, { release = true } = {}) {
     this.closeExecution(run, 'cancelled', `the run ${run.status === 'done' ? 'ended' : run.status}`);
+    if (run.transport === 'mcp') { try { this.hub.mcp?.revoke(run, null, `run ${run.status === 'done' ? 'ended' : run.status}`); } catch (err) { this.hub.log(`run ${run.id}: revoking its MCP handles failed: ${err.message}`); } run.awaiting = null; }
     this.bump(run);
     this.hub.dropRunMessages(run.id);
     // Last transcript pass while the bindings are known (late flushes are picked up by delayed passes).
@@ -939,9 +1030,23 @@ export class FlowEngine {
    * the step's schema. The receipt is committed and acknowledged before the effects (checks, routing, the next
    * prompt) run; a repeat with the same requestId returns the same receipt, whatever happened since.
    */
-  async completeByApi(runId, xid, { requestId, role, sessionId = null, artifactId = null, summary = '' } = {}) {
+  async completeByApi(runId, xid, { requestId, role, sessionId = null, artifactId = null, summary = '' } = {}, principal = null) {
     const run = this.run(runId); if (!run) throw apiError(404, 'unknown_run', 'unknown run');
     if (typeof requestId !== 'string' || !requestId.trim() || requestId.length > 128) throw apiError(400, 'request_id', 'requestId required: a string (at most 128 characters) that identifies this completion request, reused on a retry');
+    if (principal) {
+      if (principal.runId !== run.id) throw apiError(403, 'wrong_run', `this session handle belongs to run ${principal.runId}, not ${run.id}`);
+      role = principal.role; sessionId = principal.sessionId;
+      if (xid == null || xid === '' || xid === 'current') {
+        xid = run.execution?.state === 'open' && run.execution.role === role ? run.execution.id : null;
+        if (!xid) {
+          // A retry after a lost answer, once the run has moved on: the receipt of this role's completion with that requestId.
+          const prior = (this.hub.db?.executions?.(run.id) || []).find((e) => e.role === role && e.completion?.by === 'api' && e.completion.requestId === requestId);
+          if (prior) return { receipt: this.receiptOf(prior), repeated: true };
+          throw apiError(409, 'no_execution', `run ${run.id} is not waiting on the ${role} right now`);
+        }
+      }
+    }
+    if (typeof artifactId === 'string' && artifactId.startsWith('probe_')) throw apiError(400, 'probe_not_artifact', `${artifactId} is a preflight probe, not an artifact; publish the artifact and complete the step with its id`);
     const x = this.execution(run.id, String(xid));
     if (x.completion?.by === 'api' && x.completion.requestId === requestId) return { receipt: this.receiptOf(x), repeated: true };
     if (x.state === 'completed') throw apiError(409, 'already_completed', `execution ${x.id} was already completed by another request`, { receipt: this.receiptOf(x) });
@@ -985,7 +1090,13 @@ export class FlowEngine {
   }
 
   /** Publish an artifact for the run's current execution (POST /api/artifacts): verified like a completion, stored as an immutable revision; the flow does not move. */
-  publishArtifact({ runId, executionId, role, sessionId = null, schema, content, parentId = null, idempotencyKey = null } = {}) {
+  publishArtifact({ runId, executionId, role, sessionId = null, schema, content, parentId = null, idempotencyKey = null } = {}, principal = null) {
+    if (principal) {
+      runId = principal.runId; role = principal.role; sessionId = principal.sessionId;
+      const run0 = this.run(runId);
+      if (executionId == null || executionId === '' || executionId === 'current') executionId = run0?.execution?.state === 'open' && run0.execution.role === role ? run0.execution.id : null;
+      if (!executionId) throw apiError(409, 'no_execution', `run ${runId} is not waiting on the ${role} right now; nothing to publish for`);
+    }
     const run = this.run(runId); if (!run) throw apiError(404, 'unknown_run', `unknown run ${JSON.stringify(runId ?? null)}`);
     if (!this.hub.artifacts || !this.hub.db) throw apiError(503, 'no_store', 'this hub cannot store artifacts');
     if (typeof executionId !== 'string' || !executionId) throw apiError(400, 'execution_id', 'executionId required: the execution you were assigned (GET /api/runs/:id/context?role=…)');
@@ -1001,8 +1112,9 @@ export class FlowEngine {
   }
 
   /** What a role needs to act (GET /api/runs/:id/context): its current execution and what the step expects, plus exact references to the run's artifacts. */
-  runContext(runId, role) {
+  runContext(runId, role, principal = null) {
     const run = this.run(runId); if (!run) throw apiError(404, 'unknown_run', 'unknown run');
+    if (principal) { if (principal.runId !== run.id) throw apiError(403, 'wrong_run', `this session handle belongs to run ${principal.runId}, not ${run.id}`); role = principal.role; }
     if (typeof role !== 'string' || !Object.hasOwn(run.bindings || {}, role)) throw apiError(400, 'role', `unknown role ${JSON.stringify(role ?? null)} (roles: ${Object.keys(run.bindings || {}).join(', ')})`);
     const x = run.execution?.state === 'open' && run.execution.role === role ? run.execution : null;
     const step = x ? this.stepOf(run, x.step) : null;
@@ -1010,8 +1122,9 @@ export class FlowEngine {
     const a = run.artifacts || {};
     const ref = (e) => (e?.revisionId ? { id: e.revisionId, kind: e.kind, hash: e.hash || null, summary: summaryOf(e.kind, e.value), step: e.step, round: e.round } : null);
     return {
-      run: { id: run.id, flowId: run.flowId, status: run.status, step: run.step, expecting: run.expecting ? { step: run.expecting.stepId, sessionId: run.expecting.sessionId } : null },
+      run: { id: run.id, flowId: run.flowId, name: run.flow?.name || run.flowId, status: run.status, step: run.step, transport: run.transport || 'message', expecting: run.expecting ? { step: run.expecting.stepId, sessionId: run.expecting.sessionId } : null },
       role, sessionId: run.bindings[role] || null,
+      ...(run.transport === 'mcp' ? { connection: { verified: !!run.capabilities?.[role]?.verifiedAt, awaiting: run.awaiting?.role === role ? run.awaiting.stepId : null } } : {}),
       execution: x ? { id: x.id, step: x.step, label: step?.label || x.step, round: x.round, kind: x.kind, startedAt: x.startedAt, expects } : null,
       inputs: { plan: ref(a.plan), design: ref(a.design), review: ref(Array.isArray(a.reviews) ? a.reviews.at(-1) : null) },
     };
@@ -1614,6 +1727,9 @@ export class FlowEngine {
     for (const role of [a, b]) { this.hub.db?.unbindRole(run.id, role, at); this.hub.db?.bind(run.id, role, run.bindings[role], { at, launched: !!this.launchOf(run, run.bindings[role]) }); }
     this.bump(run);
     if (run.expecting) { const step = this.stepOf(run, run.expecting.stepId); const role = this.roleOf(run, run.expecting.sessionId) === a ? b : this.roleOf(run, run.expecting.sessionId) === b ? a : step.role; run.expecting = { stepId: step.id, sessionId: run.bindings[role] || run.expecting.sessionId, listen: (step.listen || [role]).map((r) => run.bindings[r]).filter(Boolean), since: run.expecting.since || Date.now() }; }
+    if (run.awaiting && (run.awaiting.role === a || run.awaiting.role === b)) run.awaiting.sessionId = run.bindings[run.awaiting.role];
+    // An MCP run: the sessions changed roles, so their handles are revoked and both are enrolled again (their startup handoffs follow).
+    if (run.transport === 'mcp') for (const r of [a, b]) this.enroll(run, r, { reason: `${a} ⇄ ${b}` }).catch((err) => this.hub.log(`run ${run.id}: re-enrolling the ${r} after the swap failed: ${err.message}`));
     // The open execution was opened for a session that no longer holds its role: it is reassigned, a new one waits on the role's new session.
     if (run.execution?.state === 'open' && (run.execution.role === a || run.execution.role === b)) {
       const step = this.stepOf(run, run.execution.step); const role = run.execution.role; const prev = run.execution.id;

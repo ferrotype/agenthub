@@ -5,7 +5,7 @@
   "type": "module",
   "private": true,
   "bin": {
-    "agenthub": "./server/hub.mjs"
+    "agenthub": "./cli/agenthub.mjs"
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env server/hub.mjs",
@@ -13,7 +13,8 @@
     "test": "node --test test/*.test.mjs",
     "test:ui": "node --test test/ui.test.mjs test/run-layout.test.mjs",
     "test:backend": "node --test test/hub.test.mjs test/hub-restart.test.mjs test/scripts.test.mjs test/persistence.test.mjs test/launch.test.mjs test/review-fixes.test.mjs test/discovery.test.mjs test/task-summary.test.mjs",
-    "llm:smoke": "node --env-file-if-exists=.env test/llm-smoke.mjs"
+    "llm:smoke": "node --env-file-if-exists=.env test/llm-smoke.mjs",
+    "mcp:install": "node cli/agenthub.mjs mcp install"
   },
   "engines": {
     "node": ">=22.19.0"

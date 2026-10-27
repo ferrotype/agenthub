@@ -441,6 +441,12 @@ function startRunDialog(d) {
       <label class="switch"><input type="checkbox" role="switch" data-bind="ui.dialog.form.hold" data-rerender${f.hold ? raw(' checked') : ''}><span class="switch-track" aria-hidden="true"></span><span>Hold each existing session's turn open while its partner works</span></label>
       <p class="field-hint">A held session waits for its partner and gets the next step instantly; otherwise steps arrive by mailbox, Codex queue or its next prompt.${anyFresh ? ' Fresh CLI sessions are always held (they would exit between steps otherwise).' : ''}</p>
     </section>
+    <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">6</span>Artifacts</h3>
+      ${field('How roles hand plans, reviews and designs over', html`<select id="run-artifacts" class="input" data-bind="ui.dialog.form.artifacts" data-rerender>
+        <option value="message"${f.artifacts !== 'mcp' ? raw(' selected') : ''}>In the message: a fenced JSON block (default)</option>
+        <option value="mcp"${f.artifacts === 'mcp' ? raw(' selected') : ''}${st.hub?.mcp?.configured ? '' : raw(' disabled')}>Through the AgentHub MCP server: published by id, read with the tools</option>
+      </select>`, { id: 'run-artifacts', hint: st.hub?.mcp?.configured ? 'With the MCP server each role gets an enrollment token in its first prompt; its first instruction is released once it has connected and its probe succeeded. Plans and reviews travel as ids, not as text pasted into every handoff.' : 'The MCP server is not installed on this hub (agenthub mcp install --client codex | claude-code | claude-desktop), so runs hand artifacts over in messages.' })}
+    </section>
     ${notes.length ? html`<ul class="wiz-notes">${notes.map((n) => html`<li>${icon('info', 14)}<span>${n}</span></li>`)}</ul>` : ''}`;
   const first = F.arr(flow.steps)[0];
   const firstBound = roleMode(f, first?.role) === 'existing' && f.bindings[first?.role] ? sessionById(f.bindings[first.role]) : null;
@@ -551,6 +557,7 @@ async function submitStartRun(d) {
     if (L.permissionMode) launch[r].permissionMode = L.permissionMode;
   }
   const body = { flowId: flow.id, bindings, params, hold: !!f.hold };
+  if (f.artifacts === 'mcp') body.artifacts = 'mcp';
   if (Object.keys(launch).length) body.launch = launch;
   // The previewed commit goes along: the hub refuses the start if the base moved since the preview.
   if (Object.keys(launch).length && f.ws && f.ws.mode !== 'folder') body.workspace = { mode: f.ws.mode, root: f.ws.root.trim(), base: f.ws.base.trim() || undefined, branch: f.ws.branch.trim() || undefined, suffix: f.ws.suffix, baseCommit: d.plan?.baseCommit || undefined };

@@ -20,6 +20,7 @@ import { attentionResolutions, stallActivity } from './attention.mjs';
 import { deliveryText } from './delivery.mjs';
 import { FlowEngine, SCHEMAS } from './flows.mjs';
 import { Artifacts } from './artifacts.mjs';
+import { RoleIdentity, PROTOCOL as MCP_PROTOCOL, OPERATIONS as MCP_OPERATIONS } from './mcp.mjs';
 import { Brain } from './brain.mjs';
 import { LLM } from './llm.mjs';
 import { MessageSummaries } from './summaries.mjs';
@@ -140,6 +141,7 @@ class Hub {
     this.taskSummaries = new TaskSummaries(this, this.llm);
     this.runTitles = new RunTitles(this, this.llm);
     this.artifacts = new Artifacts(this, SCHEMAS); // immutable plan / review / design revisions (server/artifacts.mjs)
+    this.mcp = new RoleIdentity(this, { home: HOME, enrollTtlMs: Number(env('ENROLL_SECONDS', 900)) * 1000 }); // MCP role identity: credential, enrollment, handles, probes (server/mcp.mjs)
     this.flows = new FlowEngine(this, this.brain, {
       userDir: path.join(HOME, 'flows'),
       // Launched sessions use this checkout's hook client: it forwards AGENTHUB_LAUNCH_ID, an older installed copy may not.
@@ -954,7 +956,7 @@ class Hub {
   stateView() {
     const sessions = Object.values(this.sessions).filter((s) => !s.helper).map((s) => this.publicSession(s)).sort((a, b) => (b.lastEventAt || 0) - (a.lastEventAt || 0));
     return {
-      hub: { version: VERSION, startedAt: this.startedAt, home: HOME, archivePending: this.archiveQueue.length, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], liveStreams: this.sse.size, hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status() },
+      hub: { version: VERSION, startedAt: this.startedAt, home: HOME, archivePending: this.archiveQueue.length, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], liveStreams: this.sse.size, hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status(), mcp: { configured: this.mcp.configured(), fingerprint: this.mcp.credential.fingerprint(), file: this.mcp.credential.file } },
       sessions,
       runs: Object.values(this.runs).map((r) => this.flows.publicRun(r)).sort((a, b) => b.createdAt - a.createdAt),
       flows: this.flows.list(),
@@ -985,11 +987,19 @@ function readBody(req, limit = 8 * 1024 * 1024) {
 const json = async (req, limit) => JSON.parse((await readBody(req, limit)) || '{}');
 const HOOK_BODY_LIMIT = 64 * 1024 * 1024; // a hook carries the full tool input/response, which the archive keeps
 
-function authorized(req, url) {
-  if (!TOKEN) return true;
+/**
+ * Who is asking: `owner` (the hub token, or any loopback caller when the hub runs without one, as before) or
+ * `client` (the MCP bridge's credential, docs/api.md: MCP), which reaches only the role-scoped API and acts for a
+ * role through a session handle. The client credential is checked first: a bridge is never an owner by location.
+ */
+function authKind(req, url) {
   const h = req.headers.authorization || '';
-  return h === `Bearer ${TOKEN}` || url.searchParams.get('token') === TOKEN;
+  const bearer = /^Bearer\s+(.+)$/i.test(h) ? h.replace(/^Bearer\s+/i, '').trim() : (url.searchParams.get('token') || '');
+  if (bearer && hub.mcp.credential.matches(bearer)) return 'client';
+  if (!TOKEN) return 'owner';
+  return bearer === TOKEN ? 'owner' : null;
 }
+const CLIENT_PATHS = /^\/(healthz|api\/mcp\/(connect|probe|whoami)|api\/artifacts(\/[\w-]+(\/findings(\/[^/]+)?)?)?|api\/runs\/[\w-]+\/(context|artifacts|executions(\/[\w-]+(\/complete)?)?))$/;
 
 function serveStatic(res, rel) {
   const file = path.normalize(path.join(ROOT, 'ui', rel));
@@ -1028,7 +1038,14 @@ const server = http.createServer(async (req, res) => {
     if (p === '/' || p === '/index.html') return serveStatic(res, 'index.html');
     if (p.startsWith('/ui/')) return serveStatic(res, p.slice(4));
     if (p === '/healthz') return send(res, 200, { ok: true, version: VERSION });
-    if (!authorized(req, url)) return send(res, 401, { error: 'unauthorized' });
+    const auth = authKind(req, url);
+    if (!auth) return send(res, 401, { error: 'unauthorized' });
+    if (auth === 'client' && !CLIENT_PATHS.test(p)) return send(res, 403, { error: 'this credential reaches only the role-scoped MCP API', code: 'client_scope' });
+    // A session handle names the role acting: required of a client beyond connect/whoami, honoured from an owner too.
+    const handleHeader = req.headers['x-agenthub-session'];
+    const principal = handleHeader ? hub.mcp.resolve(String(handleHeader)) : null;
+    if (auth === 'client' && !principal && !/^\/(healthz|api\/mcp\/(connect|whoami))$/.test(p)) return send(res, 401, { error: 'a session handle is required (X-AgentHub-Session header): connect first', code: 'handle_required' });
+    const ownRun = (runId) => { if (principal && principal.runId !== runId) throw Object.assign(new Error(`this session handle belongs to run ${principal.runId}`), { status: 403, body: { code: 'wrong_run' } }); };
     const hasBody = Number(req.headers['content-length'] || 0) > 0 || !!req.headers['transfer-encoding'];
     if (req.method !== 'GET' && hasBody && !/^application\/json\b/i.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'send JSON with Content-Type: application/json' });
 
@@ -1238,42 +1255,62 @@ const server = http.createServer(async (req, res) => {
       for (const it of page.items) if (!sessions[it.sessionId]) { const s = hub.sessions[it.sessionId]; sessions[it.sessionId] = s ? { agent: s.agent, name: s.name, status: s.status, forgotten: false } : { agent: it.sessionId.split(':')[0], name: null, status: null, forgotten: true }; }
       return send(res, 200, { ...page, sessions, run: { id, status: row.status, deleted: !!row.deleted_at } });
     }
+    // ---- MCP role identity (docs/api.md: MCP)
+    if (p === '/api/mcp/whoami' && req.method === 'GET') return send(res, 200, { auth, client: auth === 'client', hub: { version: VERSION }, protocol: MCP_PROTOCOL, operations: MCP_OPERATIONS, principal: principal ? { runId: principal.runId, role: principal.role, sessionId: principal.sessionId } : null });
+    if (p === '/api/mcp/connect' && req.method === 'POST') { const body = await json(req); const r = hub.mcp.connect({ token: body.token, requestId: body.requestId }); return send(res, 200, { ...r.receipt, replayed: r.replayed }); }
+    if (p === '/api/mcp/probe' && req.method === 'POST') {
+      const body = await json(req);
+      const who = principal || (typeof body.handle === 'string' ? hub.mcp.resolve(body.handle) : null);
+      if (!who) return send(res, 401, { error: 'a session handle is required (X-AgentHub-Session header, or handle in the body)', code: 'handle_required' });
+      return send(res, 200, await hub.mcp.probe(who, body.payload));
+    }
+    if (p === '/api/mcp/status' && req.method === 'GET') return send(res, 200, hub.mcp.status());
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/enroll$/)) && req.method === 'POST') { const body = await json(req); return send(res, 200, hub.flows.publicRun(await hub.flows.reissueEnrollment(m[1], body.role))); }
     // ---- artifact revisions and step executions (docs/api.md: Artifact revision, Step execution)
-    if (p === '/api/artifacts' && req.method === 'POST') { const rev = hub.flows.publishArtifact(await json(req)); return send(res, 201, { artifact: rev }); }
+    if (p === '/api/artifacts' && req.method === 'POST') { const rev = hub.flows.publishArtifact(await json(req), principal); return send(res, 201, { artifact: rev }); }
     if ((m = p.match(/^\/api\/artifacts\/([\w-]+)$/)) && req.method === 'GET') {
       const rev = hub.artifacts.get(m[1], { content: url.searchParams.get('content') !== '0' });
       if (!rev) return send(res, 404, { error: 'unknown artifact', code: 'unknown_artifact' });
+      ownRun(rev.runId);
       if (url.searchParams.get('download') === '1') return send(res, 200, JSON.stringify(rev.content, null, 2), { 'content-type': 'application/json', 'content-disposition': `attachment; filename="${rev.kind}-${rev.id}.json"` });
       return send(res, 200, rev);
     }
     if ((m = p.match(/^\/api\/artifacts\/([\w-]+)\/findings$/)) && req.method === 'GET') {
-      const page = hub.artifacts.findings(m[1], { after: url.searchParams.get('after'), limit: url.searchParams.get('limit') });
-      return page ? send(res, 200, page) : send(res, 404, { error: 'unknown artifact', code: 'unknown_artifact' });
+      const meta = hub.artifacts.get(m[1]);
+      if (!meta) return send(res, 404, { error: 'unknown artifact', code: 'unknown_artifact' });
+      ownRun(meta.runId);
+      return send(res, 200, hub.artifacts.findings(m[1], { after: url.searchParams.get('after'), limit: url.searchParams.get('limit') }));
     }
     if ((m = p.match(/^\/api\/artifacts\/([\w-]+)\/findings\/([^/]+)$/)) && req.method === 'GET') {
-      if (!hub.artifacts.get(m[1])) return send(res, 404, { error: 'unknown artifact', code: 'unknown_artifact' });
+      const meta = hub.artifacts.get(m[1]);
+      if (!meta) return send(res, 404, { error: 'unknown artifact', code: 'unknown_artifact' });
+      ownRun(meta.runId);
       const f = hub.artifacts.finding(m[1], decodeURIComponent(m[2]));
       return f ? send(res, 200, f) : send(res, 404, { error: `no item ${decodeURIComponent(m[2])} in ${m[1]}`, code: 'unknown_item' });
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/artifacts$/)) && req.method === 'GET') {
       if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });
+      ownRun(m[1]);
       return send(res, 200, { items: hub.artifacts.list(m[1]) });
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/executions$/)) && req.method === 'GET') {
       if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });
+      ownRun(m[1]);
       return send(res, 200, { items: hub.db.executions(m[1]) });
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/executions\/([\w-]+)$/)) && req.method === 'GET') {
       if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });
-      return send(res, 200, hub.flows.execution(m[1], m[2]));
+      ownRun(m[1]);
+      const xid = m[2] === 'current' ? (hub.runs[m[1]]?.execution?.id || m[2]) : m[2];
+      return send(res, 200, hub.flows.execution(m[1], xid));
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/executions\/([\w-]+)\/complete$/)) && req.method === 'POST') {
       if (!hub.runs[m[1]]) return send(res, 404, { error: 'unknown run' });
-      return send(res, 200, await hub.flows.completeByApi(m[1], m[2], await json(req)));
+      return send(res, 200, await hub.flows.completeByApi(m[1], m[2], await json(req), principal));
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/context$/)) && req.method === 'GET') {
       if (!hub.runs[m[1]]) return send(res, 404, { error: 'unknown run' });
-      return send(res, 200, hub.flows.runContext(m[1], url.searchParams.get('role')));
+      return send(res, 200, hub.flows.runContext(m[1], url.searchParams.get('role'), principal));
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/(stop|advance|swap|retry-checks|waive-check|message|gate|delete)$/)) && req.method === 'POST') {
       const [, id, action] = m; const body = await json(req);
@@ -1393,6 +1430,7 @@ server.listen(PORT, HOST, async () => {
   if (MIGRATION_NOTE) hub.log(MIGRATION_NOTE);
   hub.llm.init().then(() => { hub.emit('state', { reason: 'llm' }); if (hub.llm.enabled) hub.brain.markDirty(); });
   hub.flows.resumeExecutions().catch((err) => hub.log(`resuming step executions failed: ${err.message}`)); // turns accepted before a restart whose effects did not finish
+  hub.mcp.sweep(); setInterval(() => hub.mcp.sweep(), 10 * 60_000).unref(); // expired preflight probes are deleted; nothing else is kept of them
   hub.refreshRepos().catch(() => {});
   setInterval(() => hub.refreshRepos().catch(() => {}), REPO_REFRESH_MS).unref();
 });

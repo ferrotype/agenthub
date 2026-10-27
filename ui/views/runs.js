@@ -561,11 +561,27 @@ function roleCard(run, flow, role) {
   return html`<li class="${cls('cast-row', v.expecting && 'is-expecting')}" data-key="${`role-${role}`}">
     <div class="cast-head"><span class="cast-role-l">${roleLabel(flow, role)}</span>${agentMark(v.agent)}<span class="cast-prov">${v.provider || 'no session'}</span>${v.sid && v.s ? sessionChip(v.sid) : v.sid ? html`<span class="schip schip-unknown mono" title="${v.sid}">${F.shortId({ id: v.sid })}</span>` : ''}${chip(v.state.label, v.state.kind, v.state.title)}${folderWarning(v)}${v.expecting ? html`<span class="chip chip-live">${lamp('working')}its turn</span>` : ''}${roleHeld(run, role) ? chip('held between steps', 'muted') : ''}</div>
     <div class="cast-model">${roleModel(v)}</div>
+    ${mcpLine(run, flow, role)}
     ${assistedOpen(L) ? html`<p class="launch-line">${assistedOpen(L)}</p>` : ''}
     ${L?.error ? html`<pre class="launch-error">${L.error}</pre>` : ''}
     ${L || v.sid ? html`<button type="button" class="disc-btn" id="${`${did}-btn`}" data-act="role-details" data-k="${key}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${did}">${icon(open ? 'chevD' : 'chevR', 14)}<span>Launch details</span></button>
     <div class="launch-info" id="${did}"${open ? '' : raw(' hidden')}>${open ? launchDetails(v) : ''}</div>` : ''}
   </li>`;
+}
+
+/** An MCP run: where the role's connection stands (enrollment sent, connected, verified, revoked) and the way to send it a new token. */
+function mcpLine(run, flow, role) {
+  if (run.transport !== 'mcp') return '';
+  const en = F.obj(run.enrollment)[role]; const cap = F.obj(run.capabilities)[role];
+  const active = ['starting', 'running', 'paused'].includes(run.status);
+  let label; let kind; let note;
+  if (cap?.verifiedAt && !cap.revokedAt) { label = 'MCP verified'; kind = 'done'; note = html`probe ${timeAgo(cap.verifiedAt)}`; }
+  else if (en?.state === 'connected') { label = 'MCP connected'; kind = 'live'; note = 'waiting for its probe'; }
+  else if (en?.state === 'issued') { label = 'MCP enrollment sent'; kind = 'muted'; note = html`not connected yet · token valid until ${F.clock(en.expiresAt)}`; }
+  else if (en?.state === 'revoked') { label = 'MCP enrollment revoked'; kind = 'attn'; note = en.reason || ''; }
+  else { label = 'MCP not enrolled'; kind = 'attn'; note = 'no enrollment token for this role'; }
+  const waiting = run.awaiting?.role === role ? html` · <span class="strong">${stepName(flow, run.awaiting.stepId)}</span> waits for it` : '';
+  return html`<p class="cast-mcp">${chip(label, kind)}<span class="dim">${note}${waiting}</span>${active ? btn('Reissue enrollment', { act: 'run-enroll', data: { id: run.id, role }, size: 'sm', variant: 'ghost', busyKey: `enroll:${run.id}`, title: 'Revokes this role\'s token and handle and sends a new token to its session' }) : ''}</p>`;
 }
 
 function workspaceSection(run) {
@@ -768,6 +784,7 @@ function messageRole(run, flow) {
 /** Only what needs you: a failed start, a role that could not start, a desktop app waiting for Send, failed checks. */
 function runAlerts(run, flow, { startFailed = false } = {}) {
   const items = [];
+  if (run.awaiting && ['starting', 'running'].includes(run.status)) items.push(html`<li class="ralert ralert-act" data-key="mcp-awaiting">${icon('clock', 14)}<span><strong>${roleLabel(flow, run.awaiting.role)}</strong> has not connected through MCP yet: the instruction of <strong>${stepName(flow, run.awaiting.stepId)}</strong> waits for its probe (its token went with its first prompt).</span>${btn('Reissue enrollment', { act: 'run-enroll', data: { id: run.id, role: run.awaiting.role }, size: 'sm', variant: 'ghost', busyKey: `enroll:${run.id}` })}</li>`);
   for (const role of runRoles(run, flow)) {
     const L = launchFor(run, role);
     if (!L) continue;
@@ -1217,6 +1234,11 @@ export const runsActions = {
   'gate-pass': (el) => gateSubmit(el.dataset.id, 'pass'),
   'gate-approve': (el) => gateSubmit(el.dataset.id, 'approve'),
   'gate-return': (el) => gateSubmit(el.dataset.id, 'return'),
+  'run-enroll': async (el) => {
+    const { id, role } = el.dataset;
+    const r = await attempt('Reissue enrollment', () => api(`/api/runs/${enc(id)}/enroll`, { method: 'POST', body: { role } }), { busy: `enroll:${id}` });
+    if (r.ok) { toast(`A new enrollment token went to the ${role}; its earlier token and handle are revoked.`, { kind: 'ok', title: 'Enrollment reissued' }); loadRun(id); refreshSoon(); invalidate(); }
+  },
   'run-retry': async (el) => {
     const { id, step, check } = el.dataset;
     const r = await attempt('Retry checks', () => api(`/api/runs/${enc(id)}/retry-checks`, { method: 'POST', body: { step: step || null, checkId: check || null } }), { busy: `retry:${id}` });

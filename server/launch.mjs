@@ -129,8 +129,8 @@ export function normalizeLaunch(role, spec, { home = os.homedir(), plannedCwd = 
   return out;
 }
 
-export function readyPrompt({ run, role, label, token = null }) {
-  return `[agenthub] You were started by AgentHub for flow run ${run.id} ("${run.flow?.name || run.flowId}") as the ${String(label || role).toUpperCase()}. Do not start any work yet: reply with the single word READY and end your turn. The hub sends your first instruction next; later instructions arrive prefixed with [agent-hub].${token ? `\n\n(${token})` : ''}`;
+export function readyPrompt({ run, role, label, token = null, enroll = null }) {
+  return `[agenthub] You were started by AgentHub for flow run ${run.id} ("${run.flow?.name || run.flowId}") as the ${String(label || role).toUpperCase()}. Do not start any work yet: reply with the single word READY and end your turn. The hub sends your first instruction next; later instructions arrive prefixed with [agent-hub].${enroll ? `\n\n${enroll}` : ''}${token ? `\n\n(${token})` : ''}`;
 }
 
 /** argv + env for one launch. `launchId` goes into the environment; Claude also gets a preassigned session id. */

@@ -20,6 +20,7 @@ import { attentionResolutions, stallActivity } from './attention.mjs';
 import { deliveryText } from './delivery.mjs';
 import { FlowEngine, SCHEMAS } from './flows.mjs';
 import { Artifacts } from './artifacts.mjs';
+import { RoleIdentity, PROTOCOL as MCP_PROTOCOL, OPERATIONS as MCP_OPERATIONS } from './mcp.mjs';
 import { Brain } from './brain.mjs';
 import { LLM } from './llm.mjs';
 import { MessageSummaries } from './summaries.mjs';
@@ -45,7 +46,7 @@ const HOLD_MAX_MS = Number(env('HOLD_SECONDS', 3300)) * 1000;
 const MAILBOX_MAX_MS = Number(env('MAILBOX_SECONDS', 1500)) * 1000;
 const REPO_REFRESH_MS = Number(env('REPO_REFRESH_SECONDS', 30)) * 1000;
 const STALE_MS = Number(env('STALE_MINUTES', 180)) * 60_000;
-const CODEX_DISCOVER_DAYS = Number(env('CODEX_DISCOVER_DAYS', 3)); // scan ~/.codex for threads active this many days back (0 = off)
+const CODEX_DISCOVER_DAYS = Number(env('CODEX_DISCOVER_DAYS', 3)); // Codex discovery: every unarchived catalog thread + rollouts modified this many days back (0 = off)
 const HOLD_ALERT_MS = Number(env('HOLD_ALERT_MINUTES', 20)) * 60_000;
 const LAUNCH_TIMEOUT_MS = Number(env('LAUNCH_TIMEOUT_SECONDS', 120)) * 1000; // a launched role must send its first hook within this
 const ASSISTED_LAUNCH_TIMEOUT_MS = Number(env('ASSISTED_LAUNCH_TIMEOUT_SECONDS', 900)) * 1000; // a desktop role: a person opens the link and presses Send
@@ -131,7 +132,8 @@ class Hub {
     this.digest = d.digest;
     this.msgSeq = d.msgSeq;
     // Sessions recorded before helper detection existed: mark them from their first prompt or their rollout header.
-    for (const x of Object.values(this.sessions)) if (!x.helper && (x.messages || []).some((m) => m.kind === 'user' && HELPER_PROMPT.test(m.text || ''))) { x.helper = true; x.helperKind = 'app helper'; if (!x.name) x.name = 'app helper (suggested next message)'; }
+    // `appHelper` records the prompt even on a session already hidden for another reason, so lifting that other mark keeps it hidden.
+    for (const x of Object.values(this.sessions)) if (!x.appHelper && (x.messages || []).some((m) => m.kind === 'user' && HELPER_PROMPT.test(m.text || ''))) { x.appHelper = true; if (!x.helper) { x.helper = true; x.helperKind = 'app helper'; if (!x.name) x.name = 'app helper (suggested next message)'; } }
     for (const x of Object.values(this.sessions)) if (x.agent === 'codex' && x.transcriptPath) { try { this.applyRolloutMeta(x); } catch { /* header unreadable */ } }
     this.startedAt = now();
     this.llm = new LLM({ log: (t) => this.log(t) });
@@ -140,6 +142,7 @@ class Hub {
     this.taskSummaries = new TaskSummaries(this, this.llm);
     this.runTitles = new RunTitles(this, this.llm);
     this.artifacts = new Artifacts(this, SCHEMAS); // immutable plan / review / design revisions (server/artifacts.mjs)
+    this.mcp = new RoleIdentity(this, { home: HOME, enrollTtlMs: Number(env('ENROLL_SECONDS', 900)) * 1000 }); // MCP role identity: credential, enrollment, handles, probes (server/mcp.mjs)
     this.flows = new FlowEngine(this, this.brain, {
       userDir: path.join(HOME, 'flows'),
       // Launched sessions use this checkout's hook client: it forwards AGENTHUB_LAUNCH_ID, an older installed copy may not.
@@ -264,8 +267,9 @@ class Hub {
   emit(type, payload) {
     if (type === 'session' || type === 'run') this.reconcileAttentionAlerts();
     // App helper threads (see helperPrompt) never reach the UI: not as sessions, not as messages.
-    if (type === 'session' && payload?.helper) return;
-    if (type === 'message') { const sid = payload?.sessionId ?? payload?.session?.id ?? payload?.id; if (sid && this.sessions[sid]?.helper) return; }
+    // Codex threads archived in Codex (codexArchived) are hidden the same way.
+    if (type === 'session' && (payload?.helper || payload?.codexArchived)) return;
+    if (type === 'message') { const sid = payload?.sessionId ?? payload?.session?.id ?? payload?.id; if (sid && (this.sessions[sid]?.helper || this.sessions[sid]?.codexArchived)) return; }
     const body = type === 'session' ? this.publicSession(payload) : payload;
     const data = `event: ${type}\ndata: ${JSON.stringify(body)}\n\n`;
     for (const res of this.sse) { try { res.write(data); } catch { this.sse.delete(res); } }
@@ -344,7 +348,8 @@ class Hub {
     if (typeof input.cwd === 'string' && input.cwd && input.cwd !== s.cwd) { s.cwd = input.cwd; this.enrich(s); }
     if (input.transcript_path) s.transcriptPath = input.transcript_path;
     if (agent === 'codex' && s.transcriptPath && (!s.originator || !s.helper)) this.applyRolloutMeta(s);
-    if (typeof input.model === 'string' && input.model && input.model !== s.model) { s.model = input.model; s.modelSource = 'hook'; s.modelObservedAt = now(); }
+    if (typeof input.model === 'string' && input.model && (input.model !== s.model || s.modelSource === 'catalog')) { s.model = input.model; s.modelSource = 'hook'; s.modelObservedAt = now(); }
+    if (!fromRegistry && s.codexArchived) delete s.codexArchived; // its hooks fire: live again, whatever the catalog says
     if (input.permission_mode) s.permissionMode = input.permission_mode;
     if (input.hub_env) {
       const e = input.hub_env;
@@ -480,9 +485,19 @@ class Hub {
   }
 
   /**
-   * The latest title of a Codex thread in ~/.codex/session_index.jsonl: the authority for a Codex
-   * thread's name. Both discovery paths call this with the same index, and an index line older than
-   * the one already applied (by updated_at) is ignored, so a name never flips back. It replaces an
+   * The Codex title to apply, the same on both sync paths: the name Codex's thread catalog holds
+   * once one was seen (the name the desktop app shows; session_index.jsonl can lag behind it, so the
+   * index is not consulted for that thread any more), else the newest index line. → [title, at]
+   */
+  codexTitle(s, indexEntry) {
+    if (s.catalogName) return [s.catalogName, Math.max(s.catalogNameAt || 0, s.indexNameAt || 0)];
+    return indexEntry ? [indexEntry.name, indexEntry.updatedAt] : [null, 0];
+  }
+
+  /**
+   * The latest Codex title of a thread (see codexTitle): the authority for a Codex thread's name.
+   * Both discovery paths call this with the same title, and a title older than the one already
+   * applied (by its timestamp) is ignored, so a name never flips back. It replaces an
    * index-sourced, hook (SessionStart title) or legacy unsourced name whenever they differ, and a
    * launch label once Codex records a title after the label was set. A name set in AgentHub (user)
    * and a helper's label are kept.
@@ -512,13 +527,13 @@ class Hub {
     return true;
   }
 
-  /** Codex rollout header → origin, and sub-agent threads become helpers. */
+  /** Codex rollout header → origin, and sub-agent threads become helpers (unless Codex's catalog calls it a user thread: see syncCodexThreads). */
   applyRolloutMeta(s) {
     if (s.agent !== 'codex' || !s.transcriptPath) return false;
     const meta = readRolloutMeta(s.transcriptPath); if (!meta) return false;
     let changed = false;
     if (meta.originator && !s.originator) { s.originator = meta.originator; s.cliVersion = meta.cliVersion; changed = true; }
-    if (meta.subagent && this.markHelper(s, meta.subagentKind ? `${meta.subagentKind} sub-agent` : 'sub-agent', { parent: meta.parentThreadId })) changed = true;
+    if (meta.subagent && !s.catalogUser && this.markHelper(s, meta.subagentKind ? `${meta.subagentKind} sub-agent` : 'sub-agent', { parent: meta.parentThreadId })) changed = true;
     return changed;
   }
 
@@ -729,10 +744,10 @@ class Hub {
         this.setStatus(s, 'working');
         const meta = this.awaitingReady(s) ? { launchPrompt: true, runId: s.launch.runId, role: s.launch.role } : null;
         this.addMessage(s, { kind: 'user', text: input.prompt || '', ...(meta ? { meta } : {}) });
-        if (!s.helper && HELPER_PROMPT.test(input.prompt || '')) {
+        if (HELPER_PROMPT.test(input.prompt || '')) {
           // The ChatGPT app forks a short helper thread per turn ("suggest a next message"); it is not a conversation.
-          this.markHelper(s, 'app helper', { name: 'app helper (suggested next message)' });
-          this.emit('state', {}); // the UI already saw its SessionStart: make it reload the filtered list
+          s.appHelper = true; // recorded even when already a helper (e.g. from its rollout header): a catalog promotion never lifts it
+          if (this.markHelper(s, 'app helper', { name: 'app helper (suggested next message)' })) this.emit('state', {}); // the UI already saw its SessionStart: make it reload the filtered list
         }
         const pending = this.awaitingReady(s) ? null : this.takeOutbox(s);
         return pending ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: pending } } : {};
@@ -849,32 +864,61 @@ class Hub {
 
   // ------------------------------------------------------------------ registry sync (Claude live sessions)
   /**
-   * Codex keeps no live registry, so recent threads are discovered from ~/.codex (rollouts + index):
-   * they appear like Claude's registry sessions (idle while recently active, ended when not) and
-   * become live the moment one of their hooks fires. Pushing into one works whenever a Codex
-   * process still has the thread loaded (ChatGPT app, TUI); otherwise the message waits for its
-   * next prompt.
+   * Codex keeps no live registry, so its threads are discovered from ~/.codex: every unarchived user
+   * thread in its thread catalog (any age, with or without a local rollout) and recently modified
+   * rollouts. They appear like Claude's registry sessions (idle while recently active, ended when
+   * not) and become live the moment one of their hooks fires. A forgotten session is not brought
+   * back by discovery (only by its own hooks). Pushing into one works whenever a Codex process still
+   * has the thread loaded (ChatGPT app, TUI); otherwise the message waits for its next prompt.
    */
   syncCodexThreads() {
     if (!(CODEX_DISCOVER_DAYS > 0)) return;
     let changed = false; let found = 0;
     let threads = [];
     try { threads = readCodexThreads({ days: CODEX_DISCOVER_DAYS }); } catch (err) { this.log(`codex discovery: ${err.message}`); return; }
+    let forgotten = new Set(); try { forgotten = this.db.forgottenSessionIds(); } catch { /* keep discovering */ }
     for (const t of threads) {
       const id = `codex:${t.id}`;
       let s = this.sessions[id];
       if (!s) {
-        s = this.upsert('codex', { session_id: t.id, cwd: t.cwd, transcript_path: t.file }, { fromRegistry: true, quiet: true });
-        s.discovered = true; s.createdAt = t.startedAt; s.startedAt = t.startedAt; s.lastEventAt = t.lastActivityAt;
+        if (forgotten.has(id) || !t.create) continue;
+        s = this.upsert('codex', { session_id: t.id, cwd: t.cwd }, { fromRegistry: true, quiet: true }); // the transcript path is set below, after the catalog's classification
+        s.discovered = true; s.createdAt = t.startedAt || t.lastActivityAt; s.startedAt = s.createdAt; s.lastEventAt = t.lastActivityAt;
         if (now() - t.lastActivityAt > STALE_MS) { s.status = 'ended'; s.endedAt = t.lastActivityAt; s.endReason = 'inactive'; }
-        this.addMessage(s, { kind: 'event', text: `discovered in ~/.codex (${t.originator || 'unknown origin'}); transcript available, no hook event yet` });
+        this.addMessage(s, { kind: 'event', text: `discovered in ~/.codex (${t.originator || 'unknown origin'}); ${t.file ? 'transcript available' : 'no local transcript'}, no hook event yet` });
         found += 1; changed = true;
       }
       if (t.originator && !s.originator) { s.originator = t.originator; s.cliVersion = t.cliVersion; changed = true; }
-      if (!s.transcriptPath) { s.transcriptPath = t.file; changed = true; }
-      if (t.subagent && this.markHelper(s, t.subagentKind ? `${t.subagentKind} sub-agent` : 'sub-agent', { parent: t.parentThreadId })) changed = true;
-      if (this.applyCodexIndexName(s, t.name, t.nameAt)) changed = true;
-      if (!s.helper && (!s.model || s.modelSeenAt !== t.lastActivityAt)) { s.modelSeenAt = t.lastActivityAt; try { if (this.observeModel(s)) changed = true; } catch { /* unreadable */ } }
+      if (!s.transcriptPath && t.file) { s.transcriptPath = t.file; changed = true; }
+      if (!s.cwd && t.cwd) { s.cwd = t.cwd; this.enrich(s); changed = true; }
+      // Codex's catalog calls it a user thread: that outranks its rollout header (a fork names its parent; a chat promoted from a
+      // spawned thread keeps its thread_spawn header), now and at later header reads, and lifts a sub-agent mark recorded from
+      // that header earlier. An app helper (recognised by its prompt) stays one.
+      // Follows the catalog's explicit classification; a row that does not say (no thread_source) leaves the last one standing.
+      if (t.catalogClass === 'user' && !s.catalogUser) { s.catalogUser = true; changed = true; }
+      if (t.catalogClass === 'helper' && s.catalogUser) { delete s.catalogUser; changed = true; }
+      if (s.catalogUser && s.helper && !s.appHelper && /sub-agent$/.test(s.helperKind || '')) {
+        delete s.helper; delete s.helperKind;
+        this.log(`${s.id} is a user thread in the Codex catalog; listed again`);
+        changed = true;
+      }
+      // The last catalog classification stands while no catalog row says otherwise (an unreadable catalog leaves only the header).
+      if (t.subagent && !s.catalogUser && this.markHelper(s, t.subagentKind ? `${t.subagentKind} sub-agent` : 'sub-agent', { parent: t.parentThreadId })) changed = true;
+      // Archived in Codex: hidden from the lists (record and history kept) unless it is live through its hooks or holds a role;
+      // shown again only when a readable catalog says it is not archived (no catalog data: unchanged).
+      const hide = t.archived === true ? !(s.hookSeen && s.status !== 'ended') && !this.flows.runOf(s.id) : t.archived === false ? false : !!s.codexArchived;
+      if (hide !== !!s.codexArchived) {
+        if (hide) s.codexArchived = true; else delete s.codexArchived;
+        this.log(`${s.id} ${hide ? 'archived in Codex; hidden from the session lists' : 'no longer archived in Codex'}`);
+        changed = true;
+      }
+      if (t.archived) continue;
+      if (t.catalogName && (t.catalogName !== s.catalogName || t.catalogNameAt > (s.catalogNameAt || 0))) { s.catalogName = t.catalogName; s.catalogNameAt = t.catalogNameAt; changed = true; }
+      if (this.applyCodexIndexName(s, ...this.codexTitle(s, t.indexName ? { name: t.indexName, updatedAt: t.indexNameAt } : null))) changed = true;
+      if (!s.name && t.title && !s.helper) { s.name = t.title; changed = true; } // unsourced: any Codex title replaces it
+      // The catalog's model fills in until a hook or the transcript reports one.
+      if (t.model && (!s.model || s.modelSource === 'catalog') && t.model !== s.model) { s.model = t.model; s.modelSource = 'catalog'; s.modelObservedAt = now(); changed = true; }
+      if (!s.helper && s.transcriptPath && (!s.model || s.modelSeenAt !== t.lastActivityAt)) { s.modelSeenAt = t.lastActivityAt; try { if (this.observeModel(s)) changed = true; } catch { /* unreadable */ } }
       // Activity without hooks (hooks not trusted yet, or an older thread resumed): keep it from going stale.
       if (!s.hookSeen && t.lastActivityAt > (s.lastEventAt || 0)) {
         s.lastEventAt = t.lastActivityAt;
@@ -882,7 +926,7 @@ class Hub {
         changed = true;
       }
     }
-    if (found) this.log(`discovered ${found} codex thread(s) from ~/.codex (last ${CODEX_DISCOVER_DAYS} days)`);
+    if (found) this.log(`discovered ${found} codex thread(s) from ~/.codex (thread catalog, rollouts of the last ${CODEX_DISCOVER_DAYS} days)`);
     if (changed) { this.save(); this.emit('state', {}); }
   }
 
@@ -913,8 +957,7 @@ class Hub {
     }
     const index = readCodexIndex();
     for (const s of Object.values(this.sessions)) {
-      const entry = s.agent === 'codex' ? index.get(s.sessionId) : null;
-      if (entry && this.applyCodexIndexName(s, entry.name, entry.updatedAt)) changed = true;
+      if (s.agent === 'codex' && this.applyCodexIndexName(s, ...this.codexTitle(s, index.get(s.sessionId)))) changed = true;
       // Sessions we cannot see a process for (Codex, simulations) go stale after STALE_MS without any hook event.
       if (s.status !== 'ended' && s.agent !== 'claude' && !this.holds.has(s.id) && !this.flows.runOf(s.id) && now() - (s.lastEventAt || 0) > STALE_MS) {
         s.status = 'ended'; s.endedAt = now(); s.endReason = 'stale (no events for a long time)'; this.releaseHold(s.id, null); changed = true;
@@ -952,9 +995,9 @@ class Hub {
 
   // ------------------------------------------------------------------ views
   stateView() {
-    const sessions = Object.values(this.sessions).filter((s) => !s.helper).map((s) => this.publicSession(s)).sort((a, b) => (b.lastEventAt || 0) - (a.lastEventAt || 0));
+    const sessions = Object.values(this.sessions).filter((s) => !s.helper && !s.codexArchived).map((s) => this.publicSession(s)).sort((a, b) => (b.lastEventAt || 0) - (a.lastEventAt || 0));
     return {
-      hub: { version: VERSION, startedAt: this.startedAt, home: HOME, archivePending: this.archiveQueue.length, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], liveStreams: this.sse.size, hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status() },
+      hub: { version: VERSION, startedAt: this.startedAt, home: HOME, archivePending: this.archiveQueue.length, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], liveStreams: this.sse.size, hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status(), mcp: { configured: this.mcp.configured(), fingerprint: this.mcp.credential.fingerprint(), file: this.mcp.credential.file } },
       sessions,
       runs: Object.values(this.runs).map((r) => this.flows.publicRun(r)).sort((a, b) => b.createdAt - a.createdAt),
       flows: this.flows.list(),
@@ -985,11 +1028,19 @@ function readBody(req, limit = 8 * 1024 * 1024) {
 const json = async (req, limit) => JSON.parse((await readBody(req, limit)) || '{}');
 const HOOK_BODY_LIMIT = 64 * 1024 * 1024; // a hook carries the full tool input/response, which the archive keeps
 
-function authorized(req, url) {
-  if (!TOKEN) return true;
+/**
+ * Who is asking: `owner` (the hub token, or any loopback caller when the hub runs without one, as before) or
+ * `client` (the MCP bridge's credential, docs/api.md: MCP), which reaches only the role-scoped API and acts for a
+ * role through a session handle. The client credential is checked first: a bridge is never an owner by location.
+ */
+function authKind(req, url) {
   const h = req.headers.authorization || '';
-  return h === `Bearer ${TOKEN}` || url.searchParams.get('token') === TOKEN;
+  const bearer = /^Bearer\s+(.+)$/i.test(h) ? h.replace(/^Bearer\s+/i, '').trim() : (url.searchParams.get('token') || '');
+  if (bearer && hub.mcp.credential.matches(bearer)) return 'client';
+  if (!TOKEN) return 'owner';
+  return bearer === TOKEN ? 'owner' : null;
 }
+const CLIENT_PATHS = /^\/(healthz|api\/mcp\/(connect|probe|whoami)|api\/artifacts(\/[\w-]+(\/findings(\/[^/]+)?)?)?|api\/runs\/[\w-]+\/(context|artifacts|executions(\/[\w-]+(\/complete)?)?))$/;
 
 function serveStatic(res, rel) {
   const file = path.normalize(path.join(ROOT, 'ui', rel));
@@ -1028,7 +1079,14 @@ const server = http.createServer(async (req, res) => {
     if (p === '/' || p === '/index.html') return serveStatic(res, 'index.html');
     if (p.startsWith('/ui/')) return serveStatic(res, p.slice(4));
     if (p === '/healthz') return send(res, 200, { ok: true, version: VERSION });
-    if (!authorized(req, url)) return send(res, 401, { error: 'unauthorized' });
+    const auth = authKind(req, url);
+    if (!auth) return send(res, 401, { error: 'unauthorized' });
+    if (auth === 'client' && !CLIENT_PATHS.test(p)) return send(res, 403, { error: 'this credential reaches only the role-scoped MCP API', code: 'client_scope' });
+    // A session handle names the role acting: required of a client beyond connect/whoami, honoured from an owner too.
+    const handleHeader = req.headers['x-agenthub-session'];
+    const principal = handleHeader ? hub.mcp.resolve(String(handleHeader)) : null;
+    if (auth === 'client' && !principal && !/^\/(healthz|api\/mcp\/(connect|whoami))$/.test(p)) return send(res, 401, { error: 'a session handle is required (X-AgentHub-Session header): connect first', code: 'handle_required' });
+    const ownRun = (runId) => { if (principal && principal.runId !== runId) throw Object.assign(new Error(`this session handle belongs to run ${principal.runId}`), { status: 403, body: { code: 'wrong_run' } }); };
     const hasBody = Number(req.headers['content-length'] || 0) > 0 || !!req.headers['transfer-encoding'];
     if (req.method !== 'GET' && hasBody && !/^application\/json\b/i.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'send JSON with Content-Type: application/json' });
 
@@ -1238,42 +1296,62 @@ const server = http.createServer(async (req, res) => {
       for (const it of page.items) if (!sessions[it.sessionId]) { const s = hub.sessions[it.sessionId]; sessions[it.sessionId] = s ? { agent: s.agent, name: s.name, status: s.status, forgotten: false } : { agent: it.sessionId.split(':')[0], name: null, status: null, forgotten: true }; }
       return send(res, 200, { ...page, sessions, run: { id, status: row.status, deleted: !!row.deleted_at } });
     }
+    // ---- MCP role identity (docs/api.md: MCP)
+    if (p === '/api/mcp/whoami' && req.method === 'GET') return send(res, 200, { auth, client: auth === 'client', hub: { version: VERSION }, protocol: MCP_PROTOCOL, operations: MCP_OPERATIONS, principal: principal ? { runId: principal.runId, role: principal.role, sessionId: principal.sessionId } : null });
+    if (p === '/api/mcp/connect' && req.method === 'POST') { const body = await json(req); const r = hub.mcp.connect({ token: body.token, requestId: body.requestId }); return send(res, 200, { ...r.receipt, replayed: r.replayed }); }
+    if (p === '/api/mcp/probe' && req.method === 'POST') {
+      const body = await json(req);
+      const who = principal || (typeof body.handle === 'string' ? hub.mcp.resolve(body.handle) : null);
+      if (!who) return send(res, 401, { error: 'a session handle is required (X-AgentHub-Session header, or handle in the body)', code: 'handle_required' });
+      return send(res, 200, await hub.mcp.probe(who, body.payload));
+    }
+    if (p === '/api/mcp/status' && req.method === 'GET') return send(res, 200, hub.mcp.status());
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/enroll$/)) && req.method === 'POST') { const body = await json(req); return send(res, 200, hub.flows.publicRun(await hub.flows.reissueEnrollment(m[1], body.role))); }
     // ---- artifact revisions and step executions (docs/api.md: Artifact revision, Step execution)
-    if (p === '/api/artifacts' && req.method === 'POST') { const rev = hub.flows.publishArtifact(await json(req)); return send(res, 201, { artifact: rev }); }
+    if (p === '/api/artifacts' && req.method === 'POST') { const rev = hub.flows.publishArtifact(await json(req), principal); return send(res, 201, { artifact: rev }); }
     if ((m = p.match(/^\/api\/artifacts\/([\w-]+)$/)) && req.method === 'GET') {
       const rev = hub.artifacts.get(m[1], { content: url.searchParams.get('content') !== '0' });
       if (!rev) return send(res, 404, { error: 'unknown artifact', code: 'unknown_artifact' });
+      ownRun(rev.runId);
       if (url.searchParams.get('download') === '1') return send(res, 200, JSON.stringify(rev.content, null, 2), { 'content-type': 'application/json', 'content-disposition': `attachment; filename="${rev.kind}-${rev.id}.json"` });
       return send(res, 200, rev);
     }
     if ((m = p.match(/^\/api\/artifacts\/([\w-]+)\/findings$/)) && req.method === 'GET') {
-      const page = hub.artifacts.findings(m[1], { after: url.searchParams.get('after'), limit: url.searchParams.get('limit') });
-      return page ? send(res, 200, page) : send(res, 404, { error: 'unknown artifact', code: 'unknown_artifact' });
+      const meta = hub.artifacts.get(m[1]);
+      if (!meta) return send(res, 404, { error: 'unknown artifact', code: 'unknown_artifact' });
+      ownRun(meta.runId);
+      return send(res, 200, hub.artifacts.findings(m[1], { after: url.searchParams.get('after'), limit: url.searchParams.get('limit') }));
     }
     if ((m = p.match(/^\/api\/artifacts\/([\w-]+)\/findings\/([^/]+)$/)) && req.method === 'GET') {
-      if (!hub.artifacts.get(m[1])) return send(res, 404, { error: 'unknown artifact', code: 'unknown_artifact' });
+      const meta = hub.artifacts.get(m[1]);
+      if (!meta) return send(res, 404, { error: 'unknown artifact', code: 'unknown_artifact' });
+      ownRun(meta.runId);
       const f = hub.artifacts.finding(m[1], decodeURIComponent(m[2]));
       return f ? send(res, 200, f) : send(res, 404, { error: `no item ${decodeURIComponent(m[2])} in ${m[1]}`, code: 'unknown_item' });
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/artifacts$/)) && req.method === 'GET') {
       if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });
+      ownRun(m[1]);
       return send(res, 200, { items: hub.artifacts.list(m[1]) });
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/executions$/)) && req.method === 'GET') {
       if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });
+      ownRun(m[1]);
       return send(res, 200, { items: hub.db.executions(m[1]) });
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/executions\/([\w-]+)$/)) && req.method === 'GET') {
       if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });
-      return send(res, 200, hub.flows.execution(m[1], m[2]));
+      ownRun(m[1]);
+      const xid = m[2] === 'current' ? (hub.runs[m[1]]?.execution?.id || m[2]) : m[2];
+      return send(res, 200, hub.flows.execution(m[1], xid));
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/executions\/([\w-]+)\/complete$/)) && req.method === 'POST') {
       if (!hub.runs[m[1]]) return send(res, 404, { error: 'unknown run' });
-      return send(res, 200, await hub.flows.completeByApi(m[1], m[2], await json(req)));
+      return send(res, 200, await hub.flows.completeByApi(m[1], m[2], await json(req), principal));
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/context$/)) && req.method === 'GET') {
       if (!hub.runs[m[1]]) return send(res, 404, { error: 'unknown run' });
-      return send(res, 200, hub.flows.runContext(m[1], url.searchParams.get('role')));
+      return send(res, 200, hub.flows.runContext(m[1], url.searchParams.get('role'), principal));
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/(stop|advance|swap|retry-checks|waive-check|message|gate|delete)$/)) && req.method === 'POST') {
       const [, id, action] = m; const body = await json(req);
@@ -1382,17 +1460,18 @@ process.on('uncaughtException', (err) => { hub.log(`uncaught exception: ${err?.s
 server.listen(PORT, HOST, async () => {
   hub.log(`agenthub ${VERSION} listening on http://${HOST}:${PORT} (state in ${path.join(HOME, 'state.db')})`);
   hub.reportStartup();
+  hub.syncCodexThreads(); // first: it records catalog names, which the registry pass then keeps
+  setInterval(() => hub.syncCodexThreads(), 30_000).unref();
   hub.syncRegistry();
   setInterval(() => hub.syncRegistry(), 5000).unref();
   hub.observeModels({ limit: 200 }); // sessions known before this start: their models without a new turn
   setInterval(() => hub.observeModels({ limit: 20 }), 5000).unref();
-  hub.syncCodexThreads();
-  setInterval(() => hub.syncCodexThreads(), 30_000).unref();
   setInterval(() => hub.checkStalls(), 60_000).unref();
   setInterval(() => hub.brain.refreshActive().catch((err) => hub.log(`brain: refresh failed: ${err.message}`)), 15_000).unref();
   if (MIGRATION_NOTE) hub.log(MIGRATION_NOTE);
   hub.llm.init().then(() => { hub.emit('state', { reason: 'llm' }); if (hub.llm.enabled) hub.brain.markDirty(); });
   hub.flows.resumeExecutions().catch((err) => hub.log(`resuming step executions failed: ${err.message}`)); // turns accepted before a restart whose effects did not finish
+  hub.mcp.sweep(); setInterval(() => hub.mcp.sweep(), 10 * 60_000).unref(); // expired preflight probes are deleted; nothing else is kept of them
   hub.refreshRepos().catch(() => {});
   setInterval(() => hub.refreshRepos().catch(() => {}), REPO_REFRESH_MS).unref();
 });

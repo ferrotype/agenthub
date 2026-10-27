@@ -80,6 +80,21 @@ const MIGRATIONS = [
    CREATE UNIQUE INDEX artifact_revisions_key ON artifact_revisions(run_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
    CREATE TRIGGER artifact_revisions_immutable BEFORE UPDATE ON artifact_revisions
      BEGIN SELECT RAISE(ABORT, 'an artifact revision is immutable'); END;`,
+  // 6: MCP role identity (docs/api.md: MCP): one-use enrollment tokens per role binding (hashed; the connect
+  //    receipt kept for replays), role-scoped session handles (hashed), and preflight probes (short-lived)
+  `CREATE TABLE enrollments (
+     id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), role TEXT NOT NULL, session_id TEXT, generation INTEGER NOT NULL,
+     token_hash TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER, revoked_at INTEGER, reason TEXT,
+     request_id TEXT, receipt TEXT);
+   CREATE INDEX enrollments_run ON enrollments(run_id, role, created_at);
+   CREATE TABLE role_handles (
+     id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), role TEXT NOT NULL, session_id TEXT, generation INTEGER NOT NULL,
+     enrollment_id TEXT REFERENCES enrollments(id), handle_hash TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER, revoked_at INTEGER, reason TEXT);
+   CREATE INDEX role_handles_run ON role_handles(run_id, role);
+   CREATE TABLE preflight_probes (
+     id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), role TEXT NOT NULL, handle_id TEXT REFERENCES role_handles(id), generation INTEGER NOT NULL,
+     purpose TEXT NOT NULL, payload TEXT NOT NULL, hash TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+   CREATE INDEX preflight_probes_expiry ON preflight_probes(expires_at);`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 const LISTING_META_CHARS = 4000;
@@ -111,6 +126,7 @@ export class Db {
       sessionInsertIfNew: q('INSERT INTO sessions (id, agent, session_id, cwd, status, created_at, last_event_at, forgotten_at, data) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?) ON CONFLICT(id) DO NOTHING'),
       sessionForget: q('UPDATE sessions SET forgotten_at = ? WHERE id = ?'),
       sessionsLive: q('SELECT id, data FROM sessions WHERE forgotten_at IS NULL'),
+      sessionsForgotten: q('SELECT id FROM sessions WHERE forgotten_at IS NOT NULL'),
       runUpsert: q(`INSERT INTO runs (id, flow_id, status, created_at, ended_at, deleted_at, flow_snapshot, data) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
         ON CONFLICT(id) DO UPDATE SET status = excluded.status, ended_at = excluded.ended_at, data = excluded.data`),
       runInsertIfNew: q('INSERT INTO runs (id, flow_id, status, created_at, ended_at, deleted_at, flow_snapshot, data) VALUES (?, ?, ?, ?, ?, NULL, ?, ?) ON CONFLICT(id) DO NOTHING'),
@@ -179,6 +195,23 @@ export class Db {
       aMeta: q(`SELECT ${ARTIFACT_META} FROM artifact_revisions WHERE id = ?`),
       aByKey: q(`SELECT ${ARTIFACT_META} FROM artifact_revisions WHERE run_id = ? AND idempotency_key = ?`),
       aRun: q(`SELECT ${ARTIFACT_META} FROM artifact_revisions WHERE run_id = ? ORDER BY created_at, rowid`),
+      enInsert: q('INSERT INTO enrollments (id, run_id, role, session_id, generation, token_hash, created_at, expires_at, used_at, revoked_at, reason, request_id, receipt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL)'),
+      enGet: q('SELECT * FROM enrollments WHERE id = ?'),
+      enRun: q('SELECT * FROM enrollments WHERE run_id = ? ORDER BY created_at, rowid'),
+      enUse: q('UPDATE enrollments SET used_at = ?, session_id = coalesce(?, session_id), request_id = ?, receipt = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL'),
+      enSession: q('UPDATE enrollments SET session_id = ? WHERE id = ?'),
+      enRevoke: q('UPDATE enrollments SET revoked_at = ?, reason = ? WHERE run_id = ? AND role = ? AND revoked_at IS NULL AND used_at IS NULL'),
+      enRevokeRun: q('UPDATE enrollments SET revoked_at = ?, reason = ? WHERE run_id = ? AND revoked_at IS NULL AND used_at IS NULL'),
+      hInsert: q('INSERT INTO role_handles (id, run_id, role, session_id, generation, enrollment_id, handle_hash, created_at, last_used_at, revoked_at, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)'),
+      hGet: q('SELECT * FROM role_handles WHERE id = ?'),
+      hRun: q('SELECT * FROM role_handles WHERE run_id = ? ORDER BY created_at, rowid'),
+      hTouch: q('UPDATE role_handles SET last_used_at = ? WHERE id = ?'),
+      hRevoke: q('UPDATE role_handles SET revoked_at = ?, reason = ? WHERE run_id = ? AND role = ? AND revoked_at IS NULL'),
+      hRevokeRun: q('UPDATE role_handles SET revoked_at = ?, reason = ? WHERE run_id = ? AND revoked_at IS NULL'),
+      hActive: q('SELECT run_id AS runId, role, session_id AS sessionId, created_at AS createdAt, last_used_at AS lastUsedAt FROM role_handles WHERE revoked_at IS NULL ORDER BY created_at DESC LIMIT 200'),
+      pInsert: q('INSERT INTO preflight_probes (id, run_id, role, handle_id, generation, purpose, payload, hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+      pGet: q('SELECT * FROM preflight_probes WHERE id = ?'),
+      pSweep: q('DELETE FROM preflight_probes WHERE expires_at < ?'),
     };
     this.sessionRunsDirty = true; this.sessionRunsCache = new Map();
     this.lastSummaryAt = this.q.sumMaxUpdated.get().t || 0;
@@ -391,6 +424,7 @@ export class Db {
   }
 
   forgetSession(id) { this.q.sessionForget.run(Date.now(), id); this.remember(this.cache.sessions, id, undefined); }
+  forgottenSessionIds() { return new Set(this.q.sessionsForgotten.all().map((r) => r.id)); }
   deleteRun(id) { this.q.runDelete.run(Date.now(), id); this.remember(this.cache.runs, id, undefined); this.sessionRunsDirty = true; }
   /** Write a run row now (start, startup failure): a crash before the next flush must not lose it. */
   saveRun(r) { this.sessionRunsDirty = true; const { flow, ...rest } = r; const data = JSON.stringify(rest); this.q.runUpsert.run(r.id, r.flowId, r.status, r.createdAt, n(r.endedAt), JSON.stringify(flow), data); this.remember(this.cache.runs, r.id, data); }
@@ -569,6 +603,26 @@ export class Db {
   }
   artifactByKey(runId, key) { const r = this.q.aByKey.get(runId, String(key)); return r ? this.toArtifact(r) : null; }
   artifacts(runId) { return this.q.aRun.all(runId).map((r) => this.toArtifact(r)); }
+  // ------------------------------------------------------------ MCP role identity
+  insertEnrollment(e) { this.q.enInsert.run(e.id, e.runId, e.role, n(e.sessionId), e.generation, e.tokenHash, e.createdAt, e.expiresAt); }
+  enrollment(id) { const r = this.q.enGet.get(String(id)); return r ? this.toEnrollment(r) : null; }
+  enrollments(runId) { return this.q.enRun.all(runId).map((r) => this.toEnrollment(r)); }
+  /** Consume a token once: true when this call used it (false: already used or revoked). */
+  useEnrollment(id, { at, sessionId = null, requestId, receipt }) { return Number(this.q.enUse.run(at, n(sessionId), requestId, JSON.stringify(receipt), id).changes) > 0; }
+  setEnrollmentSession(id, sessionId) { this.q.enSession.run(sessionId, id); }
+  revokeEnrollments(runId, role, reason, at = Date.now()) { return role == null ? Number(this.q.enRevokeRun.run(at, reason, runId).changes) : Number(this.q.enRevoke.run(at, reason, runId, role).changes); }
+  toEnrollment(r) { return { id: r.id, runId: r.run_id, role: r.role, sessionId: r.session_id, generation: r.generation, tokenHash: r.token_hash, createdAt: r.created_at, expiresAt: r.expires_at, usedAt: r.used_at, revokedAt: r.revoked_at, reason: r.reason, requestId: r.request_id, receipt: parse(r.receipt) }; }
+  insertHandle(h) { this.q.hInsert.run(h.id, h.runId, h.role, n(h.sessionId), h.generation, n(h.enrollmentId), h.handleHash, h.createdAt); }
+  handle(id) { const r = this.q.hGet.get(String(id)); return r ? this.toHandle(r) : null; }
+  handles(runId) { return this.q.hRun.all(runId).map((r) => this.toHandle(r)); }
+  touchHandle(id, at = Date.now()) { this.q.hTouch.run(at, id); }
+  revokeHandles(runId, role, reason, at = Date.now()) { return role == null ? Number(this.q.hRevokeRun.run(at, reason, runId).changes) : Number(this.q.hRevoke.run(at, reason, runId, role).changes); }
+  activeHandles() { return this.q.hActive.all(); }
+  toHandle(r) { return { id: r.id, runId: r.run_id, role: r.role, sessionId: r.session_id, generation: r.generation, enrollmentId: r.enrollment_id, handleHash: r.handle_hash, createdAt: r.created_at, lastUsedAt: r.last_used_at, revokedAt: r.revoked_at, reason: r.reason }; }
+  insertProbe(p) { this.q.pInsert.run(p.id, p.runId, p.role, n(p.handleId), p.generation, p.purpose, p.payload, p.hash, p.createdAt, p.expiresAt); }
+  probe(id) { const r = this.q.pGet.get(String(id)); return r ? { id: r.id, runId: r.run_id, role: r.role, handleId: r.handle_id, generation: r.generation, purpose: r.purpose, payload: r.payload, hash: r.hash, createdAt: r.created_at, expiresAt: r.expires_at } : null; }
+  sweepProbes(now = Date.now()) { return Number(this.q.pSweep.run(now).changes); }
+
   toArtifact(r) {
     const a = { id: r.id, runId: r.run_id, executionId: r.execution_id, step: r.step, role: r.role, sessionId: r.session_id, kind: r.kind, schema: r.schema, hash: r.hash, bytes: r.bytes, summary: r.summary,
       parentId: r.parent_id, source: r.source, messageId: r.message_id, idempotencyKey: r.idempotency_key || undefined, audit: parse(r.audit) || undefined, createdAt: r.created_at };

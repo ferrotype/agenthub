@@ -166,11 +166,36 @@ lives. `node install.mjs --uninstall` removes exactly the entries it added.
   turn. Threads that run in the cloud never run local hooks and stay invisible to the hub. The app
   also runs short helper threads ("suggest a next message"); the hub marks them as helpers and
   keeps them out of the session lists.
-* **Codex threads without hooks** are still discovered: the hub scans `~/.codex` (rollouts and the
-  thread index) for threads active in the last `AGENTHUB_CODEX_DISCOVER_DAYS` days (3) and lists
-  them like Claude's registry sessions — name, folder, origin (ChatGPT app, TUI, `codex exec`),
-  idle while recently active, ended otherwise, transcript readable. They become live the moment one
-  of their hooks fires. A message sent to one goes into Codex's own per-thread queue, which a running
+* **Codex threads without hooks** are still discovered, every 30 s, from `~/.codex`:
+  * Codex's own thread catalog — `~/.codex/state_<n>.sqlite` (ChatGPT desktop app) and
+    `~/.codex/sqlite/state_<n>.sqlite` (older builds, CLI) — lists every **unarchived user thread
+    regardless of age**, including chats whose rollout file is not stored locally (older
+    paginated-history chats). The hub opens these read-only, reads only thread metadata (id, name,
+    first-prompt title, folder, model, timestamps, source, archived flag; never messages), and never
+    writes them. Archived threads and Codex's own sub-agent/helper threads are skipped; forks you
+    made stay listed. A thread in several catalogs (or also in a rollout) is one session. A session
+    the hub already has is hidden from the lists when Codex archives it (its record and history stay;
+    not while its hooks are live or it holds a run role) and shown again only when a readable catalog
+    reports it unarchived; one the catalog identifies as a helper is marked a helper, and one it
+    classifies as a user thread (`thread_source` user) is listed whatever its rollout header says — a
+    fork naming its parent, or a chat whose header still has a `thread_spawn` sub-agent source —
+    including one an earlier hub version recorded as a sub-agent helper. That classification stands
+    while no catalog row explicitly says otherwise (an unreadable catalog, or one without
+    `thread_source`); when two catalogs disagree, the newer row that states a classification decides.
+    App helper threads (recognised by their prompt) stay hidden.
+  * Rollout files under `~/.codex/sessions` modified in the last `AGENTHUB_CODEX_DISCOVER_DAYS` days
+    (3) are the fallback when no catalog can be read (missing, locked, another schema) and supply
+    threads the catalog does not list yet. Older rollouts are not scanned.
+
+  They are listed like Claude's registry sessions — name (the catalog name the desktop app shows,
+  else the session-index title, else the first line of the first prompt), folder, model, origin
+  (ChatGPT app, TUI, `codex exec`), idle while recently active, ended (**Inactive**) otherwise. The
+  transcript is readable when the rollout file exists; a thread without one says *no local
+  transcript*. Names set in AgentHub and forgotten sessions are kept as they are (discovery does
+  not bring a forgotten thread back; its own hooks do). `AGENTHUB_CODEX_DISCOVER_DAYS=0` turns all
+  Codex discovery off. A discovered inactive thread can be bound under **Existing session**, but
+  nothing runs until you resume that chat in Codex: the run queues its step and delivers it on the
+  thread's next prompt. Discovered threads become live the moment one of their hooks fires. A message sent to one goes into Codex's own per-thread queue, which a running
   process (ChatGPT app, TUI) takes at once and a dormant thread takes when it runs again.
 * **Sub-agent threads are hidden.** Codex records a `subagent` source (and the parent thread) in the
   header of every thread it starts for itself — Guardian auto-reviews, spawned sub-threads,
@@ -181,6 +206,40 @@ lives. `node install.mjs --uninstall` removes exactly the entries it added.
   line to `~/.agenthub/hooks.log` (event, session, hub answer); remove the file to stop.
 * If the hub is not running, the hooks exit silently and nothing changes for the agents.
 * Hooks installed both user-level and project-level fire twice; the hub ignores the duplicate.
+
+## MCP server (artifact handoffs by id)
+
+Roles can publish plans, reviews and designs through AgentHub's MCP server and read them by id,
+instead of pasting JSON blocks into every handoff. Install the server for the client you use (one
+client at a time; the installer never edits every application at once):
+
+```bash
+node cli/agenthub.mjs mcp install --client codex             # Codex CLI and the ChatGPT/Codex app: ~/.codex/config.toml
+node cli/agenthub.mjs mcp install --client claude-code       # claude mcp add --scope user (or --scope local --project <dir>)
+node cli/agenthub.mjs mcp install --client claude-desktop    # claude_desktop_config.json; restart the app
+node cli/agenthub.mjs mcp doctor --client codex              # installed, hub reachable, credential accepted, bridge handshake
+node cli/agenthub.mjs mcp uninstall --client codex           # removes exactly the entry it wrote
+```
+
+The bridge (`mcp/agenthub-mcp.mjs`, no dependencies) is copied to `~/.agenthub/mcp/` with a profile
+and a client credential (mode 0600) that never enters an agent prompt; the client is pointed at that
+copy with this Node's absolute path and the hub home as an argument (`--home`), so a GUI client that
+inherits no `AGENTHUB_HOME` still finds a custom home's profile and credential. Other tables and keys
+in the client's configuration are kept as they are, and so is what you add to the installed entry
+(`enabled = false`, `env = {…}`, a `[mcp_servers.agenthub.env]` table): an upgrade rewrites only the
+command and args. An existing `agenthub` entry the installer did not write is reported, never
+overwritten; one whose command or args were changed by hand since it was installed is reported too,
+as is uninstalling an entry that carries settings of yours (`--force` rewrites our values or removes
+the whole entry, subtables included); a value the installer cannot read is left for you to fix;
+`--dry-run` previews the change.
+Then start a run with *Artifacts: through the AgentHub MCP server*
+(or `artifacts: "mcp"` on `POST /api/runs`): each role gets a one-use enrollment token in its first
+prompt, calls `agenthub_session_connect` and `agenthub_session_probe`, and receives its first
+instruction once the probe round-tripped. Steps that ask for a plan or review are finished with
+`agenthub_artifact_publish` + `agenthub_step_complete`; later prompts name the artifact by id and the
+role reads it with `agenthub_artifact_get` or pages its items. Tokens and handles are revoked on
+swaps and at the end of the run; *Reissue enrollment* on the run page sends a fresh token.
+`docs/api.md` (MCP) has the contracts and error codes.
 
 ## Using it
 
@@ -226,7 +285,7 @@ The old `AGENT_HUB_*` spellings are still honoured; the first start after the re
 | `AGENTHUB_HOLD_SECONDS` | `3300` | max time a held Stop hook is kept open (hook `timeout` is 3600) |
 | `AGENTHUB_HOLD_ALERT_MINUTES` | `20` | alert when a run has waited this long for one session |
 | `AGENTHUB_STALE_MINUTES` | `180` | Codex/simulated sessions with no events for this long are marked ended (never while in a run) |
-| `AGENTHUB_CODEX_DISCOVER_DAYS` | `3` | Discover Codex threads active this many days back from `~/.codex` (`0` disables) |
+| `AGENTHUB_CODEX_DISCOVER_DAYS` | `3` | Codex discovery: all unarchived threads in Codex's thread catalog, plus rollouts modified this many days back as the fallback (`0` disables both) |
 | `AGENTHUB_URL` | `http://127.0.0.1:4777` | where the hook scripts post |
 | `AGENTHUB_MODEL` | `openai-codex/gpt-5.6-luna,openai-codex/gpt-5.6-terra,…` | comma-separated candidates; first with credentials wins; unset providers disable LLM features |
 | `AGENTHUB_AUTH_FILE` | `~/.pi-ai/auth.json` | pi-ai OAuth credentials (ChatGPT plan / Claude plan); API-key providers read `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, … |
@@ -270,7 +329,13 @@ server/adapters.mjs   git info per cwd, Claude registry, Codex names, codex queu
 server/transcript.mjs on-disk transcript readers (Claude jsonl, Codex rollout) and the run transcript cache
 server/db.mjs         SQLite state + archive (node:sqlite), migrations, one-time state.json import
 server/launch.mjs     fresh sessions for flow roles: providers, command lines, sandbox policy, process cleanup
+server/artifacts.mjs  immutable plan / review / design revisions: validation, storage, paged reads, legacy import
+server/mcp.mjs        MCP role identity: client credential, enrollment tokens, role handles, preflight probes
+mcp/agenthub-mcp.mjs  the stdio MCP bridge the clients start (dependency-free; installed under ~/.agenthub/mcp)
+cli/agenthub.mjs      the agenthub command: start, mcp install/status/doctor/uninstall/serve, artifact publish
+cli/mcp-install.mjs   client adapters (codex TOML, claude mcp, claude desktop JSON), manifest, status, doctor
 flows/*.json          built-in flow definitions
+flows/blueprints/*.md format guides injected into prompts ({{blueprint.plan}} …; *.mcp.md for MCP runs)
 hooks/hook-client.mjs the command hook both tools run (stdin → hub → stdout)
 hooks/mailbox.mjs     Claude asyncRewake poller (wakes an idle session)
 ui/index.html         the web UI

@@ -276,6 +276,30 @@ rendering artifacts in full for the message transport; the ids are available to
 templates (`{{artifacts.planId}}`, `{{execution.id}}`) for the compact handoffs
 that slice D introduces with MCP-capable roles.
 
+Implementation notes (slice D, `docs/api.md`: MCP; README: MCP server): the
+bridge is dependency-free (JSON-RPC over stdio in `mcp/agenthub-mcp.mjs`) so
+its installed copy under the hub home runs with the system Node without a
+checkout's `node_modules`; the MCP SDK stays a test dependency (the round-trip
+test drives the bridge with its client). The Codex adapter edits the
+`[mcp_servers.agenthub]` table of `~/.codex/config.toml` itself rather than
+calling `codex mcp add`, because the file edit can preview, detect a conflicting
+user-owned table and remove exactly its own block; Claude Code uses `claude mcp
+add` with the `user` or `local` scope, and the `project` scope (tracked
+`.mcp.json`) is refused. The run's transport is chosen per run (`artifacts:
+"mcp"`), never inferred; an MCP run holds each role's first instruction until
+its probe succeeds. `agenthub_snapshot_get` is listed and answers
+`snapshot_unavailable` until slice E. The role-scoped API is reachable by the
+hub's owner credential with a handle header too, which is how the hub's own
+tests exercise it. The installed command names the hub home (`--home`) because
+a GUI client inherits no `AGENTHUB_HOME`, and `doctor` runs that command with
+no `AGENTHUB_*` variable at all; lines a user adds to the installed entry are
+kept through upgrades, and an entry whose command or args were changed by hand
+is a conflict (`--force` overrides). Until a role's probe succeeds nothing it
+says completes its step: such a Stop is recorded as `not-routed`, an API
+completion is refused (`awaiting_connect`), and a completion retry is matched
+to its receipt by `requestId` before the role's current execution is looked
+at, so a retry never completes the role's next step.
+
 ## 2. Review workspace and immutable evidence
 
 ### Capture the code that a review refers to

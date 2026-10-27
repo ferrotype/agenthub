@@ -1,0 +1,185 @@
+/**
+ * MCP role identity (docs/api.md: MCP). The bridge that a client (Codex, Claude Code, Claude desktop) starts
+ * authenticates as an installed client with a long-lived credential that never enters an agent prompt; that is
+ * not permission to write as any flow role. A role is enrolled per binding: the hub issues a short-lived,
+ * one-use enrollment token, delivers it in the role's startup prompt, and `connect` exchanges it atomically for
+ * an opaque session handle scoped to that run, role and session. Every tool call carries the handle; nothing
+ * about "the current role" is kept on a shared connection. A probe proves the artifact service's write and read
+ * paths end to end before the role's first instruction is released. Swaps and the run's end revoke handles and
+ * tokens; reissuing an enrollment invalidates the previous token.
+ *
+ * Tokens and handles are stored hashed; the connect receipt (with the handle) is kept on the enrollment so an
+ * identical retry after a lost response gets the same answer.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+export const PROTOCOL = 'agenthub-mcp/1';
+export const OPERATIONS = ['session_probe', 'run_context', 'artifact_publish', 'artifact_get', 'artifact_list_findings', 'artifact_get_finding', 'step_complete'];
+export const PROBE_TTL_MS = 10 * 60_000;
+export const PROBE_MAX_BYTES = 4096;
+export const ENROLL_TTL_MS = 15 * 60_000;
+export const TOKEN_PREFIX = 'agenthub-enroll:';
+export const HANDLE_PREFIX = 'agenthub-session:';
+
+const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
+const rnd = (n) => crypto.randomBytes(n).toString('hex');
+export const fail = (status, code, msg, extra = {}) => Object.assign(new Error(msg), { status, code, body: { code, ...extra } });
+const same = (a, b) => { const x = Buffer.from(String(a || '')); const y = Buffer.from(String(b || '')); return x.length === y.length && x.length > 0 && crypto.timingSafeEqual(x, y); };
+const parseSecret = (prefix, value) => { if (typeof value !== 'string' || !value.startsWith(prefix)) return null; const m = value.slice(prefix.length).match(/^([A-Za-z0-9_-]+)\.([0-9a-f]{16,})$/); return m ? { id: m[1], secret: m[2] } : null; };
+
+export const credentialFile = (home) => path.join(home, 'mcp', 'client.token');
+
+/** The bridge's client credential: `<home>/mcp/client.token` (written by `agenthub mcp install`, mode 0600), re-read when the file changes. */
+export class ClientCredential {
+  constructor(home) { this.file = credentialFile(home); this.cache = null; }
+  read() {
+    try {
+      const st = fs.statSync(this.file);
+      if (this.cache && this.cache.mtime === st.mtimeMs && this.cache.size === st.size) return this.cache.value;
+      const value = fs.readFileSync(this.file, 'utf8').trim();
+      this.cache = { mtime: st.mtimeMs, size: st.size, value: value || null };
+      return this.cache.value;
+    } catch { this.cache = null; return null; }
+  }
+  configured() { return !!this.read(); }
+  matches(bearer) { const v = this.read(); return !!(v && bearer && same(v, bearer)); }
+  fingerprint() { const v = this.read(); return v ? sha(v).slice(0, 12) : null; }
+}
+
+/** The text a role gets with its first prompt in an MCP run: how to enroll, probe and hand artifacts over. */
+export function enrollmentText({ run, role, label, token, expiresAt, ready = false }) {
+  const who = String(label || role).toUpperCase();
+  return `[agenthub] Flow run ${run.id} ("${run.flow?.name || run.flowId}") hands plans, reviews and designs over through AgentHub's MCP server (tools named agenthub_*). ${ready ? 'Before you reply READY: ' : 'Before any work: '}call agenthub_session_connect with token "${token}" and a requestId of your choice (reuse the same requestId if you retry), keep the handle it returns and pass it to every agenthub_* call, then call agenthub_session_probe with that handle. Your ${ready ? 'first instruction' : `instruction as the ${who}`} is released once the probe succeeds. The token works once and expires at ${new Date(expiresAt).toISOString()}; if it is refused, ask the owner to reissue it from the run page. When an instruction asks for a plan, review or design, publish it with agenthub_artifact_publish and finish the step with agenthub_step_complete (the artifact id and a one-line summary); for other steps end your turn with a summary as usual, or call agenthub_step_complete with the summary. Read an artifact named in an instruction with agenthub_artifact_get or page its items with agenthub_artifact_list_findings.`;
+}
+
+export class RoleIdentity {
+  constructor(hub, { home, enrollTtlMs = ENROLL_TTL_MS } = {}) { this.hub = hub; this.credential = new ClientCredential(home); this.enrollTtlMs = enrollTtlMs; this.touched = new Map(); }
+  get db() { return this.hub.db; }
+  configured() { return this.credential.configured(); }
+
+  // ------------------------------------------------------------------ enrollment
+  /** Issue the role's enrollment token (the previous one and the role's handles are revoked). Returns the token and what the run records. */
+  issue(run, role, { sessionId = null, ttlMs = null, reason = 'reissued' } = {}) {
+    const prev = run.enrollment?.[role];
+    if (prev) this.revoke(run, role, reason);
+    const now = Date.now();
+    const generation = (prev?.generation || 0) + 1;
+    const id = `e${rnd(6)}`; const secret = rnd(24);
+    const e = { id, runId: run.id, role, sessionId, generation, tokenHash: sha(secret), createdAt: now, expiresAt: now + (ttlMs || this.enrollTtlMs) };
+    run.enrollment = { ...(run.enrollment || {}), [role]: { id, generation, state: 'issued', issuedAt: now, expiresAt: e.expiresAt, sessionId, usedAt: null, handleId: null } };
+    run.capabilities = { ...(run.capabilities || {}), [role]: null };
+    this.db.insertEnrollment(e);
+    return { token: `${TOKEN_PREFIX}${id}.${secret}`, id, expiresAt: e.expiresAt, generation };
+  }
+
+  /** A launched role registered: its enrollment is bound to the observed provider session. */
+  bindSession(run, role, sessionId) {
+    const en = run.enrollment?.[role];
+    if (!en || en.sessionId === sessionId) return;
+    en.sessionId = sessionId;
+    this.db.setEnrollmentSession(en.id, sessionId);
+  }
+
+  /** Revoke the role's (or every role's) unused tokens and handles; its capability is gone with them. */
+  revoke(run, role, reason) {
+    this.db.revokeEnrollments(run.id, role, reason);
+    this.db.revokeHandles(run.id, role, reason);
+    for (const r of role == null ? Object.keys(run.enrollment || {}) : [role]) {
+      if (run.enrollment?.[r] && run.enrollment[r].state !== 'verified') run.enrollment[r] = { ...run.enrollment[r], state: 'revoked', revokedAt: Date.now(), reason };
+      else if (run.enrollment?.[r]) run.enrollment[r] = { ...run.enrollment[r], state: 'revoked', revokedAt: Date.now(), reason };
+      if (run.capabilities?.[r]) run.capabilities[r] = { ...run.capabilities[r], revokedAt: Date.now(), reason };
+    }
+  }
+
+  /**
+   * Exchange an enrollment token for a role handle. The token is consumed in one transaction with the handle;
+   * the same token with the same requestId again returns the recorded receipt; any other reuse is refused.
+   */
+  connect({ token, requestId }) {
+    if (typeof requestId !== 'string' || !requestId.trim() || requestId.length > 128) throw fail(400, 'request_id', 'requestId required: a string (at most 128 characters) that identifies this connect request, reused on a retry');
+    const parsed = parseSecret(TOKEN_PREFIX, token);
+    const e = parsed ? this.db.enrollment(parsed.id) : null;
+    if (!e || !same(sha(parsed.secret), e.tokenHash)) throw fail(404, 'unknown_token', 'unknown enrollment token');
+    const run = this.hub.flows.run(e.runId);
+    if (!run || !['starting', 'running', 'paused'].includes(run.status)) throw fail(410, 'run_ended', `run ${e.runId} is ${run ? run.status : 'gone'}; its enrollment is over`);
+    if (e.usedAt) {
+      if (e.requestId === requestId && e.receipt) return { receipt: e.receipt, replayed: true };
+      throw fail(409, 'already_used', 'this enrollment token was already used by another connect request');
+    }
+    if (e.revokedAt || run.enrollment?.[e.role]?.id !== e.id) throw fail(409, 'role_reassigned', `the ${e.role} was reassigned or re-enrolled; this token no longer stands for it`);
+    if (Date.now() > e.expiresAt) throw fail(410, 'expired_token', `this enrollment token expired at ${new Date(e.expiresAt).toISOString()}; ask the owner to reissue it`);
+    const L = run.launch?.[e.role];
+    if (L && L.state !== 'registered') throw fail(409, 'registration_pending', `the ${e.role} has not registered with the hub yet (its first hook has not arrived); connect once the session is up`);
+    const sessionId = e.sessionId || run.bindings?.[e.role] || null;
+    if (!sessionId) throw fail(409, 'registration_pending', `the ${e.role} is not bound to a session yet`);
+    if (run.bindings?.[e.role] !== sessionId) throw fail(409, 'role_reassigned', `the ${e.role} is held by another session now`);
+    const now = Date.now();
+    const hid = `h${rnd(6)}`; const secret = rnd(24);
+    const handle = `${HANDLE_PREFIX}${hid}.${secret}`;
+    const receipt = { handle, handleId: hid, run: { id: run.id, flowId: run.flowId, name: run.flow?.name || run.flowId }, role: e.role, sessionId, protocol: PROTOCOL, operations: OPERATIONS, requirements: { probe: true, probeMaxBytes: PROBE_MAX_BYTES }, issuedAt: now };
+    let used = false;
+    this.db.tx(() => {
+      used = this.db.useEnrollment(e.id, { at: now, sessionId, requestId, receipt });
+      if (!used) return;
+      this.db.insertHandle({ id: hid, runId: run.id, role: e.role, sessionId, generation: e.generation, enrollmentId: e.id, handleHash: sha(secret), createdAt: now });
+      run.enrollment[e.role] = { ...run.enrollment[e.role], state: 'connected', usedAt: now, handleId: hid, sessionId };
+      this.db.saveRun(run);
+    });
+    if (!used) { const again = this.db.enrollment(e.id); if (again?.requestId === requestId && again.receipt) return { receipt: again.receipt, replayed: true }; throw fail(409, 'already_used', 'this enrollment token was already used by another connect request'); }
+    this.hub.log(`run ${run.id}: ${e.role} (${sessionId}) connected through MCP (handle ${hid})`);
+    this.hub.flows.history(run, { event: 'mcp-connected', role: e.role, sessionId, note: `handle ${hid}` });
+    this.hub.flows.touch(run);
+    return { receipt, replayed: false };
+  }
+
+  /** The principal behind a handle: { handleId, runId, role, sessionId, generation, run }. */
+  resolve(handle) {
+    const parsed = parseSecret(HANDLE_PREFIX, handle);
+    const h = parsed ? this.db.handle(parsed.id) : null;
+    if (!h || !same(sha(parsed.secret), h.handleHash)) throw fail(401, 'unknown_handle', 'unknown session handle');
+    const run = this.hub.flows.run(h.runId);
+    if (!run || !['starting', 'running', 'paused'].includes(run.status)) throw fail(410, 'run_ended', `run ${h.runId} is ${run ? run.status : 'gone'}`);
+    if (h.revokedAt) throw fail(403, 'handle_revoked', `this session handle was revoked (${h.reason || 'role reassigned'}); enroll again`);
+    if (run.bindings?.[h.role] !== h.sessionId) throw fail(403, 'role_reassigned', `the ${h.role} of run ${run.id} is held by another session now`);
+    const t = this.touched.get(h.id) || 0; const now = Date.now();
+    if (now - t > 10_000) { this.touched.set(h.id, now); this.db.touchHandle(h.id, now); }
+    return { handleId: h.id, runId: h.runId, role: h.role, sessionId: h.sessionId, generation: h.generation, run };
+  }
+
+  /**
+   * Preflight: write a bounded payload through the artifact service's storage primitives, read it back and return
+   * it with its hash. Only a successful round trip records the role's capability and releases its first instruction.
+   * A probe is not an artifact: its id is typed so a completion can never name it.
+   */
+  async probe(principal, payload) {
+    const text = typeof payload === 'string' ? payload : payload === undefined ? rnd(16) : JSON.stringify(payload);
+    const bytes = Buffer.byteLength(text);
+    if (bytes > PROBE_MAX_BYTES) throw fail(400, 'probe_too_large', `probe payload is ${bytes} bytes (limit ${PROBE_MAX_BYTES})`, { bytes, limit: PROBE_MAX_BYTES });
+    const { run, role, handleId, generation, sessionId } = principal;
+    const now = Date.now();
+    const id = `probe_${rnd(8)}`;
+    const row = { id, runId: run.id, role, handleId, generation, purpose: 'preflight', payload: text, hash: sha(text), createdAt: now, expiresAt: now + PROBE_TTL_MS };
+    let back = null;
+    this.db.tx(() => { this.db.insertProbe(row); back = this.db.probe(id); });
+    if (!back || back.payload !== text || back.hash !== row.hash) throw fail(500, 'probe_mismatch', 'the probe did not read back what was written; preflight incomplete');
+    const verified = { verifiedAt: now, sessionId, handleId, protocol: PROTOCOL, operations: OPERATIONS, probeId: id };
+    run.capabilities = { ...(run.capabilities || {}), [role]: verified };
+    if (run.enrollment?.[role]) run.enrollment[role] = { ...run.enrollment[role], state: 'verified', verifiedAt: now };
+    this.db.tx(() => this.db.saveRun(run));
+    this.hub.log(`run ${run.id}: ${role} (${sessionId}) verified its MCP connection (${id})`);
+    this.hub.flows.history(run, { event: 'mcp-verified', role, sessionId, note: `probe ${id} round-tripped ${bytes} bytes` });
+    await this.hub.flows.releaseAwaiting(run, role);
+    this.hub.flows.touch(run);
+    return { probeId: id, echo: back.payload, hash: back.hash, bytes, expiresAt: row.expiresAt, verified: { protocol: PROTOCOL, operations: OPERATIONS, verifiedAt: now, role, sessionId } };
+  }
+
+  /** Expired probes are deleted at startup and periodically; nothing else is kept of a probe. */
+  sweep() { try { return this.db.sweepProbes(Date.now()); } catch { return 0; } }
+
+  /** What the owner's UI and `agenthub mcp status` read. */
+  status() {
+    return { credential: { configured: this.configured(), file: this.credential.file, fingerprint: this.credential.fingerprint() }, protocol: PROTOCOL, operations: OPERATIONS, handles: this.db.activeHandles() };
+  }
+}

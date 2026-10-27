@@ -1264,6 +1264,7 @@ a.rkid-name:hover .rkid-sess { text-decoration: underline; }
 .run-artifacts details.art{margin:.4rem 0;padding:.4rem .6rem;border:1px solid var(--line,#333);border-radius:8px}
 .run-artifacts summary{cursor:pointer}
 .art-rev{margin:.3rem 0 .2rem;font-size:.85em;display:flex;flex-wrap:wrap;gap:.3rem;align-items:center}
+.cast-mcp{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;margin:.25rem 0 .1rem;font-size:.9em}
 .art-items,.art-steps{padding-left:1.4rem;margin:.4rem 0}
 .art-item,.art-step{margin:.45rem 0}
 .art-head{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap}

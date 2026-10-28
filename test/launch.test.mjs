@@ -16,7 +16,8 @@ for (const agent of ['claude', 'codex']) {
   fs.writeFileSync(f, `#!/bin/sh\nexec "${process.execPath}" "${path.join(ROOT, 'test', 'fake-agent.mjs')}" ${agent} "$@"\n`);
   fs.chmodSync(f, 0o755);
 }
-const ENV = { PATH: `${BIN}:/usr/bin:/bin`, AGENTHUB_HOLD_SECONDS: '30' };
+// The fake agents write their argv and transcript into the (non-Git) work folder: not evidence, excluded hub-wide.
+const ENV = { PATH: `${BIN}:/usr/bin:/bin`, AGENTHUB_HOLD_SECONDS: '30', AGENTHUB_SNAPSHOT_EXCLUDE: '**/fake-*,**/transcript-*.jsonl' };
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const waitFor = async (pred, ms = 15000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await pred()) return true; await sleep(100); } return !!(await pred()); };

@@ -95,10 +95,24 @@ const MIGRATIONS = [
      id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), role TEXT NOT NULL, handle_id TEXT REFERENCES role_handles(id), generation INTEGER NOT NULL,
      purpose TEXT NOT NULL, payload TEXT NOT NULL, hash TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
    CREATE INDEX preflight_probes_expiry ON preflight_probes(expires_at);`,
+  // 7: review evidence (docs/api.md: Review evidence): immutable workspace snapshots (the changed files of a
+  //    workspace as the reviewer was given them, with their content in the blob store), the blobs each snapshot or
+  //    baseline references (reference-aware cleanup), and the evidence a step execution carries
+  `CREATE TABLE workspace_snapshots (
+     id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), execution_id TEXT REFERENCES step_executions(id), role TEXT, session_id TEXT,
+     workspace_id TEXT, path TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL, files INTEGER NOT NULL, bytes INTEGER NOT NULL,
+     manifest TEXT NOT NULL, created_at INTEGER NOT NULL);
+   CREATE INDEX workspace_snapshots_run ON workspace_snapshots(run_id, created_at);
+   CREATE TRIGGER workspace_snapshots_immutable BEFORE UPDATE ON workspace_snapshots
+     BEGIN SELECT RAISE(ABORT, 'a workspace snapshot is immutable'); END;
+   CREATE TABLE blob_refs (ref TEXT NOT NULL, hash TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (ref, hash));
+   CREATE INDEX blob_refs_hash ON blob_refs(hash);
+   ALTER TABLE step_executions ADD COLUMN evidence TEXT;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 const LISTING_META_CHARS = 4000;
 const ARTIFACT_META = 'id, run_id, execution_id, step, role, session_id, kind, schema, hash, bytes, summary, parent_id, source, message_id, idempotency_key, audit, created_at';
+const SNAPSHOT_META = 'id, run_id, execution_id, role, session_id, workspace_id, path, kind, state, files, bytes, created_at';
 
 const n = (v) => (v === undefined || v === null || Number.isNaN(v) ? null : typeof v === 'boolean' ? Number(v) : v);
 const j = (v) => (v === undefined || v === null ? null : JSON.stringify(v));
@@ -182,7 +196,7 @@ export class Db {
       sumMaxUpdated: q('SELECT max(updated_at) AS t FROM message_summaries'),
       xInsert: q(`INSERT INTO step_executions (id, run_id, step, role, session_id, round, generation, kind, parent_id, state, started_at, ended_at, completion, effects, note)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-      xUpdate: q('UPDATE step_executions SET state = coalesce(?, state), ended_at = coalesce(?, ended_at), completion = coalesce(?, completion), effects = coalesce(?, effects), note = coalesce(?, note) WHERE id = ?'),
+      xUpdate: q('UPDATE step_executions SET state = coalesce(?, state), ended_at = coalesce(?, ended_at), completion = coalesce(?, completion), effects = coalesce(?, effects), note = coalesce(?, note), evidence = coalesce(?, evidence) WHERE id = ?'),
       xGet: q('SELECT * FROM step_executions WHERE id = ?'),
       xRun: q('SELECT * FROM step_executions WHERE run_id = ? ORDER BY started_at, rowid'),
       xOpen: q("SELECT * FROM step_executions WHERE state = 'open' ORDER BY started_at, rowid"),
@@ -212,6 +226,13 @@ export class Db {
       pInsert: q('INSERT INTO preflight_probes (id, run_id, role, handle_id, generation, purpose, payload, hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
       pGet: q('SELECT * FROM preflight_probes WHERE id = ?'),
       pSweep: q('DELETE FROM preflight_probes WHERE expires_at < ?'),
+      snInsert: q(`INSERT INTO workspace_snapshots (id, run_id, execution_id, role, session_id, workspace_id, path, kind, state, files, bytes, manifest, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      snGet: q('SELECT * FROM workspace_snapshots WHERE id = ?'),
+      snMeta: q(`SELECT ${SNAPSHOT_META} FROM workspace_snapshots WHERE id = ?`),
+      snRun: q(`SELECT ${SNAPSHOT_META} FROM workspace_snapshots WHERE run_id = ? ORDER BY created_at, rowid`),
+      brInsert: q('INSERT OR IGNORE INTO blob_refs (ref, hash, bytes) VALUES (?, ?, ?)'),
+      brAll: q('SELECT DISTINCT hash FROM blob_refs'),
     };
     this.sessionRunsDirty = true; this.sessionRunsCache = new Map();
     this.lastSummaryAt = this.q.sumMaxUpdated.get().t || 0;
@@ -581,8 +602,8 @@ export class Db {
     this.q.xInsert.run(x.id, x.runId, x.step, x.role, n(x.sessionId), x.round, x.generation, x.kind, n(x.parentId), x.state, x.startedAt, n(x.endedAt), j(x.completion), j(x.effects), n(x.note));
   }
   /** Only the fields given change (null leaves a field as it is). */
-  updateExecution(id, { state = null, endedAt = null, completion = null, effects = null, note = null } = {}) {
-    this.q.xUpdate.run(n(state), n(endedAt), j(completion), j(effects), n(note), id);
+  updateExecution(id, { state = null, endedAt = null, completion = null, effects = null, note = null, evidence = null } = {}) {
+    this.q.xUpdate.run(n(state), n(endedAt), j(completion), j(effects), n(note), j(evidence), id);
   }
   execution(id) { const r = this.q.xGet.get(String(id)); return r ? this.toExecution(r) : null; }
   executions(runId) { return this.q.xRun.all(runId).map((r) => this.toExecution(r)); }
@@ -590,8 +611,23 @@ export class Db {
   pendingExecutions() { return this.q.xPending.all().map((r) => this.toExecution(r)); }
   toExecution(r) {
     return { id: r.id, runId: r.run_id, step: r.step, role: r.role, sessionId: r.session_id, round: r.round, generation: r.generation, kind: r.kind, parentId: r.parent_id, state: r.state,
-      startedAt: r.started_at, endedAt: r.ended_at, completion: parse(r.completion), effects: parse(r.effects), note: r.note };
+      startedAt: r.started_at, endedAt: r.ended_at, completion: parse(r.completion), effects: parse(r.effects), note: r.note, evidence: parse(r.evidence) };
   }
+
+  // ------------------------------------------------------------ review evidence: workspace snapshots and blob references
+  insertSnapshot(s) { this.q.snInsert.run(s.id, s.runId, n(s.executionId), n(s.role), n(s.sessionId), n(s.workspaceId), s.path, s.kind, s.state, s.files, s.bytes, JSON.stringify(s.manifest), s.createdAt); }
+  /** One snapshot with its manifest (the files, what was omitted, the base and head it was taken against). */
+  snapshot(id) { const r = this.q.snGet.get(String(id)); return r ? this.toSnapshot(r) : null; }
+  snapshotMeta(id) { const r = this.q.snMeta.get(String(id)); return r ? this.toSnapshot(r) : null; }
+  snapshots(runId) { return this.q.snRun.all(runId).map((r) => this.toSnapshot(r)); }
+  toSnapshot(r) {
+    const s = { id: r.id, runId: r.run_id, executionId: r.execution_id, role: r.role, sessionId: r.session_id, workspaceId: r.workspace_id, path: r.path, kind: r.kind, state: r.state, files: r.files, bytes: r.bytes, createdAt: r.created_at };
+    if (r.manifest !== undefined) s.manifest = parse(r.manifest, { files: [] });
+    return s;
+  }
+  /** `ref` (a snapshot id, or baseline:<run>:<workspace>) keeps the blob `hash` alive. */
+  addBlobRef(ref, hash, bytes) { this.q.brInsert.run(String(ref), String(hash), Number(bytes) || 0); }
+  referencedBlobs() { return new Set(this.q.brAll.all().map((r) => r.hash)); }
 
   insertArtifact(a) {
     this.q.aInsert.run(a.id, a.runId, n(a.executionId), n(a.step), n(a.role), n(a.sessionId), a.kind, a.schema, a.content, a.hash, a.bytes, a.summary, n(a.parentId), a.source, n(a.messageId), n(a.idempotencyKey), j(a.audit), a.createdAt);

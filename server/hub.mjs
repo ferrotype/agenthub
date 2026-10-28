@@ -21,6 +21,7 @@ import { deliveryText } from './delivery.mjs';
 import { FlowEngine, SCHEMAS } from './flows.mjs';
 import { Artifacts } from './artifacts.mjs';
 import { RoleIdentity, PROTOCOL as MCP_PROTOCOL, OPERATIONS as MCP_OPERATIONS } from './mcp.mjs';
+import { Snapshots } from './snapshots.mjs';
 import { Brain } from './brain.mjs';
 import { LLM } from './llm.mjs';
 import { MessageSummaries } from './summaries.mjs';
@@ -143,6 +144,7 @@ class Hub {
     this.runTitles = new RunTitles(this, this.llm);
     this.artifacts = new Artifacts(this, SCHEMAS); // immutable plan / review / design revisions (server/artifacts.mjs)
     this.mcp = new RoleIdentity(this, { home: HOME, enrollTtlMs: Number(env('ENROLL_SECONDS', 900)) * 1000 }); // MCP role identity: credential, enrollment, handles, probes (server/mcp.mjs)
+    this.snapshots = new Snapshots(this, { home: HOME }); // review evidence: workspace baselines, immutable snapshots and their blobs (server/snapshots.mjs)
     this.flows = new FlowEngine(this, this.brain, {
       userDir: path.join(HOME, 'flows'),
       // Launched sessions use this checkout's hook client: it forwards AGENTHUB_LAUNCH_ID, an older installed copy may not.
@@ -997,7 +999,7 @@ class Hub {
   stateView() {
     const sessions = Object.values(this.sessions).filter((s) => !s.helper && !s.codexArchived).map((s) => this.publicSession(s)).sort((a, b) => (b.lastEventAt || 0) - (a.lastEventAt || 0));
     return {
-      hub: { version: VERSION, startedAt: this.startedAt, home: HOME, archivePending: this.archiveQueue.length, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], liveStreams: this.sse.size, hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status(), mcp: { configured: this.mcp.configured(), fingerprint: this.mcp.credential.fingerprint(), file: this.mcp.credential.file } },
+      hub: { version: VERSION, startedAt: this.startedAt, home: HOME, archivePending: this.archiveQueue.length, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], liveStreams: this.sse.size, hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status(), mcp: { configured: this.mcp.configured(), fingerprint: this.mcp.credential.fingerprint(), file: this.mcp.credential.file }, evidence: this.snapshots.status() },
       sessions,
       runs: Object.values(this.runs).map((r) => this.flows.publicRun(r)).sort((a, b) => b.createdAt - a.createdAt),
       flows: this.flows.list(),
@@ -1040,7 +1042,7 @@ function authKind(req, url) {
   if (!TOKEN) return 'owner';
   return bearer === TOKEN ? 'owner' : null;
 }
-const CLIENT_PATHS = /^\/(healthz|api\/mcp\/(connect|probe|whoami)|api\/artifacts(\/[\w-]+(\/findings(\/[^/]+)?)?)?|api\/runs\/[\w-]+\/(context|artifacts|executions(\/[\w-]+(\/complete)?)?))$/;
+const CLIENT_PATHS = /^\/(healthz|api\/mcp\/(connect|probe|whoami)|api\/artifacts(\/[\w-]+(\/findings(\/[^/]+)?)?)?|api\/snapshots\/[\w-]+(\/(source|diff))?|api\/runs\/[\w-]+\/(context|artifacts|snapshots|executions(\/[\w-]+(\/complete)?)?))$/;
 
 function serveStatic(res, rel) {
   const file = path.normalize(path.join(ROOT, 'ui', rel));
@@ -1306,6 +1308,25 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, await hub.mcp.probe(who, body.payload));
     }
     if (p === '/api/mcp/status' && req.method === 'GET') return send(res, 200, hub.mcp.status());
+    // ---- review evidence: immutable workspace snapshots (docs/api.md: Review evidence); a role handle reads its own run's only
+    if ((m = p.match(/^\/api\/snapshots\/([\w-]+)$/)) && req.method === 'GET') {
+      const meta = hub.snapshots.meta(m[1]);
+      if (!meta) return send(res, 404, { error: 'unknown snapshot', code: 'unknown_snapshot' });
+      ownRun(meta.runId);
+      return send(res, 200, hub.snapshots.get(m[1], { after: url.searchParams.get('after'), limit: url.searchParams.get('limit') }));
+    }
+    if ((m = p.match(/^\/api\/snapshots\/([\w-]+)\/(source|diff)$/)) && req.method === 'GET') {
+      const meta = hub.snapshots.meta(m[1]);
+      if (!meta) return send(res, 404, { error: 'unknown snapshot', code: 'unknown_snapshot' });
+      ownRun(meta.runId);
+      const r = hub.snapshots[m[2]](m[1], url.searchParams);
+      return send(res, r.status, r.body);
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/snapshots$/)) && req.method === 'GET') {
+      if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });
+      ownRun(m[1]);
+      return send(res, 200, { items: hub.snapshots.list(m[1]), workspaces: hub.runs[m[1]]?.workspaces || null });
+    }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/enroll$/)) && req.method === 'POST') { const body = await json(req); return send(res, 200, hub.flows.publicRun(await hub.flows.reissueEnrollment(m[1], body.role))); }
     // ---- artifact revisions and step executions (docs/api.md: Artifact revision, Step execution)
     if (p === '/api/artifacts' && req.method === 'POST') { const rev = hub.flows.publishArtifact(await json(req), principal); return send(res, 201, { artifact: rev }); }
@@ -1472,6 +1493,7 @@ server.listen(PORT, HOST, async () => {
   hub.llm.init().then(() => { hub.emit('state', { reason: 'llm' }); if (hub.llm.enabled) hub.brain.markDirty(); });
   hub.flows.resumeExecutions().catch((err) => hub.log(`resuming step executions failed: ${err.message}`)); // turns accepted before a restart whose effects did not finish
   hub.mcp.sweep(); setInterval(() => hub.mcp.sweep(), 10 * 60_000).unref(); // expired preflight probes are deleted; nothing else is kept of them
+  hub.snapshots.sweep(); setInterval(() => hub.snapshots.sweep(), 6 * 3600_000).unref(); // evidence blobs nothing references any more (after a day) and leftovers of interrupted captures
   hub.refreshRepos().catch(() => {});
   setInterval(() => hub.refreshRepos().catch(() => {}), REPO_REFRESH_MS).unref();
 });

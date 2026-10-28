@@ -278,6 +278,26 @@ function checkGateSection(run, flow) {
   </section>`;
 }
 
+/** Paused at a review whose evidence does not stand: files changed during the review, or the workspace could not be compared. */
+function evidenceGateSection(run, flow) {
+  const g = run.gate; const v = g.verification || {}; const drift = v.state === 'drift';
+  const step = F.arr(flow?.steps).find((s) => s.id === g.step);
+  const changed = F.arr(v.changed);
+  const note = st.ui.runs.evidence?.[run.id] || '';
+  return html`<section class="gate gate-evidence" aria-labelledby="egate-h">
+    ${secHead(drift ? 'Files changed during review' : 'Could not check for file changes', { id: 'egate-h', level: 3, meta: html`${sessionChip(g.sessionId)} on <strong>${step?.label || g.step}</strong> · ${timeAgo(g.since)}` })}
+    <p class="gate-lead">${drift
+      ? html`The reviewer was given snapshot <span class="mono">${g.snapshotId}</span>, but ${F.plural(changed.length, 'file')} in the workspace ${changed.length === 1 ? 'differs' : 'differ'} from it now. The review and its snapshot are kept exactly as submitted. Accept to continue with the review as it stands, or ask for a re-review on a fresh snapshot.`
+      : html`The review could not be compared with its snapshot${g.snapshotId ? html` <span class="mono">${g.snapshotId}</span>` : ''}: ${v.error || 'unknown reason'}. The review is kept as submitted. Accept to continue with it as it stands, or ask for a re-review on a fresh snapshot.`}</p>
+    ${changed.length ? html`<ul class="evidence-changes">${changed.map((c) => html`<li><span class="mono">${c.path}</span> <span class="dim">${c.change}</span></li>`)}</ul>` : ''}
+    <label class="field"><span class="field-label">Note (optional)</span><textarea class="input" rows="2" aria-label="Note (optional)" maxlength="4000" data-bind="${`ui.runs.evidence.${run.id}`}">${note}</textarea></label>
+    <div class="run-actions gate-actions">
+      ${btn('Accept and continue', { act: 'gate-accept', data: { id: run.id }, variant: 'primary', size: 'sm', busyKey: `gate:${run.id}`, title: 'Continue with the review as submitted; the warning and the snapshot stay in the run' })}
+      ${btn('Re-review', { act: 'gate-rereview', data: { id: run.id }, size: 'sm', busyKey: `gate:${run.id}`, title: 'Take a new snapshot and ask the reviewer again (counts as a review round)' })}
+    </div>
+  </section>`;
+}
+
 const sevChip = (s) => html`<span class="${cls('chip', `chip-sev-${s || 'nit'}`)}">${s || '?'}</span>`;
 const whereOf = (it) => (it.file ? `${it.file}${Array.isArray(it.lines) && it.lines.length ? `:${it.lines.join('-')}` : ''}` : it.step ? `step ${it.step}` : '');
 function reviewItems(items) {
@@ -330,6 +350,7 @@ function gateSection(run, flow) {
     ${btn('Retry workspace check', { act: 'gate-continue', data: { id: run.id }, variant: 'primary', busyKey: `gate:${run.id}` })}
   </section>`;
   if (run.gate.kind === 'checks') return checkGateSection(run, flow);
+  if (run.gate.kind === 'evidence') return evidenceGateSection(run, flow);
   const g = run.gate; const d = gateDraft(run); if (!d) return;
   const step = F.arr(flow?.steps).find((s) => s.id === g.step);
   const map = step?.route?.field?.map || {};
@@ -840,6 +861,7 @@ function statusLine(run, flow) {
   if (run.status === 'starting') return html`Launching ${F.plural(Object.keys(F.obj(run.launch)).length, 'fresh session')}: ${Object.values(F.obj(run.launch)).filter((L) => L.state === 'registered').length} registered so far. The first step starts once every role has registered.`;
   if (run.status === 'paused' && run.gate?.kind === 'workspace') return html`Paused at <strong>${step?.label || run.step}</strong>: desktop folder mismatch`;
   if (run.status === 'paused' && run.gate?.kind === 'checks') return html`Paused before <strong>${stepName(flow, run.gate.to)}</strong> ${timeAgo(run.gate.since)}: ${F.plural(openChecks(run).length, 'failed check')} to retry or waive first`;
+  if (run.status === 'paused' && run.gate?.kind === 'evidence') return html`Paused at <strong>${step?.label || run.step}</strong> ${timeAgo(run.gate.since)}: ${run.gate.verification?.state === 'drift' ? 'files changed during the review' : 'the review could not be checked against its snapshot'}`;
   if (run.status === 'paused') return html`Paused at <strong>${step?.label || run.step || '?'}</strong>, waiting for your review ${timeAgo(run.gate?.since)}`;
   if (run.status === 'running') return html`At <strong>${step?.label || run.step || '?'}</strong>${run.expecting?.sessionId ? html`, waiting on ${sessionChip(run.expecting.sessionId, { showStatus: false })}` : ''}. Started ${timeAgo(run.createdAt)}${Date.now() - (F.toMs(run.createdAt) || Date.now()) > 60e3 ? `, running for ${F.since(run.createdAt)}` : ''}.`;
   return html`${run.step ? html`Ended at <strong>${step?.label || run.step}</strong>` : 'Ended before its first step'}${run.outcome ? html` with outcome <strong>${run.outcome}</strong>` : ''}${ended ? html` ${timeAgo(ended)} after ${F.duration(ended - (F.toMs(run.createdAt) || ended))}` : ''}.`;
@@ -1254,6 +1276,18 @@ export const runsActions = {
     if (!reason) return;
     const r = await attempt('Waive check', () => api(`/api/runs/${enc(id)}/waive-check`, { method: 'POST', body: { attempt: a, reason } }), { busy: `waive:${id}:${a}`, ok: 'Failure waived; the reason is recorded in the run' });
     if (r.ok) { delete st.ui.runs.waive[waiveKey(id, a)]; loadRun(id); refreshSoon(); invalidate(); }
+  },
+  'gate-accept': async (el) => {
+    const id = el.dataset.id; const run = runById(id);
+    const note = String(st.ui.runs.evidence?.[id] || '').trim();
+    const r = await attempt('Accept', () => api(`/api/runs/${enc(id)}/gate`, { method: 'POST', body: { action: 'accept', note, since: run?.gate?.since ?? null } }), { busy: `gate:${id}`, ok: 'Accepted; the review continues as submitted' });
+    if (r.ok) { if (st.ui.runs.evidence) delete st.ui.runs.evidence[id]; if (r.value?.id === id) { const cur = st.runDetails[id] || (st.runDetails[id] = { data: null, loading: false, error: null }); cur.data = { ...(cur.data || {}), ...r.value }; } loadRun(id); refreshSoon(); invalidate(); }
+  },
+  'gate-rereview': async (el) => {
+    const id = el.dataset.id; const run = runById(id);
+    const note = String(st.ui.runs.evidence?.[id] || '').trim();
+    const r = await attempt('Re-review', () => api(`/api/runs/${enc(id)}/gate`, { method: 'POST', body: { action: 're-review', note, since: run?.gate?.since ?? null } }), { busy: `gate:${id}`, ok: 'A new snapshot was taken; the reviewer reviews again' });
+    if (r.ok) { if (st.ui.runs.evidence) delete st.ui.runs.evidence[id]; if (r.value?.id === id) { const cur = st.runDetails[id] || (st.runDetails[id] = { data: null, loading: false, error: null }); cur.data = { ...(cur.data || {}), ...r.value }; } loadRun(id); refreshSoon(); invalidate(); }
   },
   'gate-continue': async (el) => {
     const id = el.dataset.id;

@@ -241,6 +241,21 @@ role reads it with `agenthub_artifact_get` or pages its items. Tokens and handle
 swaps and at the end of the run; *Reissue enrollment* on the run page sends a fresh token.
 `docs/api.md` (MCP) has the contracts and error codes.
 
+**Review evidence.** Before a code review step is prompted, the hub snapshots the implementer's
+workspace: every file that differs from the base the run started from (committed since, staged,
+unstaged, untracked), its content before and after, Git's patch, and what was left out and why
+(credentials and runtime files by default, `AGENTHUB_SNAPSHOT_EXCLUDE` for your own patterns, oversized and binary files, symbolic links). The base is
+recorded for every workspace when its role gets its first instruction (the worktree's planned commit,
+an explicit `workspace.base`, or HEAD at that moment; pre-existing changes are listed apart). The
+review prompt names the snapshot; in an MCP run the reviewer reads it with `agenthub_snapshot_get`.
+When the review completes, the workspace is compared with the snapshot: files that still differ
+pause the run with **Files changed during review** and the paths; a workspace that cannot be read
+pauses it with **Could not check for file changes**. The review and its snapshot are kept as
+submitted; **Accept** (with an optional note) continues with the review as it stands, **Re-review**
+takes a new snapshot under the step's round limit. A snapshot never changes afterwards: a later
+commit, edit or worktree removal cannot touch what the review was given. `docs/api.md` (Review
+evidence) has the contract, the limits and the default exclusions.
+
 ## Using it
 
 1. Start a Codex session and a Claude session (any way you like: the Claude desktop app, `claude`,

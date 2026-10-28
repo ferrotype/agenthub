@@ -434,6 +434,27 @@ same snapshot reads through `agenthub_snapshot_get` for reviewers. Do not add a
 snapshot-specific startup test or synthetic snapshot; report read failures when
 the reviewer uses the tool. The artifact connection probe above remains unchanged.
 
+Implementation notes (slice F, `docs/api.md`: Review workspace; README: Review
+workspace): the workspace is one vanilla module (`ui/views/review-workspace.js`) over a
+data layer (`ui/lib/review.js`) with two pure helpers delegated with their own unit
+tests: `ui/lib/patch.js` (Git's unified diff parsed into files, hunks and numbered
+lines; split-view pairing; whitespace-only detection; the unchanged ranges between
+hunks) and `ui/lib/highlight.js` (a per-language line scanner whose output is always
+escaped, with comment and string state carried across lines). Reviewed and live
+sources are two adapters behind one change-set shape, so the rail, sections, anchors
+and shortcuts are the same code; the live adapter is the existing `/diff` and `/code`
+readers, read on demand and refreshed by hand. Large patches are not virtualized in
+the DOM sense: they are loaded per file and per page (800 lines a request) only once a
+section is open and in view, with a cache of each file's rendered table keyed by what
+it depends on, which keeps the 50 ms re-render cadence cheap; the 200 KB
+whole-workspace diff remains only in live mode, where the hub's limit is shown.
+Owner drafts are rows (`review_drafts`, migration 8) keyed by run and pause with a
+compare-and-swap revision; the UI debounces saves, hydrates a fresh draft from the
+stored copy, and turns a lost race into a conflict bar rather than a merge. Viewed
+state lives in the same draft. Browser tests drive a real hub and Chromium through
+playwright-core (`test/review-ui.test.mjs`; like the other browser tests they skip,
+rather than fail, when the cached Chromium is missing).
+
 ## 3. Tokens per run, conversation/session and role
 
 ### Product contract

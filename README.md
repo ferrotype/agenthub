@@ -256,6 +256,17 @@ takes a new snapshot under the step's round limit. A snapshot never changes afte
 commit, edit or worktree removal cannot touch what the review was given. `docs/api.md` (Review
 evidence) has the contract, the limits and the default exclusions.
 
+**Review workspace.** At a review pause the run page shows the findings beside the code they
+are about, from the reviewed snapshot by default (the live working tree is a separate, explicit
+view with its own Refresh): a file rail (tree or list, filter, status and line counts, viewed
+marks), unified or side-by-side diffs with syntax colouring, whitespace folding and expandable
+context, patches loaded per file as you scroll, findings pinned to their lines with next/previous
+navigation and severity filters, and keyboard shortcuts (`?` lists them). What you type there —
+summary, note, keep/drop decisions and edits, viewed files — is saved on the hub as you go, so a
+reload or a second tab finds it, and two tabs editing the same review get a conflict to resolve
+instead of overwriting each other. Finished reviews reopen on their snapshot from the Artifacts
+section, after later commits and even after the worktree is gone. `docs/api.md` (Review workspace).
+
 ## Using it
 
 1. Start a Codex session and a Claude session (any way you like: the Claude desktop app, `claude`,

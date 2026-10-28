@@ -58,6 +58,7 @@ export const st = {
   titles: {}, // runId -> the highest title revision seen from any source (ops.reconcileRunTitle)
   runArchive: {}, // runId -> { tab, messages: Page, transcript: Page, open: {} }; Page = { items, hasMore, loading, error, total, sessions }
   unread: loadPref('unread', {}),
+  review: { snapshots: {}, patches: {}, sources: {}, live: {} }, // the review workspace's caches (ui/lib/review.js): snapshot manifests, patches by page, source excerpts, live reads
   ui: {
     theme: loadTheme(),
     board: { filter: 'all' },
@@ -82,7 +83,7 @@ export const st = {
     // narrowOpen: on a narrow window the list starts collapsed and opens only when asked (not saved).
     // expanded: runId -> its agents shown under it in the list (saved). roleOpen: `${runId}:${role}` -> launch details open.
     // taskPlain: runId -> the original task shown as plain text instead of rendered markdown.
-    runs: { filter: 'all', q: '', tab: loadPref('runTab', 'messages'), compose: {}, advanceTo: '', swapA: '', swapB: '', open: {}, listHidden: loadPref('runsListHidden', false) === true, narrowOpen: false, expanded: loadPref('runsExpanded', {}), roleOpen: {}, taskPlain: {}, taskAsked: {}, waive: {}, titleDraft: {}, titleEdit: {}, showUnvisited: false }, // titleDraft / titleEdit: runId -> the title being typed, and { rev, error } while the header editor is open
+    runs: { filter: 'all', q: '', tab: loadPref('runTab', 'messages'), compose: {}, advanceTo: '', swapA: '', swapB: '', open: {}, listHidden: loadPref('runsListHidden', false) === true, narrowOpen: false, expanded: loadPref('runsExpanded', {}), roleOpen: {}, taskPlain: {}, taskAsked: {}, waive: {}, titleDraft: {}, titleEdit: {}, showUnvisited: false, reviewOpen: {} }, // reviewOpen: runId -> a finished review (or a snapshot) opened in the read-only review workspace // titleDraft / titleEdit: runId -> the title being typed, and { rev, error } while the header editor is open
     help: {}, // help text toggled open by its "?" button (keyboard and touch; the title is only a hover extra)
     log: { q: '', errorsOnly: false, follow: true },
     ask: { q: '', pending: false, history: [] },

@@ -347,7 +347,8 @@ export async function workingDiff(cwd, { file = null } = {}) {
   let head = true;
   try { await git(['rev-parse', '--verify', '--quiet', 'HEAD'], cwd); } catch { head = false; }
   // --relative + pathspec keeps subdirectory workspaces scoped, including rename sources.
-  const common = ['--no-ext-diff', '--no-textconv', '--no-renames', '--relative', '--no-color'];
+  // a/ and b/ are pinned: a user's diff.mnemonicPrefix or diff.noprefix must not change what the UI parses
+  const common = ['--no-ext-diff', '--no-textconv', '--no-renames', '--relative', '--no-color', '--src-prefix=a/', '--dst-prefix=b/'];
   const diffArgs = head ? ['HEAD'] : ['--cached'];
   const scope = file ? `:(literal)${file}` : '.';
   const read = (extra, limit, rev = diffArgs) => boundedGit(['diff', ...common, ...extra, ...rev, '--', scope], cwd, limit);
@@ -504,12 +505,12 @@ export async function blobAt(cwd, ref, repoPath, { limit = 8 << 20 } = {}) {
 
 /** The patch of one file (or the two paths of a rename) between `ref` and the working tree, scoped to the workspace. */
 export async function filePatch(cwd, ref, paths, { limit = 4 << 20 } = {}) {
-  const r = await gitBytes(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '-M', '--relative', ref, '--', ...paths.map((p) => `:(literal)${p}`)], cwd, { limit });
+  const r = await gitBytes(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '-M', '--relative', ref, '--', ...paths.map((p) => `:(literal)${p}`)], cwd, { limit });
   return { text: r.bytes.toString('utf8'), truncated: r.truncated };
 }
 
 /** The patch that adds an untracked file (git diff --no-index against /dev/null; exit 1 means "differences", as expected). */
 export async function untrackedPatch(cwd, relPath, { limit = 4 << 20 } = {}) {
-  const r = await gitBytes(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-index', '--', '/dev/null', relPath], cwd, { limit, okCodes: [0, 1] });
+  const r = await gitBytes(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--no-index', '--', '/dev/null', relPath], cwd, { limit, okCodes: [0, 1] });
   return { text: r.bytes.toString('utf8'), truncated: r.truncated };
 }

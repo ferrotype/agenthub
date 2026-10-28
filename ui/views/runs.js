@@ -16,7 +16,8 @@ import { attempt, loadRun, refreshSoon, runArchive, loadRunArchive, requestSumma
 import { agentMark, btn, chip, empty, secHead, sessionChip, skeleton, timeAgo, lamp, transportChip, runHref, convHref, modelInfo, helpTip } from './components.js';
 import { flowDiagram, pipelineStrip, routesText, roleLabel } from './diagram.js';
 import { openDialog, openStartRun } from './dialogs.js';
-import { reviewSource } from './review-source.js';
+import { reviewWorkspace, findingsToolbar, reviewOpenSection, reviewActions, visibleFinding, selectFinding, cardId } from './review-workspace.js';
+import { attachDraft, detachDraft, draftKeyOf, dropDraft, noteDraftEdit } from '../lib/review.js';
 import { foldTools, toolFromMessage, itemsFromTranscript, toolSwitches } from './tools.js';
 
 const RUN_LAMP = { starting: 'waiting', running: 'working', done: 'done', failed: 'attention', stopped: 'ended' };
@@ -289,13 +290,14 @@ function evidenceGateSection(run, flow) {
     <p class="gate-lead">${drift
       ? html`The reviewer was given snapshot <span class="mono">${g.snapshotId}</span>, but ${F.plural(changed.length, 'file')} in the workspace ${changed.length === 1 ? 'differs' : 'differ'} from it now. The review and its snapshot are kept exactly as submitted. Accept to continue with the review as it stands, or ask for a re-review on a fresh snapshot.`
       : html`The review could not be compared with its snapshot${g.snapshotId ? html` <span class="mono">${g.snapshotId}</span>` : ''}: ${v.error || 'unknown reason'}. The review is kept as submitted. Accept to continue with it as it stands, or ask for a re-review on a fresh snapshot.`}</p>
-    ${changed.length ? html`<ul class="evidence-changes">${changed.map((c) => html`<li><span class="mono">${c.path}</span> <span class="dim">${c.change}</span></li>`)}</ul>` : ''}
+    ${changed.length ? html`<ul class="evidence-changes">${changed.map((c) => html`<li>${g.snapshotId ? html`<button type="button" class="linkbtn mono" data-act="rv-open-snapshot" data-id="${run.id}" data-snapshot="${g.snapshotId}" data-path="${c.path}" title="Open the snapshot at this file">${c.path}</button>` : html`<span class="mono">${c.path}</span>`} <span class="dim">${c.change}</span></li>`)}</ul>` : ''}
+    ${g.snapshotId ? html`<p class="dim">${btn('Open the reviewed snapshot', { act: 'rv-open-snapshot', data: { id: run.id, snapshot: g.snapshotId }, size: 'sm', variant: 'ghost', ic: 'code' })} <span>what the reviewer was given, with the review's findings</span></p>` : ''}
     <label class="field"><span class="field-label">Note (optional)</span><textarea class="input" rows="2" aria-label="Note (optional)" maxlength="4000" data-bind="${`ui.runs.evidence.${run.id}`}">${note}</textarea></label>
     <div class="run-actions gate-actions">
       ${btn('Accept and continue', { act: 'gate-accept', data: { id: run.id }, variant: 'primary', size: 'sm', busyKey: `gate:${run.id}`, title: 'Continue with the review as submitted; the warning and the snapshot stay in the run' })}
       ${btn('Re-review', { act: 'gate-rereview', data: { id: run.id }, size: 'sm', busyKey: `gate:${run.id}`, title: 'Take a new snapshot and ask the reviewer again (counts as a review round)' })}
     </div>
-  </section>`;
+  </section>${reviewOpenSection(run)}`;
 }
 
 const sevChip = (s) => html`<span class="${cls('chip', `chip-sev-${s || 'nit'}`)}">${s || '?'}</span>`;
@@ -330,7 +332,10 @@ export function gateDraft(run) {
   let d = all[run.id];
   if (!d || d.since !== g.since) {
     d?.context?.controller?.abort();
-    d = all[run.id] = { selected: g.review.items?.[0]?.id || null, editing: {}, contextView: 'source', since: g.since, note: '', summary: g.review.summary || '', items: F.arr(g.review.items).map((it) => ({ ...it, lines: Array.isArray(it.lines) ? it.lines.join('-') : '', dropped: false })) };
+    if (d) detachDraft(run.id, d); // the earlier pause's draft: none of its saves or retries fire any more
+    d = all[run.id] = { selected: g.review.items?.[0]?.id || null, editing: {}, since: g.since, note: '', summary: g.review.summary || '', items: F.arr(g.review.items).map((it) => ({ ...it, lines: Array.isArray(it.lines) ? it.lines.join('-') : '', dropped: false })) };
+    d.baseIds = d.items.map((it) => it.id); // the reviewer's own items: a stored draft can drop owner-added ones, never these
+    attachDraft(run.id, d, { key: draftKeyOf(run) }); // the hub's stored copy (another tab, an earlier visit) replaces this fresh one when it arrives
   }
   return d;
 }
@@ -359,17 +364,20 @@ function gateSection(run, flow) {
   const b = `ui.runs.gate.${run.id}`;
   const tip = helpTip(`review-${run.id}`, "Amend or drop findings, add your own, then pass them on. The next role sees the kept findings; the original review and owner edits stay in the run.", { label: 'review actions' });
   const verdict = String(g.review.verdict || '').replace('_', ' ');
-  return html`<section class="gate">
+  const blocked = d.conflict ? 'Resolve the draft conflict (Use theirs / Keep mine) first' : d.loadError ? `The saved draft could not be loaded (${d.loadError}); retry before deciding` : !d.loaded ? 'Loading the saved draft…' : null;
+  return html`<section class="gate" data-ws="gate">
     ${secHead('Your review', { level: 3, meta: html`${sessionChip(g.sessionId)} said <strong>${verdict}</strong> on <strong>${step?.label || g.step}</strong> · ${timeAgo(g.since)} ${tip.button}${tip.text}` })}
     <label class="field"><span class="field-label">Summary</span><textarea class="input" rows="2" aria-label="Summary" data-bind="${`${b}.summary`}">${d.summary}</textarea></label>
     <div class="review-workspace"><div class="review-findings">
+    ${findingsToolbar(run, d)}
     <ol class="gate-items">${d.items.map((it, i) => {
+      if (!visibleFinding(d, it)) return '';
       const fields = `${b}.items.${i}`, editing = d.editing[it.id];
-      const action = (act, label) => html`<button type="button" class="btn btn-sm ${act === 'gate-select' && d.selected === it.id ? 'btn-primary' : 'btn-ghost'}" data-act="${act}" data-id="${run.id}" data-item="${it.id}"${act === 'gate-select' ? raw(` aria-pressed="${d.selected === it.id}"`) : ''}${act === 'gate-edit' ? raw(` aria-expanded="${!!editing}"`) : ''}>${label}</button>`;
-      return html`<li class="${cls('gate-item', it.dropped && 'is-dropped', d.selected === it.id && 'is-selected')}" data-key="${it.id}" id="${domId('finding', run.id, it.id)}" tabindex="-1">
+      const action = (act, label) => html`<button type="button" class="btn btn-sm ${act === 'rv-finding' && d.selected === it.id ? 'btn-primary' : 'btn-ghost'}" data-act="${act}" data-id="${run.id}" data-item="${it.id}"${act === 'rv-finding' ? raw(` aria-pressed="${d.selected === it.id}"`) : ''}${act === 'gate-edit' ? raw(` aria-expanded="${!!editing}"`) : ''}>${label}</button>`;
+      return html`<li class="${cls('gate-item', it.dropped && 'is-dropped', d.selected === it.id && 'is-selected')}" data-key="${it.id}" id="${cardId(run, d, it.id)}" tabindex="-1">
         <div class="gate-item-head">${sevChip(it.severity)}<span class="dim">${it.kind}</span><span class="mono dim">${it.id}</span><span class="gate-keep-state">${it.dropped ? 'Dropped' : 'Kept'}</span></div>
         <h4>${it.title || 'Untitled finding'}</h4>
-        ${it.file ? html`<p class="mono gate-where">${it.file}${it.lines ? `:${it.lines}` : ''}</p>` : it.step ? html`<p class="dim">Step ${it.step}</p>` : ''}
+        ${it.file ? html`<p class="mono gate-where">${it.file}${it.lines ? `:${it.lines}` : ''}</p>` : it.step ? html`<p class="dim">Step ${it.step}</p>` : html`<p class="dim gate-where">No file location</p>`}
         ${!editing ? html`${it.detail ? html`<div class="md art-detail">${raw(md(String(it.detail)))}</div>` : ''}${it.suggestion ? html`<p class="art-sugg"><span class="dim">Suggestion:</span> ${it.suggestion}</p>` : ''}` : html`
           <div class="gate-item-head">
             <label class="field"><span class="field-label">Severity</span><select class="input input-sm" data-bind="${fields}.severity">${SEVERITIES.map((v) => html`<option value="${v}"${v === it.severity ? ' selected' : ''}>${v}</option>`)}</select></label>
@@ -380,22 +388,27 @@ function gateSection(run, flow) {
           <label class="field"><span class="field-label">Lines</span><input class="input" data-bind="${fields}.lines" value="${it.lines || ''}" placeholder="12 or 12-18"></label>
           <label class="field"><span class="field-label">Detail</span><textarea class="input" rows="3" aria-label="Detail" data-bind="${fields}.detail">${it.detail || ''}</textarea></label>
           <label class="field"><span class="field-label">Suggestion</span><textarea class="input" rows="2" aria-label="Suggestion" data-bind="${fields}.suggestion">${it.suggestion || ''}</textarea></label>`}
-        <div class="gate-item-actions">${action('gate-select', 'Inspect')}${action('gate-toggle-item', it.dropped ? 'Keep' : 'Drop')}${action('gate-edit', editing ? 'Done editing' : 'Edit')}</div>
+        <div class="gate-item-actions">${action('rv-finding', 'Inspect')}${action('gate-toggle-item', it.dropped ? 'Keep' : 'Drop')}${action('gate-edit', editing ? 'Done editing' : 'Edit')}</div>
       </li>`;
     })}</ol>
     ${d.items.length ? '' : html`<p class="dim">No findings in this review.</p>`}
     <div class="gate-tools">${btn('Add an item', { act: 'gate-add-item', data: { id: run.id }, ic: 'plus', size: 'sm' })}<span class="dim">${kept} kept · ${d.items.length - kept} dropped</span></div>
-    </div>${reviewSource(run, d)}</div>
+    </div>${reviewWorkspace(run, d)}</div>
     <label class="field"><span class="field-label">Note to the next role (optional)</span><textarea class="input" rows="2" aria-label="Note to the next role (optional)" data-bind="${`${b}.note`}" placeholder="Context, priorities, what to skip…">${d.note}</textarea></label>
     <div class="run-actions gate-actions">
-      ${btn(`Pass on → ${stepName(map[g.review.verdict])}`, { act: 'gate-pass', data: { id: run.id }, variant: 'primary', size: 'sm', busyKey: `gate:${run.id}` })}
-      ${map.approve ? btn(`Approve → ${stepName(map.approve)}`, { act: 'gate-approve', data: { id: run.id }, size: 'sm', busyKey: `gate:${run.id}` }) : ''}
-      ${btn('Return to reviewer', { act: 'gate-return', data: { id: run.id }, size: 'sm', busyKey: `gate:${run.id}` })}
+      ${btn(`Pass on → ${stepName(map[g.review.verdict])}`, { act: 'gate-pass', data: { id: run.id }, variant: 'primary', size: 'sm', busyKey: `gate:${run.id}`, disabled: !!blocked, title: blocked })}
+      ${map.approve ? btn(`Approve → ${stepName(map.approve)}`, { act: 'gate-approve', data: { id: run.id }, size: 'sm', busyKey: `gate:${run.id}`, disabled: !!blocked, title: blocked }) : ''}
+      ${btn('Return to reviewer', { act: 'gate-return', data: { id: run.id }, size: 'sm', busyKey: `gate:${run.id}`, disabled: !!blocked, title: blocked })}
     </div>
   </section>`;
 }
 
 /** The stored revision behind an artifact entry: its id, schema, hash and a download of the exact JSON (nothing when the entry predates revisions). */
+/** Open a recorded review in the read-only workspace: on its snapshot when one was captured, else the live folder with a "historical source unavailable" note. */
+function openReviewButton(run, e) {
+  if (!e || e.kind !== 'review') return '';
+  return btn(e.snapshotId ? 'Open review' : 'Open review (historical source unavailable)', { act: 'rv-open-review', data: { id: run.id, rev: String(e.revisionId || e.ts) }, ic: 'code', size: 'sm', variant: 'ghost', title: e.snapshotId ? `The code as reviewed: snapshot ${e.snapshotId}` : 'No snapshot was captured for this review; only the live folder can be shown' });
+}
 function revisionLine(e) {
   if (!e?.revisionId) return html`<p class="art-rev dim">Recorded before artifact revisions existed: no stored revision.</p>`;
   const href = `/api/artifacts/${enc(e.revisionId)}?download=1${apiToken ? `&token=${enc(apiToken)}` : ''}`;
@@ -413,8 +426,8 @@ function artifactsSection(run) {
     ${secHead('Artifacts', { level: 3, meta: reviews.length ? F.plural(reviews.length, 'review') : null })}
     ${a.design?.value ? html`<details class="art" open><summary>Design: ${a.design.value.title || ''}</summary>${revisionLine(a.design)}${designView(a.design.value)}</details>` : ''}
     ${a.plan?.value ? html`<details class="art" open><summary>Plan: ${a.plan.value.title || ''} <span class="dim">(${F.plural(F.arr(a.plan.value.steps).length, 'step')})</span></summary>${revisionLine(a.plan)}${planView(a.plan.value)}</details>` : ''}
-    ${last?.value ? html`<details class="art" open><summary>Review${last.subject ? ` of the ${last.subject}` : ''} round ${last.round}: <strong>${String(last.verdict || '').replace('_', ' ')}</strong> <span class="dim">(${F.plural(F.arr(last.value.items).length, 'item')})</span></summary>${revisionLine(last)}<p>${last.value.summary || ''}</p>${reviewItems(last.value.items)}</details>` : ''}
-  </section>`;
+    ${last?.value ? html`<details class="art" open><summary>Review${last.subject ? ` of the ${last.subject}` : ''} round ${last.round}: <strong>${String(last.verdict || '').replace('_', ' ')}</strong> <span class="dim">(${F.plural(F.arr(last.value.items).length, 'item')})</span></summary>${revisionLine(last)}${last.subject === 'code' || last.snapshotId ? html`<p class="art-open">${openReviewButton(run, last)}${reviews.length > 1 ? html` <span class="dim">Earlier rounds: ${reviews.slice(0, -1).map((r) => html`${openReviewButton(run, r) ? html`<button type="button" class="linkbtn" data-act="rv-open-review" data-id="${run.id}" data-rev="${String(r.revisionId || r.ts)}">round ${r.round}${r.snapshotId ? '' : ' (no snapshot)'}</button> ` : ''}`)}</span>` : ''}</p>` : ''}<p>${last.value.summary || ''}</p>${reviewItems(last.value.items)}</details>` : ''}
+  </section>${run.gate?.kind === 'evidence' ? '' : reviewOpenSection(run)}`;
 }
 
 /** One recorded check round (a turn's checks, or a retry) as a collapsed line with its counts; expanded, every result with its fate. */
@@ -1049,6 +1062,21 @@ export function renderRuns() {
 async function gateSubmit(id, action) {
   const run = runById(id); if (!run?.gate) return;
   const d = gateDraft(run); if (!d) return;
+  const labels = { pass: 'Pass on', approve: 'Approve', return: 'Return to reviewer' };
+  const busyKey = `gate:${id}`;
+  if (isBusy(busyKey)) return;
+  // The stored draft comes first: what the owner saved before (here or in another tab) is what the decision carries, so
+  // the review is serialized only once the stored copy is loaded and the pending save has landed. A conflict, or a copy
+  // that could not be loaded, stops the decision here; a failed save is said, and the decision carries the draft itself.
+  setBusy(busyKey, true); invalidate();
+  let flushed;
+  try { flushed = await dropDraft(id, d); } finally { setBusy(busyKey, false); }
+  if (!flushed.ok) {
+    toast(flushed.reason === 'conflict' ? 'This review was edited elsewhere. Choose Use theirs or Keep mine before deciding.' : `The saved draft could not be loaded (${flushed.error}). Retry, then decide.`, { kind: 'error', title: labels[action] });
+    invalidate(); return;
+  }
+  if (flushed.warning) toast(flushed.warning, { kind: 'attn', title: labels[action] });
+  if (st.ui.runs.gate[id] !== d || d.conflict) { invalidate(); return; } // the pause moved on, or a conflict arrived, while the draft was flushed
   let items;
   try { items = d.items.map(({ dropped, lines, ...it }) => {
     const original = run.gate.review.items.find((o) => o.id === it.id);
@@ -1063,11 +1091,11 @@ async function gateSubmit(id, action) {
   }); }
   catch (err) { toast(err.message, { kind: 'error', title: 'Review location' }); return; }
   const review = { ...run.gate.review, summary: d.summary, items };
-  const labels = { pass: 'Pass on', approve: 'Approve', return: 'Return to reviewer' };
-  const r = await attempt(labels[action], () => api(`/api/runs/${enc(id)}/gate`, { method: 'POST', body: { action, review, note: d.note, since: d.since } }), { busy: `gate:${id}`, ok: action === 'return' ? 'Returned to the reviewer' : 'Passed on' });
+  const r = await attempt(labels[action], () => api(`/api/runs/${enc(id)}/gate`, { method: 'POST', body: { action, review, note: d.note, since: d.since } }), { busy: busyKey, ok: action === 'return' ? 'Returned to the reviewer' : 'Passed on' });
   if (r.ok) {
+    detachDraft(id, d); // decided: the stored draft is history now, and nothing typed meanwhile is saved over it
     // A fast reply may already have opened a new pause while this request was in flight.
-    if (st.ui.runs.gate[id] === d) { d.context?.controller?.abort(); delete st.ui.runs.gate[id]; }
+    if (st.ui.runs.gate[id] === d) delete st.ui.runs.gate[id];
     if (r.value?.id === id) {
       const cur = st.runDetails[id] || (st.runDetails[id] = { data: null, loading: false, error: null });
       if (!cur.data?.gate || cur.data.gate.since === d.since) cur.data = { ...(cur.data || {}), ...r.value };
@@ -1225,34 +1253,19 @@ export const runsActions = {
     const run = runById(el.dataset.id); if (!run?.gate) return;
     const d = gateDraft(run); if (!d) return;
     let n = d.items.length + 1; while (d.items.some((it) => it.id === `o${n}`)) n++;
-    const id = `o${n}`; d.selected = id; d.editing[id] = true; d.sourceFile = null;
+    const id = `o${n}`; d.selected = id; d.editing[id] = true;
     d.items.push({ id, severity: 'minor', kind: 'other', file: '', lines: '', step: null, title: '', detail: '', suggestion: '', dropped: false });
+    noteDraftEdit(el.dataset.id, d);
     invalidate();
   },
-  'gate-select': (el) => {
-    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.selected = el.dataset.item; d.sourceFile = null; d.contextView = 'source'; d.diffAll = false;
-    if (window.matchMedia('(max-width: 1100px)').matches) st.ui.focus = `#review-source-${el.dataset.id}`;
-    invalidate();
-  },
-  'review-back': (el) => { const d = gateDraft(runById(el.dataset.id)); if (!d) return; st.ui.focus = `#${domId('finding', el.dataset.id, d.selected)}`; invalidate(); },
+  'gate-select': (el) => { const run = runById(el.dataset.id); const d = gateDraft(run); if (!d) return; selectFinding(run, d, el.dataset.item); },
   'gate-toggle-item': (el) => {
-    const d = gateDraft(runById(el.dataset.id)); if (!d) return; const it = d.items.find((it) => it.id === el.dataset.item); if (!it) return; it.dropped = !it.dropped; invalidate();
+    const d = gateDraft(runById(el.dataset.id)); if (!d) return; const it = d.items.find((it) => it.id === el.dataset.item); if (!it) return; it.dropped = !it.dropped; noteDraftEdit(el.dataset.id, d); invalidate();
   },
   'gate-edit': (el) => {
-    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.editing[el.dataset.item] = !d.editing[el.dataset.item]; invalidate();
+    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.editing[el.dataset.item] = !d.editing[el.dataset.item]; if (!d.editing[el.dataset.item]) noteDraftEdit(el.dataset.id, d); invalidate();
   },
-  'review-view': (el) => {
-    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.contextView = el.dataset.v; invalidate();
-  },
-  'review-diff-scope': (el) => {
-    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.diffAll = el.dataset.v === 'all'; invalidate();
-  },
-  'review-refresh': (el) => {
-    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.context?.controller?.abort(); d.context = null; invalidate();
-  },
-  'review-file': (el) => {
-    const d = gateDraft(runById(el.dataset.id)); if (!d) return; d.contextView = 'source'; d.sourceFile = el.dataset.file; invalidate();
-  },
+  ...reviewActions,
   'gate-pass': (el) => gateSubmit(el.dataset.id, 'pass'),
   'gate-approve': (el) => gateSubmit(el.dataset.id, 'approve'),
   'gate-return': (el) => gateSubmit(el.dataset.id, 'return'),

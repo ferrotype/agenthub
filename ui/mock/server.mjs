@@ -1185,6 +1185,16 @@ async function route(req, res, url) {
     return send(res, 200, { ...meta, path: url.searchParams.get('path'), from, to, start, end, total: end + 10, truncated: false,
       lines: Array.from({ length: end - start + 1 }, (_, i) => ({ n: start + i, text: start + i === from ? '  mailbox.post(event); // mock source' : '  // mock context', hit: start + i >= from && start + i <= to })) });
   }
+  // the owner's review draft (docs/api.md: Review workspace): kept in memory, with the same revision rule as the hub
+  if ((m = p.match(/^\/api\/runs\/([^/]+)\/review-draft$/)) && (M === 'GET' || M === 'PUT')) {
+    const run = getRun(m[1]); const drafts = run.reviewDrafts || (run.reviewDrafts = new Map());
+    if (M === 'GET') { const key = url.searchParams.get('key') || ''; return send(res, 200, drafts.get(key) || { key, rev: 0, data: null, client: null, updatedAt: null }); }
+    const body = await readJson(req); const cur = drafts.get(body.key);
+    if ((cur?.rev || 0) !== (Number(body.rev) || 0)) return send(res, 409, { error: `the draft was changed since revision ${body.rev}`, code: 'draft_conflict', current: cur || { key: body.key, rev: 0, data: null, client: null, updatedAt: null } });
+    const next = { key: body.key, rev: (cur?.rev || 0) + 1, data: body.data, client: body.client || null, updatedAt: Date.now() };
+    drafts.set(body.key, next); return send(res, 200, { key: next.key, rev: next.rev, updatedAt: next.updatedAt });
+  }
+  if ((m = p.match(/^\/api\/runs\/([^/]+)\/snapshots$/)) && M === 'GET') { getRun(m[1]); return send(res, 200, { items: [], workspaces: null }); }
   if ((m = p.match(/^\/api\/runs\/([^/]+)\/task-summary$/)) && M === 'POST') { const body = await readJson(req); return send(res, 200, requestTaskSummary(getRun(m[1]), !!body.retry)); }
   if ((m = p.match(/^\/api\/runs\/([^/]+)\/title$/)) && M === 'POST') { const r = renameRun(getRun(m[1]), await readJson(req)); return send(res, r.status, r.body); }
   if ((m = p.match(/^\/api\/runs\/([^/]+)\/title\/generate$/)) && M === 'POST') {

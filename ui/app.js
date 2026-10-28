@@ -4,6 +4,8 @@
  */
 import { html, raw, cls } from './lib/html.js';
 import { morph, markRendered } from './lib/morph.js';
+import { reviewKeydown, reviewAfterRender } from './views/review-workspace.js';
+import { noteDraftEditByPath } from './lib/review.js';
 import { icon } from './lib/icons.js';
 import * as F from './lib/format.js';
 import { st, invalidate, setRenderer, setPath, savePref, saveTheme, dismissToast, runById } from './lib/store.js';
@@ -227,6 +229,7 @@ function afterRender() {
   if (log && st.ui.log.follow) log.scrollTop = log.scrollHeight;
   const on = document.querySelector('.pal-item.is-on');
   if (on) on.scrollIntoView({ block: 'nearest' });
+  reviewAfterRender(); // the review workspace: scroll to a finding, load patches that came into view, the rail's grip
   ensureRouteData();
 }
 
@@ -326,6 +329,7 @@ function onBind(e) {
   else v = el.value;
   setPath(st, el.dataset.bind, v, el.dataset.bindKey ?? null);
   markRendered(el);
+  if (el.dataset.bind.startsWith('ui.runs.gate.')) noteDraftEditByPath(el.dataset.bind); // an owner's review edit is saved on the hub
   if (el.dataset.persist === 'sessions') persistSessionFilters();
   if (el.dataset.persist === 'showTools') savePref('showTools', !!st.ui.conv.showTools);
   if (el.dataset.persist === 'showEvents') savePref('showEvents', !!st.ui.conv.showEvents);
@@ -378,6 +382,7 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (st.ui.dialog) return;
+  if (reviewKeydown(e)) return;
   if (runTabsKey(e)) return;
   // Enter / Space on focusable rows and cards that act like links
   if ((k === 'Enter' || k === ' ') && e.target.matches?.('[data-act][tabindex]') && !/^(A|BUTTON|INPUT|TEXTAREA|SELECT|SUMMARY)$/.test(e.target.tagName)) {

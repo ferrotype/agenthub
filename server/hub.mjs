@@ -22,6 +22,7 @@ import { FlowEngine, SCHEMAS } from './flows.mjs';
 import { Artifacts } from './artifacts.mjs';
 import { RoleIdentity, PROTOCOL as MCP_PROTOCOL, OPERATIONS as MCP_OPERATIONS } from './mcp.mjs';
 import { Snapshots } from './snapshots.mjs';
+import { ReviewDrafts } from './review-drafts.mjs';
 import { Brain } from './brain.mjs';
 import { LLM } from './llm.mjs';
 import { MessageSummaries } from './summaries.mjs';
@@ -145,6 +146,7 @@ class Hub {
     this.artifacts = new Artifacts(this, SCHEMAS); // immutable plan / review / design revisions (server/artifacts.mjs)
     this.mcp = new RoleIdentity(this, { home: HOME, enrollTtlMs: Number(env('ENROLL_SECONDS', 900)) * 1000 }); // MCP role identity: credential, enrollment, handles, probes (server/mcp.mjs)
     this.snapshots = new Snapshots(this, { home: HOME }); // review evidence: workspace baselines, immutable snapshots and their blobs (server/snapshots.mjs)
+    this.reviewDrafts = new ReviewDrafts(this); // the owner's working copy at a review pause, kept across reloads and tabs (server/review-drafts.mjs)
     this.flows = new FlowEngine(this, this.brain, {
       userDir: path.join(HOME, 'flows'),
       // Launched sessions use this checkout's hook client: it forwards AGENTHUB_LAUNCH_ID, an older installed copy may not.
@@ -1321,6 +1323,18 @@ const server = http.createServer(async (req, res) => {
       ownRun(meta.runId);
       const r = hub.snapshots[m[2]](m[1], url.searchParams);
       return send(res, r.status, r.body);
+    }
+    // ---- the owner's review draft (docs/api.md: Review workspace): read by key, saved with the revision it was based on
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/review-draft$/)) && (req.method === 'GET' || req.method === 'PUT')) {
+      const row = hub.db.runRow(m[1]);
+      if (!row || row.deleted_at) return send(res, 404, { error: 'unknown run' }); // a deleted run takes no more drafts (its stored ones stay in state.db)
+      if (req.method === 'GET') return send(res, 200, hub.reviewDrafts.get(m[1], url.searchParams.get('key')));
+      const DRAFT_BODY_MAX = 4 * 1024 * 1024;
+      // A body the header already says is too large is refused with a 413 the client can read: the request is drained, not cut (a cut socket reads as a network error, not an answer).
+      if (Number(req.headers['content-length'] || 0) > DRAFT_BODY_MAX) { req.resume(); return send(res, 413, { error: `the draft is larger than the hub accepts (${DRAFT_BODY_MAX} bytes of JSON)`, code: 'too_large', limit: DRAFT_BODY_MAX }); }
+      let body;
+      try { body = await json(req, DRAFT_BODY_MAX); } catch (err) { if (/body too large/.test(err.message)) return send(res, 413, { error: `the draft is larger than the hub accepts (${DRAFT_BODY_MAX} bytes of JSON)`, code: 'too_large', limit: DRAFT_BODY_MAX }); throw err; }
+      return send(res, 200, hub.reviewDrafts.save(m[1], body));
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/snapshots$/)) && req.method === 'GET') {
       if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });

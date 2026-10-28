@@ -108,8 +108,14 @@ const MIGRATIONS = [
    CREATE TABLE blob_refs (ref TEXT NOT NULL, hash TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (ref, hash));
    CREATE INDEX blob_refs_hash ON blob_refs(hash);
    ALTER TABLE step_executions ADD COLUMN evidence TEXT;`,
+  // 8: the owner's review drafts (docs/api.md: Review workspace): one per run and review revision, saved with a
+  //    revision counter so two tabs never overwrite each other unknowingly
+  `CREATE TABLE review_drafts (
+     run_id TEXT NOT NULL REFERENCES runs(id), key TEXT NOT NULL, rev INTEGER NOT NULL, data TEXT NOT NULL, client TEXT, updated_at INTEGER NOT NULL,
+     PRIMARY KEY (run_id, key));`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
+export const MIGRATION_SQL = MIGRATIONS; // read by the upgrade tests, which build older databases from the first migrations
 const LISTING_META_CHARS = 4000;
 const ARTIFACT_META = 'id, run_id, execution_id, step, role, session_id, kind, schema, hash, bytes, summary, parent_id, source, message_id, idempotency_key, audit, created_at';
 const SNAPSHOT_META = 'id, run_id, execution_id, role, session_id, workspace_id, path, kind, state, files, bytes, created_at';
@@ -233,6 +239,9 @@ export class Db {
       snRun: q(`SELECT ${SNAPSHOT_META} FROM workspace_snapshots WHERE run_id = ? ORDER BY created_at, rowid`),
       brInsert: q('INSERT OR IGNORE INTO blob_refs (ref, hash, bytes) VALUES (?, ?, ?)'),
       brAll: q('SELECT DISTINCT hash FROM blob_refs'),
+      rdGet: q('SELECT * FROM review_drafts WHERE run_id = ? AND key = ?'),
+      rdInsert: q('INSERT OR IGNORE INTO review_drafts (run_id, key, rev, data, client, updated_at) VALUES (?, ?, 1, ?, ?, ?)'),
+      rdUpdate: q('UPDATE review_drafts SET rev = rev + 1, data = ?, client = ?, updated_at = ? WHERE run_id = ? AND key = ? AND rev = ?'),
     };
     this.sessionRunsDirty = true; this.sessionRunsCache = new Map();
     this.lastSummaryAt = this.q.sumMaxUpdated.get().t || 0;
@@ -624,6 +633,13 @@ export class Db {
     const s = { id: r.id, runId: r.run_id, executionId: r.execution_id, role: r.role, sessionId: r.session_id, workspaceId: r.workspace_id, path: r.path, kind: r.kind, state: r.state, files: r.files, bytes: r.bytes, createdAt: r.created_at };
     if (r.manifest !== undefined) s.manifest = parse(r.manifest, { files: [] });
     return s;
+  }
+  // ------------------------------------------------------------ owner review drafts
+  reviewDraft(runId, key) { const r = this.q.rdGet.get(runId, key); return r ? { key: r.key, rev: r.rev, data: parse(r.data), client: r.client, updatedAt: r.updated_at } : null; }
+  /** Compare-and-swap: the draft moves to rev + 1 only when `rev` is its current revision (0: no draft yet). Returns true when this call wrote it. */
+  saveReviewDraft(runId, key, { rev, data, client = null, at = Date.now() }) {
+    const r = rev === 0 ? this.q.rdInsert.run(runId, key, data, n(client), at) : this.q.rdUpdate.run(data, n(client), at, runId, key, rev);
+    return Number(r.changes) > 0;
   }
   /** `ref` (a snapshot id, or baseline:<run>:<workspace>) keeps the blob `hash` alive. */
   addBlobRef(ref, hash, bytes) { this.q.brInsert.run(String(ref), String(hash), Number(bytes) || 0); }

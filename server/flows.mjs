@@ -589,20 +589,23 @@ export class FlowEngine {
    * A validated artifact from this turn's message: stored as an immutable revision (the archived message is its
    * provenance; server/artifacts.mjs) and recorded on the run. Without a database the run keeps the value alone.
    */
-  storeArtifact(run, step, session, kind, value, { executionId = null, messageId = null } = {}) {
+  storeArtifact(run, step, session, kind, value, { executionId = null, messageId = null, execution = null } = {}) {
     let rev = null;
     if (this.hub.artifacts && this.hub.db) {
       try { rev = this.hub.artifacts.publish(run, { schema: value.schema, content: value, executionId, step: step.id, role: this.roleOf(run, session.id), sessionId: session.id, source: 'message', messageId }); }
       catch (err) { this.hub.log(`run ${run.id}: the ${kind} of "${step.id}" could not be stored as a revision: ${err.message}`); }
     }
-    return this.recordArtifact(run, step, session, kind, value, rev);
+    return this.recordArtifact(run, step, session, kind, value, rev, { execution });
   }
 
-  /** Record an artifact on the run (plans and designs replace, reviews accumulate) and in the history; `rev` is its stored revision when there is one. */
-  recordArtifact(run, step, session, kind, value, rev = null) {
+  /** Record an artifact on the run (plans and designs replace, reviews accumulate) and in the history; `rev` is its stored revision when there is one; `execution` the visit that produced it. */
+  recordArtifact(run, step, session, kind, value, rev = null, { execution = null } = {}) {
     run.artifacts ||= { plan: null, design: null, reviews: [] };
     const ids = rev ? { revisionId: rev.id, hash: rev.hash, bytes: rev.bytes, executionId: rev.executionId || null } : {};
-    const entry = { kind, step: step.id, role: this.roleOf(run, session.id), sessionId: session.id, round: run.visits[step.id] || 0, ts: Date.now(), ...ids, value };
+    // A review keeps the id of the snapshot it was given (docs/api.md: Review evidence), so it can be reopened on that code later:
+    // the evidence of the execution that produced it (the run may have moved to another visit while a slow check ran).
+    const ev = kind === 'review' ? (execution || this.currentExecution(run))?.evidence : null;
+    const entry = { kind, step: step.id, role: this.roleOf(run, session.id), sessionId: session.id, round: run.visits[step.id] || 0, ts: Date.now(), ...ids, ...(ev ? { snapshotId: ev.snapshotId || null, evidenceState: ev.state } : {}), value };
     if (kind === 'review') { run.artifacts.reviews.push({ ...entry, subject: value.subject || null, verdict: value.verdict, items: Array.isArray(value.items) ? value.items.length : 0 }); if (run.artifacts.reviews.length > 50) run.artifacts.reviews.splice(0, run.artifacts.reviews.length - 50); }
     else run.artifacts[kind] = entry;
     run.lastArtifact = { kind, step: step.id, ...(rev ? { revisionId: rev.id } : {}), value };
@@ -1019,6 +1022,8 @@ export class FlowEngine {
         if (this.genOf(run) !== gen || run.status !== 'running') return null;
         const started = x.effects.checksStartedAt;
         if (!started) this.saveEffects(run, x, { checksStartedAt: Date.now() });
+        // An evidence step reached its answer without a capture outcome (a row from before snapshots, a lost capture): a gap to show, never a pass; recorded before the checks record the review.
+        if (step.evidence && !x.evidence && this.hub.snapshots) this.setEvidence(run, x, { role: step.evidence.role, sessionId: run.bindings[step.evidence.role] || null, state: 'failed', error: 'no snapshot was recorded for this review (the step was entered without a capture outcome)', snapshotId: null, handoff: { fromStep: null, fromSession: null, message: '', checksText: '' } });
         const interrupted = recovered && started ? 'the hub restarted while this check was running: its result is unknown (run it again from the Checks tab if it matters)' : null;
         const res = await this.runChecks(run, step, message, session, { basis: x.completion.at, artifactId: x.completion.artifactId || null, execution: x, interrupted });
         this.recordChecks(run, step, res, { sessionId: sid, execution: x.id });
@@ -1790,7 +1795,7 @@ export class FlowEngine {
               const errs = [...validateArtifact(schema, rev.content), ...consistency(schema.kind, rev.content)];
               res.artifact = rev.id;
               if (errs.length) { res.pass = false; res.detail = `${def.schema} (artifact ${rev.id}): ${errs.length} problem(s)\n${errs.map((e) => `${e.path}: ${e.message}`).join('\n')}`; }
-              else { res.pass = true; if (!retry) this.recordArtifact(run, step, session, schema.kind, rev.content, rev); res.detail = `${def.schema} ok (artifact ${rev.id})${schema.kind === 'review' ? ` — ${rev.content.verdict}, ${(rev.content.items || []).length} item(s)` : schema.kind === 'plan' ? ` — ${(rev.content.steps || []).length} step(s)` : ''}`; }
+              else { res.pass = true; if (!retry) this.recordArtifact(run, step, session, schema.kind, rev.content, rev, { execution }); res.detail = `${def.schema} ok (artifact ${rev.id})${schema.kind === 'review' ? ` — ${rev.content.verdict}, ${(rev.content.items || []).length} item(s)` : schema.kind === 'plan' ? ` — ${(rev.content.steps || []).length} step(s)` : ''}`; }
             }
           } else if (!ex) {
             if (def.strict === false) { res.skipped = true; res.lenient = true; res.detail = `no \`\`\`json block in the message (lenient: not required)`; }
@@ -1802,7 +1807,7 @@ export class FlowEngine {
             if (errs.length) { res.pass = false; res.detail = `${def.schema}: ${errs.length} problem(s)\n${errs.map((e) => `${e.path}: ${e.message}`).join('\n')}`; }
             else {
               res.pass = true;
-              if (!retry) { const entry = this.storeArtifact(run, step, session, schema.kind, ex.value, { executionId: execution?.id || null, messageId: execution?.completion?.messageId ?? null }); if (entry.revisionId) res.artifact = entry.revisionId; }
+              if (!retry) { const entry = this.storeArtifact(run, step, session, schema.kind, ex.value, { executionId: execution?.id || null, messageId: execution?.completion?.messageId ?? null, execution }); if (entry.revisionId) res.artifact = entry.revisionId; }
               res.detail = `${def.schema} ok${res.artifact ? ` (artifact ${res.artifact})` : ''}${schema.kind === 'review' ? ` — ${ex.value.verdict}, ${(ex.value.items || []).length} item(s)` : schema.kind === 'plan' ? ` — ${(ex.value.steps || []).length} step(s)` : ''}`;
             }
           }

@@ -19,6 +19,8 @@ let browser;
 before(async () => { if (available) browser = await chromium.launch({ headless: true }); });
 after(async () => { await Promise.race([browser?.close(), sleep(5000)]).catch(() => {}); });
 
+/** Remove a hub's temp home; a child the hub spawned (gh writing its state file) can still be finishing when the hub has stopped, so this retries. */
+const rmrf = (p) => { for (let i = 0; ; i += 1) { try { fs.rmSync(p, { recursive: true, force: true }); return; } catch (err) { if (i >= 10) throw err; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); } } };
 const git = (dir, ...args) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: dir, stdio: 'pipe' }).toString().trim();
 const write = (dir, rel, content) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), content); };
 const runOf = (st, id) => st.runs.find((x) => x.id === id);
@@ -201,7 +203,7 @@ test('workspace at a pause: reviewed revision, rail, filters, split and whitespa
     const after = (await H.api(`/api/runs/${run.id}`)).body;
     assert.equal(after.step, 'fix'); assert.equal(after.artifacts.reviews.at(-1).value.summary, 'Owner summary'); assert.equal(after.artifacts.reviews.at(-1).edits.removed, 1);
     assert.ok((await draftOf(H, run)).body.rev >= 1, 'the draft is kept');
-  } finally { await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); }
+  } finally { await H.stop(); rmrf(H.tmp); }
 });
 
 test('two tabs on one review: a stale save is a conflict to resolve, never an overwrite', { skip: skipNote, timeout: 120000 }, async () => {
@@ -246,7 +248,7 @@ test('two tabs on one review: a stale save is a conflict to resolve, never an ov
       } finally { await B.close().catch(() => {}); }
       assert.deepEqual(errorsB, []);
     });
-  } finally { await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); }
+  } finally { await H.stop(); rmrf(H.tmp); }
 });
 
 test('a hub restart does not erase what the owner typed; a new pause starts a fresh draft', { skip: skipNote, timeout: 120000 }, async () => {
@@ -286,7 +288,7 @@ test('a hub restart does not erase what the owner typed; a new pause starts a fr
       assert.equal(await page.locator('.rv[data-ws="gate"]').getByRole('button', { name: 'Reviewed revision' }).getAttribute('aria-pressed'), 'true');
       assert.equal(await page.locator('.rv-draft').count(), 1, 'the opened review has no draft status: nothing to decide there');
     });
-  } finally { await H.stop(); fs.rmSync(home, { recursive: true, force: true }); }
+  } finally { await H.stop(); rmrf(home); }
 });
 
 test('a finished review reopens read-only on its snapshot after later commits and the folder\'s removal; a review without a snapshot says historical source unavailable', { skip: skipNote, timeout: 150000 }, async () => {
@@ -318,6 +320,21 @@ test('a finished review reopens read-only on its snapshot after later commits an
       assert.match(await fileSection(page, 'src/app.js').innerText(), /line12 = "changed"/); assert.doesNotMatch(await fileSection(page, 'src/app.js').innerText(), /rewritten after/);
       await open.getByRole('button', { name: 'Inspect' }).click(); await page.locator(`#rva-${run.id}-open-r1.is-on`).waitFor();
       assert.equal(await open.locator('.gate-item button', { hasText: /^(Drop|Edit)$/ }).count(), 0, 'read-only: no decisions');
+      // viewed marks persist under the review's own key, the one made while the first save was still in flight included (Close flushes it)
+      let holdFirst = true; let heldHit = false; let release; const held = new Promise((r) => { release = r; });
+      const draftPut = (u) => /\/review-draft$/.test(u.pathname);
+      await page.route(draftPut, async (route) => { if (route.request().method() === 'PUT' && holdFirst) { holdFirst = false; heldHit = true; await held; } await route.continue(); });
+      await fileSection(page, 'src/app.js').locator('.rv-viewed input').check();
+      for (let i = 0; i < 100 && !heldHit; i += 1) await sleep(50); assert.ok(heldHit, 'the first save went out');
+      await fileSection(page, 'docs/new.md').locator('.rv-viewed input').check();
+      await open.getByRole('button', { name: 'Close', exact: true }).click(); await page.locator('.rv-open').waitFor({ state: 'detached' });
+      release();
+      const reviewKey = `review:${(await H.api(`/api/runs/${run.id}`)).body.artifacts.reviews.at(-1).revisionId}`;
+      let storedViewed; for (let i = 0; i < 100; i += 1) { storedViewed = (await H.api(`/api/runs/${run.id}/review-draft?key=${encodeURIComponent(reviewKey)}`)).body.data?.viewed; if (storedViewed?.['src/app.js'] && storedViewed?.['docs/new.md']) break; await sleep(100); }
+      assert.deepEqual(Object.keys(storedViewed || {}).sort(), ['docs/new.md', 'src/app.js'], 'both marks reached the hub');
+      await page.unroute(draftPut);
+      await page.getByRole('button', { name: 'Open review', exact: true }).click(); await open.waitFor();
+      await open.locator('.rv-viewed-count', { hasText: '2 of 8 viewed' }).waitFor();
       await page.getByRole('button', { name: 'Live workspace' }).click();
       await page.locator('.rv .err-text').waitFor();
       assert.match(await page.locator('.rv .err-text').innerText(), /gone|not a directory/);
@@ -332,7 +349,7 @@ test('a finished review reopens read-only on its snapshot after later commits an
       await page.locator('.rv-ident-live summary').waitFor();
       assert.match(await page.locator('.rv-ident-live summary').innerText(), /Live workspace · legacy/);
     });
-  } finally { await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); }
+  } finally { await H.stop(); rmrf(H.tmp); }
 });
 
 test('a large change: sections past the first ten start folded, patches load as they come into view, a long patch is read by page', { skip: skipNote, timeout: 150000 }, async () => {
@@ -375,7 +392,7 @@ test('a large change: sections past the first ten start folded, patches load as 
       await card(page, 'r1').getByRole('button', { name: 'Inspect' }).click();
       await page.locator(`#rva-${run.id}-gate-r1`).waitFor({ timeout: 20000 });
     });
-  } finally { await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); }
+  } finally { await H.stop(); rmrf(H.tmp); }
 });
 
 test('a plan review has no code workspace but keeps its draft: two tabs still get a conflict to resolve', { skip: skipNote, timeout: 120000 }, async () => {
@@ -409,7 +426,7 @@ test('a plan review has no code workspace but keeps its draft: two tabs still ge
       } finally { await B.close().catch(() => {}); }
     });
     assert.equal((await H.api(`/api/runs/${run.id}`)).body.artifacts.reviews.at(-1).value.summary, 'A plan summary');
-  } finally { await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); }
+  } finally { await H.stop(); rmrf(H.tmp); }
 });
 
 test('the decision waits for the stored draft: Pass is held while it loads, what another tab saved goes out, and a summary typed just before is flushed first', { skip: skipNote, timeout: 120000 }, async () => {
@@ -439,7 +456,7 @@ test('the decision waits for the stored draft: Pass is held while it loads, what
     const last = after.artifacts.reviews.at(-1);
     assert.equal(last.value.summary, 'Typed just before deciding'); assert.equal(last.edits.removed, 1, 'the amendment saved elsewhere (r1 dropped) went out with the decision');
     const stored = (await draftOf(H, run)).body; assert.equal(stored.data.summary, 'Typed just before deciding'); assert.ok(stored.rev >= 2, 'the typed summary was saved before the decision');
-  } finally { await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); }
+  } finally { await H.stop(); rmrf(H.tmp); }
 });
 
 test('a finished review opened beside a pause never borrows the pause\'s snapshot; the same snapshot in both workspaces keeps its own anchors', { skip: skipNote, timeout: 150000 }, async () => {
@@ -493,5 +510,5 @@ test('a finished review opened beside a pause never borrows the pause\'s snapsho
       assert.equal(await page.locator('[id^="rva-"]').count(), 2, 'one pin per workspace, no duplicate ids');
       assert.equal(await page.evaluate(() => new Set([...document.querySelectorAll('[id]')].map((e) => e.id)).size === document.querySelectorAll('[id]').length), true, 'every id on the page is unique');
     });
-  } finally { await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); }
+  } finally { await H.stop(); rmrf(H.tmp); }
 });

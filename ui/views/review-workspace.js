@@ -14,7 +14,7 @@ import { st, invalidate, sessionById, runById, flowForRun, toast } from '../lib/
 import { btn, timeAgo } from './components.js';
 import { parsePatch, unifiedRows, pairRows, gaps as gapsOf, hunkAt, fileCounts } from '../lib/patch.js';
 import { highlightLines, languageOf } from '../lib/highlight.js';
-import { prefs, setPref, snapshotFor, patchFor, loadMorePatch, sourceFor, liveDiffFor, liveSourceFor, refreshLive, forgetRead, readToken, toggleViewed, noteDraftEdit, resolveDraftConflict, retryDraft, saveDraft, attachDraft, detachDraft, reviewKeyOf, CONTEXT_STEP, CONTEXT_MAX, PATCH_PAGE } from '../lib/review.js';
+import { prefs, setPref, snapshotFor, patchFor, loadMorePatch, sourceFor, liveDiffFor, liveSourceFor, refreshLive, forgetRead, readToken, toggleViewed, noteDraftEdit, resolveDraftConflict, retryDraft, attachDraft, flushAndDetach, reviewKeyOf, CONTEXT_STEP, CONTEXT_MAX, PATCH_PAGE } from '../lib/review.js';
 
 const OPEN_ALL_UP_TO = 20; // every file starts expanded when the change has at most this many
 const OPEN_FIRST = 10; // beyond that, only the first ones (Expand all opens the rest; their patches load as they scroll into view)
@@ -72,7 +72,7 @@ export function openReviewDraft(run, { token, artifactId = null, snapshotId = nu
   const all = st.ui.runs.reviewOpen || (st.ui.runs.reviewOpen = {});
   const cur = all[run.id];
   if (cur && cur.token === token) { if (path) { cur.draft.file = path; cur.draft.pendingPath = path; askScroll(cur.draft, fileId(run, cur.draft, path)); } invalidate(); return cur.draft; }
-  if (cur) { if (cur.draft.dirty) saveDraft(run.id, cur.draft).catch(() => {}); detachDraft(run.id, cur.draft); } // its viewed marks go out now; nothing of it fires later
+  if (cur) flushAndDetach(run.id, cur.draft).catch(() => {}); // its viewed marks, the ones still to save included, go out; nothing of it fires later
   const d = { selected: null, items: F.arr(items).map((it) => ({ ...it, lines: Array.isArray(it.lines) ? it.lines.join('-') : it.lines || '', dropped: false })), artifactId, snapshotId, step, since: null, summary: '', note: '', editing: {} };
   d.baseIds = d.items.map((it) => it.id);
   attachDraft(run.id, d, { key: reviewKeyOf(artifactId), readOnly: true });
@@ -758,7 +758,7 @@ export const reviewActions = {
   'rv-read-file': (el) => { const { run, d } = draftFor(el); if (!d) return; d.extra = { path: el.dataset.path, from: Number(el.dataset.from) || 1 }; d.notice = null; d.file = el.dataset.path; if (el.dataset.item) d.pendingAnchor = { item: el.dataset.item, path: el.dataset.path, line: Number(el.dataset.from) || 1 }; else askScroll(d, fileId(run, d, el.dataset.path)); invalidate(); },
   'rv-extra-close': (el) => { const { d } = draftFor(el); if (!d) return; if (d.file === d.extra?.path) d.file = null; d.extra = null; invalidate(); },
   'rv-blur': (el) => { el.blur(); }, // Escape in the filter (the shell runs data-escape actions)
-  'rv-close': (el) => { const o = st.ui.runs.reviewOpen?.[el.dataset.id]; if (o) { if (o.draft.dirty) saveDraft(el.dataset.id, o.draft).catch(() => {}); detachDraft(el.dataset.id, o.draft); delete st.ui.runs.reviewOpen[el.dataset.id]; invalidate(); } },
+  'rv-close': (el) => { const o = st.ui.runs.reviewOpen?.[el.dataset.id]; if (o) { flushAndDetach(el.dataset.id, o.draft).catch(() => {}); delete st.ui.runs.reviewOpen[el.dataset.id]; invalidate(); } },
   'rv-open-review': (el) => {
     const run = runById(el.dataset.id); if (!run) return;
     const rev = F.arr(run.artifacts?.reviews).find((r) => String(r.revisionId || r.ts) === el.dataset.rev);

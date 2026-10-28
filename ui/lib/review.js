@@ -175,6 +175,24 @@ export function detachDraft(runId, d) {
   const k = `${runId}:${d.key}`;
   if (timers.has(k)) { clearTimeout(timers.get(k)); timers.delete(k); }
 }
+/**
+ * The draft leaves the page with edits still to save (a finished review closed right after a viewed mark): the save in
+ * flight is awaited, what was marked meanwhile is saved after it, then the draft is detached. Bounded: a save that fails
+ * is not retried for a draft nobody can see any more.
+ */
+export async function flushAndDetach(runId, d) {
+  if (!d?.key) return;
+  const k = `${runId}:${d.key}`;
+  if (timers.has(k)) { clearTimeout(timers.get(k)); timers.delete(k); }
+  for (let i = 0; i < 3; i += 1) {
+    if (d.savePromise) await d.savePromise.catch(() => {});
+    if (!d.dirty || d.conflict || d.detached) break;
+    await saveDraft(runId, d, { retry: false }).catch(() => {});
+    if (timers.has(k)) { clearTimeout(timers.get(k)); timers.delete(k); } // the save's own reschedule: this loop does it
+    if (d.saveError) break;
+  }
+  detachDraft(runId, d);
+}
 
 async function loadDraft(runId, d) {
   try {

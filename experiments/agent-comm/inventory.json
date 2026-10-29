@@ -1,0 +1,304 @@
+{
+  "task": "agenthub-agent-comm-20261028",
+  "taskRoot": "/private/tmp/agenthub-agent-comm-20261028.z4NOTq",
+  "liveHubUsed": false,
+  "worktrees": [],
+  "flows": [],
+  "parts": [
+    "codex-transport-inventory.json",
+    "claude-transport-inventory.json",
+    "fabric-inventory.json"
+  ],
+  "ownedProcessGroups": [
+    {
+      "group": 94418,
+      "label": "direct",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 95509,
+      "label": "direct",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 96503,
+      "label": "direct",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 97332,
+      "label": "acp",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 98836,
+      "label": "acp",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 516,
+      "label": "acp",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 1803,
+      "label": "direct",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 4580,
+      "label": "sdk-direct",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 5190,
+      "label": "sdk-direct",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 5354,
+      "label": "sdk-direct",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 5928,
+      "label": "sdk-direct",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 6110,
+      "label": "sdk-direct",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 6185,
+      "label": "acp",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 8114,
+      "label": "visibility",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 8926,
+      "label": "fabric-server",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 8936,
+      "label": "codex-baseline-e86c61",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 9540,
+      "label": "claude-37aad510d5",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 9920,
+      "label": "claude-baseline-c423b2",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 9947,
+      "label": "codex-306ca0c86c",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 10398,
+      "label": "codex-listing",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 10427,
+      "label": "codex-listing",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 10442,
+      "label": "codex-restart-6150ae",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 10843,
+      "label": "claude-c22925f4bf",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 10961,
+      "label": "fabric-server",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 11093,
+      "label": "claude-restart-1daed5",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 11126,
+      "label": "codex-0f4086faae",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 11541,
+      "label": "codex-listing",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 11546,
+      "label": "fabric-server",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 11640,
+      "label": "codex-listing",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 5534,
+      "label": "fabric-server",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 5545,
+      "label": "codex-baseline-4e4a20",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 5985,
+      "label": "claude-a4c655cbb5",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 6284,
+      "label": "claude-baseline-8d2f21",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 6333,
+      "label": "codex-dd9dcd9b6b",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 6807,
+      "label": "codex-listing",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 6871,
+      "label": "codex-restart-cc8c54",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 7278,
+      "label": "claude-6f83a89f87",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 7394,
+      "label": "fabric-server",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 7502,
+      "label": "claude-restart-9d3f48",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 7538,
+      "label": "codex-dc4648c215",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 7936,
+      "label": "codex-listing",
+      "absent": true,
+      "code": "ESRCH"
+    },
+    {
+      "group": 7941,
+      "label": "fabric-server",
+      "absent": true,
+      "code": "ESRCH"
+    }
+  ],
+  "retainedFiles": [
+    "README.md",
+    "claude-transport-inventory.json",
+    "claude-transport-mcp.mjs",
+    "claude-transport-results.json",
+    "claude-transport.md",
+    "claude-transport.mjs",
+    "codex-transport-inventory.json",
+    "codex-transport-mcp.mjs",
+    "codex-transport-results.json",
+    "codex-transport.md",
+    "codex-transport.mjs",
+    "fabric-inventory.json",
+    "fabric-mcp.mjs",
+    "fabric-probe.mjs",
+    "fabric-results.json",
+    "fabric-server.mjs",
+    "resume-probe.mjs",
+    "resume-state.mjs",
+    "resume-state.test.mjs",
+    "resume-results.json",
+    "resume-inventory.json"
+  ],
+  "retainedReport": "docs/agent-comm-astra-experiment-results-2026-10-28.md",
+  "retentionReason": "Reproducible non-authoritative research evidence; no credentials or raw transcripts.",
+  "retainedCleanup": "Remove experiments/agent-comm and the dated report when this research is retired. Earlier proposal/research documents are separate.",
+  "temporaryRootRemoved": true,
+  "cleanedAt": "2026-10-28T08:03:53.461Z",
+  "followups": [
+    {
+      "task": "agenthub-agent-comm-resume-20261028",
+      "inventory": "resume-inventory.json",
+      "results": "resume-results.json",
+      "report": "docs/agent-comm-astra-resume-results-2026-10-28.md",
+      "temporaryRootRemoved": true,
+      "status": "All six latest recovery scenarios pass across three batches; five local tests pass."
+    }
+  ]
+}

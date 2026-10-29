@@ -1,0 +1,325 @@
+{
+  "task": "agenthub-agent-comm-20261028-fabric",
+  "root": "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/fabric",
+  "liveHubUsed": false,
+  "worktrees": [],
+  "flowIds": [],
+  "processes": [
+    {
+      "pid": 8926,
+      "group": 8926,
+      "label": "fabric-server",
+      "state": "verified-absent",
+      "cleanedAt": "2026-10-28T07:58:39.724Z"
+    },
+    {
+      "pid": 8936,
+      "group": 8936,
+      "label": "codex-baseline-e86c61",
+      "state": "verified-absent",
+      "cleanedAt": "2026-10-28T07:58:39.724Z"
+    },
+    {
+      "pid": 9540,
+      "group": 9540,
+      "label": "claude-37aad510d5",
+      "state": "verified-absent",
+      "cleanedAt": "2026-10-28T07:58:39.724Z"
+    },
+    {
+      "pid": 9920,
+      "group": 9920,
+      "label": "claude-baseline-c423b2",
+      "state": "verified-absent",
+      "cleanedAt": "2026-10-28T07:58:39.724Z"
+    },
+    {
+      "pid": 9947,
+      "group": 9947,
+      "label": "codex-306ca0c86c",
+      "state": "verified-absent",
+      "cleanedAt": "2026-10-28T07:58:39.724Z"
+    },
+    {
+      "pid": 10398,
+      "group": 10398,
+      "label": "codex-listing",
+      "state": "verified-absent",
+      "cleanedAt": "2026-10-28T07:58:39.723Z"
+    },
+    {
+      "pid": 10427,
+      "group": 10427,
+      "label": "codex-listing",
+      "state": "verified-absent",
+      "cleanedAt": "2026-10-28T07:58:39.723Z"
+    },
+    {
+      "pid": 10442,
+      "group": 10442,
+      "label": "codex-restart-6150ae",
+      "state": "verified-absent",
+      "cleanedAt": "2026-10-28T07:58:39.723Z"
+    },
+    {
+      "pid": 10843,
+      "group": 10843,
+      "label": "claude-c22925f4bf",
+      "state": "verified-absent",
+      "cleanedAt": "2026-10-28T07:58:39.723Z"
+    },
+    {
+      "pid": 10961,
+      "group": 10961,
+      "label": "fabric-server",
+      "state": "verified-absent",
+      "cleanedAt": "2026-10-28T07:58:39.723Z"
+    },
+    {
+      "pid": 11093,
+      "group": 11093,
+      "label": "claude-restart-1daed5",
+      "state": "verified-absent",
+      "cleanedAt": "2026-10-28T07:58:39.723Z"
+    },
+    {
+      "pid": 11126,
+      "group": 11126,
+      "label": "codex-0f4086faae",
+      "state": "verified-absent",
+      "cleanedAt": "2026-10-28T07:58:39.723Z"
+    },
+    {
+      "pid": 11541,
+      "group": 11541,
+      "label": "codex-listing",
+      "state": "verified-absent",
+      "cleanedAt": "2026-10-28T07:58:39.723Z"
+    },
+    {
+      "pid": 11546,
+      "group": 11546,
+      "label": "fabric-server",
+      "state": "verified-absent",
+      "cleanedAt": "2026-10-28T07:58:39.722Z"
+    },
+    {
+      "pid": 11640,
+      "group": 11640,
+      "label": "codex-listing",
+      "state": "verified-absent",
+      "cleanedAt": "2026-10-28T07:58:39.620Z"
+    }
+  ],
+  "sessionIds": [
+    {
+      "id": "01a18181-f7a0-7dd3-8d62-e679862f620a",
+      "runtime": "codex",
+      "agentId": "codex-baseline-e86c61"
+    },
+    {
+      "id": "bb8f9a73-1dcf-485c-a8a4-f4501132878e",
+      "runtime": "claude",
+      "agentId": "claude-37aad510d5"
+    },
+    {
+      "id": "25e71d9c-e2bc-453e-abcf-177fb34d1438",
+      "runtime": "claude",
+      "agentId": "claude-baseline-c423b2"
+    },
+    {
+      "id": "01a18182-de58-7331-8482-9811d5f47280",
+      "runtime": "codex",
+      "agentId": "codex-306ca0c86c"
+    },
+    {
+      "id": "01a18183-465c-7922-9d20-ecdba26d1247",
+      "runtime": "codex",
+      "agentId": "codex-restart-6150ae"
+    },
+    {
+      "id": "df78c79c-0526-4b62-a9c0-4d6ae866e69e",
+      "runtime": "claude",
+      "agentId": "claude-c22925f4bf"
+    },
+    {
+      "id": "737f8294-871e-41f2-a935-7a7c69c85dec",
+      "runtime": "claude",
+      "agentId": "claude-restart-1daed5"
+    },
+    {
+      "id": "01a18184-2042-7f03-825d-82a0aa39e61b",
+      "runtime": "codex",
+      "agentId": "codex-0f4086faae"
+    }
+  ],
+  "paths": [
+    "config.json (private tokens)",
+    "state.json (private identity credentials)",
+    "hub/",
+    "codex-home/ (private auth copy)",
+    "claude-home/ (private auth copy)",
+    "private/ (MCP credentials)",
+    "workspaces/",
+    "logs/",
+    "private-auth-source.json (temporary auth handoff; removed after copy)"
+  ],
+  "cleanup": "Stop only recorded process groups, then remove this exact task directory after copying sanitized results.",
+  "previousRun": {
+    "task": "agenthub-agent-comm-20261028-fabric",
+    "root": "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/fabric",
+    "liveHubUsed": false,
+    "worktrees": [],
+    "flowIds": [],
+    "processes": [
+      {
+        "pid": 5534,
+        "group": 5534,
+        "label": "fabric-server",
+        "state": "verified-absent",
+        "cleanedAt": "2026-10-28T07:51:38.042Z"
+      },
+      {
+        "pid": 5545,
+        "group": 5545,
+        "label": "codex-baseline-4e4a20",
+        "state": "verified-absent",
+        "cleanedAt": "2026-10-28T07:51:38.042Z"
+      },
+      {
+        "pid": 5985,
+        "group": 5985,
+        "label": "claude-a4c655cbb5",
+        "state": "verified-absent",
+        "cleanedAt": "2026-10-28T07:51:38.042Z"
+      },
+      {
+        "pid": 6284,
+        "group": 6284,
+        "label": "claude-baseline-8d2f21",
+        "state": "verified-absent",
+        "cleanedAt": "2026-10-28T07:51:38.042Z"
+      },
+      {
+        "pid": 6333,
+        "group": 6333,
+        "label": "codex-dd9dcd9b6b",
+        "state": "verified-absent",
+        "cleanedAt": "2026-10-28T07:51:38.041Z"
+      },
+      {
+        "pid": 6807,
+        "group": 6807,
+        "label": "codex-listing",
+        "state": "verified-absent",
+        "cleanedAt": "2026-10-28T07:51:38.041Z"
+      },
+      {
+        "pid": 6871,
+        "group": 6871,
+        "label": "codex-restart-cc8c54",
+        "state": "verified-absent",
+        "cleanedAt": "2026-10-28T07:51:38.041Z"
+      },
+      {
+        "pid": 7278,
+        "group": 7278,
+        "label": "claude-6f83a89f87",
+        "state": "verified-absent",
+        "cleanedAt": "2026-10-28T07:51:38.041Z"
+      },
+      {
+        "pid": 7394,
+        "group": 7394,
+        "label": "fabric-server",
+        "state": "verified-absent",
+        "cleanedAt": "2026-10-28T07:51:38.041Z"
+      },
+      {
+        "pid": 7502,
+        "group": 7502,
+        "label": "claude-restart-9d3f48",
+        "state": "verified-absent",
+        "cleanedAt": "2026-10-28T07:51:38.041Z"
+      },
+      {
+        "pid": 7538,
+        "group": 7538,
+        "label": "codex-dc4648c215",
+        "state": "verified-absent",
+        "cleanedAt": "2026-10-28T07:51:38.041Z"
+      },
+      {
+        "pid": 7936,
+        "group": 7936,
+        "label": "codex-listing",
+        "state": "verified-absent",
+        "cleanedAt": "2026-10-28T07:51:38.041Z"
+      },
+      {
+        "pid": 7941,
+        "group": 7941,
+        "label": "fabric-server",
+        "state": "verified-absent",
+        "cleanedAt": "2026-10-28T07:51:38.041Z"
+      }
+    ],
+    "sessionIds": [
+      {
+        "id": "01a1817c-08b3-76c1-949b-64397f7d72c5",
+        "runtime": "codex",
+        "agentId": "codex-baseline-4e4a20"
+      },
+      {
+        "id": "e46d78f6-4108-4866-a0f5-c522825b2c42",
+        "runtime": "claude",
+        "agentId": "claude-a4c655cbb5"
+      },
+      {
+        "id": "f779d30a-3e36-43e5-94bb-e63245ee19b9",
+        "runtime": "claude",
+        "agentId": "claude-baseline-8d2f21"
+      },
+      {
+        "id": "01a1817c-a04b-7db3-9ff0-0839e74b7578",
+        "runtime": "codex",
+        "agentId": "codex-dd9dcd9b6b"
+      },
+      {
+        "id": "01a1817c-f000-7552-a404-27d7584d0f99",
+        "runtime": "codex",
+        "agentId": "codex-restart-cc8c54"
+      },
+      {
+        "id": "975bc620-4801-4274-b391-3257dbb358c0",
+        "runtime": "claude",
+        "agentId": "claude-6f83a89f87"
+      },
+      {
+        "id": "eae93ab1-0d12-4b1f-8fea-14a72c013d43",
+        "runtime": "claude",
+        "agentId": "claude-restart-9d3f48"
+      },
+      {
+        "id": "01a1817d-bceb-7ef0-88c4-5d644bd8008c",
+        "runtime": "codex",
+        "agentId": "codex-dc4648c215"
+      }
+    ],
+    "paths": [
+      "config.json (private tokens)",
+      "state.json (private identity credentials)",
+      "hub/",
+      "codex-home/ (private auth copy)",
+      "claude-home/ (private auth copy)",
+      "private/ (MCP credentials)",
+      "workspaces/",
+      "logs/"
+    ],
+    "cleanup": "Stop only recorded process groups, then remove this exact task directory after copying sanitized results.",
+    "removedTaskState": true,
+    "retainedEvidence": "experiments/agent-comm/fabric-results.json"
+  },
+  "removedTaskState": true,
+  "retainedEvidence": "experiments/agent-comm/fabric-results.json"
+}

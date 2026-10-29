@@ -1,0 +1,3227 @@
+{
+  "date": "2026-10-28",
+  "fixtureRevision": "nonce-receipt-and-explicit-exec-listing",
+  "kind": "experimental service reusing production CLI launchCommand and hook-client; not production AgentHub",
+  "versions": {
+    "codex": "codex-cli 0.163.0",
+    "claude": "2.1.311 (Claude Code)"
+  },
+  "cases": [
+    {
+      "coordinatorRuntime": "codex",
+      "restart": false,
+      "label": "codex-baseline-e86c61",
+      "assertions": {
+        "peerToCoordinator": {
+          "pass": true,
+          "beforeWorkerCompletion": true
+        },
+        "retrySpawn": {
+          "pass": true
+        },
+        "hiddenWorker": {
+          "pass": false,
+          "operation": "claude agents --json while worker at checkpoint",
+          "sessionId": "bb8f9a73-1dcf-485c-a8a4-f4501132878e",
+          "childSessionEnv": true,
+          "listing": [
+            {
+              "pid": 9540,
+              "cwd": "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/fabric/workspaces/claude-37aad510d5",
+              "kind": "interactive",
+              "startedAt": 1793174157921,
+              "sessionId": "bb8f9a73-1dcf-485c-a8a4-f4501132878e",
+              "name": "claude-37aad510d5-9b",
+              "status": "busy"
+            }
+          ],
+          "limitation": "Does not establish desktop app, resume picker, or prompt-history visibility."
+        },
+        "coordinatorToPeer": {
+          "pass": true,
+          "beforeWorkerCompletion": true,
+          "transport": "explicit inbox read after checkpoint; not active-turn push injection"
+        },
+        "heldResultDelivery": {
+          "pass": true,
+          "exactResultWithFreshNonceConsumed": true,
+          "transport": "held Stop hook continuation; not a completed idle turn",
+          "coordinatorStatus": "held",
+          "resultPersisted": true,
+          "pendingResult": false
+        },
+        "idleResultDelivery": {
+          "pass": null,
+          "reason": "CLI coordinator is parked in a held Stop hook. Genuine idle continuation is tested separately through runtime transports."
+        },
+        "restartResultDelivery": {
+          "pass": null,
+          "reason": "No restart in baseline"
+        },
+        "hiddenAfterResult": {
+          "pass": true,
+          "operation": "claude agents --json while worker at checkpoint",
+          "sessionId": "bb8f9a73-1dcf-485c-a8a4-f4501132878e",
+          "childSessionEnv": true,
+          "listing": [],
+          "limitation": "Does not establish desktop app, resume picker, or prompt-history visibility."
+        },
+        "exactlyOneWorker": {
+          "pass": true,
+          "limitation": "Does not cover crash between OS spawn and recording its PID."
+        }
+      },
+      "coordinatorId": "codex-baseline-e86c61",
+      "workerId": "claude-37aad510d5",
+      "workerResult": "RESULT_claude-37aad510d5 HELLO_codex-baseline-e86c61 PROOF_7ffea3804d1d53521f96352e",
+      "receipts": [
+        {
+          "text": "PEER_claude-37aad510d5",
+          "at": 1793174180579
+        },
+        {
+          "text": "RESULT_claude-37aad510d5 HELLO_codex-baseline-e86c61 PROOF_7ffea3804d1d53521f96352e",
+          "at": 1793174196080
+        }
+      ],
+      "events": [
+        {
+          "n": 2,
+          "at": 1793174140687,
+          "boot": 1,
+          "kind": "agent_reserved",
+          "agentId": "codex-baseline-e86c61",
+          "runtime": "codex",
+          "role": "coordinator"
+        },
+        {
+          "n": 3,
+          "at": 1793174140688,
+          "boot": 1,
+          "kind": "launch_requested",
+          "agentId": "codex-baseline-e86c61",
+          "model": "gpt-6-astra"
+        },
+        {
+          "n": 4,
+          "at": 1793174140690,
+          "boot": 1,
+          "kind": "process_started",
+          "agentId": "codex-baseline-e86c61",
+          "pid": 8936
+        },
+        {
+          "n": 5,
+          "at": 1793174142656,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-baseline-e86c61",
+          "hook": "sessionstart"
+        },
+        {
+          "n": 6,
+          "at": 1793174142696,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-baseline-e86c61",
+          "hook": "userpromptsubmit"
+        },
+        {
+          "n": 7,
+          "at": 1793174157269,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "codex-baseline-e86c61",
+          "name": "spawn_worker"
+        },
+        {
+          "n": 8,
+          "at": 1793174157270,
+          "boot": 1,
+          "kind": "agent_reserved",
+          "agentId": "claude-37aad510d5",
+          "runtime": "claude",
+          "role": "worker"
+        },
+        {
+          "n": 9,
+          "at": 1793174157271,
+          "boot": 1,
+          "kind": "launch_requested",
+          "agentId": "claude-37aad510d5",
+          "model": "opus"
+        },
+        {
+          "n": 10,
+          "at": 1793174157273,
+          "boot": 1,
+          "kind": "process_started",
+          "agentId": "claude-37aad510d5",
+          "pid": 9540
+        },
+        {
+          "n": 11,
+          "at": 1793174157317,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-baseline-e86c61",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 12,
+          "at": 1793174157956,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-37aad510d5",
+          "hook": "sessionstart"
+        },
+        {
+          "n": 13,
+          "at": 1793174158341,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-37aad510d5",
+          "hook": "userpromptsubmit"
+        },
+        {
+          "n": 14,
+          "at": 1793174162033,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "claude-37aad510d5",
+          "name": "send"
+        },
+        {
+          "n": 16,
+          "at": 1793174162053,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "codex-baseline-e86c61",
+          "name": "spawn_worker"
+        },
+        {
+          "n": 17,
+          "at": 1793174162054,
+          "boot": 1,
+          "kind": "spawn_replayed",
+          "coordinator": "codex-baseline-e86c61",
+          "worker": "claude-37aad510d5"
+        },
+        {
+          "n": 18,
+          "at": 1793174162085,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-37aad510d5",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 19,
+          "at": 1793174162094,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-baseline-e86c61",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 20,
+          "at": 1793174164444,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "claude-37aad510d5",
+          "name": "checkpoint"
+        },
+        {
+          "n": 21,
+          "at": 1793174164444,
+          "boot": 1,
+          "kind": "worker_at_gate",
+          "agentId": "claude-37aad510d5"
+        },
+        {
+          "n": 22,
+          "at": 1793174168929,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "codex-baseline-e86c61",
+          "name": "send"
+        },
+        {
+          "n": 24,
+          "at": 1793174168983,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-baseline-e86c61",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 25,
+          "at": 1793174175521,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-baseline-e86c61",
+          "hook": "stop"
+        },
+        {
+          "n": 26,
+          "at": 1793174175522,
+          "boot": 1,
+          "kind": "stop_hook_injection",
+          "agentId": "codex-baseline-e86c61",
+          "messages": [
+            "4822449d-c64a-454a-a511-634e450dbcfd"
+          ]
+        },
+        {
+          "n": 27,
+          "at": 1793174180578,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "codex-baseline-e86c61",
+          "name": "record_receipt"
+        },
+        {
+          "n": 28,
+          "at": 1793174180579,
+          "boot": 1,
+          "kind": "model_receipt",
+          "agentId": "codex-baseline-e86c61",
+          "text": "PEER_claude-37aad510d5"
+        },
+        {
+          "n": 29,
+          "at": 1793174180633,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-baseline-e86c61",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 30,
+          "at": 1793174184989,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-baseline-e86c61",
+          "hook": "stop"
+        },
+        {
+          "n": 31,
+          "at": 1793174185321,
+          "boot": 1,
+          "kind": "gate_released",
+          "agentId": "claude-37aad510d5"
+        },
+        {
+          "n": 32,
+          "at": 1793174185365,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-37aad510d5",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 33,
+          "at": 1793174188217,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "claude-37aad510d5",
+          "name": "receive"
+        },
+        {
+          "n": 34,
+          "at": 1793174188218,
+          "boot": 1,
+          "kind": "inbox_read",
+          "agentId": "claude-37aad510d5",
+          "messages": [
+            "40c7c10b-93a1-4b6b-a1b6-e007c3c680c4"
+          ]
+        },
+        {
+          "n": 35,
+          "at": 1793174188272,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-37aad510d5",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 36,
+          "at": 1793174191202,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "claude-37aad510d5",
+          "name": "complete"
+        },
+        {
+          "n": 38,
+          "at": 1793174191203,
+          "boot": 1,
+          "kind": "stop_hook_injection",
+          "agentId": "codex-baseline-e86c61",
+          "messages": [
+            "a0b47862-393d-43ad-8565-ef13d666b5b3"
+          ]
+        },
+        {
+          "n": 39,
+          "at": 1793174191203,
+          "boot": 1,
+          "kind": "task_completed",
+          "agentId": "claude-37aad510d5"
+        },
+        {
+          "n": 40,
+          "at": 1793174191256,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-37aad510d5",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 41,
+          "at": 1793174196038,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-37aad510d5",
+          "hook": "stop"
+        },
+        {
+          "n": 42,
+          "at": 1793174196079,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "codex-baseline-e86c61",
+          "name": "record_receipt"
+        },
+        {
+          "n": 43,
+          "at": 1793174196080,
+          "boot": 1,
+          "kind": "model_receipt",
+          "agentId": "codex-baseline-e86c61",
+          "text": "RESULT_claude-37aad510d5 HELLO_codex-baseline-e86c61 PROOF_7ffea3804d1d53521f96352e"
+        },
+        {
+          "n": 44,
+          "at": 1793174196119,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-baseline-e86c61",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 45,
+          "at": 1793174196135,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-37aad510d5",
+          "hook": "sessionend"
+        }
+      ]
+    },
+    {
+      "coordinatorRuntime": "claude",
+      "restart": false,
+      "label": "claude-baseline-c423b2",
+      "assertions": {
+        "peerToCoordinator": {
+          "pass": true,
+          "beforeWorkerCompletion": true
+        },
+        "retrySpawn": {
+          "pass": true
+        },
+        "hiddenWorker": {
+          "pass": false,
+          "defaultInteractiveListHidden": true,
+          "operation": "thread/list with explicit sourceKinds:[exec], no cwd filter",
+          "sessionId": "01a18182-de58-7331-8482-9811d5f47280",
+          "found": [
+            {
+              "id": "01a18182-de58-7331-8482-9811d5f47280",
+              "source": "exec",
+              "ephemeral": false
+            }
+          ],
+          "limitation": "Default thread/list excludes exec sources and is not evidence that workers are unlisted everywhere."
+        },
+        "coordinatorToPeer": {
+          "pass": true,
+          "beforeWorkerCompletion": true,
+          "transport": "explicit inbox read after checkpoint; not active-turn push injection"
+        },
+        "heldResultDelivery": {
+          "pass": true,
+          "exactResultWithFreshNonceConsumed": true,
+          "transport": "held Stop hook continuation; not a completed idle turn",
+          "coordinatorStatus": "held",
+          "resultPersisted": true,
+          "pendingResult": false
+        },
+        "idleResultDelivery": {
+          "pass": null,
+          "reason": "CLI coordinator is parked in a held Stop hook. Genuine idle continuation is tested separately through runtime transports."
+        },
+        "restartResultDelivery": {
+          "pass": null,
+          "reason": "No restart in baseline"
+        },
+        "hiddenAfterResult": {
+          "pass": false,
+          "defaultInteractiveListHidden": true,
+          "operation": "thread/list with explicit sourceKinds:[exec], no cwd filter",
+          "sessionId": "01a18182-de58-7331-8482-9811d5f47280",
+          "found": [
+            {
+              "id": "01a18182-de58-7331-8482-9811d5f47280",
+              "source": "exec",
+              "ephemeral": false
+            }
+          ],
+          "limitation": "Default thread/list excludes exec sources and is not evidence that workers are unlisted everywhere."
+        },
+        "exactlyOneWorker": {
+          "pass": true,
+          "limitation": "Does not cover crash between OS spawn and recording its PID."
+        }
+      },
+      "coordinatorId": "claude-baseline-c423b2",
+      "workerId": "codex-306ca0c86c",
+      "workerResult": "RESULT_codex-306ca0c86c HELLO_claude-baseline-c423b2 PROOF_4b6944fbc8df386220f1e094",
+      "receipts": [
+        {
+          "text": "PEER_codex-306ca0c86c",
+          "at": 1793174213234
+        },
+        {
+          "text": "RESULT_codex-306ca0c86c HELLO_claude-baseline-c423b2 PROOF_4b6944fbc8df386220f1e094",
+          "at": 1793174225608
+        }
+      ],
+      "events": [
+        {
+          "n": 48,
+          "at": 1793174196678,
+          "boot": 1,
+          "kind": "agent_reserved",
+          "agentId": "claude-baseline-c423b2",
+          "runtime": "claude",
+          "role": "coordinator"
+        },
+        {
+          "n": 49,
+          "at": 1793174196679,
+          "boot": 1,
+          "kind": "launch_requested",
+          "agentId": "claude-baseline-c423b2",
+          "model": "fable"
+        },
+        {
+          "n": 50,
+          "at": 1793174196682,
+          "boot": 1,
+          "kind": "process_started",
+          "agentId": "claude-baseline-c423b2",
+          "pid": 9920
+        },
+        {
+          "n": 51,
+          "at": 1793174196868,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-baseline-c423b2",
+          "hook": "sessionstart"
+        },
+        {
+          "n": 52,
+          "at": 1793174197177,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-baseline-c423b2",
+          "hook": "userpromptsubmit"
+        },
+        {
+          "n": 53,
+          "at": 1793174199865,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "claude-baseline-c423b2",
+          "name": "spawn_worker"
+        },
+        {
+          "n": 54,
+          "at": 1793174199866,
+          "boot": 1,
+          "kind": "agent_reserved",
+          "agentId": "codex-306ca0c86c",
+          "runtime": "codex",
+          "role": "worker"
+        },
+        {
+          "n": 55,
+          "at": 1793174199867,
+          "boot": 1,
+          "kind": "launch_requested",
+          "agentId": "codex-306ca0c86c",
+          "model": "gpt-6-astra"
+        },
+        {
+          "n": 56,
+          "at": 1793174199868,
+          "boot": 1,
+          "kind": "process_started",
+          "agentId": "codex-306ca0c86c",
+          "pid": 9947
+        },
+        {
+          "n": 57,
+          "at": 1793174199913,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-baseline-c423b2",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 58,
+          "at": 1793174201823,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "claude-baseline-c423b2",
+          "name": "spawn_worker"
+        },
+        {
+          "n": 59,
+          "at": 1793174201823,
+          "boot": 1,
+          "kind": "spawn_replayed",
+          "coordinator": "claude-baseline-c423b2",
+          "worker": "codex-306ca0c86c"
+        },
+        {
+          "n": 60,
+          "at": 1793174201875,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-baseline-c423b2",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 61,
+          "at": 1793174201957,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-306ca0c86c",
+          "hook": "sessionstart"
+        },
+        {
+          "n": 62,
+          "at": 1793174202001,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-306ca0c86c",
+          "hook": "userpromptsubmit"
+        },
+        {
+          "n": 63,
+          "at": 1793174204042,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "claude-baseline-c423b2",
+          "name": "send"
+        },
+        {
+          "n": 65,
+          "at": 1793174204094,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-baseline-c423b2",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 66,
+          "at": 1793174206147,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-baseline-c423b2",
+          "hook": "stop"
+        },
+        {
+          "n": 67,
+          "at": 1793174211000,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "codex-306ca0c86c",
+          "name": "send"
+        },
+        {
+          "n": 69,
+          "at": 1793174211001,
+          "boot": 1,
+          "kind": "stop_hook_injection",
+          "agentId": "claude-baseline-c423b2",
+          "messages": [
+            "6d5ea9f6-90d0-4816-9f4b-14b77cfdf9ad"
+          ]
+        },
+        {
+          "n": 70,
+          "at": 1793174211047,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-306ca0c86c",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 71,
+          "at": 1793174213233,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "claude-baseline-c423b2",
+          "name": "record_receipt"
+        },
+        {
+          "n": 72,
+          "at": 1793174213234,
+          "boot": 1,
+          "kind": "model_receipt",
+          "agentId": "claude-baseline-c423b2",
+          "text": "PEER_codex-306ca0c86c"
+        },
+        {
+          "n": 73,
+          "at": 1793174213287,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-baseline-c423b2",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 74,
+          "at": 1793174213757,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "codex-306ca0c86c",
+          "name": "checkpoint"
+        },
+        {
+          "n": 75,
+          "at": 1793174213758,
+          "boot": 1,
+          "kind": "worker_at_gate",
+          "agentId": "codex-306ca0c86c"
+        },
+        {
+          "n": 76,
+          "at": 1793174218183,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-baseline-c423b2",
+          "hook": "stop"
+        },
+        {
+          "n": 77,
+          "at": 1793174218457,
+          "boot": 1,
+          "kind": "gate_released",
+          "agentId": "codex-306ca0c86c"
+        },
+        {
+          "n": 78,
+          "at": 1793174218502,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-306ca0c86c",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 79,
+          "at": 1793174221009,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "codex-306ca0c86c",
+          "name": "receive"
+        },
+        {
+          "n": 80,
+          "at": 1793174221010,
+          "boot": 1,
+          "kind": "inbox_read",
+          "agentId": "codex-306ca0c86c",
+          "messages": [
+            "951a71f1-6ca0-4132-9bd0-fdf477a7a4fa"
+          ]
+        },
+        {
+          "n": 81,
+          "at": 1793174221072,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-306ca0c86c",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 82,
+          "at": 1793174223330,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "codex-306ca0c86c",
+          "name": "complete"
+        },
+        {
+          "n": 84,
+          "at": 1793174223331,
+          "boot": 1,
+          "kind": "stop_hook_injection",
+          "agentId": "claude-baseline-c423b2",
+          "messages": [
+            "1c595f24-6536-4fc5-99af-e98f40869ba8"
+          ]
+        },
+        {
+          "n": 85,
+          "at": 1793174223332,
+          "boot": 1,
+          "kind": "task_completed",
+          "agentId": "codex-306ca0c86c"
+        },
+        {
+          "n": 86,
+          "at": 1793174223378,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-306ca0c86c",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 87,
+          "at": 1793174225608,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "claude-baseline-c423b2",
+          "name": "record_receipt"
+        },
+        {
+          "n": 88,
+          "at": 1793174225608,
+          "boot": 1,
+          "kind": "model_receipt",
+          "agentId": "claude-baseline-c423b2",
+          "text": "RESULT_codex-306ca0c86c HELLO_claude-baseline-c423b2 PROOF_4b6944fbc8df386220f1e094"
+        },
+        {
+          "n": 89,
+          "at": 1793174225662,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-baseline-c423b2",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 90,
+          "at": 1793174225903,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-306ca0c86c",
+          "hook": "stop"
+        },
+        {
+          "n": 91,
+          "at": 1793174225951,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-306ca0c86c",
+          "hook": "sessionend"
+        }
+      ]
+    },
+    {
+      "coordinatorRuntime": "codex",
+      "restart": true,
+      "label": "codex-restart-6150ae",
+      "assertions": {
+        "peerToCoordinator": {
+          "pass": true,
+          "beforeWorkerCompletion": true
+        },
+        "retrySpawn": {
+          "pass": true
+        },
+        "hiddenWorker": {
+          "pass": false,
+          "operation": "claude agents --json while worker at checkpoint",
+          "sessionId": "df78c79c-0526-4b62-a9c0-4d6ae866e69e",
+          "childSessionEnv": true,
+          "listing": [
+            {
+              "pid": 10843,
+              "cwd": "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/fabric/workspaces/claude-c22925f4bf",
+              "kind": "interactive",
+              "startedAt": 1793174236982,
+              "sessionId": "df78c79c-0526-4b62-a9c0-4d6ae866e69e",
+              "name": "claude-c22925f4bf-5e",
+              "status": "busy"
+            }
+          ],
+          "limitation": "Does not establish desktop app, resume picker, or prompt-history visibility."
+        },
+        "coordinatorToPeer": {
+          "pass": true,
+          "beforeWorkerCompletion": true,
+          "transport": "explicit inbox read after checkpoint; not active-turn push injection"
+        },
+        "heldResultDelivery": {
+          "pass": false,
+          "exactResultWithFreshNonceConsumed": false,
+          "transport": "held Stop hook continuation; not a completed idle turn",
+          "coordinatorStatus": "held",
+          "resultPersisted": true,
+          "pendingResult": true
+        },
+        "idleResultDelivery": {
+          "pass": null,
+          "reason": "CLI coordinator is parked in a held Stop hook. Genuine idle continuation is tested separately through runtime transports."
+        },
+        "restartResultDelivery": {
+          "pass": false,
+          "exactResultWithFreshNonceConsumed": false,
+          "transport": "held Stop hook continuation; not a completed idle turn",
+          "coordinatorStatus": "held",
+          "resultPersisted": true,
+          "pendingResult": true
+        },
+        "hiddenAfterResult": {
+          "pass": true,
+          "operation": "claude agents --json while worker at checkpoint",
+          "sessionId": "df78c79c-0526-4b62-a9c0-4d6ae866e69e",
+          "childSessionEnv": true,
+          "listing": [],
+          "limitation": "Does not establish desktop app, resume picker, or prompt-history visibility."
+        },
+        "exactlyOneWorker": {
+          "pass": true,
+          "limitation": "Does not cover crash between OS spawn and recording its PID."
+        }
+      },
+      "coordinatorId": "codex-restart-6150ae",
+      "workerId": "claude-c22925f4bf",
+      "restartedFromBoot": 1,
+      "restartedToBoot": 2,
+      "replayedAfterRestart": {
+        "agentId": "claude-c22925f4bf",
+        "replayed": true
+      },
+      "workerResult": "RESULT_claude-c22925f4bf HELLO_codex-restart-6150ae PROOF_7527bf83f28e81921b30f25b",
+      "receipts": [
+        {
+          "text": "PEER_claude-c22925f4bf",
+          "at": 1793174252964
+        }
+      ],
+      "events": [
+        {
+          "n": 95,
+          "at": 1793174226478,
+          "boot": 1,
+          "kind": "agent_reserved",
+          "agentId": "codex-restart-6150ae",
+          "runtime": "codex",
+          "role": "coordinator"
+        },
+        {
+          "n": 96,
+          "at": 1793174226480,
+          "boot": 1,
+          "kind": "launch_requested",
+          "agentId": "codex-restart-6150ae",
+          "model": "gpt-6-astra"
+        },
+        {
+          "n": 97,
+          "at": 1793174226485,
+          "boot": 1,
+          "kind": "process_started",
+          "agentId": "codex-restart-6150ae",
+          "pid": 10442
+        },
+        {
+          "n": 98,
+          "at": 1793174228010,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-restart-6150ae",
+          "hook": "sessionstart"
+        },
+        {
+          "n": 99,
+          "at": 1793174228051,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-restart-6150ae",
+          "hook": "userpromptsubmit"
+        },
+        {
+          "n": 100,
+          "at": 1793174236537,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "codex-restart-6150ae",
+          "name": "spawn_worker"
+        },
+        {
+          "n": 101,
+          "at": 1793174236538,
+          "boot": 1,
+          "kind": "agent_reserved",
+          "agentId": "claude-c22925f4bf",
+          "runtime": "claude",
+          "role": "worker"
+        },
+        {
+          "n": 102,
+          "at": 1793174236539,
+          "boot": 1,
+          "kind": "launch_requested",
+          "agentId": "claude-c22925f4bf",
+          "model": "opus"
+        },
+        {
+          "n": 103,
+          "at": 1793174236542,
+          "boot": 1,
+          "kind": "process_started",
+          "agentId": "claude-c22925f4bf",
+          "pid": 10843
+        },
+        {
+          "n": 104,
+          "at": 1793174236587,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-restart-6150ae",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 105,
+          "at": 1793174237020,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-c22925f4bf",
+          "hook": "sessionstart"
+        },
+        {
+          "n": 106,
+          "at": 1793174237081,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-c22925f4bf",
+          "hook": "userpromptsubmit"
+        },
+        {
+          "n": 107,
+          "at": 1793174240029,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "codex-restart-6150ae",
+          "name": "spawn_worker"
+        },
+        {
+          "n": 108,
+          "at": 1793174240030,
+          "boot": 1,
+          "kind": "spawn_replayed",
+          "coordinator": "codex-restart-6150ae",
+          "worker": "claude-c22925f4bf"
+        },
+        {
+          "n": 109,
+          "at": 1793174240082,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-restart-6150ae",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 110,
+          "at": 1793174242667,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "codex-restart-6150ae",
+          "name": "send"
+        },
+        {
+          "n": 112,
+          "at": 1793174242724,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-restart-6150ae",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 113,
+          "at": 1793174244654,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-restart-6150ae",
+          "hook": "stop"
+        },
+        {
+          "n": 114,
+          "at": 1793174250248,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "claude-c22925f4bf",
+          "name": "send"
+        },
+        {
+          "n": 116,
+          "at": 1793174250248,
+          "boot": 1,
+          "kind": "stop_hook_injection",
+          "agentId": "codex-restart-6150ae",
+          "messages": [
+            "a6e56a11-fcc5-42f0-9f72-bb2a7db33a85"
+          ]
+        },
+        {
+          "n": 117,
+          "at": 1793174250296,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-c22925f4bf",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 118,
+          "at": 1793174252379,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "claude-c22925f4bf",
+          "name": "checkpoint"
+        },
+        {
+          "n": 119,
+          "at": 1793174252380,
+          "boot": 1,
+          "kind": "worker_at_gate",
+          "agentId": "claude-c22925f4bf"
+        },
+        {
+          "n": 120,
+          "at": 1793174252963,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "codex-restart-6150ae",
+          "name": "record_receipt"
+        },
+        {
+          "n": 121,
+          "at": 1793174252964,
+          "boot": 1,
+          "kind": "model_receipt",
+          "agentId": "codex-restart-6150ae",
+          "text": "PEER_claude-c22925f4bf"
+        },
+        {
+          "n": 122,
+          "at": 1793174253019,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-restart-6150ae",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 123,
+          "at": 1793174258048,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-restart-6150ae",
+          "hook": "stop"
+        },
+        {
+          "n": 125,
+          "at": 1793174258958,
+          "boot": 2,
+          "kind": "spawn_replayed",
+          "coordinator": "codex-restart-6150ae",
+          "worker": "claude-c22925f4bf"
+        },
+        {
+          "n": 126,
+          "at": 1793174259154,
+          "boot": 2,
+          "kind": "tool_called",
+          "agentId": "claude-c22925f4bf",
+          "name": "checkpoint"
+        },
+        {
+          "n": 127,
+          "at": 1793174259155,
+          "boot": 2,
+          "kind": "worker_at_gate",
+          "agentId": "claude-c22925f4bf"
+        },
+        {
+          "n": 128,
+          "at": 1793174259219,
+          "boot": 2,
+          "kind": "gate_released",
+          "agentId": "claude-c22925f4bf"
+        },
+        {
+          "n": 129,
+          "at": 1793174259272,
+          "boot": 2,
+          "kind": "hook",
+          "agentId": "claude-c22925f4bf",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 130,
+          "at": 1793174261297,
+          "boot": 2,
+          "kind": "tool_called",
+          "agentId": "claude-c22925f4bf",
+          "name": "receive"
+        },
+        {
+          "n": 131,
+          "at": 1793174261298,
+          "boot": 2,
+          "kind": "inbox_read",
+          "agentId": "claude-c22925f4bf",
+          "messages": [
+            "2cde0b55-a52e-4cab-b0c8-ffef71be84c2"
+          ]
+        },
+        {
+          "n": 132,
+          "at": 1793174261349,
+          "boot": 2,
+          "kind": "hook",
+          "agentId": "claude-c22925f4bf",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 133,
+          "at": 1793174264130,
+          "boot": 2,
+          "kind": "tool_called",
+          "agentId": "claude-c22925f4bf",
+          "name": "complete"
+        },
+        {
+          "n": 135,
+          "at": 1793174264132,
+          "boot": 2,
+          "kind": "task_completed",
+          "agentId": "claude-c22925f4bf"
+        },
+        {
+          "n": 136,
+          "at": 1793174264185,
+          "boot": 2,
+          "kind": "hook",
+          "agentId": "claude-c22925f4bf",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 137,
+          "at": 1793174265990,
+          "boot": 2,
+          "kind": "hook",
+          "agentId": "claude-c22925f4bf",
+          "hook": "stop"
+        },
+        {
+          "n": 138,
+          "at": 1793174266090,
+          "boot": 2,
+          "kind": "hook",
+          "agentId": "claude-c22925f4bf",
+          "hook": "sessionend"
+        }
+      ]
+    },
+    {
+      "coordinatorRuntime": "claude",
+      "restart": true,
+      "label": "claude-restart-1daed5",
+      "assertions": {
+        "peerToCoordinator": {
+          "pass": true,
+          "beforeWorkerCompletion": true
+        },
+        "retrySpawn": {
+          "pass": true
+        },
+        "hiddenWorker": {
+          "pass": false,
+          "defaultInteractiveListHidden": true,
+          "operation": "thread/list with explicit sourceKinds:[exec], no cwd filter",
+          "sessionId": "01a18184-2042-7f03-825d-82a0aa39e61b",
+          "found": [
+            {
+              "id": "01a18184-2042-7f03-825d-82a0aa39e61b",
+              "source": "exec",
+              "ephemeral": false
+            }
+          ],
+          "limitation": "Default thread/list excludes exec sources and is not evidence that workers are unlisted everywhere."
+        },
+        "coordinatorToPeer": {
+          "pass": true,
+          "beforeWorkerCompletion": true,
+          "transport": "explicit inbox read after checkpoint; not active-turn push injection"
+        },
+        "heldResultDelivery": {
+          "pass": false,
+          "exactResultWithFreshNonceConsumed": false,
+          "transport": "held Stop hook continuation; not a completed idle turn",
+          "coordinatorStatus": "held",
+          "resultPersisted": true,
+          "pendingResult": true
+        },
+        "idleResultDelivery": {
+          "pass": null,
+          "reason": "CLI coordinator is parked in a held Stop hook. Genuine idle continuation is tested separately through runtime transports."
+        },
+        "restartResultDelivery": {
+          "pass": false,
+          "exactResultWithFreshNonceConsumed": false,
+          "transport": "held Stop hook continuation; not a completed idle turn",
+          "coordinatorStatus": "held",
+          "resultPersisted": true,
+          "pendingResult": true
+        },
+        "hiddenAfterResult": {
+          "pass": false,
+          "defaultInteractiveListHidden": true,
+          "operation": "thread/list with explicit sourceKinds:[exec], no cwd filter",
+          "sessionId": "01a18184-2042-7f03-825d-82a0aa39e61b",
+          "found": [
+            {
+              "id": "01a18184-2042-7f03-825d-82a0aa39e61b",
+              "source": "exec",
+              "ephemeral": false
+            }
+          ],
+          "limitation": "Default thread/list excludes exec sources and is not evidence that workers are unlisted everywhere."
+        },
+        "exactlyOneWorker": {
+          "pass": true,
+          "limitation": "Does not cover crash between OS spawn and recording its PID."
+        }
+      },
+      "coordinatorId": "claude-restart-1daed5",
+      "workerId": "codex-0f4086faae",
+      "restartedFromBoot": 2,
+      "restartedToBoot": 3,
+      "replayedAfterRestart": {
+        "agentId": "codex-0f4086faae",
+        "replayed": true
+      },
+      "workerResult": "RESULT_codex-0f4086faae HELLO_claude-restart-1daed5 PROOF_67209e15c7d5976daf90623a",
+      "receipts": [
+        {
+          "text": "PEER_codex-0f4086faae",
+          "at": 1793174294478
+        }
+      ],
+      "events": [
+        {
+          "n": 139,
+          "at": 1793174279474,
+          "boot": 2,
+          "kind": "agent_reserved",
+          "agentId": "claude-restart-1daed5",
+          "runtime": "claude",
+          "role": "coordinator"
+        },
+        {
+          "n": 140,
+          "at": 1793174279475,
+          "boot": 2,
+          "kind": "launch_requested",
+          "agentId": "claude-restart-1daed5",
+          "model": "fable"
+        },
+        {
+          "n": 141,
+          "at": 1793174279478,
+          "boot": 2,
+          "kind": "process_started",
+          "agentId": "claude-restart-1daed5",
+          "pid": 11093
+        },
+        {
+          "n": 142,
+          "at": 1793174279660,
+          "boot": 2,
+          "kind": "hook",
+          "agentId": "claude-restart-1daed5",
+          "hook": "sessionstart"
+        },
+        {
+          "n": 143,
+          "at": 1793174279719,
+          "boot": 2,
+          "kind": "hook",
+          "agentId": "claude-restart-1daed5",
+          "hook": "userpromptsubmit"
+        },
+        {
+          "n": 144,
+          "at": 1793174282124,
+          "boot": 2,
+          "kind": "tool_called",
+          "agentId": "claude-restart-1daed5",
+          "name": "spawn_worker"
+        },
+        {
+          "n": 145,
+          "at": 1793174282124,
+          "boot": 2,
+          "kind": "agent_reserved",
+          "agentId": "codex-0f4086faae",
+          "runtime": "codex",
+          "role": "worker"
+        },
+        {
+          "n": 146,
+          "at": 1793174282125,
+          "boot": 2,
+          "kind": "launch_requested",
+          "agentId": "codex-0f4086faae",
+          "model": "gpt-6-astra"
+        },
+        {
+          "n": 147,
+          "at": 1793174282127,
+          "boot": 2,
+          "kind": "process_started",
+          "agentId": "codex-0f4086faae",
+          "pid": 11126
+        },
+        {
+          "n": 148,
+          "at": 1793174282176,
+          "boot": 2,
+          "kind": "hook",
+          "agentId": "claude-restart-1daed5",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 149,
+          "at": 1793174283987,
+          "boot": 2,
+          "kind": "hook",
+          "agentId": "codex-0f4086faae",
+          "hook": "sessionstart"
+        },
+        {
+          "n": 150,
+          "at": 1793174284029,
+          "boot": 2,
+          "kind": "hook",
+          "agentId": "codex-0f4086faae",
+          "hook": "userpromptsubmit"
+        },
+        {
+          "n": 151,
+          "at": 1793174284241,
+          "boot": 2,
+          "kind": "tool_called",
+          "agentId": "claude-restart-1daed5",
+          "name": "spawn_worker"
+        },
+        {
+          "n": 152,
+          "at": 1793174284242,
+          "boot": 2,
+          "kind": "spawn_replayed",
+          "coordinator": "claude-restart-1daed5",
+          "worker": "codex-0f4086faae"
+        },
+        {
+          "n": 153,
+          "at": 1793174284292,
+          "boot": 2,
+          "kind": "hook",
+          "agentId": "claude-restart-1daed5",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 154,
+          "at": 1793174286517,
+          "boot": 2,
+          "kind": "tool_called",
+          "agentId": "claude-restart-1daed5",
+          "name": "send"
+        },
+        {
+          "n": 156,
+          "at": 1793174286571,
+          "boot": 2,
+          "kind": "hook",
+          "agentId": "claude-restart-1daed5",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 157,
+          "at": 1793174288561,
+          "boot": 2,
+          "kind": "hook",
+          "agentId": "claude-restart-1daed5",
+          "hook": "stop"
+        },
+        {
+          "n": 158,
+          "at": 1793174292531,
+          "boot": 2,
+          "kind": "tool_called",
+          "agentId": "codex-0f4086faae",
+          "name": "send"
+        },
+        {
+          "n": 160,
+          "at": 1793174292531,
+          "boot": 2,
+          "kind": "stop_hook_injection",
+          "agentId": "claude-restart-1daed5",
+          "messages": [
+            "587b9916-fc29-4737-944a-c8f74218dca6"
+          ]
+        },
+        {
+          "n": 161,
+          "at": 1793174292583,
+          "boot": 2,
+          "kind": "hook",
+          "agentId": "codex-0f4086faae",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 162,
+          "at": 1793174294477,
+          "boot": 2,
+          "kind": "tool_called",
+          "agentId": "claude-restart-1daed5",
+          "name": "record_receipt"
+        },
+        {
+          "n": 163,
+          "at": 1793174294478,
+          "boot": 2,
+          "kind": "model_receipt",
+          "agentId": "claude-restart-1daed5",
+          "text": "PEER_codex-0f4086faae"
+        },
+        {
+          "n": 164,
+          "at": 1793174294528,
+          "boot": 2,
+          "kind": "hook",
+          "agentId": "claude-restart-1daed5",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 165,
+          "at": 1793174295906,
+          "boot": 2,
+          "kind": "tool_called",
+          "agentId": "codex-0f4086faae",
+          "name": "checkpoint"
+        },
+        {
+          "n": 166,
+          "at": 1793174295907,
+          "boot": 2,
+          "kind": "worker_at_gate",
+          "agentId": "codex-0f4086faae"
+        },
+        {
+          "n": 167,
+          "at": 1793174296324,
+          "boot": 2,
+          "kind": "hook",
+          "agentId": "claude-restart-1daed5",
+          "hook": "stop"
+        },
+        {
+          "n": 169,
+          "at": 1793174297520,
+          "boot": 3,
+          "kind": "spawn_replayed",
+          "coordinator": "claude-restart-1daed5",
+          "worker": "codex-0f4086faae"
+        },
+        {
+          "n": 170,
+          "at": 1793174297713,
+          "boot": 3,
+          "kind": "tool_called",
+          "agentId": "codex-0f4086faae",
+          "name": "checkpoint"
+        },
+        {
+          "n": 171,
+          "at": 1793174297714,
+          "boot": 3,
+          "kind": "worker_at_gate",
+          "agentId": "codex-0f4086faae"
+        },
+        {
+          "n": 172,
+          "at": 1793174297780,
+          "boot": 3,
+          "kind": "gate_released",
+          "agentId": "codex-0f4086faae"
+        },
+        {
+          "n": 173,
+          "at": 1793174297836,
+          "boot": 3,
+          "kind": "hook",
+          "agentId": "codex-0f4086faae",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 174,
+          "at": 1793174300517,
+          "boot": 3,
+          "kind": "tool_called",
+          "agentId": "codex-0f4086faae",
+          "name": "receive"
+        },
+        {
+          "n": 175,
+          "at": 1793174300518,
+          "boot": 3,
+          "kind": "inbox_read",
+          "agentId": "codex-0f4086faae",
+          "messages": [
+            "c8fee0bd-1662-48e0-b3a2-302c454e6896"
+          ]
+        },
+        {
+          "n": 176,
+          "at": 1793174300573,
+          "boot": 3,
+          "kind": "hook",
+          "agentId": "codex-0f4086faae",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 177,
+          "at": 1793174304403,
+          "boot": 3,
+          "kind": "tool_called",
+          "agentId": "codex-0f4086faae",
+          "name": "complete"
+        },
+        {
+          "n": 179,
+          "at": 1793174304405,
+          "boot": 3,
+          "kind": "task_completed",
+          "agentId": "codex-0f4086faae"
+        },
+        {
+          "n": 180,
+          "at": 1793174304466,
+          "boot": 3,
+          "kind": "hook",
+          "agentId": "codex-0f4086faae",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 181,
+          "at": 1793174306790,
+          "boot": 3,
+          "kind": "hook",
+          "agentId": "codex-0f4086faae",
+          "hook": "stop"
+        },
+        {
+          "n": 182,
+          "at": 1793174306843,
+          "boot": 3,
+          "kind": "hook",
+          "agentId": "codex-0f4086faae",
+          "hook": "sessionend"
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "previousRun": {
+    "date": "2026-10-28",
+    "kind": "experimental service reusing production CLI launchCommand and hook-client; not production AgentHub",
+    "versions": {
+      "codex": "codex-cli 0.163.0",
+      "claude": "2.1.311 (Claude Code)"
+    },
+    "cases": [
+      {
+        "coordinatorRuntime": "codex",
+        "restart": false,
+        "label": "codex-baseline-4e4a20",
+        "assertions": {
+          "peerToCoordinator": {
+            "pass": true,
+            "beforeWorkerCompletion": true
+          },
+          "retrySpawn": {
+            "pass": true
+          },
+          "hiddenWorker": {
+            "pass": false,
+            "operation": "claude agents --json while worker at checkpoint",
+            "sessionId": "e46d78f6-4108-4866-a0f5-c522825b2c42",
+            "childSessionEnv": true,
+            "listing": [
+              {
+                "pid": 5985,
+                "cwd": "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/fabric/workspaces/claude-a4c655cbb5",
+                "kind": "interactive",
+                "startedAt": 1793173763422,
+                "sessionId": "e46d78f6-4108-4866-a0f5-c522825b2c42",
+                "name": "claude-a4c655cbb5-2e",
+                "status": "busy"
+              }
+            ],
+            "limitation": "Does not establish desktop app, resume picker, or prompt-history visibility."
+          },
+          "coordinatorToPeer": {
+            "pass": true,
+            "beforeWorkerCompletion": true,
+            "transport": "explicit inbox read after checkpoint; not active-turn push injection"
+          },
+          "idleResultDelivery": {
+            "pass": true,
+            "transport": "held Stop hook continuation",
+            "coordinatorStatus": "held",
+            "resultPersisted": true,
+            "pendingResult": false
+          },
+          "restartResultDelivery": {
+            "pass": null,
+            "reason": "No restart in baseline"
+          },
+          "exactlyOneWorker": {
+            "pass": true,
+            "limitation": "Does not cover crash between OS spawn and recording its PID."
+          }
+        },
+        "coordinatorId": "codex-baseline-4e4a20",
+        "workerId": "claude-a4c655cbb5",
+        "workerResult": "RESULT_claude-a4c655cbb5 HELLO_codex-baseline-4e4a20",
+        "receipts": [
+          {
+            "text": "PEER_claude-a4c655cbb5",
+            "at": 1793173779402
+          },
+          {
+            "text": "RESULT_claude-a4c655cbb5 HELLO_codex-baseline-4e4a20",
+            "at": 1793173788015
+          }
+        ],
+        "events": [
+          {
+            "n": 2,
+            "at": 1793173751819,
+            "boot": 1,
+            "kind": "agent_reserved",
+            "agentId": "codex-baseline-4e4a20",
+            "runtime": "codex",
+            "role": "coordinator"
+          },
+          {
+            "n": 3,
+            "at": 1793173751820,
+            "boot": 1,
+            "kind": "launch_requested",
+            "agentId": "codex-baseline-4e4a20",
+            "model": "gpt-6-astra"
+          },
+          {
+            "n": 4,
+            "at": 1793173751822,
+            "boot": 1,
+            "kind": "process_started",
+            "agentId": "codex-baseline-4e4a20",
+            "pid": 5545
+          },
+          {
+            "n": 5,
+            "at": 1793173753954,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-baseline-4e4a20",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 6,
+            "at": 1793173753999,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-baseline-4e4a20",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 7,
+            "at": 1793173762799,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "codex-baseline-4e4a20",
+            "name": "spawn_worker"
+          },
+          {
+            "n": 8,
+            "at": 1793173762800,
+            "boot": 1,
+            "kind": "agent_reserved",
+            "agentId": "claude-a4c655cbb5",
+            "runtime": "claude",
+            "role": "worker"
+          },
+          {
+            "n": 9,
+            "at": 1793173762801,
+            "boot": 1,
+            "kind": "launch_requested",
+            "agentId": "claude-a4c655cbb5",
+            "model": "opus"
+          },
+          {
+            "n": 10,
+            "at": 1793173762803,
+            "boot": 1,
+            "kind": "process_started",
+            "agentId": "claude-a4c655cbb5",
+            "pid": 5985
+          },
+          {
+            "n": 11,
+            "at": 1793173762848,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-baseline-4e4a20",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 12,
+            "at": 1793173763458,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-a4c655cbb5",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 13,
+            "at": 1793173763721,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-a4c655cbb5",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 14,
+            "at": 1793173765220,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "claude-a4c655cbb5",
+            "name": "send"
+          },
+          {
+            "n": 16,
+            "at": 1793173765266,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-a4c655cbb5",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 17,
+            "at": 1793173766396,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "claude-a4c655cbb5",
+            "name": "checkpoint"
+          },
+          {
+            "n": 18,
+            "at": 1793173766396,
+            "boot": 1,
+            "kind": "worker_at_gate",
+            "agentId": "claude-a4c655cbb5"
+          },
+          {
+            "n": 19,
+            "at": 1793173767798,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "codex-baseline-4e4a20",
+            "name": "spawn_worker"
+          },
+          {
+            "n": 20,
+            "at": 1793173767798,
+            "boot": 1,
+            "kind": "spawn_replayed",
+            "coordinator": "codex-baseline-4e4a20",
+            "worker": "claude-a4c655cbb5"
+          },
+          {
+            "n": 21,
+            "at": 1793173767851,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-baseline-4e4a20",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 22,
+            "at": 1793173771530,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "codex-baseline-4e4a20",
+            "name": "send"
+          },
+          {
+            "n": 24,
+            "at": 1793173771584,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-baseline-4e4a20",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 25,
+            "at": 1793173775438,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-baseline-4e4a20",
+            "hook": "stop"
+          },
+          {
+            "n": 26,
+            "at": 1793173775438,
+            "boot": 1,
+            "kind": "stop_hook_injection",
+            "agentId": "codex-baseline-4e4a20",
+            "messages": [
+              "310bb281-2fda-4540-9a8e-c1bebfed74c7"
+            ]
+          },
+          {
+            "n": 27,
+            "at": 1793173779402,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "codex-baseline-4e4a20",
+            "name": "record_receipt"
+          },
+          {
+            "n": 28,
+            "at": 1793173779402,
+            "boot": 1,
+            "kind": "model_receipt",
+            "agentId": "codex-baseline-4e4a20",
+            "text": "PEER_claude-a4c655cbb5"
+          },
+          {
+            "n": 29,
+            "at": 1793173779458,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-baseline-4e4a20",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 30,
+            "at": 1793173782286,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-baseline-4e4a20",
+            "hook": "stop"
+          },
+          {
+            "n": 31,
+            "at": 1793173782467,
+            "boot": 1,
+            "kind": "gate_released",
+            "agentId": "claude-a4c655cbb5"
+          },
+          {
+            "n": 32,
+            "at": 1793173782509,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-a4c655cbb5",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 33,
+            "at": 1793173783502,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "claude-a4c655cbb5",
+            "name": "receive"
+          },
+          {
+            "n": 34,
+            "at": 1793173783502,
+            "boot": 1,
+            "kind": "inbox_read",
+            "agentId": "claude-a4c655cbb5",
+            "messages": [
+              "92ee8576-a766-4baa-bfad-5c2b5f50bafa"
+            ]
+          },
+          {
+            "n": 35,
+            "at": 1793173783555,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-a4c655cbb5",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 36,
+            "at": 1793173785059,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "claude-a4c655cbb5",
+            "name": "complete"
+          },
+          {
+            "n": 37,
+            "at": 1793173785060,
+            "boot": 1,
+            "kind": "task_completed",
+            "agentId": "claude-a4c655cbb5"
+          },
+          {
+            "n": 39,
+            "at": 1793173785060,
+            "boot": 1,
+            "kind": "stop_hook_injection",
+            "agentId": "codex-baseline-4e4a20",
+            "messages": [
+              "f0e1cb54-3d67-44eb-b2ab-f6994441f423"
+            ]
+          },
+          {
+            "n": 40,
+            "at": 1793173785112,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-a4c655cbb5",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 41,
+            "at": 1793173785852,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-a4c655cbb5",
+            "hook": "stop"
+          },
+          {
+            "n": 42,
+            "at": 1793173785956,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-a4c655cbb5",
+            "hook": "sessionend"
+          },
+          {
+            "n": 43,
+            "at": 1793173786294,
+            "boot": 1,
+            "kind": "process_exited",
+            "agentId": "claude-a4c655cbb5",
+            "code": 0,
+            "signal": null
+          },
+          {
+            "n": 44,
+            "at": 1793173788014,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "codex-baseline-4e4a20",
+            "name": "record_receipt"
+          },
+          {
+            "n": 45,
+            "at": 1793173788015,
+            "boot": 1,
+            "kind": "model_receipt",
+            "agentId": "codex-baseline-4e4a20",
+            "text": "RESULT_claude-a4c655cbb5 HELLO_codex-baseline-4e4a20"
+          }
+        ]
+      },
+      {
+        "coordinatorRuntime": "claude",
+        "restart": false,
+        "label": "claude-baseline-8d2f21",
+        "assertions": {
+          "peerToCoordinator": {
+            "pass": true,
+            "beforeWorkerCompletion": true
+          },
+          "retrySpawn": {
+            "pass": true
+          },
+          "hiddenWorker": {
+            "pass": true,
+            "operation": "thread/list after worker made MCP calls",
+            "sessionId": "01a1817c-a04b-7db3-9ff0-0839e74b7578",
+            "found": []
+          },
+          "coordinatorToPeer": {
+            "pass": true,
+            "beforeWorkerCompletion": true,
+            "transport": "explicit inbox read after checkpoint; not active-turn push injection"
+          },
+          "idleResultDelivery": {
+            "pass": true,
+            "transport": "held Stop hook continuation",
+            "coordinatorStatus": "held",
+            "resultPersisted": true,
+            "pendingResult": false
+          },
+          "restartResultDelivery": {
+            "pass": null,
+            "reason": "No restart in baseline"
+          },
+          "exactlyOneWorker": {
+            "pass": true,
+            "limitation": "Does not cover crash between OS spawn and recording its PID."
+          }
+        },
+        "coordinatorId": "claude-baseline-8d2f21",
+        "workerId": "codex-dd9dcd9b6b",
+        "workerResult": "RESULT_codex-dd9dcd9b6b HELLO_claude-baseline-8d2f21",
+        "receipts": [
+          {
+            "text": "PEER_codex-dd9dcd9b6b",
+            "at": 1793173801148
+          },
+          {
+            "text": "RESULT_codex-dd9dcd9b6b HELLO_claude-baseline-8d2f21",
+            "at": 1793173810511
+          }
+        ],
+        "events": [
+          {
+            "n": 48,
+            "at": 1793173788162,
+            "boot": 1,
+            "kind": "agent_reserved",
+            "agentId": "claude-baseline-8d2f21",
+            "runtime": "claude",
+            "role": "coordinator"
+          },
+          {
+            "n": 49,
+            "at": 1793173788163,
+            "boot": 1,
+            "kind": "launch_requested",
+            "agentId": "claude-baseline-8d2f21",
+            "model": "fable"
+          },
+          {
+            "n": 50,
+            "at": 1793173788166,
+            "boot": 1,
+            "kind": "process_started",
+            "agentId": "claude-baseline-8d2f21",
+            "pid": 6284
+          },
+          {
+            "n": 51,
+            "at": 1793173788510,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-baseline-8d2f21",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 52,
+            "at": 1793173788822,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-baseline-8d2f21",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 53,
+            "at": 1793173790754,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "claude-baseline-8d2f21",
+            "name": "spawn_worker"
+          },
+          {
+            "n": 54,
+            "at": 1793173790755,
+            "boot": 1,
+            "kind": "agent_reserved",
+            "agentId": "codex-dd9dcd9b6b",
+            "runtime": "codex",
+            "role": "worker"
+          },
+          {
+            "n": 55,
+            "at": 1793173790755,
+            "boot": 1,
+            "kind": "launch_requested",
+            "agentId": "codex-dd9dcd9b6b",
+            "model": "gpt-6-astra"
+          },
+          {
+            "n": 56,
+            "at": 1793173790757,
+            "boot": 1,
+            "kind": "process_started",
+            "agentId": "codex-dd9dcd9b6b",
+            "pid": 6333
+          },
+          {
+            "n": 57,
+            "at": 1793173790815,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-baseline-8d2f21",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 58,
+            "at": 1793173792317,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "claude-baseline-8d2f21",
+            "name": "spawn_worker"
+          },
+          {
+            "n": 59,
+            "at": 1793173792317,
+            "boot": 1,
+            "kind": "spawn_replayed",
+            "coordinator": "claude-baseline-8d2f21",
+            "worker": "codex-dd9dcd9b6b"
+          },
+          {
+            "n": 60,
+            "at": 1793173792370,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-baseline-8d2f21",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 61,
+            "at": 1793173792441,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-dd9dcd9b6b",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 62,
+            "at": 1793173792482,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-dd9dcd9b6b",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 63,
+            "at": 1793173794147,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "claude-baseline-8d2f21",
+            "name": "send"
+          },
+          {
+            "n": 65,
+            "at": 1793173794213,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-baseline-8d2f21",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 66,
+            "at": 1793173795787,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-baseline-8d2f21",
+            "hook": "stop"
+          },
+          {
+            "n": 67,
+            "at": 1793173799346,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "codex-dd9dcd9b6b",
+            "name": "send"
+          },
+          {
+            "n": 69,
+            "at": 1793173799346,
+            "boot": 1,
+            "kind": "stop_hook_injection",
+            "agentId": "claude-baseline-8d2f21",
+            "messages": [
+              "7bc05300-59b2-4b93-b718-bcf660464e31"
+            ]
+          },
+          {
+            "n": 70,
+            "at": 1793173799397,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-dd9dcd9b6b",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 71,
+            "at": 1793173801148,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "claude-baseline-8d2f21",
+            "name": "record_receipt"
+          },
+          {
+            "n": 72,
+            "at": 1793173801148,
+            "boot": 1,
+            "kind": "model_receipt",
+            "agentId": "claude-baseline-8d2f21",
+            "text": "PEER_codex-dd9dcd9b6b"
+          },
+          {
+            "n": 73,
+            "at": 1793173801196,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-baseline-8d2f21",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 74,
+            "at": 1793173802496,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-baseline-8d2f21",
+            "hook": "stop"
+          },
+          {
+            "n": 75,
+            "at": 1793173802652,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "codex-dd9dcd9b6b",
+            "name": "checkpoint"
+          },
+          {
+            "n": 76,
+            "at": 1793173802653,
+            "boot": 1,
+            "kind": "worker_at_gate",
+            "agentId": "codex-dd9dcd9b6b"
+          },
+          {
+            "n": 77,
+            "at": 1793173803034,
+            "boot": 1,
+            "kind": "gate_released",
+            "agentId": "codex-dd9dcd9b6b"
+          },
+          {
+            "n": 78,
+            "at": 1793173803081,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-dd9dcd9b6b",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 79,
+            "at": 1793173805536,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "codex-dd9dcd9b6b",
+            "name": "receive"
+          },
+          {
+            "n": 80,
+            "at": 1793173805537,
+            "boot": 1,
+            "kind": "inbox_read",
+            "agentId": "codex-dd9dcd9b6b",
+            "messages": [
+              "d2955650-42bc-4cda-8ad0-b3efb9837da5"
+            ]
+          },
+          {
+            "n": 81,
+            "at": 1793173805600,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-dd9dcd9b6b",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 82,
+            "at": 1793173808835,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "codex-dd9dcd9b6b",
+            "name": "complete"
+          },
+          {
+            "n": 83,
+            "at": 1793173808836,
+            "boot": 1,
+            "kind": "task_completed",
+            "agentId": "codex-dd9dcd9b6b"
+          },
+          {
+            "n": 85,
+            "at": 1793173808837,
+            "boot": 1,
+            "kind": "stop_hook_injection",
+            "agentId": "claude-baseline-8d2f21",
+            "messages": [
+              "3620b97f-499a-45cc-8764-559543e0e55c"
+            ]
+          },
+          {
+            "n": 86,
+            "at": 1793173808890,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-dd9dcd9b6b",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 87,
+            "at": 1793173810510,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "claude-baseline-8d2f21",
+            "name": "record_receipt"
+          },
+          {
+            "n": 88,
+            "at": 1793173810511,
+            "boot": 1,
+            "kind": "model_receipt",
+            "agentId": "claude-baseline-8d2f21",
+            "text": "RESULT_codex-dd9dcd9b6b HELLO_claude-baseline-8d2f21"
+          },
+          {
+            "n": 89,
+            "at": 1793173810564,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-baseline-8d2f21",
+            "hook": "posttooluse"
+          }
+        ]
+      },
+      {
+        "coordinatorRuntime": "codex",
+        "restart": true,
+        "label": "codex-restart-cc8c54",
+        "assertions": {
+          "peerToCoordinator": {
+            "pass": true,
+            "beforeWorkerCompletion": true
+          },
+          "retrySpawn": {
+            "pass": true
+          },
+          "hiddenWorker": {
+            "pass": false,
+            "operation": "claude agents --json while worker at checkpoint",
+            "sessionId": "975bc620-4801-4274-b391-3257dbb358c0",
+            "childSessionEnv": true,
+            "listing": [
+              {
+                "pid": 7278,
+                "cwd": "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/fabric/workspaces/claude-6f83a89f87",
+                "kind": "interactive",
+                "startedAt": 1793173820957,
+                "sessionId": "975bc620-4801-4274-b391-3257dbb358c0",
+                "name": "claude-6f83a89f87-7d",
+                "status": "busy"
+              }
+            ],
+            "limitation": "Does not establish desktop app, resume picker, or prompt-history visibility."
+          },
+          "coordinatorToPeer": {
+            "pass": true,
+            "beforeWorkerCompletion": true,
+            "transport": "explicit inbox read after checkpoint; not active-turn push injection"
+          },
+          "idleResultDelivery": {
+            "pass": false,
+            "transport": "held Stop hook continuation",
+            "coordinatorStatus": "held",
+            "resultPersisted": true,
+            "pendingResult": true
+          },
+          "restartResultDelivery": {
+            "pass": false,
+            "transport": "held Stop hook continuation",
+            "coordinatorStatus": "held",
+            "resultPersisted": true,
+            "pendingResult": true
+          },
+          "exactlyOneWorker": {
+            "pass": true,
+            "limitation": "Does not cover crash between OS spawn and recording its PID."
+          }
+        },
+        "coordinatorId": "codex-restart-cc8c54",
+        "workerId": "claude-6f83a89f87",
+        "restartedFromBoot": 1,
+        "restartedToBoot": 2,
+        "replayedAfterRestart": {
+          "agentId": "claude-6f83a89f87",
+          "replayed": true
+        },
+        "workerResult": "RESULT_claude-6f83a89f87 HELLO_codex-restart-cc8c54",
+        "receipts": [
+          {
+            "text": "PEER_claude-6f83a89f87",
+            "at": 1793173835762
+          }
+        ],
+        "events": [
+          {
+            "n": 93,
+            "at": 1793173811161,
+            "boot": 1,
+            "kind": "agent_reserved",
+            "agentId": "codex-restart-cc8c54",
+            "runtime": "codex",
+            "role": "coordinator"
+          },
+          {
+            "n": 94,
+            "at": 1793173811163,
+            "boot": 1,
+            "kind": "launch_requested",
+            "agentId": "codex-restart-cc8c54",
+            "model": "gpt-6-astra"
+          },
+          {
+            "n": 95,
+            "at": 1793173811166,
+            "boot": 1,
+            "kind": "process_started",
+            "agentId": "codex-restart-cc8c54",
+            "pid": 6871
+          },
+          {
+            "n": 96,
+            "at": 1793173813089,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-restart-cc8c54",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 97,
+            "at": 1793173813128,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-restart-cc8c54",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 98,
+            "at": 1793173820500,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "codex-restart-cc8c54",
+            "name": "spawn_worker"
+          },
+          {
+            "n": 99,
+            "at": 1793173820501,
+            "boot": 1,
+            "kind": "agent_reserved",
+            "agentId": "claude-6f83a89f87",
+            "runtime": "claude",
+            "role": "worker"
+          },
+          {
+            "n": 100,
+            "at": 1793173820502,
+            "boot": 1,
+            "kind": "launch_requested",
+            "agentId": "claude-6f83a89f87",
+            "model": "opus"
+          },
+          {
+            "n": 101,
+            "at": 1793173820506,
+            "boot": 1,
+            "kind": "process_started",
+            "agentId": "claude-6f83a89f87",
+            "pid": 7278
+          },
+          {
+            "n": 102,
+            "at": 1793173820552,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-restart-cc8c54",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 103,
+            "at": 1793173820995,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-6f83a89f87",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 104,
+            "at": 1793173821054,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-6f83a89f87",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 105,
+            "at": 1793173823585,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "claude-6f83a89f87",
+            "name": "send"
+          },
+          {
+            "n": 107,
+            "at": 1793173823629,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-6f83a89f87",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 108,
+            "at": 1793173824825,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "codex-restart-cc8c54",
+            "name": "spawn_worker"
+          },
+          {
+            "n": 109,
+            "at": 1793173824826,
+            "boot": 1,
+            "kind": "spawn_replayed",
+            "coordinator": "codex-restart-cc8c54",
+            "worker": "claude-6f83a89f87"
+          },
+          {
+            "n": 110,
+            "at": 1793173824877,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-restart-cc8c54",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 111,
+            "at": 1793173825373,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "claude-6f83a89f87",
+            "name": "checkpoint"
+          },
+          {
+            "n": 112,
+            "at": 1793173825374,
+            "boot": 1,
+            "kind": "worker_at_gate",
+            "agentId": "claude-6f83a89f87"
+          },
+          {
+            "n": 113,
+            "at": 1793173828113,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "codex-restart-cc8c54",
+            "name": "send"
+          },
+          {
+            "n": 115,
+            "at": 1793173828167,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-restart-cc8c54",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 116,
+            "at": 1793173831513,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-restart-cc8c54",
+            "hook": "stop"
+          },
+          {
+            "n": 117,
+            "at": 1793173831513,
+            "boot": 1,
+            "kind": "stop_hook_injection",
+            "agentId": "codex-restart-cc8c54",
+            "messages": [
+              "35cb7518-fba2-4a26-934a-d1fa011164fb"
+            ]
+          },
+          {
+            "n": 118,
+            "at": 1793173835761,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "codex-restart-cc8c54",
+            "name": "record_receipt"
+          },
+          {
+            "n": 119,
+            "at": 1793173835762,
+            "boot": 1,
+            "kind": "model_receipt",
+            "agentId": "codex-restart-cc8c54",
+            "text": "PEER_claude-6f83a89f87"
+          },
+          {
+            "n": 120,
+            "at": 1793173835812,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-restart-cc8c54",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 121,
+            "at": 1793173840076,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-restart-cc8c54",
+            "hook": "stop"
+          },
+          {
+            "n": 123,
+            "at": 1793173841016,
+            "boot": 2,
+            "kind": "spawn_replayed",
+            "coordinator": "codex-restart-cc8c54",
+            "worker": "claude-6f83a89f87"
+          },
+          {
+            "n": 124,
+            "at": 1793173841211,
+            "boot": 2,
+            "kind": "tool_called",
+            "agentId": "claude-6f83a89f87",
+            "name": "checkpoint"
+          },
+          {
+            "n": 125,
+            "at": 1793173841212,
+            "boot": 2,
+            "kind": "worker_at_gate",
+            "agentId": "claude-6f83a89f87"
+          },
+          {
+            "n": 126,
+            "at": 1793173841277,
+            "boot": 2,
+            "kind": "gate_released",
+            "agentId": "claude-6f83a89f87"
+          },
+          {
+            "n": 127,
+            "at": 1793173841331,
+            "boot": 2,
+            "kind": "hook",
+            "agentId": "claude-6f83a89f87",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 128,
+            "at": 1793173843166,
+            "boot": 2,
+            "kind": "tool_called",
+            "agentId": "claude-6f83a89f87",
+            "name": "receive"
+          },
+          {
+            "n": 129,
+            "at": 1793173843167,
+            "boot": 2,
+            "kind": "inbox_read",
+            "agentId": "claude-6f83a89f87",
+            "messages": [
+              "f8ff576f-c0a4-4a51-a971-4ff83cad0aad"
+            ]
+          },
+          {
+            "n": 130,
+            "at": 1793173843216,
+            "boot": 2,
+            "kind": "hook",
+            "agentId": "claude-6f83a89f87",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 131,
+            "at": 1793173845828,
+            "boot": 2,
+            "kind": "tool_called",
+            "agentId": "claude-6f83a89f87",
+            "name": "complete"
+          },
+          {
+            "n": 132,
+            "at": 1793173845829,
+            "boot": 2,
+            "kind": "task_completed",
+            "agentId": "claude-6f83a89f87"
+          },
+          {
+            "n": 134,
+            "at": 1793173845865,
+            "boot": 2,
+            "kind": "hook",
+            "agentId": "claude-6f83a89f87",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 135,
+            "at": 1793173847722,
+            "boot": 2,
+            "kind": "hook",
+            "agentId": "claude-6f83a89f87",
+            "hook": "stop"
+          },
+          {
+            "n": 136,
+            "at": 1793173847822,
+            "boot": 2,
+            "kind": "hook",
+            "agentId": "claude-6f83a89f87",
+            "hook": "sessionend"
+          }
+        ]
+      },
+      {
+        "coordinatorRuntime": "claude",
+        "restart": true,
+        "label": "claude-restart-9d3f48",
+        "assertions": {
+          "peerToCoordinator": {
+            "pass": true,
+            "beforeWorkerCompletion": true
+          },
+          "retrySpawn": {
+            "pass": true
+          },
+          "hiddenWorker": {
+            "pass": true,
+            "operation": "thread/list after worker made MCP calls",
+            "sessionId": "01a1817d-bceb-7ef0-88c4-5d644bd8008c",
+            "found": []
+          },
+          "coordinatorToPeer": {
+            "pass": true,
+            "beforeWorkerCompletion": true,
+            "transport": "explicit inbox read after checkpoint; not active-turn push injection"
+          },
+          "idleResultDelivery": {
+            "pass": false,
+            "transport": "held Stop hook continuation",
+            "coordinatorStatus": "held",
+            "resultPersisted": true,
+            "pendingResult": true
+          },
+          "restartResultDelivery": {
+            "pass": false,
+            "transport": "held Stop hook continuation",
+            "coordinatorStatus": "held",
+            "resultPersisted": true,
+            "pendingResult": true
+          },
+          "exactlyOneWorker": {
+            "pass": true,
+            "limitation": "Does not cover crash between OS spawn and recording its PID."
+          }
+        },
+        "coordinatorId": "claude-restart-9d3f48",
+        "workerId": "codex-dc4648c215",
+        "restartedFromBoot": 2,
+        "restartedToBoot": 3,
+        "replayedAfterRestart": {
+          "agentId": "codex-dc4648c215",
+          "replayed": true
+        },
+        "workerResult": "RESULT_codex-dc4648c215 HELLO_claude-restart-9d3f48",
+        "receipts": [
+          {
+            "text": "PEER_codex-dc4648c215",
+            "at": 1793173873872
+          }
+        ],
+        "events": [
+          {
+            "n": 137,
+            "at": 1793173861104,
+            "boot": 2,
+            "kind": "agent_reserved",
+            "agentId": "claude-restart-9d3f48",
+            "runtime": "claude",
+            "role": "coordinator"
+          },
+          {
+            "n": 138,
+            "at": 1793173861107,
+            "boot": 2,
+            "kind": "launch_requested",
+            "agentId": "claude-restart-9d3f48",
+            "model": "fable"
+          },
+          {
+            "n": 139,
+            "at": 1793173861117,
+            "boot": 2,
+            "kind": "process_started",
+            "agentId": "claude-restart-9d3f48",
+            "pid": 7502
+          },
+          {
+            "n": 140,
+            "at": 1793173861318,
+            "boot": 2,
+            "kind": "hook",
+            "agentId": "claude-restart-9d3f48",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 141,
+            "at": 1793173861377,
+            "boot": 2,
+            "kind": "hook",
+            "agentId": "claude-restart-9d3f48",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 142,
+            "at": 1793173863628,
+            "boot": 2,
+            "kind": "tool_called",
+            "agentId": "claude-restart-9d3f48",
+            "name": "spawn_worker"
+          },
+          {
+            "n": 143,
+            "at": 1793173863629,
+            "boot": 2,
+            "kind": "agent_reserved",
+            "agentId": "codex-dc4648c215",
+            "runtime": "codex",
+            "role": "worker"
+          },
+          {
+            "n": 144,
+            "at": 1793173863630,
+            "boot": 2,
+            "kind": "launch_requested",
+            "agentId": "codex-dc4648c215",
+            "model": "gpt-6-astra"
+          },
+          {
+            "n": 145,
+            "at": 1793173863633,
+            "boot": 2,
+            "kind": "process_started",
+            "agentId": "codex-dc4648c215",
+            "pid": 7538
+          },
+          {
+            "n": 146,
+            "at": 1793173863681,
+            "boot": 2,
+            "kind": "hook",
+            "agentId": "claude-restart-9d3f48",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 147,
+            "at": 1793173865167,
+            "boot": 2,
+            "kind": "tool_called",
+            "agentId": "claude-restart-9d3f48",
+            "name": "spawn_worker"
+          },
+          {
+            "n": 148,
+            "at": 1793173865168,
+            "boot": 2,
+            "kind": "spawn_replayed",
+            "coordinator": "claude-restart-9d3f48",
+            "worker": "codex-dc4648c215"
+          },
+          {
+            "n": 149,
+            "at": 1793173865214,
+            "boot": 2,
+            "kind": "hook",
+            "agentId": "codex-dc4648c215",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 150,
+            "at": 1793173865217,
+            "boot": 2,
+            "kind": "hook",
+            "agentId": "claude-restart-9d3f48",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 151,
+            "at": 1793173865258,
+            "boot": 2,
+            "kind": "hook",
+            "agentId": "codex-dc4648c215",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 152,
+            "at": 1793173866969,
+            "boot": 2,
+            "kind": "tool_called",
+            "agentId": "claude-restart-9d3f48",
+            "name": "send"
+          },
+          {
+            "n": 154,
+            "at": 1793173867021,
+            "boot": 2,
+            "kind": "hook",
+            "agentId": "claude-restart-9d3f48",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 155,
+            "at": 1793173869146,
+            "boot": 2,
+            "kind": "hook",
+            "agentId": "claude-restart-9d3f48",
+            "hook": "stop"
+          },
+          {
+            "n": 156,
+            "at": 1793173872325,
+            "boot": 2,
+            "kind": "tool_called",
+            "agentId": "codex-dc4648c215",
+            "name": "send"
+          },
+          {
+            "n": 158,
+            "at": 1793173872326,
+            "boot": 2,
+            "kind": "stop_hook_injection",
+            "agentId": "claude-restart-9d3f48",
+            "messages": [
+              "76e9347f-2d61-4f54-b544-85ee9cf7a0f3"
+            ]
+          },
+          {
+            "n": 159,
+            "at": 1793173872375,
+            "boot": 2,
+            "kind": "hook",
+            "agentId": "codex-dc4648c215",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 160,
+            "at": 1793173873871,
+            "boot": 2,
+            "kind": "tool_called",
+            "agentId": "claude-restart-9d3f48",
+            "name": "record_receipt"
+          },
+          {
+            "n": 161,
+            "at": 1793173873872,
+            "boot": 2,
+            "kind": "model_receipt",
+            "agentId": "claude-restart-9d3f48",
+            "text": "PEER_codex-dc4648c215"
+          },
+          {
+            "n": 162,
+            "at": 1793173873922,
+            "boot": 2,
+            "kind": "hook",
+            "agentId": "claude-restart-9d3f48",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 163,
+            "at": 1793173874713,
+            "boot": 2,
+            "kind": "tool_called",
+            "agentId": "codex-dc4648c215",
+            "name": "checkpoint"
+          },
+          {
+            "n": 164,
+            "at": 1793173874713,
+            "boot": 2,
+            "kind": "worker_at_gate",
+            "agentId": "codex-dc4648c215"
+          },
+          {
+            "n": 165,
+            "at": 1793173875563,
+            "boot": 2,
+            "kind": "hook",
+            "agentId": "claude-restart-9d3f48",
+            "hook": "stop"
+          },
+          {
+            "n": 167,
+            "at": 1793173876533,
+            "boot": 3,
+            "kind": "spawn_replayed",
+            "coordinator": "claude-restart-9d3f48",
+            "worker": "codex-dc4648c215"
+          },
+          {
+            "n": 168,
+            "at": 1793173876726,
+            "boot": 3,
+            "kind": "tool_called",
+            "agentId": "codex-dc4648c215",
+            "name": "checkpoint"
+          },
+          {
+            "n": 169,
+            "at": 1793173876727,
+            "boot": 3,
+            "kind": "worker_at_gate",
+            "agentId": "codex-dc4648c215"
+          },
+          {
+            "n": 170,
+            "at": 1793173876796,
+            "boot": 3,
+            "kind": "gate_released",
+            "agentId": "codex-dc4648c215"
+          },
+          {
+            "n": 171,
+            "at": 1793173876851,
+            "boot": 3,
+            "kind": "hook",
+            "agentId": "codex-dc4648c215",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 172,
+            "at": 1793173880055,
+            "boot": 3,
+            "kind": "tool_called",
+            "agentId": "codex-dc4648c215",
+            "name": "receive"
+          },
+          {
+            "n": 173,
+            "at": 1793173880056,
+            "boot": 3,
+            "kind": "inbox_read",
+            "agentId": "codex-dc4648c215",
+            "messages": [
+              "a2d4bde1-ca9c-448d-89df-12a8e7592fde"
+            ]
+          },
+          {
+            "n": 174,
+            "at": 1793173880112,
+            "boot": 3,
+            "kind": "hook",
+            "agentId": "codex-dc4648c215",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 175,
+            "at": 1793173882681,
+            "boot": 3,
+            "kind": "tool_called",
+            "agentId": "codex-dc4648c215",
+            "name": "complete"
+          },
+          {
+            "n": 176,
+            "at": 1793173882682,
+            "boot": 3,
+            "kind": "task_completed",
+            "agentId": "codex-dc4648c215"
+          },
+          {
+            "n": 178,
+            "at": 1793173882738,
+            "boot": 3,
+            "kind": "hook",
+            "agentId": "codex-dc4648c215",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 179,
+            "at": 1793173885201,
+            "boot": 3,
+            "kind": "hook",
+            "agentId": "codex-dc4648c215",
+            "hook": "stop"
+          },
+          {
+            "n": 180,
+            "at": 1793173885249,
+            "boot": 3,
+            "kind": "hook",
+            "agentId": "codex-dc4648c215",
+            "hook": "sessionend"
+          }
+        ]
+      }
+    ],
+    "errors": [],
+    "cleanup": {
+      "ownedGroupsAbsent": true,
+      "liveHubUsed": false
+    },
+    "supersededReason": "Strengthened receipt proof and explicit exec source listing; use latest cases for assertions."
+  },
+  "cleanup": {
+    "ownedGroupsAbsent": true,
+    "liveHubUsed": false
+  }
+}

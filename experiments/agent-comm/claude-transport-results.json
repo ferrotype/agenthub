@@ -1,0 +1,125 @@
+{
+  "date": "2026-10-28",
+  "versions": {
+    "cli": "2.1.311 (Claude Code)",
+    "directSdk": "0.3.312",
+    "acp": "0.98.0",
+    "acpSdk": "0.3.310",
+    "protocol": 1
+  },
+  "requestedModel": "opus",
+  "resolvedMainModel": "claude-opus-5-5",
+  "direct": {
+    "stream": {
+      "pass": true
+    },
+    "idleWake": {
+      "pass": true,
+      "output": "IDLE_RESULT_783"
+    },
+    "runningInjection": {
+      "pass": true,
+      "injectedAfterStream": true,
+      "origin": "peer",
+      "priority": "now",
+      "output": "1. Write t\nMID_TASK_624"
+    },
+    "interrupt": {
+      "pass": true,
+      "receipt": {
+        "still_queued": []
+      },
+      "result": [
+        {
+          "subtype": "error_during_execution",
+          "stop_reason": null,
+          "is_error": true
+        }
+      ]
+    },
+    "scope": {
+      "pass": true,
+      "status": [
+        {
+          "name": "scope",
+          "status": "connected",
+          "tools": [
+            "scope_a"
+          ]
+        }
+      ],
+      "otherServerCount": 0,
+      "workerB": {
+        "pass": true,
+        "tools": [
+          "mcp__scope__scope_b"
+        ]
+      },
+      "workerATools": [
+        "mcp__scope__scope_a"
+      ]
+    }
+  },
+  "acp": {
+    "stream": {
+      "pass": true
+    },
+    "idleWake": {
+      "pass": true,
+      "output": "ACP_IDLE_823",
+      "stopReason": "end_turn"
+    },
+    "runningInjection": {
+      "pass": true,
+      "receipt": {
+        "outcome": "injected"
+      },
+      "output": "1ACP_MID_931",
+      "stopReason": "end_turn",
+      "provenance": "ACP prompt-shaped input"
+    },
+    "interrupt": {
+      "pass": true,
+      "stopReason": "cancelled"
+    },
+    "scope": {
+      "pass": true,
+      "outputs": [
+        "I called `mcp__scope__scope_a` once, and it returned:\n\nSCOPE_A",
+        "I called `mcp__scope__scope_b` once, and it returned:\n\nSCOPE_B"
+      ]
+    },
+    "childListing": {
+      "acpVisible": [
+        "23c19db4-4ded-421e-8faa-1ea116a7122b",
+        "168a9949-d269-4b78-814f-38fb57205c11"
+      ],
+      "cliVisible": [
+        "23c19db4-4ded-421e-8faa-1ea116a7122b",
+        "168a9949-d269-4b78-814f-38fb57205c11"
+      ],
+      "afterInference": true,
+      "scope": "isolated CLAUDE_CONFIG_DIR"
+    },
+    "steeringAdvertised": true
+  },
+  "visibility": {
+    "pass": false,
+    "sessionId": "5d2e322d-7835-4ca3-9d69-626c6922b0fe",
+    "childEnv": "1",
+    "normalVisible": true,
+    "allVisible": true,
+    "sdkHistoryVisible": true,
+    "result": "VISIBILITY_PROBE",
+    "scope": "isolated config; after completed inference while streaming-input process remains alive; no runtime loss"
+  },
+  "caveats": [
+    "Standalone transport probe; no hub restart, cross-runtime delegation, native child control, or desktop visibility tested.",
+    "Direct priority now interrupts a generation and may create a new inference cycle within the same session.",
+    "Per-worker tool fixture calls and advertised tool sets verified; not a hostile-client authorization audit.",
+    "Initial access-token-only auth was expired; copying full auth into isolated config allowed runtime refresh without modifying the original keychain credential.",
+    "Settings sources alone do not exclude account MCP; strictMcpConfig true resulted in zero extra servers.",
+    "SDK authentication failure surfaced as result subtype success; error semantics must inspect assistant and terminal payloads.",
+    "ACP emitted a settings-watcher EMFILE warning; all measured capabilities still completed."
+  ]
+}

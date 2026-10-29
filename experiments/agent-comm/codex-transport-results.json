@@ -1,0 +1,172 @@
+{
+  "status": "experimental evidence, not an accepted architecture decision",
+  "date": "2026-10-28",
+  "model": "gpt-6-astra",
+  "runtime": "codex-cli 0.163.0",
+  "adapter": "@agentclientprotocol/codex-acp 2.3.0",
+  "acpProtocolVersion": 1,
+  "scope": "Hub-owned root sessions only; no native child control or desktop UI inspection",
+  "probes": {
+    "direct": {
+      "observedAt": "2026-10-28T07:35:26.499Z",
+      "actualModel": "gpt-6-astra",
+      "rows": {
+        "scopeMcp": {
+          "pass": true,
+          "evidence": "thread-scoped MCP registries and direct calls; wrong-scope call rejected",
+          "callA": {
+            "content": [
+              {
+                "type": "text",
+                "text": "SCOPE_A"
+              }
+            ]
+          },
+          "callB": {
+            "content": [
+              {
+                "type": "text",
+                "text": "SCOPE_B"
+              }
+            ]
+          },
+          "crossScope": {
+            "content": [
+              {
+                "type": "text",
+                "text": "tool not in this worker scope"
+              }
+            ],
+            "isError": true
+          }
+        },
+        "hiddenFromPersistedList": {
+          "pass": true,
+          "evidence": "ephemeral thread/start; thread/list queried in same isolated runtime home",
+          "resumableAfterProcessLoss": false
+        },
+        "streamEvents": {
+          "pass": true,
+          "status": "completed",
+          "outputMarkers": [
+            "SPIKE_RUNNING_RESULT"
+          ]
+        },
+        "injectRunning": {
+          "pass": true,
+          "acceptedSameTurn": true,
+          "operation": "turn/start.toolOutput after first streamed delta",
+          "outputMarkers": [
+            "SPIKE_RUNNING_RESULT"
+          ]
+        },
+        "wakeIdle": {
+          "pass": true,
+          "operation": "turn/start.toolOutput",
+          "outputMarkers": [
+            "SPIKE_IDLE_RESULT"
+          ]
+        },
+        "interrupt": {
+          "pass": true,
+          "status": "interrupted"
+        }
+      },
+      "errors": [],
+      "sessionIds": [
+        "01a18169-b087-7493-b829-26d3ed13a136",
+        "01a18169-b0b7-7751-b0fe-624406810e09",
+        "01a1816f-71f9-7e60-b832-e8b6a8cccdf3",
+        "01a1816f-720b-7b90-9b97-81ad5aafb1a5"
+      ],
+      "events": {
+        "remoteControl/status/changed": 1,
+        "thread/started": 2,
+        "mcpServer/startupStatus/updated": 4,
+        "thread/status/changed": 6,
+        "turn/started": 3,
+        "account/updated": 1,
+        "item/started": 9,
+        "item/completed": 8,
+        "item/agentMessage/delta": 521,
+        "turn/moderationMetadata": 3,
+        "thread/tokenUsage/updated": 4,
+        "account/rateLimits/updated": 4,
+        "turn/completed": 3
+      },
+      "permissionApprovals": 0
+    },
+    "acp": {
+      "observedAt": "2026-10-28T07:34:56.319Z",
+      "actualModel": "gpt-6-astra[low]",
+      "rows": {
+        "hiddenFromPersistedList": {
+          "pass": false,
+          "evidence": "session/new default then session/list after inference; no hiding flag supplied",
+          "listedOwnedSessions": [
+            "01a1816e-fc25-7860-b6b9-df9cfac1c45b",
+            "01a1816e-fbe3-7453-8b50-4475983c048d"
+          ]
+        },
+        "streamEvents": {
+          "pass": true,
+          "stopReason": "end_turn"
+        },
+        "injectRunning": {
+          "pass": true,
+          "operation": "_session/steering (extension, not ACP baseline)",
+          "acceptance": {
+            "outcome": "injected"
+          },
+          "provenance": "prompt-shaped input; not native peer tool output",
+          "outputMarkers": [
+            "SPIKE_RUNNING_RESULT"
+          ]
+        },
+        "wakeIdle": {
+          "pass": true,
+          "operation": "session/prompt",
+          "provenance": "prompt-shaped input",
+          "outputMarkers": [
+            "SPIKE_IDLE_RESULT"
+          ]
+        },
+        "interrupt": {
+          "pass": true,
+          "stopReason": "cancelled"
+        },
+        "scopeMcp": {
+          "pass": true,
+          "evidence": "separate session/new MCP config; recorded A scope_a and B scope_b fixture calls",
+          "limitation": "No adversarial attempt to access A tools from B",
+          "outputMarkers": [
+            "SCOPE_B"
+          ]
+        }
+      },
+      "errors": [],
+      "sessionIds": [
+        "01a1816c-85f5-79c2-9382-53e1bcd9d50b",
+        "01a1816c-8639-7a20-8f96-9df43c7180fa",
+        "01a1816e-fbe3-7453-8b50-4475983c048d",
+        "01a1816e-fc25-7860-b6b9-df9cfac1c45b"
+      ],
+      "events": {
+        "_auth/status_update": 1,
+        "session/update": 650,
+        "session/request_permission": 2
+      },
+      "permissionApprovals": 2
+    }
+  },
+  "limitations": [
+    "Direct scope assertions use runtime registries and mcpServer/tool/call, not a model attack test.",
+    "ACP scope assertions prove separate configured fixture calls; no adversarial cross-scope attempt.",
+    "ACP steering is the _session/steering extension, not baseline ACP; peer data arrives as prompt-shaped input.",
+    "Direct toolOutput injection was accepted into the active turn and the sentinel was echoed before that turn completed.",
+    "Idle wake is controlled continuation through the owned protocol connection, not attach to an unrelated desktop session.",
+    "Direct ephemeral listing checked before inference; ephemeral persistence loss follows the documented contract, not a crash-resume test.",
+    "Early MCP-gated fixtures were inconclusive; event-timed streaming probes replaced them. ACP fixture approvals initially cancelled because the request omits a name; correlated prior tool events supplied the identity.",
+    "No hub restart, cross-runtime delegation, duplicate spawn, or native child lifecycle was tested by this transport-only probe."
+  ]
+}

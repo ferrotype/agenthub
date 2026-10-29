@@ -1,0 +1,197 @@
+{
+  "task": "agenthub-agent-comm-20261028/codex-transport",
+  "root": "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/codex-transport",
+  "paths": [
+    "home (private auth copy)",
+    "workspace",
+    "schemas",
+    "deps",
+    "npm-cache",
+    "direct-home (private auth copy)",
+    "direct-calls.jsonl",
+    "direct-stderr.log",
+    "direct-results.json",
+    "direct-home (private auth copy)",
+    "direct-calls.jsonl",
+    "direct-stderr.log",
+    "direct-results.json",
+    "direct-home (private auth copy)",
+    "direct-calls.jsonl",
+    "direct-stderr.log",
+    "direct-results.json",
+    "acp-home (private auth copy)",
+    "acp-calls.jsonl",
+    "acp-stderr.log",
+    "acp-results.json",
+    "acp-home (private auth copy)",
+    "acp-calls.jsonl",
+    "acp-stderr.log",
+    "acp-results.json",
+    "acp-home (private auth copy)",
+    "acp-calls.jsonl",
+    "acp-stderr.log",
+    "acp-results.json",
+    "direct-home (private auth copy)",
+    "direct-calls.jsonl",
+    "direct-stderr.log",
+    "direct-results.json"
+  ],
+  "processes": [
+    {
+      "pid": 94418,
+      "group": 94418,
+      "mode": "direct",
+      "command": "codex app-server --listen stdio://",
+      "state": "stopped",
+      "verification": "ESRCH"
+    },
+    {
+      "pid": 95509,
+      "group": 95509,
+      "mode": "direct",
+      "command": "codex app-server --listen stdio://",
+      "state": "stopped",
+      "verification": "ESRCH"
+    },
+    {
+      "pid": 96503,
+      "group": 96503,
+      "mode": "direct",
+      "command": "codex app-server --listen stdio://",
+      "state": "stopped",
+      "verification": "ESRCH"
+    },
+    {
+      "pid": 97332,
+      "group": 97332,
+      "mode": "acp",
+      "command": "node codex-acp@2.3.0",
+      "state": "stopped",
+      "verification": "ESRCH"
+    },
+    {
+      "pid": 98836,
+      "group": 98836,
+      "mode": "acp",
+      "command": "node codex-acp@2.3.0",
+      "state": "stopped",
+      "verification": "ESRCH"
+    },
+    {
+      "pid": 516,
+      "group": 516,
+      "mode": "acp",
+      "command": "node codex-acp@2.3.0",
+      "state": "stopped",
+      "verification": "ESRCH"
+    },
+    {
+      "pid": 1803,
+      "group": 1803,
+      "mode": "direct",
+      "command": "codex app-server --listen stdio://",
+      "state": "stopped",
+      "verification": "ESRCH"
+    }
+  ],
+  "sessionIds": [
+    {
+      "id": "01a18166-7ffd-7823-9161-e870d1e4543e",
+      "mode": "direct"
+    },
+    {
+      "id": "01a18166-8035-71a1-bddb-1b18f837caaa",
+      "mode": "direct"
+    },
+    {
+      "id": "01a18168-4d33-7283-9494-5e39de902d84",
+      "mode": "direct"
+    },
+    {
+      "id": "01a18168-4d3c-7381-9bed-88391e97232d",
+      "mode": "direct"
+    },
+    {
+      "id": "01a18169-b087-7493-b829-26d3ed13a136",
+      "mode": "direct"
+    },
+    {
+      "id": "01a18169-b0b7-7751-b0fe-624406810e09",
+      "mode": "direct"
+    },
+    {
+      "id": "01a1816a-3f04-7613-ab6e-87726d40a3eb",
+      "mode": "acp"
+    },
+    {
+      "id": "01a1816a-3f23-7f21-a0fd-4d584d3452a4",
+      "mode": "acp"
+    },
+    {
+      "id": "01a1816c-85f5-79c2-9382-53e1bcd9d50b",
+      "mode": "acp"
+    },
+    {
+      "id": "01a1816c-8639-7a20-8f96-9df43c7180fa",
+      "mode": "acp"
+    },
+    {
+      "id": "01a1816e-fbe3-7453-8b50-4475983c048d",
+      "mode": "acp"
+    },
+    {
+      "id": "01a1816e-fc25-7860-b6b9-df9cfac1c45b",
+      "mode": "acp"
+    },
+    {
+      "id": "01a1816f-71f9-7e60-b832-e8b6a8cccdf3",
+      "mode": "direct"
+    },
+    {
+      "id": "01a1816f-720b-7b90-9b97-81ad5aafb1a5",
+      "mode": "direct"
+    }
+  ],
+  "worktrees": [],
+  "liveHubUsed": false,
+  "cleanupComplete": true,
+  "cleanup": "Stop only recorded process groups; remove task-owned auth copies and runtime homes after saving sanitized results.",
+  "authCopiesRemoved": [
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/codex-transport/direct-home/auth.json",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/codex-transport/direct-home/auth.json",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/codex-transport/direct-home/auth.json",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/codex-transport/acp-home/auth.json",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/codex-transport/acp-home/auth.json",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/codex-transport/acp-home/auth.json",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/codex-transport/direct-home/auth.json"
+  ],
+  "processVerificationMethod": "signal 0 against each recorded process group; ps unavailable in sandbox",
+  "removedPaths": [
+    "acp-calls.jsonl",
+    "acp-home",
+    "acp-results.json",
+    "acp-stderr.log",
+    "deps",
+    "direct-calls.jsonl",
+    "direct-home",
+    "direct-results.json",
+    "direct-stderr.log",
+    "home",
+    "npm-cache",
+    "schemas",
+    "workspace"
+  ],
+  "retained": [
+    {
+      "path": "inventory.json",
+      "reason": "Parent task cleanup inventory; remove with exact task root once other parts finish"
+    }
+  ],
+  "retainedRepositoryEvidence": [
+    "experiments/agent-comm/codex-transport-results.json",
+    "experiments/agent-comm/codex-transport-inventory.json",
+    "experiments/agent-comm/codex-transport.md",
+    "experiments/agent-comm/codex-transport.mjs",
+    "experiments/agent-comm/codex-transport-mcp.mjs"
+  ]
+}

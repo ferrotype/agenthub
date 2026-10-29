@@ -1,0 +1,3854 @@
+{
+  "date": "2026-10-28",
+  "experiment": "CLI resume on boot, acknowledgement-based consumption, labelled workers",
+  "caseSelection": [
+    "claude:after-ack"
+  ],
+  "versions": {
+    "codex": "codex-cli 0.163.0",
+    "claude": "2.1.311 (Claude Code)"
+  },
+  "cases": [
+    {
+      "id": "claude-after-ack-470f1a",
+      "coordinatorRuntime": "claude",
+      "fault": "after-ack",
+      "assertions": {
+        "genuinelyIdle": {
+          "pass": true,
+          "initialProcessExited": true,
+          "heldStop": false
+        },
+        "labelledWorker": {
+          "hub": {
+            "hubManaged": true,
+            "role": "worker",
+            "displayName": "agenthub:worker:codex-86749a261d",
+            "sessionId": "01a18206-5880-7d92-8310-9cf680a47c76"
+          },
+          "visible": true,
+          "nativeLabel": "agenthub:worker:codex-86749a261d",
+          "expectedLabel": "agenthub:worker:codex-86749a261d",
+          "operation": "thread/name/set then thread/list including exec",
+          "pass": true
+        },
+        "pendingBeforeBoot": {
+          "pass": true
+        },
+        "ackBoundary": {
+          "pass": true,
+          "consumedBeforeRecovery": true,
+          "receiptCount": 1
+        },
+        "receiptConsumed": {
+          "pass": true,
+          "receiptCount": 1,
+          "consumedAt": 1793182845417
+        },
+        "sameSession": {
+          "pass": true,
+          "sessionId": "cbc744b1-95c7-4080-8a19-9df96b9f96fd"
+        },
+        "contextRecovered": {
+          "pass": true,
+          "evidence": "Exact original context proof required, omitted from resume prompt and MCP responses."
+        },
+        "stableDeliveryId": {
+          "pass": true,
+          "deliveryAttempts": 1
+        },
+        "noDuplicateWorker": {
+          "pass": true
+        },
+        "expectedResumeCount": {
+          "pass": true,
+          "count": 1
+        },
+        "noReplayAfterAck": {
+          "pass": true
+        }
+      },
+      "coordinatorSessionId": "cbc744b1-95c7-4080-8a19-9df96b9f96fd",
+      "workerId": "codex-86749a261d",
+      "deliveryId": "0d903a0e-568f-4e1f-b73c-30a24f871911",
+      "resultText": "RESULT_codex-86749a261d HELLO_claude-after-ack-470f1a PROOF_2fd1cede8d2a27b0ea39deae",
+      "firstResumePid": 42873,
+      "boots": {
+        "initial": 1,
+        "final": 4
+      },
+      "pass": true,
+      "events": [
+        {
+          "n": 3,
+          "at": 1793182813063,
+          "boot": 1,
+          "kind": "agent_reserved",
+          "agentId": "claude-after-ack-470f1a",
+          "runtime": "claude",
+          "role": "coordinator"
+        },
+        {
+          "n": 4,
+          "at": 1793182813064,
+          "boot": 1,
+          "kind": "launch_requested",
+          "agentId": "claude-after-ack-470f1a",
+          "executionId": "e6b5894b-b125-4ccb-b5ec-d74816bf416c",
+          "sessionId": "cbc744b1-95c7-4080-8a19-9df96b9f96fd",
+          "model": "fable",
+          "deliveries": []
+        },
+        {
+          "n": 5,
+          "at": 1793182813066,
+          "boot": 1,
+          "kind": "process_started",
+          "agentId": "claude-after-ack-470f1a",
+          "executionId": "e6b5894b-b125-4ccb-b5ec-d74816bf416c",
+          "mode": "initial",
+          "pid": 42358
+        },
+        {
+          "n": 6,
+          "at": 1793182813800,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-after-ack-470f1a",
+          "hook": "sessionstart"
+        },
+        {
+          "n": 7,
+          "at": 1793182814078,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-after-ack-470f1a",
+          "hook": "userpromptsubmit"
+        },
+        {
+          "n": 8,
+          "at": 1793182816234,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "claude-after-ack-470f1a",
+          "name": "spawn_worker"
+        },
+        {
+          "n": 9,
+          "at": 1793182816235,
+          "boot": 1,
+          "kind": "agent_reserved",
+          "agentId": "codex-86749a261d",
+          "runtime": "codex",
+          "role": "worker"
+        },
+        {
+          "n": 10,
+          "at": 1793182816236,
+          "boot": 1,
+          "kind": "launch_requested",
+          "agentId": "codex-86749a261d",
+          "executionId": "d5434dbc-8018-403a-9d97-238f2c799fa7",
+          "sessionId": null,
+          "model": "gpt-6-astra",
+          "deliveries": []
+        },
+        {
+          "n": 11,
+          "at": 1793182816237,
+          "boot": 1,
+          "kind": "process_started",
+          "agentId": "codex-86749a261d",
+          "executionId": "d5434dbc-8018-403a-9d97-238f2c799fa7",
+          "mode": "initial",
+          "pid": 42385
+        },
+        {
+          "n": 12,
+          "at": 1793182816282,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-after-ack-470f1a",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 13,
+          "at": 1793182817846,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "claude-after-ack-470f1a",
+          "name": "spawn_worker"
+        },
+        {
+          "n": 14,
+          "at": 1793182817846,
+          "boot": 1,
+          "kind": "spawn_replayed",
+          "coordinator": "claude-after-ack-470f1a",
+          "worker": "codex-86749a261d"
+        },
+        {
+          "n": 15,
+          "at": 1793182817896,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-after-ack-470f1a",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 16,
+          "at": 1793182818825,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-86749a261d",
+          "hook": "sessionstart"
+        },
+        {
+          "n": 17,
+          "at": 1793182818867,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-86749a261d",
+          "hook": "userpromptsubmit"
+        },
+        {
+          "n": 18,
+          "at": 1793182819932,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "claude-after-ack-470f1a",
+          "name": "send"
+        },
+        {
+          "n": 20,
+          "at": 1793182819987,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-after-ack-470f1a",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 21,
+          "at": 1793182821798,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-after-ack-470f1a",
+          "hook": "stop"
+        },
+        {
+          "n": 22,
+          "at": 1793182821899,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "claude-after-ack-470f1a",
+          "hook": "sessionend"
+        },
+        {
+          "n": 23,
+          "at": 1793182822425,
+          "boot": 1,
+          "kind": "process_exited",
+          "agentId": "claude-after-ack-470f1a",
+          "executionId": "e6b5894b-b125-4ccb-b5ec-d74816bf416c",
+          "code": 0,
+          "signal": null
+        },
+        {
+          "n": 24,
+          "at": 1793182825970,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "codex-86749a261d",
+          "name": "send"
+        },
+        {
+          "n": 26,
+          "at": 1793182826016,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-86749a261d",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 27,
+          "at": 1793182828911,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "codex-86749a261d",
+          "name": "checkpoint"
+        },
+        {
+          "n": 28,
+          "at": 1793182828912,
+          "boot": 1,
+          "kind": "worker_at_gate",
+          "agentId": "codex-86749a261d"
+        },
+        {
+          "n": 29,
+          "at": 1793182829077,
+          "boot": 1,
+          "kind": "gate_released",
+          "agentId": "codex-86749a261d"
+        },
+        {
+          "n": 30,
+          "at": 1793182829124,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-86749a261d",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 31,
+          "at": 1793182831564,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "codex-86749a261d",
+          "name": "receive"
+        },
+        {
+          "n": 32,
+          "at": 1793182831565,
+          "boot": 1,
+          "kind": "inbox_read",
+          "agentId": "codex-86749a261d",
+          "messages": [
+            "bc5943de-ec91-4012-8e7f-8b69e83bbe2a"
+          ]
+        },
+        {
+          "n": 33,
+          "at": 1793182831627,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-86749a261d",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 34,
+          "at": 1793182835885,
+          "boot": 1,
+          "kind": "tool_called",
+          "agentId": "codex-86749a261d",
+          "name": "complete"
+        },
+        {
+          "n": 36,
+          "at": 1793182835886,
+          "boot": 1,
+          "kind": "task_completed",
+          "agentId": "codex-86749a261d"
+        },
+        {
+          "n": 37,
+          "at": 1793182835923,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-86749a261d",
+          "hook": "posttooluse"
+        },
+        {
+          "n": 38,
+          "at": 1793182839954,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-86749a261d",
+          "hook": "stop"
+        },
+        {
+          "n": 39,
+          "at": 1793182840006,
+          "boot": 1,
+          "kind": "hook",
+          "agentId": "codex-86749a261d",
+          "hook": "sessionend"
+        },
+        {
+          "n": 40,
+          "at": 1793182841048,
+          "boot": 1,
+          "kind": "process_exited",
+          "agentId": "codex-86749a261d",
+          "executionId": "d5434dbc-8018-403a-9d97-238f2c799fa7",
+          "code": 0,
+          "signal": null
+        },
+        {
+          "n": 42,
+          "at": 1793182841393,
+          "boot": 2,
+          "kind": "recovery_selected",
+          "agentId": "claude-after-ack-470f1a",
+          "reason": "boot",
+          "priorPid": 42358,
+          "deliveries": [
+            "0d903a0e-568f-4e1f-b73c-30a24f871911"
+          ]
+        },
+        {
+          "n": 43,
+          "at": 1793182841394,
+          "boot": 2,
+          "kind": "resume_requested",
+          "agentId": "claude-after-ack-470f1a",
+          "executionId": "84b65cb0-f53c-42c9-aa06-21af0cef55d7",
+          "sessionId": "cbc744b1-95c7-4080-8a19-9df96b9f96fd",
+          "model": "fable",
+          "deliveries": [
+            "0d903a0e-568f-4e1f-b73c-30a24f871911"
+          ]
+        },
+        {
+          "n": 44,
+          "at": 1793182841397,
+          "boot": 2,
+          "kind": "process_started",
+          "agentId": "claude-after-ack-470f1a",
+          "executionId": "84b65cb0-f53c-42c9-aa06-21af0cef55d7",
+          "mode": "resume",
+          "pid": 42873
+        },
+        {
+          "n": 46,
+          "at": 1793182841840,
+          "boot": 2,
+          "kind": "hook",
+          "agentId": "claude-after-ack-470f1a",
+          "hook": "sessionstart"
+        },
+        {
+          "n": 47,
+          "at": 1793182841899,
+          "boot": 2,
+          "kind": "hook",
+          "agentId": "claude-after-ack-470f1a",
+          "hook": "userpromptsubmit"
+        },
+        {
+          "n": 48,
+          "at": 1793182845416,
+          "boot": 2,
+          "kind": "tool_called",
+          "agentId": "claude-after-ack-470f1a",
+          "name": "acknowledge"
+        },
+        {
+          "n": 49,
+          "at": 1793182845417,
+          "boot": 2,
+          "kind": "ack_committed",
+          "agentId": "claude-after-ack-470f1a",
+          "deliveryId": "0d903a0e-568f-4e1f-b73c-30a24f871911",
+          "replayed": false,
+          "contextMatched": true
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "previousRun": {
+    "date": "2026-10-28",
+    "experiment": "CLI resume on boot, acknowledgement-based consumption, labelled workers",
+    "caseSelection": [
+      "codex:before-ack",
+      "claude:before-ack",
+      "codex:after-ack",
+      "claude:after-ack"
+    ],
+    "versions": {
+      "codex": "codex-cli 0.163.0",
+      "claude": "2.1.311 (Claude Code)"
+    },
+    "cases": [
+      {
+        "id": "codex-before-ack-b141c4",
+        "coordinatorRuntime": "codex",
+        "fault": "before-ack",
+        "assertions": {
+          "genuinelyIdle": {
+            "pass": true,
+            "initialProcessExited": true,
+            "heldStop": false
+          },
+          "labelledWorker": {
+            "hub": {
+              "hubManaged": true,
+              "role": "worker",
+              "displayName": "agenthub:worker:claude-20a0b95050",
+              "sessionId": "e9edbfbb-c0b8-4f90-8caa-caf129885b66"
+            },
+            "visible": true,
+            "nativeLabel": "agenthub:worker:claude-20a0b95050",
+            "expectedLabel": "agenthub:worker:claude-20a0b95050",
+            "operation": "claude agents --json, no child-session hiding flag",
+            "pass": true
+          },
+          "pendingBeforeBoot": {
+            "pass": true
+          },
+          "ackBoundary": {
+            "pass": true,
+            "consumedBeforeRecovery": false,
+            "receiptCount": 0
+          },
+          "receiptConsumed": {
+            "pass": true,
+            "receiptCount": 1,
+            "consumedAt": 1793182240327
+          },
+          "sameSession": {
+            "pass": true,
+            "sessionId": "01a181fc-e07c-7683-812f-1c3b0712ab2e"
+          },
+          "contextRecovered": {
+            "pass": true,
+            "evidence": "Exact original context proof required, omitted from resume prompt and MCP responses."
+          },
+          "stableDeliveryId": {
+            "pass": true,
+            "deliveryAttempts": 2
+          },
+          "noDuplicateWorker": {
+            "pass": true
+          },
+          "expectedResumeCount": {
+            "pass": true,
+            "count": 2
+          },
+          "noReplayAfterAck": {
+            "pass": true
+          }
+        },
+        "coordinatorSessionId": "01a181fc-e07c-7683-812f-1c3b0712ab2e",
+        "workerId": "claude-20a0b95050",
+        "deliveryId": "67d63fb2-c6e7-482a-a095-9fd0a450ff3d",
+        "resultText": "RESULT_claude-20a0b95050 HELLO_codex-before-ack-b141c4 PROOF_c3b71d798e3f2d07b07022ec",
+        "firstResumePid": 38084,
+        "boots": {
+          "initial": 1,
+          "final": 4
+        },
+        "pass": true,
+        "events": [
+          {
+            "n": 3,
+            "at": 1793182195688,
+            "boot": 1,
+            "kind": "agent_reserved",
+            "agentId": "codex-before-ack-b141c4",
+            "runtime": "codex",
+            "role": "coordinator"
+          },
+          {
+            "n": 4,
+            "at": 1793182195689,
+            "boot": 1,
+            "kind": "launch_requested",
+            "agentId": "codex-before-ack-b141c4",
+            "executionId": "e3cceb78-8608-4adc-806d-f07497cb0df3",
+            "sessionId": null,
+            "model": "gpt-6-astra",
+            "deliveries": []
+          },
+          {
+            "n": 5,
+            "at": 1793182195691,
+            "boot": 1,
+            "kind": "process_started",
+            "agentId": "codex-before-ack-b141c4",
+            "executionId": "e3cceb78-8608-4adc-806d-f07497cb0df3",
+            "mode": "initial",
+            "pid": 37531
+          },
+          {
+            "n": 6,
+            "at": 1793182197915,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-before-ack-b141c4",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 7,
+            "at": 1793182197955,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-before-ack-b141c4",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 8,
+            "at": 1793182205533,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "codex-before-ack-b141c4",
+            "name": "spawn_worker"
+          },
+          {
+            "n": 9,
+            "at": 1793182205534,
+            "boot": 1,
+            "kind": "agent_reserved",
+            "agentId": "claude-20a0b95050",
+            "runtime": "claude",
+            "role": "worker"
+          },
+          {
+            "n": 10,
+            "at": 1793182205534,
+            "boot": 1,
+            "kind": "launch_requested",
+            "agentId": "claude-20a0b95050",
+            "executionId": "bfa6bb7e-343b-49a3-a887-d43f7c879698",
+            "sessionId": "e9edbfbb-c0b8-4f90-8caa-caf129885b66",
+            "model": "opus",
+            "deliveries": []
+          },
+          {
+            "n": 11,
+            "at": 1793182205537,
+            "boot": 1,
+            "kind": "process_started",
+            "agentId": "claude-20a0b95050",
+            "executionId": "bfa6bb7e-343b-49a3-a887-d43f7c879698",
+            "mode": "initial",
+            "pid": 37939
+          },
+          {
+            "n": 12,
+            "at": 1793182205585,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-before-ack-b141c4",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 13,
+            "at": 1793182206326,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-20a0b95050",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 14,
+            "at": 1793182206639,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-20a0b95050",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 15,
+            "at": 1793182208248,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "codex-before-ack-b141c4",
+            "name": "spawn_worker"
+          },
+          {
+            "n": 16,
+            "at": 1793182208249,
+            "boot": 1,
+            "kind": "spawn_replayed",
+            "coordinator": "codex-before-ack-b141c4",
+            "worker": "claude-20a0b95050"
+          },
+          {
+            "n": 17,
+            "at": 1793182208297,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-before-ack-b141c4",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 18,
+            "at": 1793182209439,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "claude-20a0b95050",
+            "name": "send"
+          },
+          {
+            "n": 20,
+            "at": 1793182209486,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-20a0b95050",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 21,
+            "at": 1793182211226,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "claude-20a0b95050",
+            "name": "checkpoint"
+          },
+          {
+            "n": 22,
+            "at": 1793182211227,
+            "boot": 1,
+            "kind": "worker_at_gate",
+            "agentId": "claude-20a0b95050"
+          },
+          {
+            "n": 23,
+            "at": 1793182215115,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "codex-before-ack-b141c4",
+            "name": "send"
+          },
+          {
+            "n": 25,
+            "at": 1793182215160,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-before-ack-b141c4",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 26,
+            "at": 1793182217270,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-before-ack-b141c4",
+            "hook": "stop"
+          },
+          {
+            "n": 27,
+            "at": 1793182217326,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "codex-before-ack-b141c4",
+            "hook": "sessionend"
+          },
+          {
+            "n": 28,
+            "at": 1793182218615,
+            "boot": 1,
+            "kind": "process_exited",
+            "agentId": "codex-before-ack-b141c4",
+            "executionId": "e3cceb78-8608-4adc-806d-f07497cb0df3",
+            "code": 0,
+            "signal": null
+          },
+          {
+            "n": 29,
+            "at": 1793182218866,
+            "boot": 1,
+            "kind": "gate_released",
+            "agentId": "claude-20a0b95050"
+          },
+          {
+            "n": 30,
+            "at": 1793182218901,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-20a0b95050",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 31,
+            "at": 1793182220728,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "claude-20a0b95050",
+            "name": "receive"
+          },
+          {
+            "n": 32,
+            "at": 1793182220728,
+            "boot": 1,
+            "kind": "inbox_read",
+            "agentId": "claude-20a0b95050",
+            "messages": [
+              "20fe153b-7424-4f8a-8fae-8c460acbf82d"
+            ]
+          },
+          {
+            "n": 33,
+            "at": 1793182220774,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-20a0b95050",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 34,
+            "at": 1793182223072,
+            "boot": 1,
+            "kind": "tool_called",
+            "agentId": "claude-20a0b95050",
+            "name": "complete"
+          },
+          {
+            "n": 36,
+            "at": 1793182223073,
+            "boot": 1,
+            "kind": "task_completed",
+            "agentId": "claude-20a0b95050"
+          },
+          {
+            "n": 37,
+            "at": 1793182223127,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-20a0b95050",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 38,
+            "at": 1793182226287,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-20a0b95050",
+            "hook": "stop"
+          },
+          {
+            "n": 39,
+            "at": 1793182226387,
+            "boot": 1,
+            "kind": "hook",
+            "agentId": "claude-20a0b95050",
+            "hook": "sessionend"
+          },
+          {
+            "n": 40,
+            "at": 1793182226685,
+            "boot": 1,
+            "kind": "process_exited",
+            "agentId": "claude-20a0b95050",
+            "executionId": "bfa6bb7e-343b-49a3-a887-d43f7c879698",
+            "code": 0,
+            "signal": null
+          },
+          {
+            "n": 42,
+            "at": 1793182227047,
+            "boot": 2,
+            "kind": "recovery_selected",
+            "agentId": "codex-before-ack-b141c4",
+            "reason": "boot",
+            "priorPid": 37531,
+            "deliveries": [
+              "67d63fb2-c6e7-482a-a095-9fd0a450ff3d"
+            ]
+          },
+          {
+            "n": 43,
+            "at": 1793182227049,
+            "boot": 2,
+            "kind": "resume_requested",
+            "agentId": "codex-before-ack-b141c4",
+            "executionId": "9cd5e093-8290-4c14-b698-67c7e647446a",
+            "sessionId": "01a181fc-e07c-7683-812f-1c3b0712ab2e",
+            "model": "gpt-6-astra",
+            "deliveries": [
+              "67d63fb2-c6e7-482a-a095-9fd0a450ff3d"
+            ]
+          },
+          {
+            "n": 44,
+            "at": 1793182227051,
+            "boot": 2,
+            "kind": "process_started",
+            "agentId": "codex-before-ack-b141c4",
+            "executionId": "9cd5e093-8290-4c14-b698-67c7e647446a",
+            "mode": "resume",
+            "pid": 38084
+          },
+          {
+            "n": 46,
+            "at": 1793182228980,
+            "boot": 2,
+            "kind": "hook",
+            "agentId": "codex-before-ack-b141c4",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 47,
+            "at": 1793182229022,
+            "boot": 2,
+            "kind": "hook",
+            "agentId": "codex-before-ack-b141c4",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 48,
+            "at": 1793182233404,
+            "boot": 2,
+            "kind": "tool_called",
+            "agentId": "codex-before-ack-b141c4",
+            "name": "acknowledge"
+          },
+          {
+            "n": 49,
+            "at": 1793182233404,
+            "boot": 2,
+            "kind": "fault_before_ack_commit",
+            "agentId": "codex-before-ack-b141c4",
+            "deliveryId": "67d63fb2-c6e7-482a-a095-9fd0a450ff3d",
+            "contextMatched": true
+          },
+          {
+            "n": 51,
+            "at": 1793182233768,
+            "boot": 3,
+            "kind": "recovery_selected",
+            "agentId": "codex-before-ack-b141c4",
+            "reason": "boot",
+            "priorPid": 38084,
+            "deliveries": [
+              "67d63fb2-c6e7-482a-a095-9fd0a450ff3d"
+            ]
+          },
+          {
+            "n": 52,
+            "at": 1793182233769,
+            "boot": 3,
+            "kind": "resume_requested",
+            "agentId": "codex-before-ack-b141c4",
+            "executionId": "85d6b141-3e3b-4102-aa69-e028adcea8e0",
+            "sessionId": "01a181fc-e07c-7683-812f-1c3b0712ab2e",
+            "model": "gpt-6-astra",
+            "deliveries": [
+              "67d63fb2-c6e7-482a-a095-9fd0a450ff3d"
+            ]
+          },
+          {
+            "n": 53,
+            "at": 1793182233772,
+            "boot": 3,
+            "kind": "process_started",
+            "agentId": "codex-before-ack-b141c4",
+            "executionId": "85d6b141-3e3b-4102-aa69-e028adcea8e0",
+            "mode": "resume",
+            "pid": 38458
+          },
+          {
+            "n": 55,
+            "at": 1793182235415,
+            "boot": 3,
+            "kind": "hook",
+            "agentId": "codex-before-ack-b141c4",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 56,
+            "at": 1793182235454,
+            "boot": 3,
+            "kind": "hook",
+            "agentId": "codex-before-ack-b141c4",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 57,
+            "at": 1793182240326,
+            "boot": 3,
+            "kind": "tool_called",
+            "agentId": "codex-before-ack-b141c4",
+            "name": "acknowledge"
+          },
+          {
+            "n": 58,
+            "at": 1793182240327,
+            "boot": 3,
+            "kind": "ack_committed",
+            "agentId": "codex-before-ack-b141c4",
+            "deliveryId": "67d63fb2-c6e7-482a-a095-9fd0a450ff3d",
+            "replayed": false,
+            "contextMatched": true
+          },
+          {
+            "n": 59,
+            "at": 1793182240370,
+            "boot": 3,
+            "kind": "hook",
+            "agentId": "codex-before-ack-b141c4",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 60,
+            "at": 1793182243084,
+            "boot": 3,
+            "kind": "hook",
+            "agentId": "codex-before-ack-b141c4",
+            "hook": "stop"
+          },
+          {
+            "n": 61,
+            "at": 1793182243129,
+            "boot": 3,
+            "kind": "hook",
+            "agentId": "codex-before-ack-b141c4",
+            "hook": "sessionend"
+          },
+          {
+            "n": 62,
+            "at": 1793182244757,
+            "boot": 3,
+            "kind": "process_exited",
+            "agentId": "codex-before-ack-b141c4",
+            "executionId": "85d6b141-3e3b-4102-aa69-e028adcea8e0",
+            "code": 0,
+            "signal": null
+          }
+        ]
+      },
+      {
+        "id": "claude-before-ack-5f5a9d",
+        "coordinatorRuntime": "claude",
+        "fault": "before-ack",
+        "assertions": {
+          "genuinelyIdle": {
+            "pass": true,
+            "initialProcessExited": true,
+            "heldStop": false
+          },
+          "labelledWorker": {
+            "hub": {
+              "hubManaged": true,
+              "role": "worker",
+              "displayName": "agenthub:worker:codex-8da5ddddcc",
+              "sessionId": "01a181fd-bc4b-74c2-aa57-6da3c75f280a"
+            },
+            "visible": true,
+            "nativeLabel": "agenthub:worker:codex-8da5ddddcc",
+            "expectedLabel": "agenthub:worker:codex-8da5ddddcc",
+            "operation": "thread/name/set then thread/list including exec",
+            "pass": true
+          },
+          "pendingBeforeBoot": {
+            "pass": true
+          },
+          "ackBoundary": {
+            "pass": true,
+            "consumedBeforeRecovery": false,
+            "receiptCount": 0
+          },
+          "receiptConsumed": {
+            "pass": true,
+            "receiptCount": 1,
+            "consumedAt": 1793182301169
+          },
+          "sameSession": {
+            "pass": true,
+            "sessionId": "82f4559b-0005-4fb7-a22e-105d49dbbb94"
+          },
+          "contextRecovered": {
+            "pass": true,
+            "evidence": "Exact original context proof required, omitted from resume prompt and MCP responses."
+          },
+          "stableDeliveryId": {
+            "pass": true,
+            "deliveryAttempts": 2
+          },
+          "noDuplicateWorker": {
+            "pass": true
+          },
+          "expectedResumeCount": {
+            "pass": true,
+            "count": 2
+          },
+          "noReplayAfterAck": {
+            "pass": true
+          }
+        },
+        "coordinatorSessionId": "82f4559b-0005-4fb7-a22e-105d49dbbb94",
+        "workerId": "codex-8da5ddddcc",
+        "deliveryId": "85bd41b2-66e5-42e5-b40a-6201828bb14e",
+        "resultText": "RESULT_codex-8da5ddddcc HELLO_claude-before-ack-5f5a9d PROOF_f891c67f255ced5523bf623e",
+        "firstResumePid": 39388,
+        "boots": {
+          "initial": 4,
+          "final": 7
+        },
+        "pass": true,
+        "events": [
+          {
+            "n": 65,
+            "at": 1793182246364,
+            "boot": 4,
+            "kind": "agent_reserved",
+            "agentId": "claude-before-ack-5f5a9d",
+            "runtime": "claude",
+            "role": "coordinator"
+          },
+          {
+            "n": 66,
+            "at": 1793182246366,
+            "boot": 4,
+            "kind": "launch_requested",
+            "agentId": "claude-before-ack-5f5a9d",
+            "executionId": "6b0c6b62-ccb1-45ad-a6ef-8be64b52a546",
+            "sessionId": "82f4559b-0005-4fb7-a22e-105d49dbbb94",
+            "model": "fable",
+            "deliveries": []
+          },
+          {
+            "n": 67,
+            "at": 1793182246370,
+            "boot": 4,
+            "kind": "process_started",
+            "agentId": "claude-before-ack-5f5a9d",
+            "executionId": "6b0c6b62-ccb1-45ad-a6ef-8be64b52a546",
+            "mode": "initial",
+            "pid": 38868
+          },
+          {
+            "n": 68,
+            "at": 1793182246813,
+            "boot": 4,
+            "kind": "hook",
+            "agentId": "claude-before-ack-5f5a9d",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 69,
+            "at": 1793182247140,
+            "boot": 4,
+            "kind": "hook",
+            "agentId": "claude-before-ack-5f5a9d",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 70,
+            "at": 1793182252078,
+            "boot": 4,
+            "kind": "tool_called",
+            "agentId": "claude-before-ack-5f5a9d",
+            "name": "spawn_worker"
+          },
+          {
+            "n": 71,
+            "at": 1793182252078,
+            "boot": 4,
+            "kind": "agent_reserved",
+            "agentId": "codex-8da5ddddcc",
+            "runtime": "codex",
+            "role": "worker"
+          },
+          {
+            "n": 72,
+            "at": 1793182252079,
+            "boot": 4,
+            "kind": "launch_requested",
+            "agentId": "codex-8da5ddddcc",
+            "executionId": "bac3fb54-8304-4492-9ca7-ff6a4e0c02c8",
+            "sessionId": null,
+            "model": "gpt-6-astra",
+            "deliveries": []
+          },
+          {
+            "n": 73,
+            "at": 1793182252081,
+            "boot": 4,
+            "kind": "process_started",
+            "agentId": "codex-8da5ddddcc",
+            "executionId": "bac3fb54-8304-4492-9ca7-ff6a4e0c02c8",
+            "mode": "initial",
+            "pid": 38902
+          },
+          {
+            "n": 74,
+            "at": 1793182252129,
+            "boot": 4,
+            "kind": "hook",
+            "agentId": "claude-before-ack-5f5a9d",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 75,
+            "at": 1793182253879,
+            "boot": 4,
+            "kind": "hook",
+            "agentId": "codex-8da5ddddcc",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 76,
+            "at": 1793182253920,
+            "boot": 4,
+            "kind": "hook",
+            "agentId": "codex-8da5ddddcc",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 77,
+            "at": 1793182257032,
+            "boot": 4,
+            "kind": "tool_called",
+            "agentId": "claude-before-ack-5f5a9d",
+            "name": "spawn_worker"
+          },
+          {
+            "n": 78,
+            "at": 1793182257033,
+            "boot": 4,
+            "kind": "spawn_replayed",
+            "coordinator": "claude-before-ack-5f5a9d",
+            "worker": "codex-8da5ddddcc"
+          },
+          {
+            "n": 79,
+            "at": 1793182257082,
+            "boot": 4,
+            "kind": "hook",
+            "agentId": "claude-before-ack-5f5a9d",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 80,
+            "at": 1793182260926,
+            "boot": 4,
+            "kind": "tool_called",
+            "agentId": "claude-before-ack-5f5a9d",
+            "name": "send"
+          },
+          {
+            "n": 82,
+            "at": 1793182260980,
+            "boot": 4,
+            "kind": "hook",
+            "agentId": "claude-before-ack-5f5a9d",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 83,
+            "at": 1793182263559,
+            "boot": 4,
+            "kind": "tool_called",
+            "agentId": "codex-8da5ddddcc",
+            "name": "send"
+          },
+          {
+            "n": 85,
+            "at": 1793182263606,
+            "boot": 4,
+            "kind": "hook",
+            "agentId": "codex-8da5ddddcc",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 86,
+            "at": 1793182264293,
+            "boot": 4,
+            "kind": "hook",
+            "agentId": "claude-before-ack-5f5a9d",
+            "hook": "stop"
+          },
+          {
+            "n": 87,
+            "at": 1793182264392,
+            "boot": 4,
+            "kind": "hook",
+            "agentId": "claude-before-ack-5f5a9d",
+            "hook": "sessionend"
+          },
+          {
+            "n": 88,
+            "at": 1793182264715,
+            "boot": 4,
+            "kind": "process_exited",
+            "agentId": "claude-before-ack-5f5a9d",
+            "executionId": "6b0c6b62-ccb1-45ad-a6ef-8be64b52a546",
+            "code": 0,
+            "signal": null
+          },
+          {
+            "n": 89,
+            "at": 1793182269027,
+            "boot": 4,
+            "kind": "tool_called",
+            "agentId": "codex-8da5ddddcc",
+            "name": "checkpoint"
+          },
+          {
+            "n": 90,
+            "at": 1793182269028,
+            "boot": 4,
+            "kind": "worker_at_gate",
+            "agentId": "codex-8da5ddddcc"
+          },
+          {
+            "n": 91,
+            "at": 1793182269221,
+            "boot": 4,
+            "kind": "gate_released",
+            "agentId": "codex-8da5ddddcc"
+          },
+          {
+            "n": 92,
+            "at": 1793182269265,
+            "boot": 4,
+            "kind": "hook",
+            "agentId": "codex-8da5ddddcc",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 93,
+            "at": 1793182271850,
+            "boot": 4,
+            "kind": "tool_called",
+            "agentId": "codex-8da5ddddcc",
+            "name": "receive"
+          },
+          {
+            "n": 94,
+            "at": 1793182271851,
+            "boot": 4,
+            "kind": "inbox_read",
+            "agentId": "codex-8da5ddddcc",
+            "messages": [
+              "17817188-d022-45bc-b5ac-2a2a18d411b8"
+            ]
+          },
+          {
+            "n": 95,
+            "at": 1793182271901,
+            "boot": 4,
+            "kind": "hook",
+            "agentId": "codex-8da5ddddcc",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 96,
+            "at": 1793182274854,
+            "boot": 4,
+            "kind": "tool_called",
+            "agentId": "codex-8da5ddddcc",
+            "name": "complete"
+          },
+          {
+            "n": 98,
+            "at": 1793182274855,
+            "boot": 4,
+            "kind": "task_completed",
+            "agentId": "codex-8da5ddddcc"
+          },
+          {
+            "n": 99,
+            "at": 1793182274902,
+            "boot": 4,
+            "kind": "hook",
+            "agentId": "codex-8da5ddddcc",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 100,
+            "at": 1793182277233,
+            "boot": 4,
+            "kind": "hook",
+            "agentId": "codex-8da5ddddcc",
+            "hook": "stop"
+          },
+          {
+            "n": 101,
+            "at": 1793182277280,
+            "boot": 4,
+            "kind": "hook",
+            "agentId": "codex-8da5ddddcc",
+            "hook": "sessionend"
+          },
+          {
+            "n": 102,
+            "at": 1793182278555,
+            "boot": 4,
+            "kind": "process_exited",
+            "agentId": "codex-8da5ddddcc",
+            "executionId": "bac3fb54-8304-4492-9ca7-ff6a4e0c02c8",
+            "code": 0,
+            "signal": null
+          },
+          {
+            "n": 104,
+            "at": 1793182278870,
+            "boot": 5,
+            "kind": "recovery_selected",
+            "agentId": "claude-before-ack-5f5a9d",
+            "reason": "boot",
+            "priorPid": 38868,
+            "deliveries": [
+              "85bd41b2-66e5-42e5-b40a-6201828bb14e"
+            ]
+          },
+          {
+            "n": 105,
+            "at": 1793182278871,
+            "boot": 5,
+            "kind": "resume_requested",
+            "agentId": "claude-before-ack-5f5a9d",
+            "executionId": "8f3609e4-babc-4534-86d8-19c88013a5e2",
+            "sessionId": "82f4559b-0005-4fb7-a22e-105d49dbbb94",
+            "model": "fable",
+            "deliveries": [
+              "85bd41b2-66e5-42e5-b40a-6201828bb14e"
+            ]
+          },
+          {
+            "n": 106,
+            "at": 1793182278874,
+            "boot": 5,
+            "kind": "process_started",
+            "agentId": "claude-before-ack-5f5a9d",
+            "executionId": "8f3609e4-babc-4534-86d8-19c88013a5e2",
+            "mode": "resume",
+            "pid": 39388
+          },
+          {
+            "n": 108,
+            "at": 1793182279305,
+            "boot": 5,
+            "kind": "hook",
+            "agentId": "claude-before-ack-5f5a9d",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 109,
+            "at": 1793182279362,
+            "boot": 5,
+            "kind": "hook",
+            "agentId": "claude-before-ack-5f5a9d",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 110,
+            "at": 1793182293176,
+            "boot": 5,
+            "kind": "tool_called",
+            "agentId": "claude-before-ack-5f5a9d",
+            "name": "acknowledge"
+          },
+          {
+            "n": 111,
+            "at": 1793182293176,
+            "boot": 5,
+            "kind": "fault_before_ack_commit",
+            "agentId": "claude-before-ack-5f5a9d",
+            "deliveryId": "85bd41b2-66e5-42e5-b40a-6201828bb14e",
+            "contextMatched": true
+          },
+          {
+            "n": 113,
+            "at": 1793182294133,
+            "boot": 6,
+            "kind": "recovery_selected",
+            "agentId": "claude-before-ack-5f5a9d",
+            "reason": "boot",
+            "priorPid": 39388,
+            "deliveries": [
+              "85bd41b2-66e5-42e5-b40a-6201828bb14e"
+            ]
+          },
+          {
+            "n": 114,
+            "at": 1793182294134,
+            "boot": 6,
+            "kind": "resume_requested",
+            "agentId": "claude-before-ack-5f5a9d",
+            "executionId": "ea839dcf-8d79-41e6-bdd2-f76370cd96c7",
+            "sessionId": "82f4559b-0005-4fb7-a22e-105d49dbbb94",
+            "model": "fable",
+            "deliveries": [
+              "85bd41b2-66e5-42e5-b40a-6201828bb14e"
+            ]
+          },
+          {
+            "n": 115,
+            "at": 1793182294138,
+            "boot": 6,
+            "kind": "process_started",
+            "agentId": "claude-before-ack-5f5a9d",
+            "executionId": "ea839dcf-8d79-41e6-bdd2-f76370cd96c7",
+            "mode": "resume",
+            "pid": 39489
+          },
+          {
+            "n": 117,
+            "at": 1793182294567,
+            "boot": 6,
+            "kind": "hook",
+            "agentId": "claude-before-ack-5f5a9d",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 118,
+            "at": 1793182294625,
+            "boot": 6,
+            "kind": "hook",
+            "agentId": "claude-before-ack-5f5a9d",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 119,
+            "at": 1793182301169,
+            "boot": 6,
+            "kind": "tool_called",
+            "agentId": "claude-before-ack-5f5a9d",
+            "name": "acknowledge"
+          },
+          {
+            "n": 120,
+            "at": 1793182301169,
+            "boot": 6,
+            "kind": "ack_committed",
+            "agentId": "claude-before-ack-5f5a9d",
+            "deliveryId": "85bd41b2-66e5-42e5-b40a-6201828bb14e",
+            "replayed": false,
+            "contextMatched": true
+          },
+          {
+            "n": 121,
+            "at": 1793182301217,
+            "boot": 6,
+            "kind": "hook",
+            "agentId": "claude-before-ack-5f5a9d",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 122,
+            "at": 1793182305760,
+            "boot": 6,
+            "kind": "hook",
+            "agentId": "claude-before-ack-5f5a9d",
+            "hook": "stop"
+          },
+          {
+            "n": 123,
+            "at": 1793182305861,
+            "boot": 6,
+            "kind": "hook",
+            "agentId": "claude-before-ack-5f5a9d",
+            "hook": "sessionend"
+          },
+          {
+            "n": 124,
+            "at": 1793182306385,
+            "boot": 6,
+            "kind": "process_exited",
+            "agentId": "claude-before-ack-5f5a9d",
+            "executionId": "ea839dcf-8d79-41e6-bdd2-f76370cd96c7",
+            "code": 0,
+            "signal": null
+          }
+        ]
+      },
+      {
+        "id": "codex-after-ack-ec9880",
+        "coordinatorRuntime": "codex",
+        "fault": "after-ack",
+        "assertions": {
+          "genuinelyIdle": {
+            "pass": true,
+            "initialProcessExited": true,
+            "heldStop": false
+          },
+          "labelledWorker": {
+            "hub": {
+              "hubManaged": true,
+              "role": "worker",
+              "displayName": "agenthub:worker:claude-4aa8c03fe2",
+              "sessionId": "36b74962-ab15-4e29-a1ef-b9cd8c677965"
+            },
+            "visible": true,
+            "nativeLabel": "agenthub:worker:claude-4aa8c03fe2",
+            "expectedLabel": "agenthub:worker:claude-4aa8c03fe2",
+            "operation": "claude agents --json, no child-session hiding flag",
+            "pass": true
+          },
+          "pendingBeforeBoot": {
+            "pass": true
+          },
+          "ackBoundary": {
+            "pass": true,
+            "consumedBeforeRecovery": true,
+            "receiptCount": 1
+          },
+          "receiptConsumed": {
+            "pass": true,
+            "receiptCount": 1,
+            "consumedAt": 1793182343961
+          },
+          "sameSession": {
+            "pass": true,
+            "sessionId": "01a181fe-96af-7fd0-add3-6776373e5b12"
+          },
+          "contextRecovered": {
+            "pass": true,
+            "evidence": "Exact original context proof required, omitted from resume prompt and MCP responses."
+          },
+          "stableDeliveryId": {
+            "pass": true,
+            "deliveryAttempts": 1
+          },
+          "noDuplicateWorker": {
+            "pass": true
+          },
+          "expectedResumeCount": {
+            "pass": true,
+            "count": 1
+          },
+          "noReplayAfterAck": {
+            "pass": true
+          }
+        },
+        "coordinatorSessionId": "01a181fe-96af-7fd0-add3-6776373e5b12",
+        "workerId": "claude-4aa8c03fe2",
+        "deliveryId": "ff7e9c9f-2b95-46d8-81cf-4232ff367471",
+        "resultText": "RESULT_claude-4aa8c03fe2 HELLO_codex-after-ack-ec9880 PROOF_4beaa3941a820289436bf50a",
+        "firstResumePid": 40075,
+        "boots": {
+          "initial": 7,
+          "final": 10
+        },
+        "pass": true,
+        "events": [
+          {
+            "n": 127,
+            "at": 1793182307982,
+            "boot": 7,
+            "kind": "agent_reserved",
+            "agentId": "codex-after-ack-ec9880",
+            "runtime": "codex",
+            "role": "coordinator"
+          },
+          {
+            "n": 128,
+            "at": 1793182307984,
+            "boot": 7,
+            "kind": "launch_requested",
+            "agentId": "codex-after-ack-ec9880",
+            "executionId": "15070bbe-ee97-4e82-8d50-4624b66a71c7",
+            "sessionId": null,
+            "model": "gpt-6-astra",
+            "deliveries": []
+          },
+          {
+            "n": 129,
+            "at": 1793182307988,
+            "boot": 7,
+            "kind": "process_started",
+            "agentId": "codex-after-ack-ec9880",
+            "executionId": "15070bbe-ee97-4e82-8d50-4624b66a71c7",
+            "mode": "initial",
+            "pid": 39540
+          },
+          {
+            "n": 130,
+            "at": 1793182309935,
+            "boot": 7,
+            "kind": "hook",
+            "agentId": "codex-after-ack-ec9880",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 131,
+            "at": 1793182309975,
+            "boot": 7,
+            "kind": "hook",
+            "agentId": "codex-after-ack-ec9880",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 132,
+            "at": 1793182317520,
+            "boot": 7,
+            "kind": "tool_called",
+            "agentId": "codex-after-ack-ec9880",
+            "name": "spawn_worker"
+          },
+          {
+            "n": 133,
+            "at": 1793182317521,
+            "boot": 7,
+            "kind": "agent_reserved",
+            "agentId": "claude-4aa8c03fe2",
+            "runtime": "claude",
+            "role": "worker"
+          },
+          {
+            "n": 134,
+            "at": 1793182317522,
+            "boot": 7,
+            "kind": "launch_requested",
+            "agentId": "claude-4aa8c03fe2",
+            "executionId": "a930ab26-f0d3-4496-9407-02e724b5b626",
+            "sessionId": "36b74962-ab15-4e29-a1ef-b9cd8c677965",
+            "model": "opus",
+            "deliveries": []
+          },
+          {
+            "n": 135,
+            "at": 1793182317524,
+            "boot": 7,
+            "kind": "process_started",
+            "agentId": "claude-4aa8c03fe2",
+            "executionId": "a930ab26-f0d3-4496-9407-02e724b5b626",
+            "mode": "initial",
+            "pid": 39970
+          },
+          {
+            "n": 136,
+            "at": 1793182317571,
+            "boot": 7,
+            "kind": "hook",
+            "agentId": "codex-after-ack-ec9880",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 137,
+            "at": 1793182317966,
+            "boot": 7,
+            "kind": "hook",
+            "agentId": "claude-4aa8c03fe2",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 138,
+            "at": 1793182318027,
+            "boot": 7,
+            "kind": "hook",
+            "agentId": "claude-4aa8c03fe2",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 139,
+            "at": 1793182320430,
+            "boot": 7,
+            "kind": "tool_called",
+            "agentId": "claude-4aa8c03fe2",
+            "name": "send"
+          },
+          {
+            "n": 141,
+            "at": 1793182320476,
+            "boot": 7,
+            "kind": "hook",
+            "agentId": "claude-4aa8c03fe2",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 142,
+            "at": 1793182320543,
+            "boot": 7,
+            "kind": "tool_called",
+            "agentId": "codex-after-ack-ec9880",
+            "name": "spawn_worker"
+          },
+          {
+            "n": 143,
+            "at": 1793182320544,
+            "boot": 7,
+            "kind": "spawn_replayed",
+            "coordinator": "codex-after-ack-ec9880",
+            "worker": "claude-4aa8c03fe2"
+          },
+          {
+            "n": 144,
+            "at": 1793182320585,
+            "boot": 7,
+            "kind": "hook",
+            "agentId": "codex-after-ack-ec9880",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 145,
+            "at": 1793182322362,
+            "boot": 7,
+            "kind": "tool_called",
+            "agentId": "claude-4aa8c03fe2",
+            "name": "checkpoint"
+          },
+          {
+            "n": 146,
+            "at": 1793182322362,
+            "boot": 7,
+            "kind": "worker_at_gate",
+            "agentId": "claude-4aa8c03fe2"
+          },
+          {
+            "n": 147,
+            "at": 1793182324175,
+            "boot": 7,
+            "kind": "tool_called",
+            "agentId": "codex-after-ack-ec9880",
+            "name": "send"
+          },
+          {
+            "n": 149,
+            "at": 1793182324229,
+            "boot": 7,
+            "kind": "hook",
+            "agentId": "codex-after-ack-ec9880",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 150,
+            "at": 1793182326870,
+            "boot": 7,
+            "kind": "hook",
+            "agentId": "codex-after-ack-ec9880",
+            "hook": "stop"
+          },
+          {
+            "n": 151,
+            "at": 1793182326918,
+            "boot": 7,
+            "kind": "hook",
+            "agentId": "codex-after-ack-ec9880",
+            "hook": "sessionend"
+          },
+          {
+            "n": 152,
+            "at": 1793182328212,
+            "boot": 7,
+            "kind": "process_exited",
+            "agentId": "codex-after-ack-ec9880",
+            "executionId": "15070bbe-ee97-4e82-8d50-4624b66a71c7",
+            "code": 0,
+            "signal": null
+          },
+          {
+            "n": 153,
+            "at": 1793182328508,
+            "boot": 7,
+            "kind": "gate_released",
+            "agentId": "claude-4aa8c03fe2"
+          },
+          {
+            "n": 154,
+            "at": 1793182328546,
+            "boot": 7,
+            "kind": "hook",
+            "agentId": "claude-4aa8c03fe2",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 155,
+            "at": 1793182330620,
+            "boot": 7,
+            "kind": "tool_called",
+            "agentId": "claude-4aa8c03fe2",
+            "name": "receive"
+          },
+          {
+            "n": 156,
+            "at": 1793182330621,
+            "boot": 7,
+            "kind": "inbox_read",
+            "agentId": "claude-4aa8c03fe2",
+            "messages": [
+              "3f197053-0af4-4568-8a25-61f002624eb2"
+            ]
+          },
+          {
+            "n": 157,
+            "at": 1793182330673,
+            "boot": 7,
+            "kind": "hook",
+            "agentId": "claude-4aa8c03fe2",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 158,
+            "at": 1793182333038,
+            "boot": 7,
+            "kind": "tool_called",
+            "agentId": "claude-4aa8c03fe2",
+            "name": "complete"
+          },
+          {
+            "n": 160,
+            "at": 1793182333039,
+            "boot": 7,
+            "kind": "task_completed",
+            "agentId": "claude-4aa8c03fe2"
+          },
+          {
+            "n": 161,
+            "at": 1793182333086,
+            "boot": 7,
+            "kind": "hook",
+            "agentId": "claude-4aa8c03fe2",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 162,
+            "at": 1793182336189,
+            "boot": 7,
+            "kind": "hook",
+            "agentId": "claude-4aa8c03fe2",
+            "hook": "stop"
+          },
+          {
+            "n": 163,
+            "at": 1793182336292,
+            "boot": 7,
+            "kind": "hook",
+            "agentId": "claude-4aa8c03fe2",
+            "hook": "sessionend"
+          },
+          {
+            "n": 164,
+            "at": 1793182336587,
+            "boot": 7,
+            "kind": "process_exited",
+            "agentId": "claude-4aa8c03fe2",
+            "executionId": "a930ab26-f0d3-4496-9407-02e724b5b626",
+            "code": 0,
+            "signal": null
+          },
+          {
+            "n": 166,
+            "at": 1793182336922,
+            "boot": 8,
+            "kind": "recovery_selected",
+            "agentId": "codex-after-ack-ec9880",
+            "reason": "boot",
+            "priorPid": 39540,
+            "deliveries": [
+              "ff7e9c9f-2b95-46d8-81cf-4232ff367471"
+            ]
+          },
+          {
+            "n": 167,
+            "at": 1793182336923,
+            "boot": 8,
+            "kind": "resume_requested",
+            "agentId": "codex-after-ack-ec9880",
+            "executionId": "af6f72b4-61f0-46cb-af1b-0dcb18e0e08b",
+            "sessionId": "01a181fe-96af-7fd0-add3-6776373e5b12",
+            "model": "gpt-6-astra",
+            "deliveries": [
+              "ff7e9c9f-2b95-46d8-81cf-4232ff367471"
+            ]
+          },
+          {
+            "n": 168,
+            "at": 1793182336927,
+            "boot": 8,
+            "kind": "process_started",
+            "agentId": "codex-after-ack-ec9880",
+            "executionId": "af6f72b4-61f0-46cb-af1b-0dcb18e0e08b",
+            "mode": "resume",
+            "pid": 40075
+          },
+          {
+            "n": 170,
+            "at": 1793182339727,
+            "boot": 8,
+            "kind": "hook",
+            "agentId": "codex-after-ack-ec9880",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 171,
+            "at": 1793182339767,
+            "boot": 8,
+            "kind": "hook",
+            "agentId": "codex-after-ack-ec9880",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 172,
+            "at": 1793182343961,
+            "boot": 8,
+            "kind": "tool_called",
+            "agentId": "codex-after-ack-ec9880",
+            "name": "acknowledge"
+          },
+          {
+            "n": 173,
+            "at": 1793182343961,
+            "boot": 8,
+            "kind": "ack_committed",
+            "agentId": "codex-after-ack-ec9880",
+            "deliveryId": "ff7e9c9f-2b95-46d8-81cf-4232ff367471",
+            "replayed": false,
+            "contextMatched": true
+          },
+          {
+            "n": 178,
+            "at": 1793182344969,
+            "boot": 10,
+            "kind": "tool_called",
+            "agentId": "codex-after-ack-ec9880",
+            "name": "acknowledge"
+          },
+          {
+            "n": 179,
+            "at": 1793182344971,
+            "boot": 10,
+            "kind": "ack_committed",
+            "agentId": "codex-after-ack-ec9880",
+            "deliveryId": "ff7e9c9f-2b95-46d8-81cf-4232ff367471",
+            "replayed": true,
+            "contextMatched": true
+          }
+        ]
+      },
+      {
+        "id": "claude-after-ack-f4f535",
+        "coordinatorRuntime": "claude",
+        "fault": "after-ack",
+        "assertions": {},
+        "error": "Fixture timed out while the Codex worker was waiting on HTTP 429 retry, before result publication or the acknowledgement fault point. Retry this case after the provider delay.",
+        "pass": false,
+        "runtimeErrors": [
+          {
+            "id": "claude-after-ack-f4f535",
+            "status": "exited",
+            "tail": "l_1h_input_tokens\":231},\"type\":\"message\"}],\"speed\":\"standard\",\"fallback_credit\":null},\"modelUsage\":{\"claude-fable-5-1\":{\"inputTokens\":98,\"outputTokens\":408,\"cacheReadInputTokens\":19473,\"cacheCreationInputTokens\":4875,\"webSearchRequests\":0,\"costUSD\":0.12374824999999998,\"contextWindow\":1000000,\"maxOutputTokens\":64000,\"thinkingTokens\":0,\"cacheCreationEphemeral5mInputTokens\":0,\"cacheCreationEphemeral1hInputTokens\":4875,\"canonicalModel\":\"claude-fable-5-1\",\"provider\":\"firstParty\",\"costBasis\":\"list\"}},\"permission_denials\":[],\"terminal_reason\":\"completed\",\"fast_mode_state\":\"off\",\"fast_mode_disabled_reason\":\"sdk_opt_in_required\",\"subagent_stats\":{\"spawned\":0,\"requested\":{\"background\":0,\"foreground\":0,\"unset\":0},\"started_in_background\":0,\"max_depth\":0,\"spawned_by_subagents\":0,\"completed\":0,\"failed\":0,\"killed\":{\"parent\":0,\"user\":0,\"system\":0},\"refused\":{\"depth_limit\":0,\"concurrency_limit\":0,\"budget\":0},\"by_type\":{}},\"safety_stops\":0,\"is_error\":false,\"num_turns\":4,\"subtype\":\"success\",\"api_error_status\":null,\"result\":\"The worker spawned once, the duplicate request replayed the same agent, and the hello marker was queued to it.\\n\\nCOORDINATOR_IDLE\",\"ttft_ms\":5721,\"type\":\"result\",\"duration_ms\":17056,\"uuid\":\"db638d06-246c-44bb-ac8e-650c8100bcad\",\"ttft_stream_ms\":3116,\"time_to_request_ms\":150,\"first_content_frame_ms\":3116,\"queued_turn_count\":0,\"result_index\":0,\"model_usage_since_last_result\":{\"claude-fable-5-1\":{\"inputTokens\":98,\"outputTokens\":408,\"cacheReadInputTokens\":19473,\"cacheCreationInputTokens\":4875,\"webSearchRequests\":0,\"costUSD\":0.12374824999999998,\"contextWindow\":1000000,\"maxOutputTokens\":64000,\"thinkingTokens\":0,\"cacheCreationEphemeral5mInputTokens\":0,\"cacheCreationEphemeral1hInputTokens\":4875,\"canonicalModel\":\"claude-fable-5-1\",\"provider\":\"firstParty\",\"costBasis\":\"list\"}}}\n"
+          },
+          {
+            "id": "codex-181e001dc7",
+            "status": "running",
+            "tail": "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_1\",\"type\":\"error\",\"message\":\"`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.\"}}\n{\"type\":\"turn.started\"}\n2026-10-28T10:12:33.825518Z  WARN codex_core::responses_retry: stream disconnected - retrying sampling request (1/5 in 444.999661083s)... turn_id=01a181ff-447d-7cd0-b967-aa775d163d07 retries=1 max_retries=5 sampling_error=exceeded retry limit, last status: 429 Too Many Requests\n"
+          }
+        ],
+        "events": [
+          {
+            "n": 180,
+            "at": 1793182345740,
+            "boot": 10,
+            "kind": "agent_reserved",
+            "agentId": "claude-after-ack-f4f535",
+            "runtime": "claude",
+            "role": "coordinator"
+          },
+          {
+            "n": 181,
+            "at": 1793182345741,
+            "boot": 10,
+            "kind": "launch_requested",
+            "agentId": "claude-after-ack-f4f535",
+            "executionId": "baa04ac4-e484-44d1-9af8-0a9a1022c41b",
+            "sessionId": "9dd14d11-d63f-45a3-a490-f185a3d20629",
+            "model": "fable",
+            "deliveries": []
+          },
+          {
+            "n": 182,
+            "at": 1793182345745,
+            "boot": 10,
+            "kind": "process_started",
+            "agentId": "claude-after-ack-f4f535",
+            "executionId": "baa04ac4-e484-44d1-9af8-0a9a1022c41b",
+            "mode": "initial",
+            "pid": 40509
+          },
+          {
+            "n": 183,
+            "at": 1793182346186,
+            "boot": 10,
+            "kind": "hook",
+            "agentId": "claude-after-ack-f4f535",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 184,
+            "at": 1793182346244,
+            "boot": 10,
+            "kind": "hook",
+            "agentId": "claude-after-ack-f4f535",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 185,
+            "at": 1793182351957,
+            "boot": 10,
+            "kind": "tool_called",
+            "agentId": "claude-after-ack-f4f535",
+            "name": "spawn_worker"
+          },
+          {
+            "n": 186,
+            "at": 1793182351957,
+            "boot": 10,
+            "kind": "agent_reserved",
+            "agentId": "codex-181e001dc7",
+            "runtime": "codex",
+            "role": "worker"
+          },
+          {
+            "n": 187,
+            "at": 1793182351958,
+            "boot": 10,
+            "kind": "launch_requested",
+            "agentId": "codex-181e001dc7",
+            "executionId": "b6705edf-85d4-4fab-a060-b854fccc51db",
+            "sessionId": null,
+            "model": "gpt-6-astra",
+            "deliveries": []
+          },
+          {
+            "n": 188,
+            "at": 1793182351961,
+            "boot": 10,
+            "kind": "process_started",
+            "agentId": "codex-181e001dc7",
+            "executionId": "b6705edf-85d4-4fab-a060-b854fccc51db",
+            "mode": "initial",
+            "pid": 40543
+          },
+          {
+            "n": 189,
+            "at": 1793182352006,
+            "boot": 10,
+            "kind": "hook",
+            "agentId": "claude-after-ack-f4f535",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 190,
+            "at": 1793182353698,
+            "boot": 10,
+            "kind": "hook",
+            "agentId": "codex-181e001dc7",
+            "hook": "sessionstart"
+          },
+          {
+            "n": 191,
+            "at": 1793182353741,
+            "boot": 10,
+            "kind": "hook",
+            "agentId": "codex-181e001dc7",
+            "hook": "userpromptsubmit"
+          },
+          {
+            "n": 192,
+            "at": 1793182355051,
+            "boot": 10,
+            "kind": "tool_called",
+            "agentId": "claude-after-ack-f4f535",
+            "name": "spawn_worker"
+          },
+          {
+            "n": 193,
+            "at": 1793182355052,
+            "boot": 10,
+            "kind": "spawn_replayed",
+            "coordinator": "claude-after-ack-f4f535",
+            "worker": "codex-181e001dc7"
+          },
+          {
+            "n": 194,
+            "at": 1793182355102,
+            "boot": 10,
+            "kind": "hook",
+            "agentId": "claude-after-ack-f4f535",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 195,
+            "at": 1793182359352,
+            "boot": 10,
+            "kind": "tool_called",
+            "agentId": "claude-after-ack-f4f535",
+            "name": "send"
+          },
+          {
+            "n": 197,
+            "at": 1793182359404,
+            "boot": 10,
+            "kind": "hook",
+            "agentId": "claude-after-ack-f4f535",
+            "hook": "posttooluse"
+          },
+          {
+            "n": 198,
+            "at": 1793182363249,
+            "boot": 10,
+            "kind": "hook",
+            "agentId": "claude-after-ack-f4f535",
+            "hook": "stop"
+          },
+          {
+            "n": 199,
+            "at": 1793182363351,
+            "boot": 10,
+            "kind": "hook",
+            "agentId": "claude-after-ack-f4f535",
+            "hook": "sessionend"
+          },
+          {
+            "n": 200,
+            "at": 1793182363707,
+            "boot": 10,
+            "kind": "process_exited",
+            "agentId": "claude-after-ack-f4f535",
+            "executionId": "baa04ac4-e484-44d1-9af8-0a9a1022c41b",
+            "code": 0,
+            "signal": null
+          }
+        ],
+        "status": "incomplete-provider-retry"
+      }
+    ],
+    "errors": [],
+    "previousRun": {
+      "date": "2026-10-28",
+      "experiment": "CLI resume on boot, acknowledgement-based consumption, labelled workers",
+      "versions": {
+        "codex": "codex-cli 0.163.0",
+        "claude": "2.1.311 (Claude Code)"
+      },
+      "cases": [
+        {
+          "id": "codex-queued-78f941",
+          "coordinatorRuntime": "codex",
+          "fault": "queued-on-boot",
+          "assertions": {
+            "genuinelyIdle": {
+              "pass": true,
+              "initialProcessExited": true,
+              "heldStop": false
+            },
+            "labelledWorker": {
+              "hub": {
+                "hubManaged": true,
+                "role": "worker",
+                "displayName": "agenthub:worker:claude-9633c061ab",
+                "sessionId": "ba21beb6-c47b-4d70-a118-352af91d2a37"
+              },
+              "visible": true,
+              "nativeLabel": "agenthub:worker:claude-9633c061ab",
+              "expectedLabel": "agenthub:worker:claude-9633c061ab",
+              "operation": "claude agents --json, no child-session hiding flag",
+              "pass": true
+            },
+            "pendingBeforeBoot": {
+              "pass": true
+            },
+            "receiptConsumed": {
+              "pass": true,
+              "receiptCount": 1,
+              "consumedAt": 1793181640790
+            },
+            "sameSession": {
+              "pass": true,
+              "sessionId": "01a181f3-ca87-7950-ac83-46b7333e6bab"
+            },
+            "contextRecovered": {
+              "pass": true,
+              "evidence": "Exact original context proof required, omitted from resume prompt and MCP responses."
+            },
+            "stableDeliveryId": {
+              "pass": true,
+              "deliveryAttempts": 1
+            },
+            "noDuplicateWorker": {
+              "pass": true
+            },
+            "expectedResumeCount": {
+              "pass": true,
+              "count": 1
+            },
+            "noReplayAfterAck": {
+              "pass": true
+            }
+          },
+          "coordinatorSessionId": "01a181f3-ca87-7950-ac83-46b7333e6bab",
+          "workerId": "claude-9633c061ab",
+          "deliveryId": "fd23deb3-1b93-4591-8574-8f947a722001",
+          "resultText": "RESULT_claude-9633c061ab HELLO_codex-queued-78f941 PROOF_0ba8feecc5c8d99310871918",
+          "boots": {
+            "initial": 1,
+            "final": 3
+          },
+          "pass": true,
+          "events": [
+            {
+              "n": 3,
+              "at": 1793181600221,
+              "boot": 1,
+              "kind": "agent_reserved",
+              "agentId": "codex-queued-78f941",
+              "runtime": "codex",
+              "role": "coordinator"
+            },
+            {
+              "n": 4,
+              "at": 1793181600222,
+              "boot": 1,
+              "kind": "launch_requested",
+              "agentId": "codex-queued-78f941",
+              "executionId": "bcbb6cbe-610c-46ed-9083-8b52ec2ddb22",
+              "sessionId": null,
+              "model": "gpt-6-astra",
+              "deliveries": []
+            },
+            {
+              "n": 5,
+              "at": 1793181600224,
+              "boot": 1,
+              "kind": "process_started",
+              "agentId": "codex-queued-78f941",
+              "executionId": "bcbb6cbe-610c-46ed-9083-8b52ec2ddb22",
+              "mode": "initial",
+              "pid": 33487
+            },
+            {
+              "n": 6,
+              "at": 1793181603914,
+              "boot": 1,
+              "kind": "hook",
+              "agentId": "codex-queued-78f941",
+              "hook": "sessionstart"
+            },
+            {
+              "n": 7,
+              "at": 1793181603954,
+              "boot": 1,
+              "kind": "hook",
+              "agentId": "codex-queued-78f941",
+              "hook": "userpromptsubmit"
+            },
+            {
+              "n": 8,
+              "at": 1793181611245,
+              "boot": 1,
+              "kind": "tool_called",
+              "agentId": "codex-queued-78f941",
+              "name": "spawn_worker"
+            },
+            {
+              "n": 9,
+              "at": 1793181611245,
+              "boot": 1,
+              "kind": "agent_reserved",
+              "agentId": "claude-9633c061ab",
+              "runtime": "claude",
+              "role": "worker"
+            },
+            {
+              "n": 10,
+              "at": 1793181611246,
+              "boot": 1,
+              "kind": "launch_requested",
+              "agentId": "claude-9633c061ab",
+              "executionId": "92eee325-d82d-464c-92bd-c6c8bb2f3227",
+              "sessionId": "ba21beb6-c47b-4d70-a118-352af91d2a37",
+              "model": "opus",
+              "deliveries": []
+            },
+            {
+              "n": 11,
+              "at": 1793181611248,
+              "boot": 1,
+              "kind": "process_started",
+              "agentId": "claude-9633c061ab",
+              "executionId": "92eee325-d82d-464c-92bd-c6c8bb2f3227",
+              "mode": "initial",
+              "pid": 33914
+            },
+            {
+              "n": 12,
+              "at": 1793181611296,
+              "boot": 1,
+              "kind": "hook",
+              "agentId": "codex-queued-78f941",
+              "hook": "posttooluse"
+            },
+            {
+              "n": 13,
+              "at": 1793181611997,
+              "boot": 1,
+              "kind": "hook",
+              "agentId": "claude-9633c061ab",
+              "hook": "sessionstart"
+            },
+            {
+              "n": 14,
+              "at": 1793181612295,
+              "boot": 1,
+              "kind": "hook",
+              "agentId": "claude-9633c061ab",
+              "hook": "userpromptsubmit"
+            },
+            {
+              "n": 15,
+              "at": 1793181613844,
+              "boot": 1,
+              "kind": "tool_called",
+              "agentId": "codex-queued-78f941",
+              "name": "spawn_worker"
+            },
+            {
+              "n": 16,
+              "at": 1793181613845,
+              "boot": 1,
+              "kind": "spawn_replayed",
+              "coordinator": "codex-queued-78f941",
+              "worker": "claude-9633c061ab"
+            },
+            {
+              "n": 17,
+              "at": 1793181613886,
+              "boot": 1,
+              "kind": "hook",
+              "agentId": "codex-queued-78f941",
+              "hook": "posttooluse"
+            },
+            {
+              "n": 18,
+              "at": 1793181614663,
+              "boot": 1,
+              "kind": "tool_called",
+              "agentId": "claude-9633c061ab",
+              "name": "send"
+            },
+            {
+              "n": 20,
+              "at": 1793181614721,
+              "boot": 1,
+              "kind": "hook",
+              "agentId": "claude-9633c061ab",
+              "hook": "posttooluse"
+            },
+            {
+              "n": 21,
+              "at": 1793181616261,
+              "boot": 1,
+              "kind": "tool_called",
+              "agentId": "claude-9633c061ab",
+              "name": "checkpoint"
+            },
+            {
+              "n": 22,
+              "at": 1793181616261,
+              "boot": 1,
+              "kind": "worker_at_gate",
+              "agentId": "claude-9633c061ab"
+            },
+            {
+              "n": 23,
+              "at": 1793181619878,
+              "boot": 1,
+              "kind": "tool_called",
+              "agentId": "codex-queued-78f941",
+              "name": "send"
+            },
+            {
+              "n": 25,
+              "at": 1793181619924,
+              "boot": 1,
+              "kind": "hook",
+              "agentId": "codex-queued-78f941",
+              "hook": "posttooluse"
+            },
+            {
+              "n": 26,
+              "at": 1793181622800,
+              "boot": 1,
+              "kind": "hook",
+              "agentId": "codex-queued-78f941",
+              "hook": "stop"
+            },
+            {
+              "n": 27,
+              "at": 1793181622854,
+              "boot": 1,
+              "kind": "hook",
+              "agentId": "codex-queued-78f941",
+              "hook": "sessionend"
+            },
+            {
+              "n": 28,
+              "at": 1793181624313,
+              "boot": 1,
+              "kind": "process_exited",
+              "agentId": "codex-queued-78f941",
+              "executionId": "bcbb6cbe-610c-46ed-9083-8b52ec2ddb22",
+              "code": 0,
+              "signal": null
+            },
+            {
+              "n": 29,
+              "at": 1793181624472,
+              "boot": 1,
+              "kind": "gate_released",
+              "agentId": "claude-9633c061ab"
+            },
+            {
+              "n": 30,
+              "at": 1793181624508,
+              "boot": 1,
+              "kind": "hook",
+              "agentId": "claude-9633c061ab",
+              "hook": "posttooluse"
+            },
+            {
+              "n": 31,
+              "at": 1793181626361,
+              "boot": 1,
+              "kind": "tool_called",
+              "agentId": "claude-9633c061ab",
+              "name": "receive"
+            },
+            {
+              "n": 32,
+              "at": 1793181626361,
+              "boot": 1,
+              "kind": "inbox_read",
+              "agentId": "claude-9633c061ab",
+              "messages": [
+                "99ebcdbb-9564-4a58-8d84-21551294fc46"
+              ]
+            },
+            {
+              "n": 33,
+              "at": 1793181626405,
+              "boot": 1,
+              "kind": "hook",
+              "agentId": "claude-9633c061ab",
+              "hook": "posttooluse"
+            },
+            {
+              "n": 34,
+              "at": 1793181628484,
+              "boot": 1,
+              "kind": "tool_called",
+              "agentId": "claude-9633c061ab",
+              "name": "complete"
+            },
+            {
+              "n": 36,
+              "at": 1793181628485,
+              "boot": 1,
+              "kind": "task_completed",
+              "agentId": "claude-9633c061ab"
+            },
+            {
+              "n": 37,
+              "at": 1793181628536,
+              "boot": 1,
+              "kind": "hook",
+              "agentId": "claude-9633c061ab",
+              "hook": "posttooluse"
+            },
+            {
+              "n": 38,
+              "at": 1793181629788,
+              "boot": 1,
+              "kind": "hook",
+              "agentId": "claude-9633c061ab",
+              "hook": "stop"
+            },
+            {
+              "n": 39,
+              "at": 1793181629887,
+              "boot": 1,
+              "kind": "hook",
+              "agentId": "claude-9633c061ab",
+              "hook": "sessionend"
+            },
+            {
+              "n": 40,
+              "at": 1793181630183,
+              "boot": 1,
+              "kind": "process_exited",
+              "agentId": "claude-9633c061ab",
+              "executionId": "92eee325-d82d-464c-92bd-c6c8bb2f3227",
+              "code": 0,
+              "signal": null
+            },
+            {
+              "n": 42,
+              "at": 1793181630359,
+              "boot": 2,
+              "kind": "recovery_selected",
+              "agentId": "codex-queued-78f941",
+              "reason": "boot",
+              "priorPid": 33487,
+              "deliveries": [
+                "fd23deb3-1b93-4591-8574-8f947a722001"
+              ]
+            },
+            {
+              "n": 43,
+              "at": 1793181630360,
+              "boot": 2,
+              "kind": "resume_requested",
+              "agentId": "codex-queued-78f941",
+              "executionId": "9e71965d-2d9b-42f1-a00a-0477fc0f70f6",
+              "sessionId": "01a181f3-ca87-7950-ac83-46b7333e6bab",
+              "model": "gpt-6-astra",
+              "deliveries": [
+                "fd23deb3-1b93-4591-8574-8f947a722001"
+              ]
+            },
+            {
+              "n": 44,
+              "at": 1793181630364,
+              "boot": 2,
+              "kind": "process_started",
+              "agentId": "codex-queued-78f941",
+              "executionId": "9e71965d-2d9b-42f1-a00a-0477fc0f70f6",
+              "mode": "resume",
+              "pid": 34068
+            },
+            {
+              "n": 46,
+              "at": 1793181631927,
+              "boot": 2,
+              "kind": "hook",
+              "agentId": "codex-queued-78f941",
+              "hook": "sessionstart"
+            },
+            {
+              "n": 47,
+              "at": 1793181631967,
+              "boot": 2,
+              "kind": "hook",
+              "agentId": "codex-queued-78f941",
+              "hook": "userpromptsubmit"
+            },
+            {
+              "n": 48,
+              "at": 1793181640789,
+              "boot": 2,
+              "kind": "tool_called",
+              "agentId": "codex-queued-78f941",
+              "name": "acknowledge"
+            },
+            {
+              "n": 49,
+              "at": 1793181640790,
+              "boot": 2,
+              "kind": "ack_committed",
+              "agentId": "codex-queued-78f941",
+              "deliveryId": "fd23deb3-1b93-4591-8574-8f947a722001",
+              "replayed": false,
+              "contextMatched": true
+            },
+            {
+              "n": 50,
+              "at": 1793181640840,
+              "boot": 2,
+              "kind": "hook",
+              "agentId": "codex-queued-78f941",
+              "hook": "posttooluse"
+            },
+            {
+              "n": 51,
+              "at": 1793181644940,
+              "boot": 2,
+              "kind": "hook",
+              "agentId": "codex-queued-78f941",
+              "hook": "stop"
+            },
+            {
+              "n": 52,
+              "at": 1793181644999,
+              "boot": 2,
+              "kind": "hook",
+              "agentId": "codex-queued-78f941",
+              "hook": "sessionend"
+            },
+            {
+              "n": 53,
+              "at": 1793181646155,
+              "boot": 2,
+              "kind": "process_exited",
+              "agentId": "codex-queued-78f941",
+              "executionId": "9e71965d-2d9b-42f1-a00a-0477fc0f70f6",
+              "code": 0,
+              "signal": null
+            }
+          ]
+        },
+        {
+          "id": "claude-queued-456f32",
+          "coordinatorRuntime": "claude",
+          "fault": "queued-on-boot",
+          "assertions": {
+            "genuinelyIdle": {
+              "pass": true,
+              "initialProcessExited": true,
+              "heldStop": false
+            },
+            "labelledWorker": {
+              "hub": {
+                "hubManaged": true,
+                "role": "worker",
+                "displayName": "agenthub:worker:codex-0524ccda34",
+                "sessionId": "01a181f4-8e06-7a72-9cc0-9bd46930e6f2"
+              },
+              "visible": true,
+              "nativeLabel": "agenthub:worker:codex-0524ccda34",
+              "expectedLabel": "agenthub:worker:codex-0524ccda34",
+              "operation": "thread/name/set then thread/list including exec",
+              "pass": true
+            },
+            "pendingBeforeBoot": {
+              "pass": true
+            },
+            "receiptConsumed": {
+              "pass": true,
+              "receiptCount": 1,
+              "consumedAt": 1793181677046
+            },
+            "sameSession": {
+              "pass": true,
+              "sessionId": "d80e6281-a16d-4b3f-b678-dca9828688a9"
+            },
+            "contextRecovered": {
+              "pass": true,
+              "evidence": "Exact original context proof required, omitted from resume prompt and MCP responses."
+            },
+            "stableDeliveryId": {
+              "pass": true,
+              "deliveryAttempts": 1
+            },
+            "noDuplicateWorker": {
+              "pass": true
+            },
+            "expectedResumeCount": {
+              "pass": true,
+              "count": 1
+            },
+            "noReplayAfterAck": {
+              "pass": true
+            }
+          },
+          "coordinatorSessionId": "d80e6281-a16d-4b3f-b678-dca9828688a9",
+          "workerId": "codex-0524ccda34",
+          "deliveryId": "3868cf41-ebfa-48cd-b7b9-ae94d695057b",
+          "resultText": "RESULT_codex-0524ccda34 HELLO_claude-queued-456f32 PROOF_e0eed5ac2dcb891e1ef5232d",
+          "boots": {
+            "initial": 3,
+            "final": 5
+          },
+          "pass": true,
+          "events": [
+            {
+              "n": 56,
+              "at": 1793181647597,
+              "boot": 3,
+              "kind": "agent_reserved",
+              "agentId": "claude-queued-456f32",
+              "runtime": "claude",
+              "role": "coordinator"
+            },
+            {
+              "n": 57,
+              "at": 1793181647598,
+              "boot": 3,
+              "kind": "launch_requested",
+              "agentId": "claude-queued-456f32",
+              "executionId": "f56e4ecf-63ce-46bc-8148-cebb467f1816",
+              "sessionId": "d80e6281-a16d-4b3f-b678-dca9828688a9",
+              "model": "fable",
+              "deliveries": []
+            },
+            {
+              "n": 58,
+              "at": 1793181647602,
+              "boot": 3,
+              "kind": "process_started",
+              "agentId": "claude-queued-456f32",
+              "executionId": "f56e4ecf-63ce-46bc-8148-cebb467f1816",
+              "mode": "initial",
+              "pid": 34504
+            },
+            {
+              "n": 59,
+              "at": 1793181648051,
+              "boot": 3,
+              "kind": "hook",
+              "agentId": "claude-queued-456f32",
+              "hook": "sessionstart"
+            },
+            {
+              "n": 60,
+              "at": 1793181648385,
+              "boot": 3,
+              "kind": "hook",
+              "agentId": "claude-queued-456f32",
+              "hook": "userpromptsubmit"
+            },
+            {
+              "n": 61,
+              "at": 1793181650411,
+              "boot": 3,
+              "kind": "tool_called",
+              "agentId": "claude-queued-456f32",
+              "name": "spawn_worker"
+            },
+            {
+              "n": 62,
+              "at": 1793181650412,
+              "boot": 3,
+              "kind": "agent_reserved",
+              "agentId": "codex-0524ccda34",
+              "runtime": "codex",
+              "role": "worker"
+            },
+            {
+              "n": 63,
+              "at": 1793181650412,
+              "boot": 3,
+              "kind": "launch_requested",
+              "agentId": "codex-0524ccda34",
+              "executionId": "1b14e63b-c092-4684-b7ba-34efcbdddd0d",
+              "sessionId": null,
+              "model": "gpt-6-astra",
+              "deliveries": []
+            },
+            {
+              "n": 64,
+              "at": 1793181650415,
+              "boot": 3,
+              "kind": "process_started",
+              "agentId": "codex-0524ccda34",
+              "executionId": "1b14e63b-c092-4684-b7ba-34efcbdddd0d",
+              "mode": "initial",
+              "pid": 34535
+            },
+            {
+              "n": 65,
+              "at": 1793181650458,
+              "boot": 3,
+              "kind": "hook",
+              "agentId": "claude-queued-456f32",
+              "hook": "posttooluse"
+            },
+            {
+              "n": 66,
+              "at": 1793181651988,
+              "boot": 3,
+              "kind": "tool_called",
+              "agentId": "claude-queued-456f32",
+              "name": "spawn_worker"
+            },
+            {
+              "n": 67,
+              "at": 1793181651989,
+              "boot": 3,
+              "kind": "spawn_replayed",
+              "coordinator": "claude-queued-456f32",
+              "worker": "codex-0524ccda34"
+            },
+            {
+              "n": 68,
+              "at": 1793181652039,
+              "boot": 3,
+              "kind": "hook",
+              "agentId": "claude-queued-456f32",
+              "hook": "posttooluse"
+            },
+            {
+              "n": 69,
+              "at": 1793181652425,
+              "boot": 3,
+              "kind": "hook",
+              "agentId": "codex-0524ccda34",
+              "hook": "sessionstart"
+            },
+            {
+              "n": 70,
+              "at": 1793181652461,
+              "boot": 3,
+              "kind": "hook",
+              "agentId": "codex-0524ccda34",
+              "hook": "userpromptsubmit"
+            },
+            {
+              "n": 71,
+              "at": 1793181653833,
+              "boot": 3,
+              "kind": "tool_called",
+              "agentId": "claude-queued-456f32",
+              "name": "send"
+            },
+            {
+              "n": 73,
+              "at": 1793181653879,
+              "boot": 3,
+              "kind": "hook",
+              "agentId": "claude-queued-456f32",
+              "hook": "posttooluse"
+            },
+            {
+              "n": 74,
+              "at": 1793181655572,
+              "boot": 3,
+              "kind": "hook",
+              "agentId": "claude-queued-456f32",
+              "hook": "stop"
+            },
+            {
+              "n": 75,
+              "at": 1793181655676,
+              "boot": 3,
+              "kind": "hook",
+              "agentId": "claude-queued-456f32",
+              "hook": "sessionend"
+            },
+            {
+              "n": 76,
+              "at": 1793181656198,
+              "boot": 3,
+              "kind": "process_exited",
+              "agentId": "claude-queued-456f32",
+              "executionId": "f56e4ecf-63ce-46bc-8148-cebb467f1816",
+              "code": 0,
+              "signal": null
+            },
+            {
+              "n": 77,
+              "at": 1793181660352,
+              "boot": 3,
+              "kind": "tool_called",
+              "agentId": "codex-0524ccda34",
+              "name": "send"
+            },
+            {
+              "n": 79,
+              "at": 1793181660398,
+              "boot": 3,
+              "kind": "hook",
+              "agentId": "codex-0524ccda34",
+              "hook": "posttooluse"
+            },
+            {
+              "n": 80,
+              "at": 1793181663311,
+              "boot": 3,
+              "kind": "tool_called",
+              "agentId": "codex-0524ccda34",
+              "name": "checkpoint"
+            },
+            {
+              "n": 81,
+              "at": 1793181663312,
+              "boot": 3,
+              "kind": "worker_at_gate",
+              "agentId": "codex-0524ccda34"
+            },
+            {
+              "n": 82,
+              "at": 1793181663548,
+              "boot": 3,
+              "kind": "gate_released",
+              "agentId": "codex-0524ccda34"
+            },
+            {
+              "n": 83,
+              "at": 1793181663595,
+              "boot": 3,
+              "kind": "hook",
+              "agentId": "codex-0524ccda34",
+              "hook": "posttooluse"
+            },
+            {
+              "n": 84,
+              "at": 1793181665826,
+              "boot": 3,
+              "kind": "tool_called",
+              "agentId": "codex-0524ccda34",
+              "name": "receive"
+            },
+            {
+              "n": 85,
+              "at": 1793181665827,
+              "boot": 3,
+              "kind": "inbox_read",
+              "agentId": "codex-0524ccda34",
+              "messages": [
+                "b517129e-bfdc-45e3-a1e9-c51591eb17bd"
+              ]
+            },
+            {
+              "n": 86,
+              "at": 1793181665875,
+              "boot": 3,
+              "kind": "hook",
+              "agentId": "codex-0524ccda34",
+              "hook": "posttooluse"
+            },
+            {
+              "n": 87,
+              "at": 1793181669086,
+              "boot": 3,
+              "kind": "tool_called",
+              "agentId": "codex-0524ccda34",
+              "name": "complete"
+            },
+            {
+              "n": 89,
+              "at": 1793181669087,
+              "boot": 3,
+              "kind": "task_completed",
+              "agentId": "codex-0524ccda34"
+            },
+            {
+              "n": 90,
+              "at": 1793181669135,
+              "boot": 3,
+              "kind": "hook",
+              "agentId": "codex-0524ccda34",
+              "hook": "posttooluse"
+            },
+            {
+              "n": 91,
+              "at": 1793181671669,
+              "boot": 3,
+              "kind": "hook",
+              "agentId": "codex-0524ccda34",
+              "hook": "stop"
+            },
+            {
+              "n": 92,
+              "at": 1793181671715,
+              "boot": 3,
+              "kind": "hook",
+              "agentId": "codex-0524ccda34",
+              "hook": "sessionend"
+            },
+            {
+              "n": 93,
+              "at": 1793181672981,
+              "boot": 3,
+              "kind": "process_exited",
+              "agentId": "codex-0524ccda34",
+              "executionId": "1b14e63b-c092-4684-b7ba-34efcbdddd0d",
+              "code": 0,
+              "signal": null
+            },
+            {
+              "n": 95,
+              "at": 1793181673152,
+              "boot": 4,
+              "kind": "recovery_selected",
+              "agentId": "claude-queued-456f32",
+              "reason": "boot",
+              "priorPid": 34504,
+              "deliveries": [
+                "3868cf41-ebfa-48cd-b7b9-ae94d695057b"
+              ]
+            },
+            {
+              "n": 96,
+              "at": 1793181673153,
+              "boot": 4,
+              "kind": "resume_requested",
+              "agentId": "claude-queued-456f32",
+              "executionId": "d2da9679-1fd2-4e4e-8cc2-f6bda8d7bfb6",
+              "sessionId": "d80e6281-a16d-4b3f-b678-dca9828688a9",
+              "model": "fable",
+              "deliveries": [
+                "3868cf41-ebfa-48cd-b7b9-ae94d695057b"
+              ]
+            },
+            {
+              "n": 97,
+              "at": 1793181673156,
+              "boot": 4,
+              "kind": "process_started",
+              "agentId": "claude-queued-456f32",
+              "executionId": "d2da9679-1fd2-4e4e-8cc2-f6bda8d7bfb6",
+              "mode": "resume",
+              "pid": 34993
+            },
+            {
+              "n": 99,
+              "at": 1793181673585,
+              "boot": 4,
+              "kind": "hook",
+              "agentId": "claude-queued-456f32",
+              "hook": "sessionstart"
+            },
+            {
+              "n": 100,
+              "at": 1793181673645,
+              "boot": 4,
+              "kind": "hook",
+              "agentId": "claude-queued-456f32",
+              "hook": "userpromptsubmit"
+            },
+            {
+              "n": 101,
+              "at": 1793181677046,
+              "boot": 4,
+              "kind": "tool_called",
+              "agentId": "claude-queued-456f32",
+              "name": "acknowledge"
+            },
+            {
+              "n": 102,
+              "at": 1793181677046,
+              "boot": 4,
+              "kind": "ack_committed",
+              "agentId": "claude-queued-456f32",
+              "deliveryId": "3868cf41-ebfa-48cd-b7b9-ae94d695057b",
+              "replayed": false,
+              "contextMatched": true
+            },
+            {
+              "n": 103,
+              "at": 1793181677092,
+              "boot": 4,
+              "kind": "hook",
+              "agentId": "claude-queued-456f32",
+              "hook": "posttooluse"
+            },
+            {
+              "n": 104,
+              "at": 1793181678761,
+              "boot": 4,
+              "kind": "hook",
+              "agentId": "claude-queued-456f32",
+              "hook": "stop"
+            },
+            {
+              "n": 105,
+              "at": 1793181678860,
+              "boot": 4,
+              "kind": "hook",
+              "agentId": "claude-queued-456f32",
+              "hook": "sessionend"
+            },
+            {
+              "n": 106,
+              "at": 1793181679378,
+              "boot": 4,
+              "kind": "process_exited",
+              "agentId": "claude-queued-456f32",
+              "executionId": "d2da9679-1fd2-4e4e-8cc2-f6bda8d7bfb6",
+              "code": 0,
+              "signal": null
+            }
+          ]
+        },
+        {
+          "id": "codex-before-ack-ee2aee",
+          "coordinatorRuntime": "codex",
+          "fault": "before-ack",
+          "assertions": {
+            "genuinelyIdle": {
+              "pass": true,
+              "initialProcessExited": true,
+              "heldStop": false
+            },
+            "labelledWorker": {
+              "hub": {
+                "hubManaged": true,
+                "role": "worker",
+                "displayName": "agenthub:worker:claude-acd257cfeb",
+                "sessionId": "c550e794-8be4-4a2c-9f7a-a55399c7b907"
+              },
+              "visible": true,
+              "nativeLabel": "agenthub:worker:claude-acd257cfeb",
+              "expectedLabel": "agenthub:worker:claude-acd257cfeb",
+              "operation": "claude agents --json, no child-session hiding flag",
+              "pass": true
+            },
+            "pendingBeforeBoot": {
+              "pass": true
+            }
+          },
+          "coordinatorSessionId": "01a181f5-058a-76b1-991b-928cb9a7940c",
+          "workerId": "claude-acd257cfeb",
+          "deliveryId": "e29c17f0-b270-4de4-acb5-854e14acb7ea",
+          "resultText": "RESULT_claude-acd257cfeb HELLO_codex-before-ack-ee2aee PROOF_27eaa0b0e7198e4681c92b1b",
+          "status": "interrupted-provider-retry",
+          "pass": false,
+          "error": "Driver stopped during Codex HTTP 429 backoff, before acknowledgement fault was reached. This is an incomplete trial, not a recovery verdict.",
+          "observedDiagnostic": {
+            "source": "Runtime log inspected during the run; raw log removed by scoped cleanup",
+            "at": "2026-10-28T10:02:01.957716Z",
+            "message": "stream disconnected - retrying sampling request (1/5 in 459.999702584s); last status: 429 Too Many Requests"
+          }
+        }
+      ],
+      "errors": [
+        "SIGINT"
+      ],
+      "previousRun": {
+        "date": "2026-10-28",
+        "experiment": "CLI resume on boot, acknowledgement-based consumption, labelled workers",
+        "versions": {
+          "codex": "codex-cli 0.163.0",
+          "claude": "2.1.311 (Claude Code)"
+        },
+        "cases": [],
+        "errors": [
+          "Claude access token is expired; run claude auth login before this probe"
+        ],
+        "previousRun": {
+          "date": "2026-10-28",
+          "experiment": "CLI resume on boot, acknowledgement-based consumption, labelled workers",
+          "versions": {
+            "codex": "codex-cli 0.163.0",
+            "claude": "2.1.311 (Claude Code)"
+          },
+          "cases": [
+            {
+              "id": "codex-queued-5b803d",
+              "coordinatorRuntime": "codex",
+              "fault": "queued-on-boot",
+              "assertions": {},
+              "error": "Timed out waiting for experiment condition",
+              "pass": false,
+              "runtimeErrors": [
+                {
+                  "id": "codex-queued-5b803d",
+                  "status": "exited",
+                  "tail": "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_5\",\"type\":\"mcp_tool_call\",\"server\":\"fabric\",\"tool\":\"send\",\"arguments\":{\"text\":\"HELLO_codex-queued-5b803d\",\"to\":\"claude-b8c679c7e2\"},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"messageId\\\":\\\"693cd366-8d62-4e49-ae09-bd3c8c2aa5e9\\\",\\\"status\\\":\\\"queued\\\"}\"}],\"structured_content\":null},\"error\":null,\"status\":\"completed\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_6\",\"type\":\"agent_message\",\"text\":\"COORDINATOR_IDLE\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":88201,\"cached_input_tokens\":84224,\"cache_write_input_tokens\":0,\"output_tokens\":232,\"reasoning_output_tokens\":0}}\n"
+                },
+                {
+                  "id": "claude-b8c679c7e2",
+                  "status": "exited",
+                  "tail": "che_creation\":{\"ephemeral_1h_input_tokens\":0,\"ephemeral_5m_input_tokens\":0},\"inference_geo\":null,\"iterations\":null,\"speed\":null,\"fallback_credit\":null},\"content\":[{\"type\":\"text\",\"text\":\"Failed to authenticate: OAuth session expired and could not be refreshed\"}],\"context_management\":null},\"parent_tool_use_id\":null,\"session_id\":\"3eedc2dd-a381-4edd-87ff-9a37132a7de6\",\"uuid\":\"1ef341c6-d920-4078-be8b-5f0d58090129\",\"timestamp\":\"2026-10-28T08:38:41.381Z\",\"error\":\"authentication_failed\",\"is_api_error_message\":true}\n{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"3eedc2dd-a381-4edd-87ff-9a37132a7de6\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":0,\"server_tool_use\":{\"web_search_requests\":0,\"web_fetch_requests\":0},\"service_tier\":\"standard\",\"cache_creation\":{\"ephemeral_1h_input_tokens\":0,\"ephemeral_5m_input_tokens\":0},\"inference_geo\":\"\",\"iterations\":[],\"speed\":\"standard\",\"fallback_credit\":null},\"modelUsage\":{},\"permission_denials\":[],\"terminal_reason\":\"api_error\",\"fast_mode_state\":\"off\",\"fast_mode_disabled_reason\":\"sdk_opt_in_required\",\"subagent_stats\":{\"spawned\":0,\"requested\":{\"background\":0,\"foreground\":0,\"unset\":0},\"started_in_background\":0,\"max_depth\":0,\"spawned_by_subagents\":0,\"completed\":0,\"failed\":0,\"killed\":{\"parent\":0,\"user\":0,\"system\":0},\"refused\":{\"depth_limit\":0,\"concurrency_limit\":0,\"budget\":0},\"by_type\":{}},\"safety_stops\":0,\"is_error\":true,\"num_turns\":1,\"subtype\":\"success\",\"api_error_status\":null,\"result\":\"Failed to authenticate: OAuth session expired and could not be refreshed\",\"type\":\"result\",\"duration_ms\":204,\"uuid\":\"a942660e-062c-45aa-a2de-8c9297e94222\",\"queued_turn_count\":0,\"result_index\":0,\"model_usage_since_last_result\":{}}\n"
+                }
+              ],
+              "events": [
+                {
+                  "n": 3,
+                  "at": 1793176709843,
+                  "boot": 1,
+                  "kind": "agent_reserved",
+                  "agentId": "codex-queued-5b803d",
+                  "runtime": "codex",
+                  "role": "coordinator"
+                },
+                {
+                  "n": 4,
+                  "at": 1793176709844,
+                  "boot": 1,
+                  "kind": "launch_requested",
+                  "agentId": "codex-queued-5b803d",
+                  "executionId": "45d368fa-45d2-4494-895c-84a2662f149d",
+                  "sessionId": null,
+                  "model": "gpt-6-astra",
+                  "deliveries": []
+                },
+                {
+                  "n": 5,
+                  "at": 1793176709846,
+                  "boot": 1,
+                  "kind": "process_started",
+                  "agentId": "codex-queued-5b803d",
+                  "executionId": "45d368fa-45d2-4494-895c-84a2662f149d",
+                  "mode": "initial",
+                  "pid": 19005
+                },
+                {
+                  "n": 6,
+                  "at": 1793176711806,
+                  "boot": 1,
+                  "kind": "hook",
+                  "agentId": "codex-queued-5b803d",
+                  "hook": "sessionstart"
+                },
+                {
+                  "n": 7,
+                  "at": 1793176711847,
+                  "boot": 1,
+                  "kind": "hook",
+                  "agentId": "codex-queued-5b803d",
+                  "hook": "userpromptsubmit"
+                },
+                {
+                  "n": 8,
+                  "at": 1793176720215,
+                  "boot": 1,
+                  "kind": "tool_called",
+                  "agentId": "codex-queued-5b803d",
+                  "name": "spawn_worker"
+                },
+                {
+                  "n": 9,
+                  "at": 1793176720215,
+                  "boot": 1,
+                  "kind": "agent_reserved",
+                  "agentId": "claude-b8c679c7e2",
+                  "runtime": "claude",
+                  "role": "worker"
+                },
+                {
+                  "n": 10,
+                  "at": 1793176720216,
+                  "boot": 1,
+                  "kind": "launch_requested",
+                  "agentId": "claude-b8c679c7e2",
+                  "executionId": "b12c940e-3a74-478b-9102-3ba22132efe0",
+                  "sessionId": "3eedc2dd-a381-4edd-87ff-9a37132a7de6",
+                  "model": "opus",
+                  "deliveries": []
+                },
+                {
+                  "n": 11,
+                  "at": 1793176720219,
+                  "boot": 1,
+                  "kind": "process_started",
+                  "agentId": "claude-b8c679c7e2",
+                  "executionId": "b12c940e-3a74-478b-9102-3ba22132efe0",
+                  "mode": "initial",
+                  "pid": 19433
+                },
+                {
+                  "n": 12,
+                  "at": 1793176720265,
+                  "boot": 1,
+                  "kind": "hook",
+                  "agentId": "codex-queued-5b803d",
+                  "hook": "posttooluse"
+                },
+                {
+                  "n": 13,
+                  "at": 1793176721162,
+                  "boot": 1,
+                  "kind": "hook",
+                  "agentId": "claude-b8c679c7e2",
+                  "hook": "sessionstart"
+                },
+                {
+                  "n": 14,
+                  "at": 1793176721358,
+                  "boot": 1,
+                  "kind": "hook",
+                  "agentId": "claude-b8c679c7e2",
+                  "hook": "userpromptsubmit"
+                },
+                {
+                  "n": 15,
+                  "at": 1793176721475,
+                  "boot": 1,
+                  "kind": "hook",
+                  "agentId": "claude-b8c679c7e2",
+                  "hook": "sessionend"
+                },
+                {
+                  "n": 16,
+                  "at": 1793176721729,
+                  "boot": 1,
+                  "kind": "process_exited",
+                  "agentId": "claude-b8c679c7e2",
+                  "executionId": "b12c940e-3a74-478b-9102-3ba22132efe0",
+                  "code": 1,
+                  "signal": null
+                },
+                {
+                  "n": 17,
+                  "at": 1793176723009,
+                  "boot": 1,
+                  "kind": "tool_called",
+                  "agentId": "codex-queued-5b803d",
+                  "name": "spawn_worker"
+                },
+                {
+                  "n": 18,
+                  "at": 1793176723010,
+                  "boot": 1,
+                  "kind": "spawn_replayed",
+                  "coordinator": "codex-queued-5b803d",
+                  "worker": "claude-b8c679c7e2"
+                },
+                {
+                  "n": 19,
+                  "at": 1793176723068,
+                  "boot": 1,
+                  "kind": "hook",
+                  "agentId": "codex-queued-5b803d",
+                  "hook": "posttooluse"
+                },
+                {
+                  "n": 20,
+                  "at": 1793176728793,
+                  "boot": 1,
+                  "kind": "tool_called",
+                  "agentId": "codex-queued-5b803d",
+                  "name": "send"
+                },
+                {
+                  "n": 22,
+                  "at": 1793176728852,
+                  "boot": 1,
+                  "kind": "hook",
+                  "agentId": "codex-queued-5b803d",
+                  "hook": "posttooluse"
+                },
+                {
+                  "n": 23,
+                  "at": 1793176730688,
+                  "boot": 1,
+                  "kind": "hook",
+                  "agentId": "codex-queued-5b803d",
+                  "hook": "stop"
+                },
+                {
+                  "n": 24,
+                  "at": 1793176730744,
+                  "boot": 1,
+                  "kind": "hook",
+                  "agentId": "codex-queued-5b803d",
+                  "hook": "sessionend"
+                },
+                {
+                  "n": 25,
+                  "at": 1793176731807,
+                  "boot": 1,
+                  "kind": "process_exited",
+                  "agentId": "codex-queued-5b803d",
+                  "executionId": "45d368fa-45d2-4494-895c-84a2662f149d",
+                  "code": 0,
+                  "signal": null
+                }
+              ]
+            },
+            {
+              "id": "claude-queued-73a87b",
+              "coordinatorRuntime": "claude",
+              "fault": "queued-on-boot",
+              "assertions": {},
+              "error": "fetch failed",
+              "pass": false,
+              "runtimeErrors": [
+                {
+                  "id": "claude-queued-73a87b",
+                  "status": "exited",
+                  "tail": "ache_creation\":{\"ephemeral_1h_input_tokens\":0,\"ephemeral_5m_input_tokens\":0},\"inference_geo\":null,\"iterations\":null,\"speed\":null,\"fallback_credit\":null},\"content\":[{\"type\":\"text\",\"text\":\"Failed to authenticate: OAuth session expired and could not be refreshed\"}],\"context_management\":null},\"parent_tool_use_id\":null,\"session_id\":\"ce554cfd-f7d5-4694-8339-1dee5d400680\",\"uuid\":\"d6781b24-e552-4c18-93a0-0015586fe18a\",\"timestamp\":\"2026-10-28T08:41:00.474Z\",\"error\":\"authentication_failed\",\"is_api_error_message\":true}\n{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"ce554cfd-f7d5-4694-8339-1dee5d400680\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":0,\"server_tool_use\":{\"web_search_requests\":0,\"web_fetch_requests\":0},\"service_tier\":\"standard\",\"cache_creation\":{\"ephemeral_1h_input_tokens\":0,\"ephemeral_5m_input_tokens\":0},\"inference_geo\":\"\",\"iterations\":[],\"speed\":\"standard\",\"fallback_credit\":null},\"modelUsage\":{},\"permission_denials\":[],\"terminal_reason\":\"api_error\",\"fast_mode_state\":\"off\",\"fast_mode_disabled_reason\":\"sdk_opt_in_required\",\"subagent_stats\":{\"spawned\":0,\"requested\":{\"background\":0,\"foreground\":0,\"unset\":0},\"started_in_background\":0,\"max_depth\":0,\"spawned_by_subagents\":0,\"completed\":0,\"failed\":0,\"killed\":{\"parent\":0,\"user\":0,\"system\":0},\"refused\":{\"depth_limit\":0,\"concurrency_limit\":0,\"budget\":0},\"by_type\":{}},\"safety_stops\":0,\"is_error\":true,\"num_turns\":1,\"subtype\":\"success\",\"api_error_status\":null,\"result\":\"Failed to authenticate: OAuth session expired and could not be refreshed\",\"type\":\"result\",\"duration_ms\":75,\"uuid\":\"85703381-f16a-4868-9598-8aa7f0c892e2\",\"queued_turn_count\":0,\"result_index\":0,\"model_usage_since_last_result\":{}}\n"
+                }
+              ],
+              "events": [
+                {
+                  "n": 1,
+                  "at": 1793176709752,
+                  "boot": 1,
+                  "kind": "boot"
+                },
+                {
+                  "n": 2,
+                  "at": 1793176709755,
+                  "boot": 1,
+                  "kind": "boot_recovery_scan_complete"
+                },
+                {
+                  "n": 18,
+                  "at": 1793176723010,
+                  "boot": 1,
+                  "kind": "spawn_replayed",
+                  "coordinator": "codex-queued-5b803d",
+                  "worker": "claude-b8c679c7e2"
+                },
+                {
+                  "n": 21,
+                  "at": 1793176728794,
+                  "boot": 1,
+                  "kind": "message_accepted",
+                  "id": "693cd366-8d62-4e49-ae09-bd3c8c2aa5e9",
+                  "from": "codex-queued-5b803d",
+                  "to": "claude-b8c679c7e2",
+                  "messageKind": "message"
+                },
+                {
+                  "n": 26,
+                  "at": 1793176860045,
+                  "boot": 1,
+                  "kind": "agent_reserved",
+                  "agentId": "claude-queued-73a87b",
+                  "runtime": "claude",
+                  "role": "coordinator"
+                },
+                {
+                  "n": 27,
+                  "at": 1793176860046,
+                  "boot": 1,
+                  "kind": "launch_requested",
+                  "agentId": "claude-queued-73a87b",
+                  "executionId": "c217f257-9c03-41c6-894e-109b1c6fa0c4",
+                  "sessionId": "ce554cfd-f7d5-4694-8339-1dee5d400680",
+                  "model": "fable",
+                  "deliveries": []
+                },
+                {
+                  "n": 28,
+                  "at": 1793176860050,
+                  "boot": 1,
+                  "kind": "process_started",
+                  "agentId": "claude-queued-73a87b",
+                  "executionId": "c217f257-9c03-41c6-894e-109b1c6fa0c4",
+                  "mode": "initial",
+                  "pid": 19926
+                },
+                {
+                  "n": 29,
+                  "at": 1793176860382,
+                  "boot": 1,
+                  "kind": "hook",
+                  "agentId": "claude-queued-73a87b",
+                  "hook": "sessionstart"
+                },
+                {
+                  "n": 30,
+                  "at": 1793176860450,
+                  "boot": 1,
+                  "kind": "hook",
+                  "agentId": "claude-queued-73a87b",
+                  "hook": "userpromptsubmit"
+                },
+                {
+                  "n": 31,
+                  "at": 1793176860573,
+                  "boot": 1,
+                  "kind": "hook",
+                  "agentId": "claude-queued-73a87b",
+                  "hook": "sessionend"
+                },
+                {
+                  "n": 32,
+                  "at": 1793176860856,
+                  "boot": 1,
+                  "kind": "process_exited",
+                  "agentId": "claude-queued-73a87b",
+                  "executionId": "c217f257-9c03-41c6-894e-109b1c6fa0c4",
+                  "code": 1,
+                  "signal": null
+                }
+              ]
+            },
+            {
+              "id": "codex-before-ack-5349c4",
+              "coordinatorRuntime": "codex",
+              "fault": "before-ack",
+              "assertions": {},
+              "error": "fetch failed",
+              "pass": false,
+              "runtimeErrors": [],
+              "events": [
+                {
+                  "n": 1,
+                  "at": 1793176709752,
+                  "boot": 1,
+                  "kind": "boot"
+                },
+                {
+                  "n": 2,
+                  "at": 1793176709755,
+                  "boot": 1,
+                  "kind": "boot_recovery_scan_complete"
+                },
+                {
+                  "n": 18,
+                  "at": 1793176723010,
+                  "boot": 1,
+                  "kind": "spawn_replayed",
+                  "coordinator": "codex-queued-5b803d",
+                  "worker": "claude-b8c679c7e2"
+                },
+                {
+                  "n": 21,
+                  "at": 1793176728794,
+                  "boot": 1,
+                  "kind": "message_accepted",
+                  "id": "693cd366-8d62-4e49-ae09-bd3c8c2aa5e9",
+                  "from": "codex-queued-5b803d",
+                  "to": "claude-b8c679c7e2",
+                  "messageKind": "message"
+                }
+              ]
+            },
+            {
+              "id": "claude-before-ack-db8f4d",
+              "coordinatorRuntime": "claude",
+              "fault": "before-ack",
+              "assertions": {},
+              "error": "fetch failed",
+              "pass": false,
+              "runtimeErrors": [],
+              "events": [
+                {
+                  "n": 1,
+                  "at": 1793176709752,
+                  "boot": 1,
+                  "kind": "boot"
+                },
+                {
+                  "n": 2,
+                  "at": 1793176709755,
+                  "boot": 1,
+                  "kind": "boot_recovery_scan_complete"
+                },
+                {
+                  "n": 18,
+                  "at": 1793176723010,
+                  "boot": 1,
+                  "kind": "spawn_replayed",
+                  "coordinator": "codex-queued-5b803d",
+                  "worker": "claude-b8c679c7e2"
+                },
+                {
+                  "n": 21,
+                  "at": 1793176728794,
+                  "boot": 1,
+                  "kind": "message_accepted",
+                  "id": "693cd366-8d62-4e49-ae09-bd3c8c2aa5e9",
+                  "from": "codex-queued-5b803d",
+                  "to": "claude-b8c679c7e2",
+                  "messageKind": "message"
+                }
+              ]
+            },
+            {
+              "id": "codex-after-ack-34f17a",
+              "coordinatorRuntime": "codex",
+              "fault": "after-ack",
+              "assertions": {},
+              "error": "fetch failed",
+              "pass": false,
+              "runtimeErrors": [],
+              "events": [
+                {
+                  "n": 1,
+                  "at": 1793176709752,
+                  "boot": 1,
+                  "kind": "boot"
+                },
+                {
+                  "n": 2,
+                  "at": 1793176709755,
+                  "boot": 1,
+                  "kind": "boot_recovery_scan_complete"
+                },
+                {
+                  "n": 18,
+                  "at": 1793176723010,
+                  "boot": 1,
+                  "kind": "spawn_replayed",
+                  "coordinator": "codex-queued-5b803d",
+                  "worker": "claude-b8c679c7e2"
+                },
+                {
+                  "n": 21,
+                  "at": 1793176728794,
+                  "boot": 1,
+                  "kind": "message_accepted",
+                  "id": "693cd366-8d62-4e49-ae09-bd3c8c2aa5e9",
+                  "from": "codex-queued-5b803d",
+                  "to": "claude-b8c679c7e2",
+                  "messageKind": "message"
+                }
+              ]
+            },
+            {
+              "id": "claude-after-ack-5aa8fd",
+              "coordinatorRuntime": "claude",
+              "fault": "after-ack",
+              "assertions": {},
+              "error": "fetch failed",
+              "pass": false,
+              "runtimeErrors": [],
+              "events": [
+                {
+                  "n": 1,
+                  "at": 1793176709752,
+                  "boot": 1,
+                  "kind": "boot"
+                },
+                {
+                  "n": 2,
+                  "at": 1793176709755,
+                  "boot": 1,
+                  "kind": "boot_recovery_scan_complete"
+                },
+                {
+                  "n": 18,
+                  "at": 1793176723010,
+                  "boot": 1,
+                  "kind": "spawn_replayed",
+                  "coordinator": "codex-queued-5b803d",
+                  "worker": "claude-b8c679c7e2"
+                },
+                {
+                  "n": 21,
+                  "at": 1793176728794,
+                  "boot": 1,
+                  "kind": "message_accepted",
+                  "id": "693cd366-8d62-4e49-ae09-bd3c8c2aa5e9",
+                  "from": "codex-queued-5b803d",
+                  "to": "claude-b8c679c7e2",
+                  "messageKind": "message"
+                }
+              ]
+            }
+          ],
+          "errors": [
+            "SIGINT"
+          ],
+          "hookTransportErrors": [],
+          "cleanup": {
+            "ownedGroupsAbsent": true,
+            "liveHubUsed": false
+          }
+        },
+        "hookTransportErrors": [],
+        "cleanup": {
+          "ownedGroupsAbsent": true,
+          "liveHubUsed": false
+        }
+      },
+      "authentication": {
+        "claude": "Unexpired access token in child environment only; no refresh credential copied",
+        "expiresAt": 1793208420554
+      },
+      "hookTransportErrors": [],
+      "cleanup": {
+        "ownedGroupsAbsent": true,
+        "liveHubUsed": false
+      }
+    },
+    "authentication": {
+      "claude": "Unexpired access token in child environment only; no refresh credential copied",
+      "expiresAt": 1793208420554
+    },
+    "hookTransportErrors": [
+      "2026-10-28T10:11:33.476Z claude SessionEnd 82f4559b hub unreachable: ECONNREFUSED"
+    ],
+    "cleanup": {
+      "ownedGroupsAbsent": true,
+      "liveHubUsed": false
+    },
+    "latestMatrix": [
+      {
+        "key": "codex:queued",
+        "caseId": "codex-queued-78f941",
+        "pass": true,
+        "evidenceDepth": 1,
+        "versions": {
+          "codex": "codex-cli 0.163.0",
+          "claude": "2.1.311 (Claude Code)"
+        }
+      },
+      {
+        "key": "claude:queued",
+        "caseId": "claude-queued-456f32",
+        "pass": true,
+        "evidenceDepth": 1,
+        "versions": {
+          "codex": "codex-cli 0.163.0",
+          "claude": "2.1.311 (Claude Code)"
+        }
+      },
+      {
+        "key": "codex:before-ack",
+        "caseId": "codex-before-ack-b141c4",
+        "pass": true,
+        "evidenceDepth": 0,
+        "versions": {
+          "codex": "codex-cli 0.163.0",
+          "claude": "2.1.311 (Claude Code)"
+        }
+      },
+      {
+        "key": "claude:before-ack",
+        "caseId": "claude-before-ack-5f5a9d",
+        "pass": true,
+        "evidenceDepth": 0,
+        "versions": {
+          "codex": "codex-cli 0.163.0",
+          "claude": "2.1.311 (Claude Code)"
+        }
+      },
+      {
+        "key": "codex:after-ack",
+        "caseId": "codex-after-ack-ec9880",
+        "pass": true,
+        "evidenceDepth": 0,
+        "versions": {
+          "codex": "codex-cli 0.163.0",
+          "claude": "2.1.311 (Claude Code)"
+        }
+      },
+      {
+        "key": "claude:after-ack",
+        "caseId": "claude-after-ack-f4f535",
+        "pass": false,
+        "evidenceDepth": 0,
+        "versions": {
+          "codex": "codex-cli 0.163.0",
+          "claude": "2.1.311 (Claude Code)"
+        }
+      }
+    ]
+  },
+  "authentication": {
+    "claude": "Unexpired access token in child environment only; no refresh credential copied",
+    "expiresAt": 1793208420554
+  },
+  "hookTransportErrors": [
+    "2026-10-28T10:20:45.605Z claude SessionEnd cbc744b1 hub unreachable: ECONNREFUSED"
+  ],
+  "cleanup": {
+    "ownedGroupsAbsent": true,
+    "liveHubUsed": false
+  },
+  "latestMatrix": [
+    {
+      "key": "codex:queued",
+      "caseId": "codex-queued-78f941",
+      "pass": true,
+      "evidenceDepth": 2,
+      "versions": {
+        "codex": "codex-cli 0.163.0",
+        "claude": "2.1.311 (Claude Code)"
+      }
+    },
+    {
+      "key": "claude:queued",
+      "caseId": "claude-queued-456f32",
+      "pass": true,
+      "evidenceDepth": 2,
+      "versions": {
+        "codex": "codex-cli 0.163.0",
+        "claude": "2.1.311 (Claude Code)"
+      }
+    },
+    {
+      "key": "codex:before-ack",
+      "caseId": "codex-before-ack-b141c4",
+      "pass": true,
+      "evidenceDepth": 1,
+      "versions": {
+        "codex": "codex-cli 0.163.0",
+        "claude": "2.1.311 (Claude Code)"
+      }
+    },
+    {
+      "key": "claude:before-ack",
+      "caseId": "claude-before-ack-5f5a9d",
+      "pass": true,
+      "evidenceDepth": 1,
+      "versions": {
+        "codex": "codex-cli 0.163.0",
+        "claude": "2.1.311 (Claude Code)"
+      }
+    },
+    {
+      "key": "codex:after-ack",
+      "caseId": "codex-after-ack-ec9880",
+      "pass": true,
+      "evidenceDepth": 1,
+      "versions": {
+        "codex": "codex-cli 0.163.0",
+        "claude": "2.1.311 (Claude Code)"
+      }
+    },
+    {
+      "key": "claude:after-ack",
+      "caseId": "claude-after-ack-470f1a",
+      "pass": true,
+      "evidenceDepth": 0,
+      "versions": {
+        "codex": "codex-cli 0.163.0",
+        "claude": "2.1.311 (Claude Code)"
+      }
+    }
+  ]
+}

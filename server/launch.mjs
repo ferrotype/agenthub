@@ -133,13 +133,22 @@ export function readyPrompt({ run, role, label, token = null, enroll = null }) {
   return `[agenthub] You were started by AgentHub for flow run ${run.id} ("${run.flow?.name || run.flowId}") as the ${String(label || role).toUpperCase()}. Do not start any work yet: reply with the single word READY and end your turn. The hub sends your first instruction next; later instructions arrive prefixed with [agent-hub].${enroll ? `\n\n${enroll}` : ''}${token ? `\n\n(${token})` : ''}`;
 }
 
-/** argv + env for one launch. `launchId` goes into the environment; Claude also gets a preassigned session id. */
-export function launchCommand(spec, { hookClient, hubUrl, launchId, sessionUuid, prompt }) {
+/**
+ * argv + env for one launch. `launchId` goes into the environment; Claude also gets a preassigned session id.
+ * `name` labels the session (`claude --name`; Codex has no flag on exec, the hub names the thread after registration).
+ * `resume: { sessionId }` continues an existing runtime session instead of starting one: `--session-id <uuid>` becomes
+ * `--resume <uuid>` for Claude; for Codex `resume <threadId>` goes after the flags and before the `--` delimiter, and
+ * the prompt after `--` is sent into the resumed thread (docs/api.md: Agents). `budget.maxBudgetUsd` is forwarded to
+ * Claude as `--max-budget-usd`; Codex has no equivalent flag.
+ */
+export function launchCommand(spec, { hookClient, hubUrl, launchId, sessionUuid, prompt, name = null, resume = null, budget = null }) {
   let cmd; let args;
   if (spec.agent === 'claude') {
     cmd = 'claude';
-    args = ['-p', '--session-id', sessionUuid, '--output-format', 'stream-json', '--verbose', '--permission-mode', spec.permissionMode];
+    args = ['-p', ...(resume ? ['--resume', resume.sessionId] : ['--session-id', sessionUuid]), '--output-format', 'stream-json', '--verbose', '--permission-mode', spec.permissionMode];
+    if (name) args.push('--name', name);
     if (spec.model) args.push('--model', spec.model);
+    if (budget?.maxBudgetUsd != null) args.push('--max-budget-usd', String(budget.maxBudgetUsd));
     if (hookClient) args.push('--settings', JSON.stringify({ hooks: inlineHooks('claude', hookClient) }));
     args.push('--', prompt);
   } else {
@@ -154,6 +163,7 @@ export function launchCommand(spec, { hookClient, hubUrl, launchId, sessionUuid,
         args.push('-c', `hooks.${ev}=[{hooks=[${inner}]}]`);
       }
     }
+    if (resume) args.push('resume', resume.sessionId);
     args.push('--', prompt);
   }
   const env = { ...process.env, AGENTHUB_LAUNCH_ID: launchId };

@@ -301,6 +301,40 @@ export function readCodexThreads({ days = 3, home = HOME } = {}) {
 
 // ---------------------------------------------------------------- Codex push
 /** `codex queue --thread <id> --message <text>`: queues a user message on a live Codex session. */
+/**
+ * Name a Codex thread through the App Server (`thread/name/set`), the one measured way to label an `exec` thread
+ * (docs/api.md: Agents). Best effort: one short-lived `codex app-server --listen stdio://`, initialize, the call,
+ * exit. Resolves { ok } or { ok: false, error }; never throws.
+ */
+export function codexSetThreadName(threadId, name, { timeoutMs = 15_000 } = {}) {
+  return new Promise((resolve) => {
+    let proc;
+    try { proc = spawn('codex', ['app-server', '--listen', 'stdio://'], { stdio: ['pipe', 'pipe', 'pipe'] }); }
+    catch (err) { return resolve({ ok: false, error: err.message }); }
+    let settled = false; let buf = ''; let stderr = '';
+    const finish = (r) => { if (settled) return; settled = true; clearTimeout(timer); try { proc.kill('SIGTERM'); } catch { /* gone */ } resolve(r); };
+    const timer = setTimeout(() => finish({ ok: false, error: `app-server did not answer within ${Math.round(timeoutMs / 1000)} s` }), timeoutMs);
+    const send = (m) => { try { proc.stdin.write(`${JSON.stringify(m)}\n`); } catch (err) { finish({ ok: false, error: err.message }); } };
+    proc.on('error', (err) => finish({ ok: false, error: err.message }));
+    proc.on('exit', (code) => finish({ ok: false, error: `app-server exited with ${code}${stderr ? `: ${stderr.trim().split('\n').at(-1).slice(0, 200)}` : ''}` }));
+    proc.stderr.on('data', (c) => { stderr += c; if (stderr.length > 4000) stderr = stderr.slice(-4000); });
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (chunk) => {
+      buf += chunk;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line) continue;
+        let m; try { m = JSON.parse(line); } catch { continue; }
+        if (m.method) continue; // notifications
+        if (m.id === 1) { if (m.error) return finish({ ok: false, error: JSON.stringify(m.error) }); send({ method: 'initialized' }); send({ id: 2, method: 'thread/name/set', params: { threadId, name } }); }
+        else if (m.id === 2) return finish(m.error ? { ok: false, error: JSON.stringify(m.error) } : { ok: true });
+      }
+    });
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'agenthub', version: '0.2.0' } } });
+  });
+}
+
 export async function codexQueue(threadId, text) {
   try {
     const { stdout, stderr } = await execFileP('codex', ['queue', `--thread=${threadId}`, `--message=${text}`], { timeout: 20_000, maxBuffer: 1 << 20 });

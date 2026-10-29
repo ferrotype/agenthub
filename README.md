@@ -241,6 +241,18 @@ role reads it with `agenthub_artifact_get` or pages its items. Tokens and handle
 swaps and at the end of the run; *Reissue enrollment* on the run page sends a fresh token.
 `docs/api.md` (MCP) has the contracts and error codes.
 
+**Delegation between runtimes.** A Codex or Claude Code session enrolled as a coordinator
+(`POST /api/agents/enroll { sessionId }`) can delegate one task at a time to a worker that the hub
+launches in either runtime (`agenthub_agent_spawn`), talk to it (`agenthub_agent_send`,
+`agenthub_agent_receive`) and receive its result (`agenthub_agent_complete` on the worker's side) as a
+`[agenthub peer]` delivery it acknowledges with the exact text (`agenthub_agent_acknowledge`). Workers
+are labelled `agenthub:worker:<id>` (`claude --name`, Codex `thread/name/set`), never hidden; every
+credential is bound to one attempt (process) of an agent; a delivery is `accepted`, `injected` and
+`consumed` only by its acknowledgement, and an agent with an unacknowledged delivery and no live
+process is resumed by the hub in its original session (`claude -p --resume`, `codex exec resume`) a
+bounded number of times before the owner is told. `docs/api.md` (Agents) has the records, routes,
+error codes, the recovery policy and its limits.
+
 **Review evidence.** Before a code review step is prompted, the hub snapshots the implementer's
 workspace: every file that differs from the base the run started from (committed since, staged,
 unstaged, untracked), its content before and after, Git's patch, and what was left out and why
@@ -307,6 +319,9 @@ The old `AGENT_HUB_*` spellings are still honoured; the first start after the re
 | `AGENTHUB_HOME` | `~/.agenthub` | `state.db` (SQLite state and archive), hook scripts, spawned/launched-session logs, user flows |
 | `AGENTHUB_LAUNCH_TIMEOUT_SECONDS` | `120` | a session launched for a flow role must send its first hook within this, or the run fails and its processes are stopped |
 | `AGENTHUB_ASSISTED_LAUNCH_TIMEOUT_SECONDS` | `900` | the same for runs with a desktop (assisted) role, where a person has to open the link and press Send |
+| `AGENTHUB_AGENT_RECONCILE_SECONDS` | `5` | agents: how often exited attempts are settled, stale reservations superseded and agents with pending deliveries resumed |
+| `AGENTHUB_AGENT_RESUME_ATTEMPTS` | `3` | agents: resumes of a session per set of pending deliveries before the owner is alerted |
+| `AGENTHUB_AGENT_RESUME_BACKOFF_SECONDS` | `60` | agents: wait between resumes of one agent, doubled per attempt |
 | `AGENTHUB_TOKEN` | *(none)* | if set, hooks/UI must send `Authorization: Bearer` (`AGENTHUB_TOKEN` env for the hooks, `?token=` for the UI) |
 | `AGENTHUB_HOLD_SECONDS` | `3300` | max time a held Stop hook is kept open (hook `timeout` is 3600) |
 | `AGENTHUB_HOLD_ALERT_MINUTES` | `20` | alert when a run has waited this long for one session |
@@ -356,7 +371,8 @@ server/transcript.mjs on-disk transcript readers (Claude jsonl, Codex rollout) a
 server/db.mjs         SQLite state + archive (node:sqlite), migrations, one-time state.json import
 server/launch.mjs     fresh sessions for flow roles: providers, command lines, sandbox policy, process cleanup
 server/artifacts.mjs  immutable plan / review / design revisions: validation, storage, paged reads, legacy import
-server/mcp.mjs        MCP role identity: client credential, enrollment tokens, role handles, preflight probes
+server/mcp.mjs        MCP identity: client credential, enrollment tokens, handles for flow roles and for agents' attempts, preflight probes
+server/agents.mjs     cross-runtime delegation: agents, tasks, attempts, deliveries; spawn, messages, acknowledgement, hub-owned resume
 mcp/agenthub-mcp.mjs  the stdio MCP bridge the clients start (dependency-free; installed under ~/.agenthub/mcp)
 cli/agenthub.mjs      the agenthub command: start, mcp install/status/doctor/uninstall/serve, artifact publish
 cli/mcp-install.mjs   client adapters (codex TOML, claude mcp, claude desktop JSON), manifest, status, doctor
@@ -386,7 +402,8 @@ npm test                                   # backend + UI: isolated hubs exercis
                                            # (lifecycle, every delivery path, holds, flows, repos, transcripts,
                                            # registry, SSE, auth, restart, migration, mute, dedup, hook client,
                                            # mailbox poller, installer, SQLite import/archive/transcript cache,
-                                           # launched roles via test/fake-agent.mjs) and Chromium-driven UI checks on the mock
+                                           # launched roles via test/fake-agent.mjs, agents: delegation, deliveries,
+                                           # hub-owned resume across crashes) and Chromium-driven UI checks on the mock
 npm run test:backend                       # without the browser
 npm run test:ui                            # browser only (needs playwright-core's cached Chromium; skipped otherwise)
 node server/hub.mjs &                      # then, against a running hub:

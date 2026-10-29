@@ -42,6 +42,30 @@ test('hook-client: forwards to the hub, prints only non-empty decisions, never f
   await T.stop();
 });
 
+test('hook-client: a Stop whose socket is reset mid-request is retried and still prints the decision; another event is not retried', async () => {
+  const net = await import('node:net');
+  const decision = JSON.stringify({ decision: 'block', reason: 'go on' });
+  let hits = 0;
+  // The first connection is reset once the request arrives (a hub that died mid-hold); later ones get the decision.
+  const server = net.createServer((sock) => {
+    hits += 1;
+    const mine = hits;
+    sock.once('data', () => {
+      if (mine === 1) { sock.destroy(); return; }
+      sock.end(`HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(decision)}\r\nconnection: close\r\n\r\n${decision}`);
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const env = { AGENTHUB_URL: `http://127.0.0.1:${server.address().port}` };
+  try {
+    let r = await run('hook-client.mjs', ['claude'], { input: JSON.stringify({ session_id: 'rs-1', hook_event_name: 'Stop', last_assistant_message: 'x' }), env });
+    assert.equal(r.code, 0); assert.deepEqual(JSON.parse(r.out), { decision: 'block', reason: 'go on' }); assert.equal(hits, 2, 'one retry after the reset');
+    hits = 0;
+    r = await run('hook-client.mjs', ['codex'], { input: JSON.stringify({ session_id: 'rs-1', hook_event_name: 'SessionStart' }), env });
+    assert.equal(r.code, 0); assert.equal(r.out, ''); assert.equal(hits, 1, 'a reset SessionStart is not retried');
+  } finally { server.close(); }
+});
+
 test('mailbox: exits 2 with the message when woken, 0 when replaced or on hub loss', async () => {
   const H = await startHub();
   await H.hook('claude', 'mb-1', 'SessionStart', { source: 'startup' });

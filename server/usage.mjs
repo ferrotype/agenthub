@@ -4,6 +4,8 @@ import crypto from 'node:crypto';
 const hash = x => crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const num = v => Number.isFinite(v) && v >= 0 ? v : 0;
 const keys = ['input', 'cacheRead', 'cacheWrite', 'output', 'reasoning'];
+const nativeKeys = ['input_tokens', 'cached_input_tokens', 'output_tokens', 'reasoning_output_tokens'];
+const directScope = { scope: 'direct-session', scopeLabel: 'Direct session usage; excludes subagents' };
 const empty = () => ({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0 });
 
 /** state is checkpointed with the cursor, including Codex's cumulative baseline. */
@@ -34,20 +36,24 @@ export function usageEvent(agent, d, state) {
   if (state.fork && !previous) { state.partial = true; return null; }
   let u = {};
   let reset = false;
-  for (const k of ['input_tokens', 'cached_input_tokens', 'output_tokens', 'reasoning_output_tokens']) {
+  for (const k of nativeKeys) {
     u[k] = num(total[k]) - num(previous?.[k]);
     if (u[k] < 0) reset = true;
   }
   if (reset) { state.partial = true; u = p.info.last_token_usage; if (!u) return null; }
   if (!u.input_tokens && !u.output_tokens) return null;
+  const last = p.info.last_token_usage;
+  const singleRequest = last && Number.isFinite(last.input_tokens) && Number.isFinite(last.output_tokens) && nativeKeys.every(k => num(last[k]) === num(u[k]));
   return { key: hash([d.timestamp, state.turn, total]), ts: Number.isFinite(ts) ? ts : null, model: state.model || null,
     input: Math.max(0, num(u.input_tokens) - num(u.cached_input_tokens)), cacheRead: num(u.cached_input_tokens), cacheWrite: 0,
-    output: num(u.output_tokens), reasoning: num(u.reasoning_output_tokens), raw: total, source: 'codex transcript' };
+    output: num(u.output_tokens), reasoning: num(u.reasoning_output_tokens), raw: total, requestUsage: singleRequest ? last : null, source: 'codex transcript' };
 }
 
 export function estimateCost(event, rates) {
+  // Claude interruptions and API errors can emit synthetic messages with no usage.
+  if (keys.every(k => num(event[k]) === 0)) return 0;
   if (rates?.tiers?.length) {
-    if (event.source === 'codex transcript') return null; // a cumulative delta can span requests with different context lengths
+    if (event.source === 'codex transcript' && !event.requestUsage) return null; // a delta spanning requests has no single context tier
     const input = event.input + event.cacheRead + event.cacheWrite;
     for (const tier of [...rates.tiers].sort((a,b) => a.inputTokensAbove - b.inputTokensAbove)) if (input > tier.inputTokensAbove) rates = { ...rates, ...tier };
   }
@@ -61,7 +67,7 @@ export function estimateCost(event, rates) {
 
 export class Usage {
   constructor(hub, { rates = () => null } = {}) {
-    this.hub = hub; this.rates = rates; this.offset = 0; this.cache = new Map(); this.runCache = new Map();
+    this.hub = hub; this.rates = rates; this.offset = 0; this.liveOffset = 0; this.cache = new Map(); this.runCache = new Map();
     const db = hub.db.db;
     this.getCursor = db.prepare('SELECT data FROM usage_cursors WHERE session_id = ? AND file = ?');
     this.putCursor = db.prepare('INSERT INTO usage_cursors VALUES (?, ?, ?) ON CONFLICT(session_id,file) DO UPDATE SET data=excluded.data');
@@ -121,12 +127,15 @@ export class Usage {
   }
   tick(limit = 8) {
     const sessions = Object.values(this.hub.sessions).filter(s => s.transcriptPath && !s.helper);
-    const live = new Set(Object.values(this.hub.runs).filter(r => ['running','starting','paused'].includes(r.status)).flatMap(r => Object.values(r.bindings)));
-    const foreground = sessions.filter(s => live.has(s.id)).slice(0, Math.floor(limit / 2));
+    const activeRuns = Object.values(this.hub.runs).filter(r => ['running','starting','paused'].includes(r.status));
+    const live = new Set(activeRuns.flatMap(r => Object.values(r.bindings)));
+    const active = sessions.filter(s => live.has(s.id));
+    const foreground = Array.from({length:Math.min(Math.floor(limit / 2), active.length)}, (_,i) => active[(this.liveOffset+i)%active.length]);
     const rest = Array.from({length:Math.min(limit - foreground.length, sessions.length)}, (_,i) => sessions[(this.offset+i)%sessions.length]);
     const updated = new Set();
     for (const s of new Set([...foreground,...rest])) if (this.collect(s)) { updated.add(s.id); this.hub.emit?.('session',s); }
-    if (updated.size) for (const r of Object.values(this.hub.runs)) if (Object.values(r.bindings).some(sid => updated.has(sid))) this.hub.flows?.touch(r);
+    if (updated.size) for (const r of activeRuns) if (Object.values(r.bindings).some(sid => updated.has(sid))) this.hub.flows?.touch(r);
+    this.liveOffset = active.length ? (this.liveOffset+foreground.length)%active.length : 0;
     this.offset = sessions.length ? (this.offset+rest.length)%sessions.length : 0;
   }
   rows(sid) { return this.hub.db.db.prepare('SELECT model, run_id AS runId, role, data FROM usage_events WHERE session_id = ?').all(sid).map(r => ({ ...JSON.parse(r.data), runId: r.runId, role: r.role })); }
@@ -138,8 +147,9 @@ export class Usage {
       const m = t.models[name] ||= { ...empty(), events: 0, estimatedCost: 0, unpricedEvents: 0 };
       for (const k of keys) m[k] += num(r[k]);
       m.events++;
-      if (r.cost == null) { t.unpricedEvents++; m.unpricedEvents++; m.estimatedCost = null; }
-      else { t.pricedCost += r.cost; if (m.estimatedCost != null) m.estimatedCost += r.cost; }
+      const cost = keys.every(k => num(r[k]) === 0) ? 0 : r.cost;
+      if (cost == null) { t.unpricedEvents++; m.unpricedEvents++; m.estimatedCost = null; }
+      else { t.pricedCost += cost; if (m.estimatedCost != null) m.estimatedCost += cost; }
     }
     t.total = t.input + t.cacheRead + t.cacheWrite + t.output;
     if (t.events && !t.unpricedEvents) t.estimatedCost = t.pricedCost;
@@ -149,7 +159,7 @@ export class Usage {
     if (this.cache.has(sid)) return this.cache.get(sid);
     const rows = this.rows(sid);
     const cursors = this.hub.db.db.prepare('SELECT data FROM usage_cursors WHERE session_id = ?').all(sid).map(r => JSON.parse(r.data));
-    const out = { ...this.totals(rows), coverage: !rows.length ? 'unavailable' : cursors.some(c => c.partial || c.pos < c.size) ? 'partial' : 'complete', updatedAt: Math.max(0, ...cursors.map(c => c.updatedAt || 0), ...rows.map(r => r.ts || 0)) || null, source: sid === 'hub' ? 'hub requests' : 'provider transcripts', costLabel: 'Estimated API cost; not your subscription bill' };
+    const out = { ...this.totals(rows), ...(sid === 'hub' ? {scope:'hub',scopeLabel:'Shared Hub requests'} : directScope), coverage: !rows.length ? 'unavailable' : cursors.some(c => c.partial || c.pos < c.size) ? 'partial' : 'complete', updatedAt: Math.max(0, ...cursors.map(c => c.updatedAt || 0), ...rows.map(r => r.ts || 0)) || null, source: sid === 'hub' ? 'hub requests' : 'provider transcripts', costLabel: 'Estimated API cost; not your subscription bill' };
     this.cache.set(sid, out); return out;
   }
   run(run) {
@@ -166,8 +176,8 @@ export class Usage {
     };
     for (const [role, sid] of Object.entries(run.bindings)) group(role, sid);
     for (const row of rows) group(row.runId === run.id ? row.role : this.hub.runs[row.runId]?.parentRole || row.role, row.sessionId).rows.push(row);
-    const sessions = [...groups.values()].map(({ role, sid, rows: own }) => ({ role, sessionId: sid, name: run.flow.roles[role]?.label || role, usage: { ...this.totals(own), coverage: own.length ? 'partial' : 'unavailable', attribution: 'time-window' }, lifetime: this.session(sid) }));
-    const result = { ...this.totals(rows), sessions, coverage: rows.length ? 'partial' : 'unavailable', attribution: 'Time-window estimate; requests crossing run boundaries may be partial. Session lifetime remains separate.' };
+    const sessions = [...groups.values()].map(({ role, sid, rows: own }) => ({ role, sessionId: sid, name: run.flow.roles[role]?.label || role, usage: { ...this.totals(own), ...directScope, coverage: own.length ? 'partial' : 'unavailable', attribution: 'time-window' }, lifetime: this.session(sid) }));
+    const result = { ...this.totals(rows), ...directScope, sessions, coverage: rows.length ? 'partial' : 'unavailable', attribution: 'Time-window estimate; requests crossing run boundaries may be partial. Direct session lifetime remains separate; subagents are excluded.' };
     this.runCache.set(cacheKey, result); return result;
   }
   hubCall({ model, purpose, usage }) {

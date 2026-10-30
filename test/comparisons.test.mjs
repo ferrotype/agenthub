@@ -110,7 +110,8 @@ test('independent implementations repair their own failed tests before compariso
   const id = r.body.id;
   const turn = async (sid,text) => { await h.hook('claude',sid,'UserPromptSubmit',{prompt:'go',cwd:folders[sid]}); await h.hook('claude',sid,'Stop',{last_assistant_message:text,cwd:folders[sid]}); };
   await turn('c','Return tested alternatives.');
-  await h.until(s => s.runs.filter(x => x.parentRunId===id).length===2);
+  const ready = await h.until(s => ['a','b'].every(sid => s.sessions.some(x => x.id === `claude:${sid}` && x.pendingCount > 0)));
+  assert.ok(['a','b'].every(sid => ready.sessions.some(x => x.id === `claude:${sid}` && x.pendingCount > 0)), 'both worker prompts must be queued before their simulated turns');
   await turn('a','Initial implementation A');
   let state = await h.until(s => s.runs.some(x => x.parentRunId===id && x.parentRole==='worker1' && x.step==='fix'));
   assert.equal(state.runs.find(x => x.parentRunId===id && x.parentRole==='worker1').step,'fix',h.log());

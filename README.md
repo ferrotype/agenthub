@@ -45,8 +45,10 @@ implementer / reviewer loops between two sessions across the two tools.
   folder. Selecting an alternative records your decision and keeps its files; it does not merge.
 * **Session usage.** Session lists and conversations show reported token consumption and estimated
   API cost when a model price is known. A run's **Usage** tab separates this run's portion from
-  session lifetime totals and shared Hub overhead. Collection is incremental and durable in SQLite;
-  cached and reasoning tokens are not added twice. Missing transcripts/prices stay unavailable.
+  session lifetime totals (excluding subagents) and shared Hub overhead. Collection is incremental
+  and durable in SQLite. Only direct session transcripts are counted; Claude subagent files and
+  Codex helper threads are excluded.
+  Cached and reasoning tokens are not added twice. Missing transcripts/prices stay unavailable.
   Run attribution currently uses binding time windows and is labelled partial; estimates are not
   subscription charges. See [usage details and limits](docs/api.md#usage-accounting).
 * **Structured artifacts.** Plans, reviews and designs are JSON blocks that follow a schema

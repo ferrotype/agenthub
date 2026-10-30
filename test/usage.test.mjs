@@ -109,3 +109,59 @@ test('cost estimates use cache lifetime and context tiers, and leave cumulative 
   assert.ok(Math.abs(estimateCost(ev,tiered) - .000102) < 1e-12);
   assert.equal(estimateCost({...ev,source:'codex transcript'},tiered),null);
 });
+
+
+test('zero-token Claude synthetic events do not make priced session usage unavailable', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'usage-synthetic-')); const db = new Db(path.join(dir,'state.db'));
+  t.after(() => { db.db.close(); fs.rmSync(dir,{recursive:true,force:true}); });
+  const u = new Usage({db,sessions:{},runs:{}},{rates:(agent,model) => model === '<synthetic>' ? null : {input:1,output:2,cacheRead:.1,cacheWrite:1}});
+  u.record('claude:one','claude',usageEvent('claude',claudeLine('paid','2026-10-30T00:00:00Z',3),{}));
+  const before = u.session('claude:one').estimatedCost;
+  const line = {type:'assistant',timestamp:'2026-10-30T00:00:01Z',message:{id:'error',model:'<synthetic>',usage:{input_tokens:0,output_tokens:0}}};
+  const event = usageEvent('claude',line,{});
+  assert.equal(estimateCost(event,null),0);
+  u.record('claude:one','claude',event);
+  assert.equal(u.session('claude:one').estimatedCost,before);
+  assert.equal(u.session('claude:one').unpricedEvents,0);
+  assert.equal(u.totals([{...event,cost:null},{...event,input:1,cost:.036}]).estimatedCost,.036,'previously stored zero samples also do not poison totals');
+});
+
+test('Codex tier pricing uses a matching last request, not a delta spanning several requests', () => {
+  const state = {};
+  const rates = {input:1,cacheRead:.1,cacheWrite:1,output:2,tiers:[{inputTokensAbove:100,input:2,cacheRead:.2,output:4}]};
+  const a = tokenLine('2026-10-30T00:00:00Z',100,60,40,20);
+  a.payload.info.last_token_usage = {...a.payload.info.total_token_usage};
+  const first = usageEvent('codex',a,state);
+  assert.deepEqual(first.requestUsage,a.payload.info.last_token_usage);
+  assert.ok(Math.abs(estimateCost(first,rates)-.000126)<1e-12,'at the threshold uses base rates');
+  const b = tokenLine('2026-10-30T00:00:01Z',220,140,100,50);
+  b.payload.info.last_token_usage = {input_tokens:120,cached_input_tokens:80,output_tokens:60,reasoning_output_tokens:30};
+  assert.ok(Math.abs(estimateCost(usageEvent('codex',b,state),rates)-.000336)<1e-12,'above the threshold uses the request tier');
+  const c = tokenLine('2026-10-30T00:00:02Z',420,220,200,80);
+  c.payload.info.last_token_usage = {input_tokens:80,cached_input_tokens:20,output_tokens:40,reasoning_output_tokens:10};
+  const multi = usageEvent('codex',c,state);
+  assert.equal(multi.requestUsage,null); assert.equal(estimateCost(multi,rates),null);
+  const reset = tokenLine('2026-10-30T00:00:03Z',20,10,10,2);
+  reset.payload.info.last_token_usage = {...reset.payload.info.total_token_usage};
+  assert.ok(estimateCost(usageEvent('codex',reset,state),rates)>0); assert.equal(state.partial,true);
+});
+
+test('usage polling rotates through all active workers and does not broadcast finished runs', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'usage-poll-')); const db = new Db(path.join(dir,'state.db'));
+  t.after(() => { db.db.close(); fs.rmSync(dir,{recursive:true,force:true}); });
+  const sessions = Object.fromEntries(Array.from({length:100},(_,i) => [`old${i}`,{id:`old${i}`,transcriptPath:'old.jsonl'}]));
+  const bindings = {};
+  for (let i=0;i<13;i++) { bindings['role'+i]='live'+i; sessions['live'+i]={id:'live'+i,transcriptPath:'live.jsonl'}; }
+  sessions.helper = {id:'helper',helper:true,transcriptPath:'helper.jsonl'};
+  const touched = []; const collected = new Set();
+  const hub = {db,sessions,runs:{active:{id:'active',status:'running',bindings},old:{id:'old',status:'done',bindings}},flows:{touch:r => touched.push(r.id)}};
+  const u = new Usage(hub);
+  u.collect = s => { collected.add(s.id); return true; };
+  for(let i=0;i<4;i++) u.tick();
+  assert.ok(Object.values(bindings).every(id => collected.has(id)), 'every live role gets a foreground pass in four ticks');
+  assert.ok([...collected].some(id => id.startsWith('old')),'historical backfill still progresses');
+  assert.ok(!collected.has('helper'));
+  assert.deepEqual(touched,['active','active','active','active']);
+  assert.equal(u.session('live0').scope,'direct-session');
+  assert.match(u.session('live0').scopeLabel,/excludes subagents/);
+});

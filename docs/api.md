@@ -463,6 +463,9 @@ Stages: `brief` (coordinator), `workers` (parallel child runs), `compare` (coord
 (owner pause), `done`. The coordinator's brief is sent verbatim with the original task and the
 worker's own instructions. Results are not relayed between workers. Each child is an ordinary run
 with `parentRunId` and `parentRole`, its own executions, checks, messages and MCP enrollment.
+In MCP mode only the coordinator enrolls in the parent. Workers, including fresh launches, get
+their enrollment token from their child run when dispatched; its handle scopes context, probes
+and completion to that child. Reissue a worker token from its child run, not the parent.
 Children are grouped under the parent in the run UI. Successful and failed results are presented
 separately. The coordinator gets all results and check outcomes after every child settles.
 Implementation children run the configured/auto-detected tests and get up to two repair turns
@@ -491,16 +494,17 @@ attributes each usage event once, to the child where its interval applies.
 
 ### Usage accounting
 
-`GET /api/sessions/:id/usage` returns session lifetime totals. `GET /api/runs/:id/usage` returns
-run totals and per-role/session rows with both attributed and lifetime totals. The same data is
-included as `session.usage` and `run.usage`. `hub.usage` is shared overhead recorded since this
-collector was enabled, not a subtotal to add to every run.
+`GET /api/sessions/:id/usage` returns direct session lifetime totals, excluding subagents.
+`GET /api/runs/:id/usage` returns run totals and per-role/session rows with both attributed and
+lifetime totals; both exclude subagents. The same data is included as `session.usage` and
+`run.usage`. `hub.usage` is shared overhead recorded since this collector was enabled, not a
+subtotal to add to every run.
 
 The SQLite `usage_events` ledger retains event identities, native counter metadata, model, source,
 attribution and price assumptions; `usage_cursors` checkpoints bounded transcript reads. Claude
-assistant message IDs reconcile streamed updates. Codex cumulative counters become deltas;
-cached input and reasoning output remain subsets rather than being counted twice. Duplicate
-records and restarts do not add the same event again. Known inherited fork history is excluded;
+assistant message IDs reconcile streamed updates. All-zero synthetic messages have zero cost.
+Codex cumulative counters become deltas; cached input and reasoning output remain subsets rather
+than being counted twice. Duplicate records and restarts do not add the same event again. Known inherited fork history is excluded;
 unknown baseline intervals, resets or skipped/unreadable data are not invented.
 
 Normalized totals: `input` (uncached), `cacheRead`, `cacheWrite`, `output`, `reasoning` (included
@@ -509,14 +513,19 @@ in output), `total` (input + cacheRead + cacheWrite + output), `events`, `models
 Cost is USD at the installed model catalog's API rates, **not an actual subscription charge**.
 `null` means unavailable, including unknown model prices. `pricedCost` and `unpricedEvents`
 preserve known subtotals without presenting an incomplete price as a complete one. Codex deltas
-that might span requests do not use tiered pricing assumptions. Historical records without a
-model stay unknown instead of being labelled with the session's current model.
+that match every counter in `last_token_usage` carry that request as `requestUsage`, allowing its
+input size to select the catalog tier. Deltas spanning multiple requests or lacking matching request counters keep tiered cost unavailable. Historical records
+without a model stay unknown instead of being labelled with the session's current model.
 
 Collection reads at most 8 MiB per session per pass, with a bounded session batch every three
-seconds. It never starts/resumes an agent or estimates tokens from message lengths. Backfill uses
-available provider transcript files; catalog-only chats without files have unavailable usage.
+seconds. Active-session priority rotates independently of historical backfill; updates touch only
+active runs. Finished-run usage is refreshed when read, without repeated run events. It never
+starts/resumes an agent or estimates tokens from message lengths. Backfill uses available provider
+transcript files; catalog-only chats without files have unavailable usage.
 The collector retains already recorded totals if a source later disappears. Run portions use
 binding timestamp windows, prefer a child's interval over its comparison parent's, and are marked
-partial because a request may cross a binding boundary. Session lifetime includes work outside
-runs. Shared hub calls are stored separately with their purpose; request-to-run attribution of
-shared summarizer overhead is not yet implemented.
+partial because a request may cross a binding boundary. Direct session lifetime includes work outside
+runs but excludes Claude subagent files and Codex helper threads. `scope: "direct-session"` and
+`scopeLabel` expose this limit; complete coverage means the observed direct transcript, not a
+rollup of delegated work. Shared hub calls are stored separately with their purpose; attribution
+of shared summarizer overhead to individual runs is not yet implemented.

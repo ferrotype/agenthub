@@ -8,8 +8,9 @@ import { startHub } from './helpers.mjs';
 const available = fs.existsSync(chromium.executablePath());
 test('browser: configure independent workers, compare their results, inspect usage, and choose an option', {skip:!available}, async t => {
   const h = await startHub();
+  t.after(async()=>{await h.stop();fs.rmSync(h.tmp,{recursive:true,force:true});});
   const browser = await chromium.launch({headless:true});
-  t.after(async()=>{await browser.close();await h.stop();fs.rmSync(h.tmp,{recursive:true,force:true});});
+  t.after(()=>browser.close());
   for(const sid of ['c','a','b']) { fs.writeFileSync(path.join(h.tmp,sid+'.jsonl'),''); await h.hook('claude',sid,'SessionStart',{model:'fixture-model', transcript_path:path.join(h.tmp,sid+'.jsonl')}); }
   const page=await browser.newPage({viewport:{width:1440,height:1050},colorScheme:'light'});
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
@@ -44,6 +45,8 @@ test('browser: configure independent workers, compare their results, inspect usa
     await h.api('/api/sessions/claude:'+sid+'/usage');
   };
   await turn('c','Compare latency and memory with the same dataset.');
+  const workersReady=await h.until(s=>['a','b'].every(sid=>s.sessions.some(x=>x.id===`claude:${sid}` && x.pendingCount>0)));
+  assert.ok(['a','b'].every(sid=>workersReady.sessions.some(x=>x.id===`claude:${sid}` && x.pendingCount>0)));
   await turn('a','Indexed lookup\n\nFast repeated queries; additional memory for the index.');
   await turn('b','Linear scan\n\nConstant auxiliary memory; slower repeated queries.');
   await h.until(s=>s.runs.find(r=>r.id===id)?.step==='compare');
@@ -55,7 +58,7 @@ test('browser: configure independent workers, compare their results, inspect usa
   await page.reload();
   await page.getByRole('tab',{name:'Usage',exact:true}).click();
   await page.locator('.run-usage').waitFor();
-  assert.match(await page.locator('#run-tabpanel').innerText(),/Session lifetime/);
+  assert.match(await page.locator('#run-tabpanel').innerText(),/Session lifetime \(excludes subagents\)/);
   assert.match(await page.locator('#run-tabpanel').innerText(),/83 tokens/);
   await page.waitForFunction(()=>!document.querySelector('[data-act=toast-close]'),{},{timeout:15000});
   assert.equal(await page.getByRole('button',{name:'Swap',exact:true}).count(),0);

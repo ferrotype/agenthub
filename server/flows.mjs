@@ -347,8 +347,8 @@ export class FlowEngine {
       this.hub.log(`run ${run.id}: ${role}=${sid} is inactive; its instructions wait until it resumes`);
     }
     const cast = [...Object.entries(bindings).map(([r, s]) => `${r}=${s}`), ...freshRoles.map((r) => `${r}=fresh ${fresh[r].provider}`)].join(', ');
-    // MCP run: every bound role gets its enrollment token now (launched roles get theirs in the READY prompt); their first instruction waits for the probe.
-    if (transport === 'mcp') for (const role of Object.keys(bindings)) await this.enroll(run, role, { reason: 'run started' });
+    // MCP roles enroll before their first instruction; comparison workers enroll only in their child run.
+    for (const role of Object.keys(bindings)) if (this.enrollsRole(run, role)) await this.enroll(run, role, { reason: 'run started' });
     if (!freshRoles.length) {
       this.hub.log(`run ${run.id}: ${flowId} started with ${cast}`);
       this.history(run, { event: 'started', step: flow.steps[0].id });
@@ -390,7 +390,7 @@ export class FlowEngine {
 
   async spawnLaunch(run, role) {
     const L = run.launch[role];
-    const en = run.transport === 'mcp' ? this.hub.mcp.issue(run, role, { ttlMs: this.startupTimeoutMs(run) + 10 * 60_000, reason: 'launch' }) : null;
+    const en = this.enrollsRole(run, role) ? this.hub.mcp.issue(run, role, { ttlMs: this.startupTimeoutMs(run) + 10 * 60_000, reason: 'launch' }) : null;
     const enroll = en ? enrollmentText({ run, role, label: run.flow.roles?.[role]?.label, token: en.token, expiresAt: en.expiresAt, ready: true }) : null;
     if (en) this.history(run, { event: 'enrollment-issued', role, note: `enrollment ${en.id} (expires ${new Date(en.expiresAt).toISOString()}) goes with the READY prompt` });
     if (L.assisted) {
@@ -704,8 +704,12 @@ export class FlowEngine {
   }
 
   // ------------------------------------------------------------------ MCP handoffs
+  // Comparison workers receive a handle for their child run when dispatched.
+  enrollsRole(run, role) { return run.transport === 'mcp' && (!run.flow.comparison || role === 'coordinator'); }
+
   /** Issue the role's enrollment token and deliver it to its session as the startup handoff (an instruction of its own, never superseded by a step). */
   async enroll(run, role, { reason = 'reissued' } = {}) {
+    if (!this.enrollsRole(run, role)) throw apiError(409, 'child_enrollment', 'Enroll this worker through its child run');
     const sid = run.bindings[role];
     const en = this.hub.mcp.issue(run, role, { reason });
     const text = enrollmentText({ run, role, label: run.flow.roles?.[role]?.label, token: en.token, expiresAt: en.expiresAt });

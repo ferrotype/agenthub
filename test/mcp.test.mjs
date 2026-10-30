@@ -313,3 +313,74 @@ test('a completion retry after the role\'s next step opened returns the first re
     assert.equal(r.status, 200); assert.equal(r.body.repeated, true);
   } finally { await H.stop(); }
 });
+
+for (const fresh of [false, true]) test(`comparison MCP: ${fresh ? 'assisted fresh' : 'existing'} workers enroll only in their child runs and complete through their scoped handles`, async () => {
+  const { H, home, client } = await hubWithCredential();
+  try {
+    const roles = {coordinator:'mc-c',worker1:'mc-a',worker2:'mc-b'};
+    const setup = fresh
+      ? {launch:Object.fromEntries(Object.keys(roles).map(role => [role,{provider:'claude-desktop',cwd:home}]))}
+      : {bindings:Object.fromEntries(Object.entries(roles).map(([role,sid]) => [role,`claude:${sid}`]))};
+    if (!fresh) for (const sid of Object.values(roles)) await H.hook('claude',sid,'SessionStart');
+    const started = await H.api('/api/runs',{flowId:'parallel-research',...setup,params:{task:'Compare independent approaches'},workers:[{},{}],artifacts:'mcp'});
+    assert.equal(started.status,200,JSON.stringify(started.body));
+    const id = started.body.id;
+    let parent = started.body;
+    let coordinatorToken;
+    if (fresh) {
+      const st = await H.until(s => Object.values(runOf(s,id)?.launch || {}).length===3 && Object.values(runOf(s,id).launch).every(l => l.state==='awaiting-user'));
+      parent = runOf(st,id);
+      for (const [role,sid] of Object.entries(roles)) {
+        const launch = parent.launch[role];
+        const prompt = new URL(launch.url).searchParams.get('q');
+        assert.ok(prompt);
+        if (role==='coordinator') coordinatorToken = tokenIn(prompt);
+        else assert.equal(tokenIn(prompt),null,'worker startup has no parent token');
+        await H.hook('claude',sid,'SessionStart');
+        await H.hook('claude',sid,'UserPromptSubmit',{prompt});
+      }
+    } else coordinatorToken = tokenIn((await outboxOf(H,'claude:mc-c')).map(x=>x.text).join('\n'));
+    parent = (await H.api(`/api/runs/${id}`)).body;
+    assert.deepEqual(Object.keys(parent.enrollment),['coordinator']);
+    assert.ok(coordinatorToken);
+    for (const sid of ['mc-a','mc-b']) assert.equal(tokenIn((await outboxOf(H,`claude:${sid}`)).map(x=>x.text).join('\n')),null);
+    const refused = await H.api(`/api/runs/${id}/enroll`,{role:'worker1'});
+    assert.equal(refused.status,409); assert.equal(refused.body.code,'child_enrollment');
+    const connect = async (token,requestId,runId) => {
+      const res = await client('/api/mcp/connect',{token,requestId});
+      assert.equal(res.status,200,JSON.stringify(res.body)); assert.equal(res.body.run.id,runId);
+      const handle = res.body.handle;
+      assert.equal((await client('/api/mcp/probe',{},'POST',handle)).status,200);
+      return handle;
+    };
+    const complete = async (runId,handle,requestId,summary) => {
+      const res = await client(`/api/runs/${runId}/executions/current/complete`,{requestId,summary},'POST',handle);
+      assert.equal(res.status,200,JSON.stringify(res.body));
+    };
+    const coordinator = await connect(coordinatorToken,'coordinator',id);
+    await complete(id,coordinator,'brief','Shared brief: compare speed and memory.');
+    const st = await H.until(s => s.runs.filter(r => r.parentRunId===id && r.awaiting?.role==='worker').length===2);
+    const children = st.runs.filter(r => r.parentRunId===id);
+    assert.equal(children.length,2);
+    for (const child of children) {
+      const sid = child.bindings.worker;
+      const text = (await outboxOf(H,sid)).map(x=>x.text).join('\n');
+      assert.equal((text.match(/agenthub-enroll:[A-Za-z0-9_.-]+/g) || []).length,1,'exactly one worker token');
+      const handle = await connect(tokenIn(text),child.parentRole,child.id);
+      assert.equal((await client(`/api/runs/${id}/context`,null,'GET',handle)).status,403,'child handle cannot act as the coordinator');
+      const prompt = (await outboxOf(H,sid)).find(x=>x.type==='step');
+      assert.ok(prompt?.text.includes('Shared brief: compare speed and memory.'));
+      await complete(child.id,handle,'result',`Independent result ${child.parentRole}`);
+    }
+    const ready = await H.until(s => runOf(s,id)?.step==='compare');
+    assert.equal(runOf(ready,id)?.step,'compare');
+    parent = (await H.api(`/api/runs/${id}`)).body;
+    assert.deepEqual(Object.keys(parent.enrollment),['coordinator']);
+    assert.equal(parent.awaiting,null,'the coordinator reuses its verified parent handle');
+    await complete(id,coordinator,'report','Option 1 favors speed; option 2 favors memory.');
+    const choice = await H.until(s=>runOf(s,id)?.status==='paused');
+    assert.equal(runOf(choice,id)?.step,'choice');
+    assert.equal((await H.api(`/api/runs/${id}/comparison/choose`,{role:'worker1'})).status,200);
+    assert.equal((await client('/api/mcp/whoami',null,'GET',coordinator)).status,410,'parent handle ends with the comparison');
+  } finally { await H.stop(); fs.rmSync(home,{recursive:true,force:true}); }
+});

@@ -608,6 +608,10 @@ function roleCard(run, flow, role) {
 /** An MCP run: where the role's connection stands (enrollment sent, connected, verified, revoked) and the way to send it a new token. */
 function mcpLine(run, flow, role) {
   if (run.transport !== 'mcp') return '';
+  if (run.comparison && role !== 'coordinator') {
+    const worker = run.comparison.workers.find(w => w.role === role);
+    return html`<p class="cast-mcp dim">${worker?.runId ? html`MCP connection belongs to <a href="${`#/runs/${worker.runId}`}">this worker's run</a>.` : 'MCP enrollment is sent when this worker starts.'}</p>`;
+  }
   const en = F.obj(run.enrollment)[role]; const cap = F.obj(run.capabilities)[role];
   const active = ['starting', 'running', 'paused'].includes(run.status);
   let label; let kind; let note;

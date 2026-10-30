@@ -3,6 +3,39 @@
 Status: proposed implementation plan by Claude (Fable 5.1). This document changes no runtime
 behaviour. Date: 2026-10-28.
 
+## Implementation review corrections — 2026-10-29
+
+The review of the first implementation changed these details. These corrections
+supersede conflicting descriptions in the original plan below:
+
+- A resume preserves the runtime session and its context, but **rotates the
+  attempt credential**. Old handles and enrollment receipts cannot authenticate
+  as the new attempt; the recovery prompt carries a fresh one-use enrollment.
+- Task completion and its result delivery commit in one transaction. Transport
+  dispatch happens afterward and can be retried from durable state.
+- A resume reservation does not mark delivery injection. That marker follows a
+  successful current launch receipt and means prompt submission; it does not
+  prove stdin drain or model consumption.
+- Cancellation is `dropped`, with `droppedAt`; only acknowledgement sets
+  `consumedAt`. Migration 10 upgrades version-9 databases and distinguishes their
+  recorded owner drops from actual acknowledgements.
+- Managed hook identity is checked before session, hold, or outbox mutation,
+  including `SessionEnd`. Stale attempts cannot end the current session.
+- Task and recovery prompts use stdin. The launcher persists ownership before
+  releasing prompt bytes and stops a child if that persistence fails. Ambiguous
+  old reservations block for reconciliation rather than blindly starting a
+  second worker; known processes must stop before a replacement starts.
+- The implemented spawn API exposes `maxBudgetUsd` for Claude, but does not
+  expose the proposal's `maxTurns` option. Unattended MCP calls also require
+  suitable runtime tool permissions; installation alone does not grant them.
+
+The original slices remain a record of the proposal. Current API behavior is
+documented in the Agents section of [the API reference](api.md).
+The implementation review and measured acceptance results are recorded in
+[Astra's dated notes](agent-comm-astra-milestone-one-results-2026-10-29.md).
+The bounded continuation is tracked in
+[the unattended setup and recovery notes](agent-comm-astra-follow-up-slices-2026-10-29.md).
+
 It turns the six decisions of [the revised proposal](agent-comm-claude-proposal.md) into
 production work on the hub. The behaviour it specifies was measured in Astra's two experiments
 ([first results](agent-comm-astra-experiment-results-2026-10-28.md),

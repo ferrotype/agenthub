@@ -161,6 +161,12 @@ const MIGRATIONS = [
    ALTER TABLE role_handles_v9 RENAME TO role_handles;
    CREATE INDEX role_handles_run ON role_handles(run_id, role);
    CREATE INDEX role_handles_agent ON role_handles(agent_id);`,
+  // 10: an owner dropping a delivery is not acknowledgement by its recipient.
+  `ALTER TABLE agent_deliveries ADD COLUMN dropped_at INTEGER;
+   UPDATE agent_deliveries SET dropped_at = consumed_at, consumed_at = NULL
+     WHERE consumed_at IS NOT NULL AND EXISTS (
+       SELECT 1 FROM json_each(CASE WHEN json_valid(agent_deliveries.attempts) THEN agent_deliveries.attempts ELSE '[]' END)
+       WHERE json_extract(value, '$.transport') = 'dropped');`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const MIGRATION_SQL = MIGRATIONS; // read by the upgrade tests, which build older databases from the first migrations
@@ -268,10 +274,8 @@ export class Db {
       enInsert: q('INSERT INTO enrollments (id, run_id, role, session_id, generation, token_hash, created_at, expires_at, used_at, revoked_at, reason, request_id, receipt, agent_id, attempt_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?)'),
       enRevokeAgent: q('UPDATE enrollments SET revoked_at = ?, reason = ? WHERE agent_id = ? AND revoked_at IS NULL AND used_at IS NULL'),
       enRevokeAttempt: q('UPDATE enrollments SET revoked_at = ?, reason = ? WHERE attempt_id = ? AND revoked_at IS NULL AND used_at IS NULL'),
-      enRebind: q('UPDATE enrollments SET attempt_id = ? WHERE agent_id = ? AND revoked_at IS NULL'),
       hRevokeAgent: q('UPDATE role_handles SET revoked_at = ?, reason = ? WHERE agent_id = ? AND revoked_at IS NULL'),
       hRevokeAttempt: q('UPDATE role_handles SET revoked_at = ?, reason = ? WHERE attempt_id = ? AND revoked_at IS NULL'),
-      hRebind: q('UPDATE role_handles SET attempt_id = ? WHERE agent_id = ? AND revoked_at IS NULL'),
       // ---- agents (docs/api.md: Agents): rows written in their own transactions as they change, never through persist()
       agUpsert: q(`INSERT INTO agents (id, runtime, role, owner_id, delegated_by, session_id, cwd, model, label, state, created_at, ended_at, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET session_id = excluded.session_id, model = excluded.model, label = excluded.label, state = excluded.state, ended_at = excluded.ended_at, data = excluded.data`),
@@ -291,12 +295,12 @@ export class Db {
       atOfAgent: q('SELECT * FROM agent_attempts WHERE agent_id = ? ORDER BY reserved_at, rowid'),
       atLive: q("SELECT * FROM agent_attempts WHERE state IN ('reserved', 'launching', 'registered') ORDER BY reserved_at, rowid"),
       dlInsert: q('INSERT INTO agent_deliveries (id, to_agent_id, from_agent_id, task_id, kind, text, text_hash, send_request_id, message_id, accepted_at, injected_at, consumed_at, attempts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, ?)'),
-      dlUpdate: q('UPDATE agent_deliveries SET message_id = coalesce(?, message_id), injected_at = coalesce(?, injected_at), consumed_at = coalesce(?, consumed_at), attempts = coalesce(?, attempts) WHERE id = ?'),
+      dlUpdate: q('UPDATE agent_deliveries SET message_id = coalesce(?, message_id), injected_at = coalesce(?, injected_at), consumed_at = coalesce(?, consumed_at), dropped_at = coalesce(?, dropped_at), attempts = coalesce(?, attempts) WHERE id = ?'),
       dlGet: q('SELECT * FROM agent_deliveries WHERE id = ?'),
       dlBySend: q('SELECT * FROM agent_deliveries WHERE from_agent_id = ? AND send_request_id = ?'),
-      dlPending: q('SELECT * FROM agent_deliveries WHERE to_agent_id = ? AND consumed_at IS NULL ORDER BY accepted_at, rowid'),
+      dlPending: q('SELECT * FROM agent_deliveries WHERE to_agent_id = ? AND consumed_at IS NULL AND dropped_at IS NULL ORDER BY accepted_at, rowid'),
       dlOfAgent: q('SELECT * FROM agent_deliveries WHERE to_agent_id = ? OR from_agent_id = ? ORDER BY accepted_at, rowid'),
-      dlPendingAgents: q('SELECT DISTINCT to_agent_id AS agentId FROM agent_deliveries WHERE consumed_at IS NULL'),
+      dlPendingAgents: q('SELECT DISTINCT to_agent_id AS agentId FROM agent_deliveries WHERE consumed_at IS NULL AND dropped_at IS NULL'),
       enGet: q('SELECT * FROM enrollments WHERE id = ?'),
       enRun: q('SELECT * FROM enrollments WHERE run_id = ? ORDER BY created_at, rowid'),
       enUse: q('UPDATE enrollments SET used_at = ?, session_id = coalesce(?, session_id), request_id = ?, receipt = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL'),
@@ -766,10 +770,9 @@ export class Db {
   revokeHandles(runId, role, reason, at = Date.now()) { return role == null ? Number(this.q.hRevokeRun.run(at, reason, runId).changes) : Number(this.q.hRevoke.run(at, reason, runId, role).changes); }
   activeHandles() { return this.q.hActive.all(); }
   toHandle(r) { return { id: r.id, runId: r.run_id, role: r.role, agentId: r.agent_id, attemptId: r.attempt_id, sessionId: r.session_id, generation: r.generation, enrollmentId: r.enrollment_id, handleHash: r.handle_hash, createdAt: r.created_at, lastUsedAt: r.last_used_at, revokedAt: r.revoked_at, reason: r.reason }; }
-  /** An agent's unused tokens and live handles: revoked together (stop, reissue) or by attempt (a superseded attempt), or moved to the attempt that continues the same session (a resume). */
+  /** An agent's unused tokens and live handles are revoked together (stop, reissue) or by attempt. Resume gets a fresh enrollment. */
   revokeAgentCredentials(agentId, reason, at = Date.now()) { return Number(this.q.enRevokeAgent.run(at, reason, agentId).changes) + Number(this.q.hRevokeAgent.run(at, reason, agentId).changes); }
   revokeAttemptCredentials(attemptId, reason, at = Date.now()) { return Number(this.q.enRevokeAttempt.run(at, reason, attemptId).changes) + Number(this.q.hRevokeAttempt.run(at, reason, attemptId).changes); }
-  rebindAgentCredentials(agentId, attemptId) { this.q.enRebind.run(attemptId, agentId); this.q.hRebind.run(attemptId, agentId); }
 
   // ------------------------------------------------------------ agents, tasks, attempts, deliveries (docs/api.md: Agents)
   /** The whole agent record: indexed columns plus everything else in `data`. Insert and update alike. */
@@ -797,13 +800,13 @@ export class Db {
   liveAttempts() { return this.q.atLive.all().map((r) => this.toAttempt(r)); }
   toAttempt(r) { return { id: r.id, agentId: r.agent_id, kind: r.kind, launchId: r.launch_id, pid: r.pid, logFile: r.log_file, command: r.command, state: r.state, startedAt: r.started_at, registeredAt: r.registered_at, exitedAt: r.exited_at, exit: parse(r.exit), reservedAt: r.reserved_at }; }
   insertDelivery(d) { this.q.dlInsert.run(d.id, d.toAgentId, d.fromAgentId, n(d.taskId), d.kind, d.text, d.textHash, n(d.sendRequestId), d.acceptedAt, JSON.stringify(d.attempts || [])); }
-  updateDelivery(id, { messageId = null, injectedAt = null, consumedAt = null, attempts = null } = {}) { this.q.dlUpdate.run(n(messageId), n(injectedAt), n(consumedAt), j(attempts), id); }
+  updateDelivery(id, { messageId = null, injectedAt = null, consumedAt = null, droppedAt = null, attempts = null } = {}) { this.q.dlUpdate.run(n(messageId), n(injectedAt), n(consumedAt), n(droppedAt), j(attempts), id); }
   delivery(id) { const r = this.q.dlGet.get(String(id)); return r ? this.toDelivery(r) : null; }
   deliveryBySend(fromAgentId, requestId) { const r = this.q.dlBySend.get(fromAgentId, requestId); return r ? this.toDelivery(r) : null; }
   pendingDeliveries(toAgentId) { return this.q.dlPending.all(toAgentId).map((r) => this.toDelivery(r)); }
   deliveriesOf(agentId) { return this.q.dlOfAgent.all(agentId, agentId).map((r) => this.toDelivery(r)); }
   agentsWithPendingDeliveries() { return this.q.dlPendingAgents.all().map((r) => r.agentId); }
-  toDelivery(r) { return { id: r.id, toAgentId: r.to_agent_id, fromAgentId: r.from_agent_id, taskId: r.task_id, kind: r.kind, text: r.text, textHash: r.text_hash, sendRequestId: r.send_request_id, messageId: r.message_id, acceptedAt: r.accepted_at, injectedAt: r.injected_at, consumedAt: r.consumed_at, attempts: parse(r.attempts, []) || [] }; }
+  toDelivery(r) { return { id: r.id, toAgentId: r.to_agent_id, fromAgentId: r.from_agent_id, taskId: r.task_id, kind: r.kind, text: r.text, textHash: r.text_hash, sendRequestId: r.send_request_id, messageId: r.message_id, acceptedAt: r.accepted_at, injectedAt: r.injected_at, consumedAt: r.consumed_at, droppedAt: r.dropped_at, attempts: parse(r.attempts, []) || [] }; }
   insertProbe(p) { this.q.pInsert.run(p.id, p.runId, p.role, n(p.handleId), p.generation, p.purpose, p.payload, p.hash, p.createdAt, p.expiresAt); }
   probe(id) { const r = this.q.pGet.get(String(id)); return r ? { id: r.id, runId: r.run_id, role: r.role, handleId: r.handle_id, generation: r.generation, purpose: r.purpose, payload: r.payload, hash: r.hash, createdAt: r.created_at, expiresAt: r.expires_at } : null; }
   sweepProbes(now = Date.now()) { return Number(this.q.pSweep.run(now).changes); }

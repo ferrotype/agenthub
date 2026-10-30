@@ -311,21 +311,44 @@ export function codexSetThreadName(threadId, name, { timeoutMs = 15_000 } = {}) 
     let proc;
     try { proc = spawn('codex', ['app-server', '--listen', 'stdio://'], { stdio: ['pipe', 'pipe', 'pipe'] }); }
     catch (err) { return resolve({ ok: false, error: err.message }); }
-    let settled = false; let buf = ''; let stderr = '';
-    const finish = (r) => { if (settled) return; settled = true; clearTimeout(timer); try { proc.kill('SIGTERM'); } catch { /* gone */ } resolve(r); };
+    let outcome = null; let exited = false; let resolved = false;
+    let killTimer; let buf = ''; let stderr = '';
+    const complete = () => {
+      if (resolved) return;
+      resolved = true; clearTimeout(timer); clearTimeout(killTimer);
+      proc.stdin?.destroy(); proc.stdout?.destroy(); proc.stderr?.destroy();
+      resolve(outcome);
+    };
+    const finish = (r) => {
+      if (outcome) return;
+      outcome = r; clearTimeout(timer);
+      // A completed RPC is not a completed helper lifecycle. The caller may
+      // schedule another label attempt only after this owned child has exited.
+      if (exited || !proc.pid) return complete();
+      proc.stdin.destroy();
+      try { proc.kill('SIGTERM'); } catch { /* the exit event remains authoritative */ }
+      killTimer = setTimeout(() => { if (!exited) { try { proc.kill('SIGKILL'); } catch { /* wait for confirmed exit */ } } }, 250);
+    };
     const timer = setTimeout(() => finish({ ok: false, error: `app-server did not answer within ${Math.round(timeoutMs / 1000)} s` }), timeoutMs);
-    const send = (m) => { try { proc.stdin.write(`${JSON.stringify(m)}\n`); } catch (err) { finish({ ok: false, error: err.message }); } };
+    const send = (m) => { if (outcome) return; try { proc.stdin.write(`${JSON.stringify(m)}\n`); } catch (err) { finish({ ok: false, error: err.message }); } };
+    proc.stdin.on('error', (err) => finish({ ok: false, error: `app-server stdin: ${err.message}` }));
     proc.on('error', (err) => finish({ ok: false, error: err.message }));
-    proc.on('exit', (code) => finish({ ok: false, error: `app-server exited with ${code}${stderr ? `: ${stderr.trim().split('\n').at(-1).slice(0, 200)}` : ''}` }));
+    proc.on('exit', (code, signal) => {
+      exited = true;
+      if (!outcome) outcome = { ok: false, error: `app-server exited with ${code ?? signal}${stderr ? `: ${stderr.trim().split('\n').at(-1).slice(0, 200)}` : ''}` };
+      complete();
+    });
     proc.stderr.on('data', (c) => { stderr += c; if (stderr.length > 4000) stderr = stderr.slice(-4000); });
     proc.stdout.setEncoding('utf8');
     proc.stdout.on('data', (chunk) => {
+      if (outcome) return;
       buf += chunk;
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
         if (!line) continue;
         let m; try { m = JSON.parse(line); } catch { continue; }
+        if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
         if (m.method) continue; // notifications
         if (m.id === 1) { if (m.error) return finish({ ok: false, error: JSON.stringify(m.error) }); send({ method: 'initialized' }); send({ id: 2, method: 'thread/name/set', params: { threadId, name } }); }
         else if (m.id === 2) return finish(m.error ? { ok: false, error: JSON.stringify(m.error) } : { ok: true });

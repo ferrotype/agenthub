@@ -17,6 +17,11 @@ of shipped features.
 What [the agent-comm plan](agent-comm-implementation-plan-milestone-one.md) leaves open, each
 discussed in section 4 of [the proposal](agent-comm-claude-proposal.md):
 
+The [follow-up slices](agent-comm-astra-follow-up-slices-2026-10-29.md) add a
+read-only headless grant audit, explicit external-process uncertainty and
+bounded Codex naming retries. Their static checks do not verify effective
+runtime permissions.
+
 - **Native children stay observe-only.** `SubagentStart`/`SubagentStop` are recorded as events;
   enrolling a native child, a scoped credential through `additionalContext`, and cancellation
   across native and hub-managed descendants are untested.
@@ -29,10 +34,12 @@ discussed in section 4 of [the proposal](agent-comm-claude-proposal.md):
   OAuth token stops every resume, and the hub only reports the log tail.
 - **Depth.** One open task per coordinator, one coordinator per worker, no worker spawns; a
   deeper tree is a decision, not a parameter.
-- **Liveness of hand-started coordinators.** Without a pid from its hooks, a session that crashes
-  without `SessionEnd` looks live and is never resumed.
-- **Codex label.** `thread/name/set` through a one-shot App Server is best effort; the hub
-  records failures on the agent (`codexLabel`), nothing retries.
+- **Stronger process identity.** External observations now distinguish live/dead/unknown and
+  retain conflicting processes. PID-less restart ambiguity requires stopping and freshly
+  enrolling the session. Process birth/UID/group identity remains unimplemented; runtime-name
+  checks and observed PIDs are not a complete ownership proof.
+- **Codex label failures.** Naming now makes at most three attempts per session, including after a hub
+  restart. Exhausted failures remain visible in `codexLabel`; there is no owner retry control.
 - **A UI view.** Workers show up in the sessions list by label and in `GET /api/state` `agents`;
   there is no Agents page yet.
 

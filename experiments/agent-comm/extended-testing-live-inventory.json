@@ -1,0 +1,160 @@
+{
+  "task": "agenthub-milestone-one-live-acceptance",
+  "root": "/private/tmp/agenthub-milestone-one-testing-20261029-1oYnHR",
+  "liveHubUsed": false,
+  "worktrees": [],
+  "flows": [],
+  "processes": [
+    {
+      "pid": 66196,
+      "group": 66196,
+      "label": "production-hub",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T17:34:43.051Z"
+    },
+    {
+      "pid": 66207,
+      "group": 66207,
+      "label": "external-coordinator:codex-f682331d",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T17:36:36.617Z"
+    },
+    {
+      "pid": 67642,
+      "group": 67642,
+      "label": "agd29d2f3b:launch",
+      "attemptId": "atb6d2acdb6f",
+      "logFile": "/private/tmp/agenthub-milestone-one-testing-20261029-1oYnHR/hub/spawned/agent-agd29d2f3b-launch-2026-10-29T17-34-24-421Z.log",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T17:36:36.617Z"
+    },
+    {
+      "pid": 70793,
+      "group": 70793,
+      "label": "production-hub",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T17:35:21.836Z"
+    },
+    {
+      "pid": 71611,
+      "group": 71611,
+      "label": "agd5aa11c9:resume",
+      "attemptId": "at6d9f2e4756",
+      "logFile": "/private/tmp/agenthub-milestone-one-testing-20261029-1oYnHR/hub/spawned/agent-agd5aa11c9-resume-2026-10-29T17-34-59-713Z.log",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T17:36:36.617Z"
+    },
+    {
+      "pid": 76016,
+      "group": 76016,
+      "label": "production-hub",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T17:35:59.743Z"
+    },
+    {
+      "pid": 76139,
+      "group": 76139,
+      "label": "external-coordinator:claude-85bdfcbd",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T17:36:36.617Z"
+    },
+    {
+      "pid": 81528,
+      "group": 81528,
+      "label": "ag08c9e11f:launch",
+      "attemptId": "atf775de9271",
+      "logFile": "/private/tmp/agenthub-milestone-one-testing-20261029-1oYnHR/hub/spawned/agent-ag08c9e11f-launch-2026-10-29T17-35-37-463Z.log",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T17:36:36.617Z"
+    },
+    {
+      "pid": 84980,
+      "group": 84980,
+      "label": "native-codex-listing",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T17:35:59.641Z"
+    },
+    {
+      "pid": 85070,
+      "group": 85070,
+      "label": "production-hub",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T17:36:33.746Z"
+    },
+    {
+      "pid": 85995,
+      "group": 85995,
+      "label": "ageac9dd37:resume",
+      "attemptId": "atd1149410d5",
+      "logFile": "/private/tmp/agenthub-milestone-one-testing-20261029-1oYnHR/hub/spawned/agent-ageac9dd37-resume-2026-10-29T17-36-12-900Z.log",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T17:36:36.616Z"
+    },
+    {
+      "pid": 87100,
+      "group": 87100,
+      "label": "production-hub",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T17:36:36.616Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "codex:01a188b9-b6d3-71d2-8b33-c2260b8464ee",
+      "agentId": "agd5aa11c9",
+      "runtime": "codex",
+      "role": "coordinator",
+      "label": "agenthub:coordinator:agd5aa11c9"
+    },
+    {
+      "id": "claude:0d83834c-df21-44a3-bc7d-516c46691039",
+      "agentId": "agd29d2f3b",
+      "runtime": "claude",
+      "role": "worker",
+      "label": "agenthub:worker:agd29d2f3b"
+    },
+    {
+      "id": "claude:71322899-9411-4afa-8dcb-0369f8032fb4",
+      "agentId": "ageac9dd37",
+      "runtime": "claude",
+      "role": "coordinator",
+      "label": "agenthub:coordinator:ageac9dd37"
+    },
+    {
+      "id": "codex:01a188bb-481a-7e90-9d57-555540c2087a",
+      "agentId": "ag08c9e11f",
+      "runtime": "codex",
+      "role": "worker",
+      "label": "agenthub:worker:ag08c9e11f"
+    }
+  ],
+  "agentIds": [
+    "agd5aa11c9",
+    "agd29d2f3b",
+    "ageac9dd37",
+    "ag08c9e11f"
+  ],
+  "taskIds": [
+    "tad5ebaac68",
+    "tb4dbc59e09"
+  ],
+  "paths": [
+    "home/",
+    "hub/",
+    "logs/",
+    "workspaces/",
+    "bin/",
+    "private/",
+    "tmp/",
+    "inventory.json"
+  ],
+  "cleanup": "Stop only recorded process groups, verify absence, save sanitized evidence, and remove this exact root.",
+  "nativeSockets": [],
+  "isolatedKeychain": {
+    "service": "Claude Code-credentials-e3b17430",
+    "absent": true
+  },
+  "retentionReason": "Sanitized real-production live acceptance evidence; no credential or full transcript retention.",
+  "retainedCleanup": "Remove extended-testing-live-results.json and extended-testing-live-inventory.json when this evidence is no longer needed; retain the reusable probe while other results depend on it.",
+  "temporaryRootRemoved": true
+}

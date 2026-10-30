@@ -460,8 +460,25 @@ class Hub {
     this.emit('session', s);
   }
 
+  pruneSettledOutbox(s, items = s.outbox) {
+    // The acknowledgement transaction may have committed before the debounced
+    // session save. Never replay a stale queued copy after a restart (or stop).
+    const settled = items.filter((it) => it.deliveryId && !this.agents.deliveryPending(it.deliveryId));
+    if (settled.length) {
+      const settledIds = new Set(settled.map((it) => it.id));
+      s.outbox = s.outbox.filter((it) => !settledIds.has(it.id));
+      items = items.filter((it) => !settledIds.has(it.id));
+      this.save();
+    }
+    return items;
+  }
+
   takeOutbox(s, transport = null, items = s.outbox, deliveredText = null) {
     if (!items?.length || (s.muted && !transport)) return null; // muted: nothing is injected until unmuted
+    const before = items.length;
+    items = this.pruneSettledOutbox(s, items);
+    if (!items.length) return null;
+    if (items.length !== before) deliveredText = null; // an earlier rendering may include settled copies
     const text = deliveredText ?? this.deliveryText(s, items);
     const ids = new Set(items.map((it) => it.id));
     s.outbox = s.outbox.filter((it) => !ids.has(it.id));
@@ -613,8 +630,9 @@ class Hub {
   /** After an unmute (or when a push path appears): push what is queued to an idle session now. */
   async flushOutbox(s) {
     if (!s.outbox?.length || s.status !== 'idle' || s.muted) return null;
+    if (!this.pruneSettledOutbox(s).length) return null;
     const mb = this.mailboxes.get(s.id);
-    if (mb) { const text = this.takeOutbox(s, 'mailbox'); mb.resolve({ id: 0, text }); this.setStatus(s, 'working'); this.log(`→ ${s.id} flushed ${text.length} chars via mailbox`); return 'mailbox'; }
+    if (mb) { const text = this.takeOutbox(s, 'mailbox'); if (!text) return null; mb.resolve({ id: 0, text }); this.setStatus(s, 'working'); this.log(`→ ${s.id} flushed ${text.length} chars via mailbox`); return 'mailbox'; }
     if (s.agent === 'codex' && s.status !== 'ended') {
       const items = [...s.outbox];
       const text = this.deliveryText(s, items);
@@ -675,6 +693,9 @@ class Hub {
       this.log(`codex queue failed for ${sessionId}: ${r.error}`);
     }
 
+    // A native push already submitted before acknowledgement cannot be recalled.
+    // If it fails after the delivery was settled, do not create a new queued copy.
+    if (meta.deliveryId && !this.agents.deliveryPending(meta.deliveryId)) return queued('settled-before-outbox');
     s.outbox.push({ ...item, transport: 'outbox-next-prompt' });
     this.save(); this.emit('session', s);
     this.log(`→ ${sessionId} queued; injected at its next prompt${meta.passive ? '' : ' (or picked up by a mailbox poll)'}`);
@@ -711,8 +732,11 @@ class Hub {
     const ev = input.hook_event_name;
     if (!safeId(input.session_id) || typeof ev !== 'string' || ev.length > 64) return { error: 'invalid hook input' };
     const key = ev.toLowerCase(); // some hook senders spell events in camelCase (sessionEnd): dispatch on any casing, keep `ev` as sent
+    const rejected = this.agents.checkHook(agent, input);
+    if (rejected) return rejected; // includes SessionEnd: no stale attempt may alter the current session or release its hold
     for (const k of ['prompt', 'last_assistant_message', 'message']) if (input[k] != null && typeof input[k] !== 'string') input[k] = asText(input[k]);
     const s = this.upsert(agent, input);
+    const externalObserved = this.agents.observeExternalSession(s, input);
     // A new prompt, a (re)start, an interrupt or the session's end proves that an older held Stop hook is gone.
     if (this.holds.has(s.id) && ['userpromptsubmit', 'sessionstart', 'interrupt', 'sessionend'].includes(key)) { this.log(`${s.id}: ${ev} arrived while a Stop hook was held; releasing the stale hold`); this.releaseHold(s.id, null); }
     // Hooks installed both user- and project-level fire twice for the same event: keep the first.
@@ -737,7 +761,7 @@ class Hub {
       try { await this.flows.claimLaunch(s, input); } catch (err) { this.log(`launch claim for ${s.id}: ${err.message}`); }
     }
     // The first hook of an attempt the hub started for an agent registers it (docs/api.md: Agents); one of a superseded attempt is ignored.
-    if (key !== 'sessionend') { try { this.agents.onHook(s, input); } catch (err) { this.log(`agent registration for ${s.id}: ${err.message}`); } }
+    if (!externalObserved) { try { this.agents.onHook(s, input); } catch (err) { this.log(`agent registration for ${s.id}: ${err.message}`); } }
 
     switch (key) {
       case 'sessionstart': {

@@ -10,6 +10,40 @@ The consolidated findings are in
 The follow-up is recorded separately in
 [the resume experiment notes](../../docs/agent-comm-astra-resume-results-2026-10-28.md).
 
+## Production implementation acceptance
+
+`milestone-one-probe.mjs` exercises this checkout's actual hub and MCP bridge,
+with real Codex and Claude models. Its fixture only controls timing and checks
+remembered context. It does not send agent API calls on the models' behalf.
+See the [implementation review and acceptance notes](../../docs/agent-comm-astra-milestone-one-results-2026-10-29.md)
+for results and limits; the prototype results below are separate evidence.
+
+```sh
+TASK_ROOT=$(mktemp -d /private/tmp/agenthub-milestone-one-XXXXXXXX)
+node experiments/agent-comm/milestone-one-probe.mjs "$TASK_ROOT"
+```
+
+This macOS probe requires installed authenticated CLIs and consumes live model
+quota. It uses private runtime configuration, explicitly permits only its two
+configured local MCP servers for headless tool calls, and does not edit global
+settings. An optional third argument selects `codex` or `claude` as coordinator;
+the default runs both directions. An optional fourth argument selects an evidence
+filename prefix (for example `extended-testing-live`), keeping a new campaign
+separate from earlier results. The probe retains compact results and a
+sanitized inventory, including failed trials, and removes its task root only
+after owned process groups are verified absent. If cleanup cannot be confirmed,
+the inventory reports the retained root and scoped cleanup procedure.
+
+The subsequent [unattended setup and recovery slices](../../docs/agent-comm-astra-follow-up-slices-2026-10-29.md)
+were checked with disposable fake-runtime tests, without additional live
+inference. `follow-up-slices-review-checks.json` records those results and source
+hashes; `follow-up-slices-inventory.json` records their completed scoped cleanup.
+
+The later [extended testing campaign](../../docs/agent-comm-astra-extended-testing-2026-10-29.md)
+adds generated policy cases, delivery-state traces, persistence fault injection,
+process stress, the full repository suite and a fresh two-direction live run.
+Its evidence uses the `extended-testing` prefix.
+
 ## Written capability contract
 
 The parallel transport probes compare native APIs with pinned ACP adapters:

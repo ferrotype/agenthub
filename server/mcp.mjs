@@ -126,12 +126,15 @@ export class Identity {
     const A = this.hub.agents;
     const agent = A?.agent(e.agentId);
     if (!agent || agent.state === 'ended' || agent.state === 'failed') throw fail(410, 'agent_ended', `agent ${e.agentId} is ${agent ? agent.state : 'gone'}; its enrollment is over`);
+    if (e.attemptId !== agent.attemptId) throw fail(409, 'attempt_superseded', `this token was issued to attempt ${e.attemptId} of agent ${agent.id}, which was superseded by ${agent.attemptId}; the current attempt has its own token`);
+    if (e.revokedAt) throw fail(409, 'token_revoked', `this enrollment token was revoked (${e.reason || 'reissued'}); the owner has to reissue it`);
     if (e.usedAt) {
+      // A lost connect response may be retried, but revocation still wins over replay.
+      const handle = e.receipt?.handleId ? this.db.handle(e.receipt.handleId) : null;
+      if (!handle || handle.revokedAt || handle.attemptId !== agent.attemptId) throw fail(409, 'token_revoked', 'the handle issued by this enrollment is no longer valid; use the current enrollment');
       if (e.requestId === requestId && e.receipt) return { receipt: e.receipt, replayed: true };
       throw fail(409, 'already_used', 'this enrollment token was already used by another connect request');
     }
-    if (e.attemptId !== agent.attemptId) throw fail(409, 'attempt_superseded', `this token was issued to attempt ${e.attemptId} of agent ${agent.id}, which was superseded by ${agent.attemptId}; the current attempt has its own token`);
-    if (e.revokedAt) throw fail(409, 'token_revoked', `this enrollment token was revoked (${e.reason || 'reissued'}); the owner has to reissue it`);
     if (Date.now() > e.expiresAt) throw fail(410, 'expired_token', `this enrollment token expired at ${new Date(e.expiresAt).toISOString()}; ask the owner to reissue it`);
     const attempt = A.attempt(e.attemptId);
     if (!attempt || attempt.state !== 'registered' || !agent.sessionId) throw fail(409, 'registration_pending', `agent ${agent.id} has not registered with the hub yet (its first hook has not arrived); connect once the session is up`);
@@ -204,11 +207,24 @@ export class Identity {
     const parsed = parseSecret(HANDLE_PREFIX, handle);
     const h = parsed ? this.db.handle(parsed.id) : null;
     if (!h || !same(sha(parsed.secret), h.handleHash)) throw fail(401, 'unknown_handle', 'unknown session handle');
+    return this.principalForHandle(h);
+  }
+
+  /** Recheck after asynchronous request-body parsing, immediately before a scoped operation. */
+  revalidate(principal) {
+    const h = principal?.handleId ? this.db.handle(principal.handleId) : null;
+    if (!h) throw fail(401, 'unknown_handle', 'unknown session handle');
+    const current = this.principalForHandle(h);
+    if (current.agentId !== principal.agentId || current.attemptId !== principal.attemptId || current.sessionId !== principal.sessionId) throw fail(403, 'attempt_superseded', 'this request was authenticated before the current attempt; retry with its new handle');
+    return current;
+  }
+
+  principalForHandle(h) {
     if (h.agentId) {
       const agent = this.hub.agents?.agent(h.agentId);
       if (!agent || agent.state === 'ended' || agent.state === 'failed') throw fail(410, 'agent_ended', `agent ${h.agentId} is ${agent ? agent.state : 'gone'}`);
-      if (h.revokedAt) throw fail(403, 'handle_revoked', `this session handle was revoked (${h.reason || 'stopped'}); enroll again`);
       if (h.attemptId !== agent.attemptId) throw fail(403, 'attempt_superseded', `this handle belongs to attempt ${h.attemptId} of agent ${agent.id}, superseded by ${agent.attemptId}`);
+      if (h.revokedAt) throw fail(403, 'handle_revoked', `this session handle was revoked (${h.reason || 'stopped'}); enroll again`);
       const t = this.touched.get(h.id) || 0; const now = Date.now();
       if (now - t > 10_000) { this.touched.set(h.id, now); this.db.touchHandle(h.id, now); }
       return { handleId: h.id, agentId: agent.id, attemptId: h.attemptId, sessionId: h.sessionId, agent };

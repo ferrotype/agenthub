@@ -241,15 +241,29 @@ role reads it with `agenthub_artifact_get` or pages its items. Tokens and handle
 swaps and at the end of the run; *Reissue enrollment* on the run page sends a fresh token.
 `docs/api.md` (MCP) has the contracts and error codes.
 
+Before unattended delegation, inspect the required tool grants without changing
+settings or running a model:
+
+```sh
+agenthub mcp doctor --client codex --headless --cwd /path/to/project
+agenthub mcp doctor --client claude-code --headless --cwd /path/to/project
+```
+
+This checks the seven connection/delegation tools in the configuration files it
+reports. Configured grants and working bridge connectivity are separate from
+effective runtime permission: managed policy and invocation overrides can still
+change the result. Add `--json` for the per-tool assessment and source paths.
+
 **Delegation between runtimes.** A Codex or Claude Code session enrolled as a coordinator
 (`POST /api/agents/enroll { sessionId }`) can delegate one task at a time to a worker that the hub
 launches in either runtime (`agenthub_agent_spawn`), talk to it (`agenthub_agent_send`,
 `agenthub_agent_receive`) and receive its result (`agenthub_agent_complete` on the worker's side) as a
 `[agenthub peer]` delivery it acknowledges with the exact text (`agenthub_agent_acknowledge`). Workers
 are labelled `agenthub:worker:<id>` (`claude --name`, Codex `thread/name/set`), never hidden; every
-credential is bound to one attempt (process) of an agent; a delivery is `accepted`, `injected` and
-`consumed` only by its acknowledgement, and an agent with an unacknowledged delivery and no live
-process is resumed by the hub in its original session (`claude -p --resume`, `codex exec resume`) a
+credential is bound to one attempt (process) and replaced on resume. A delivery moves from
+`accepted` to `injected`; only acknowledgement makes it `consumed`, while stopping drops it
+separately. An agent with an unacknowledged delivery and no live process is resumed by the hub
+in its original session (`claude -p --resume`, `codex exec resume`) a
 bounded number of times before the owner is told. `docs/api.md` (Agents) has the records, routes,
 error codes, the recovery policy and its limits.
 

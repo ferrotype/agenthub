@@ -1,0 +1,205 @@
+{
+  "task": "agenthub-milestone-one-live-acceptance",
+  "root": "/private/tmp/agenthub-milestone-one-20261029-lbM07L",
+  "liveHubUsed": false,
+  "worktrees": [],
+  "flows": [],
+  "processes": [
+    {
+      "pid": 67805,
+      "group": 67805,
+      "label": "production-hub",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T16:45:59.881Z"
+    },
+    {
+      "pid": 67831,
+      "group": 67831,
+      "label": "external-coordinator:codex-44a9aca9",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T16:47:55.109Z"
+    },
+    {
+      "pid": 72558,
+      "group": 72558,
+      "label": "agaee35d50:launch",
+      "attemptId": "at37109a5d82",
+      "logFile": "/private/tmp/agenthub-milestone-one-20261029-lbM07L/hub/spawned/agent-agaee35d50-launch-2026-10-29T16-45-39-264Z.log",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T16:47:55.109Z"
+    },
+    {
+      "pid": 74061,
+      "group": 74061,
+      "label": "production-hub",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T16:46:32.412Z"
+    },
+    {
+      "pid": 74694,
+      "group": 74694,
+      "label": "agd8ae842a:resume",
+      "attemptId": "atcb28985d8e",
+      "logFile": "/private/tmp/agenthub-milestone-one-20261029-lbM07L/hub/spawned/agent-agd8ae842a-resume-2026-10-29T16-46-14-550Z.log",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T16:47:55.109Z"
+    },
+    {
+      "pid": 75674,
+      "group": 75674,
+      "label": "production-hub",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T16:47:15.880Z"
+    },
+    {
+      "pid": 75740,
+      "group": 75740,
+      "label": "external-coordinator:claude-fdcfa98c",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T16:47:55.109Z"
+    },
+    {
+      "pid": 76142,
+      "group": 76142,
+      "label": "agab6aaf4e:launch",
+      "attemptId": "at8ca0d5aa1f",
+      "logFile": "/private/tmp/agenthub-milestone-one-20261029-lbM07L/hub/spawned/agent-agab6aaf4e-launch-2026-10-29T16-46-48-651Z.log",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T16:47:55.109Z"
+    },
+    {
+      "pid": 77765,
+      "group": 77765,
+      "label": "native-codex-listing",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T16:47:15.778Z"
+    },
+    {
+      "pid": 77861,
+      "group": 77861,
+      "label": "production-hub",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T16:47:52.240Z"
+    },
+    {
+      "pid": 78408,
+      "group": 78408,
+      "label": "ag0a703099:resume",
+      "attemptId": "at304a90f081",
+      "logFile": "/private/tmp/agenthub-milestone-one-20261029-lbM07L/hub/spawned/agent-ag0a703099-resume-2026-10-29T16-47-31-070Z.log",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T16:47:55.108Z"
+    },
+    {
+      "pid": 79556,
+      "group": 79556,
+      "label": "production-hub",
+      "state": "verified-absent",
+      "checkedAt": "2026-10-29T16:47:55.108Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "codex:01a1888d-1a71-7751-a246-d600c99ac173",
+      "agentId": "agd8ae842a",
+      "runtime": "codex",
+      "role": "coordinator",
+      "label": "agenthub:coordinator:agd8ae842a"
+    },
+    {
+      "id": "claude:9c3448d5-58d8-4413-96e4-b8ee3eca3978",
+      "agentId": "agaee35d50",
+      "runtime": "claude",
+      "role": "worker",
+      "label": "agenthub:worker:agaee35d50"
+    },
+    {
+      "id": "claude:3b05f491-2bdc-45b9-be82-69874815344f",
+      "agentId": "ag0a703099",
+      "runtime": "claude",
+      "role": "coordinator",
+      "label": "agenthub:coordinator:ag0a703099"
+    },
+    {
+      "id": "codex:01a1888e-97e4-7223-8bd3-381964bd9f90",
+      "agentId": "agab6aaf4e",
+      "runtime": "codex",
+      "role": "worker",
+      "label": "agenthub:worker:agab6aaf4e"
+    }
+  ],
+  "agentIds": [
+    "agd8ae842a",
+    "agaee35d50",
+    "ag0a703099",
+    "agab6aaf4e"
+  ],
+  "taskIds": [
+    "t9bf727b116",
+    "t8156679ce8"
+  ],
+  "paths": [
+    "home/",
+    "hub/",
+    "logs/",
+    "workspaces/",
+    "bin/",
+    "private/",
+    "tmp/",
+    "inventory.json"
+  ],
+  "cleanup": "Stop only recorded process groups, verify absence, save sanitized evidence, and remove this exact root.",
+  "previousRun": {
+    "task": "agenthub-milestone-one-live-acceptance",
+    "root": "/private/tmp/agenthub-milestone-one-20261029-gyh664",
+    "liveHubUsed": false,
+    "worktrees": [],
+    "flows": [],
+    "processes": [
+      {
+        "pid": 58844,
+        "group": 58844,
+        "label": "production-hub",
+        "state": "verified-absent",
+        "checkedAt": "2026-10-29T16:40:09.242Z"
+      },
+      {
+        "pid": 58857,
+        "group": 58857,
+        "label": "external-coordinator:codex-d8072463",
+        "state": "verified-absent",
+        "checkedAt": "2026-10-29T16:40:09.242Z"
+      }
+    ],
+    "sessions": [],
+    "agentIds": [],
+    "taskIds": [],
+    "paths": [
+      "home/",
+      "hub/",
+      "logs/",
+      "workspaces/",
+      "bin/",
+      "private/",
+      "tmp/",
+      "inventory.json"
+    ],
+    "cleanup": "Stop only recorded process groups, verify absence, save sanitized evidence, and remove this exact root.",
+    "nativeSockets": [],
+    "isolatedKeychain": {
+      "service": "Claude Code-credentials-867359ad",
+      "absent": true
+    },
+    "retentionReason": "Sanitized real-production live acceptance evidence; no credential or full transcript retention.",
+    "retainedCleanup": "Remove milestone-one-probe.mjs, milestone-one-fixture-mcp.mjs and their result/inventory files when retired.",
+    "temporaryRootRemoved": true
+  },
+  "nativeSockets": [],
+  "isolatedKeychain": {
+    "service": "Claude Code-credentials-22a2eaee",
+    "absent": true
+  },
+  "retentionReason": "Sanitized real-production live acceptance evidence; no credential or full transcript retention.",
+  "retainedCleanup": "Remove milestone-one-probe.mjs, milestone-one-fixture-mcp.mjs and their result/inventory files when retired.",
+  "temporaryRootRemoved": true
+}

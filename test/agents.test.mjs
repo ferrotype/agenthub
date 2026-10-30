@@ -54,14 +54,15 @@ async function hubWithCredential({ home = null, port = null, env = {} } = {}) {
 }
 /** Enroll a hand-started coordinator session and connect it: its agent, handle and the client function bound to that hub. */
 async function coordinator(H, client, { runtime = 'claude', sid, dir, pid = null }) {
-  await H.hook(runtime, sid, 'SessionStart', { source: 'startup', cwd: dir, ...(pid ? { hub_env: runtime === 'claude' ? { CLAUDE_PID: String(pid) } : { PPID: String(pid) } } : {}) });
+  const processEnv = pid ? { hub_env: runtime === 'claude' ? { CLAUDE_PID: String(pid) } : { PPID: String(pid) } } : {};
+  await H.hook(runtime, sid, 'SessionStart', { source: 'startup', cwd: dir, ...processEnv });
   const r = await H.api('/api/agents/enroll', { sessionId: `${runtime}:${sid}` });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   // The handoff is a hub message of the session (an idle Codex session gets it through `codex queue`, a Claude one at its next prompt).
   const s = (await H.api(`/api/sessions/${runtime}:${sid}`)).body;
   const token = tokenIn(s.messages.filter((m) => m.kind === 'hub').map((m) => m.text).join('\n')); assert.ok(token, 'the enrollment handoff carries the token');
   // The session is then mid-turn, like a coordinator about to delegate.
-  const up = await H.hook(runtime, sid, 'UserPromptSubmit', { prompt: 'delegate', cwd: dir });
+  const up = await H.hook(runtime, sid, 'UserPromptSubmit', { prompt: 'delegate', cwd: dir, ...processEnv });
   if (r.body.transport.startsWith('outbox')) assert.match(up.body.hookSpecificOutput?.additionalContext || '', /agenthub_session_connect/);
   const c = await client('/api/mcp/connect', { token, requestId: `c-${sid}` }); assert.equal(c.status, 200, JSON.stringify(c.body));
   return { agent: r.body.agent, handle: c.body.handle, token };
@@ -176,7 +177,7 @@ test('agents: the owner enrolls a coordinator; it spawns a labelled worker; mess
     r = await client('/api/agents/deliveries', { requestId: 'm2', to: W2.agentId, text: 'never read' }, 'POST', hC); assert.equal(r.status, 200); const D3 = r.body.deliveryId;
     r = await H.api(`/api/agents/${W2.agentId}/stop`, { reason: 'test stop' }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.agent.state, 'ended'); assert.equal(r.body.agent.task.state, 'cancelled'); assert.equal(r.body.agent.endReason, 'test stop');
     r = await H.api(`/api/agents/${W2.agentId}/stop`, {}); assert.equal(r.body.already, true);
-    const d3 = (await H.api(`/api/agents/${W2.agentId}/deliveries`)).body.items.find((x) => x.id === D3); assert.ok(d3.consumedAt); assert.equal(d3.attempts.at(-1).transport, 'dropped');
+    const d3 = (await H.api(`/api/agents/${W2.agentId}/deliveries`)).body.items.find((x) => x.id === D3); assert.equal(d3.consumedAt, null); assert.ok(d3.droppedAt); assert.equal(d3.state, 'dropped'); assert.equal(d3.attempts.at(-1).transport, 'dropped');
     r = await client('/api/agents/inbox', null, 'GET', hC); assert.ok(r.body.items.some((x) => x.from === W2.agentId && /cancelled/.test(x.text)), 'the coordinator is told');
     assert.ok(await waitFor(async () => !alive(w2.attempt.pid)), 'the stopped worker process is gone');
     // the records in the owner's views
@@ -266,10 +267,10 @@ test('agents: the restart matrix — a pending result is resumed in the original
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-agents-restart-'));
   let { H, client } = await hubWithCredential({ home });
   const port = H.port;
-  const dir1 = workdir({ claude: { reply: 'resumed coordinator' } });
-  const dir2 = workdir({ claude: { reply: 'resumed coordinator' } });
-  const dir3 = workdir({ claude: { reply: 'resumed coordinator' } });
-  const dir4 = workdir({ codex: { reply: 'resumed codex coordinator' }, claude: { reply: 'claude worker' } });
+  const dir1 = workdir({ claude: { reply: 'resumed coordinator', resumeDelayMs: 3000 } });
+  const dir2 = workdir({ claude: { reply: 'resumed coordinator', resumeDelayMs: 3000 } });
+  const dir3 = workdir({ claude: { reply: 'resumed coordinator', resumeDelayMs: 3000 } });
+  const dir4 = workdir({ codex: { reply: 'resumed codex coordinator', resumeDelayMs: 3000 }, claude: { reply: 'claude worker' } });
   const procs = [];
   const crash = async () => { const exited = new Promise((r) => H.child.on('exit', r)); H.child.kill('SIGKILL'); await exited; };
   const restart = async () => { ({ H, client } = await hubWithCredential({ home, port })); };
@@ -288,10 +289,11 @@ test('agents: the restart matrix — a pending result is resumed in the original
     let args = argsOf(dir1, 'claude'); assert.equal(args.resume, 'co-r1'); assert.ok(args.argv.includes('--resume') && !args.argv.includes('--session-id')); assert.equal(args.name, c1.label); assert.equal(args.launchId, c1.attempt.launchId);
     assert.match(args.prompt, /AgentHub resumed this session/); assert.match(args.prompt, new RegExp(`Delivery ${DR1} from agent ${W1.agentId}: the result of task ${W1.taskId}`)); assert.match(args.prompt, /RESULT_ONE/);
     d = (await H.api(`/api/agents/${C1.id}/deliveries`)).body.items.find((x) => x.id === DR1); assert.equal(d.state, 'injected'); assert.equal(d.attempts.at(-1).transport, 'cli-resume-prompt'); assert.equal(d.attempts.at(-1).attemptId, c1.attempt.id);
-    // the coordinator's handle still works: it moved to the resume attempt; the acknowledgement consumes the delivery
-    r = await client('/api/agents/me', null, 'GET', hC1); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.attempt.kind, 'resume');
-    r = await client('/api/agents/inbox', null, 'GET', hC1); const item1 = r.body.items.find((x) => x.id === DR1); assert.ok(item1);
-    r = await client(`/api/agents/deliveries/${DR1}/acknowledge`, { text: item1.text }, 'POST', hC1); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.state, 'consumed');
+    // The runtime session survives; its old attempt's handle does not. The resume prompt enrolls the new attempt.
+    r = await client('/api/agents/me', null, 'GET', hC1); assert.equal(r.status, 403, JSON.stringify(r.body)); assert.equal(r.body.code, 'attempt_superseded');
+    r = await client('/api/mcp/connect', { token: tokenIn(args.prompt), requestId: 'co-r1-resume' }); assert.equal(r.status, 200, JSON.stringify(r.body)); const resumedHC1 = r.body.handle; assert.notEqual(resumedHC1, hC1); assert.equal(r.body.sessionId, 'claude:co-r1');
+    r = await client('/api/agents/inbox', null, 'GET', resumedHC1); const item1 = r.body.items.find((x) => x.id === DR1); assert.ok(item1);
+    r = await client(`/api/agents/deliveries/${DR1}/acknowledge`, { text: item1.text }, 'POST', resumedHC1); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.state, 'consumed');
     await sleep(5500); // past the backoff: a consumed delivery is never resumed again
     const c1d = (await H.api(`/api/agents/${C1.id}`)).body; assert.equal(c1d.recovery.attempts, 1); assert.equal(c1d.attempts.filter((x) => x.kind === 'resume').length, 1); assert.equal(c1d.pending, 0);
     assert.equal((await H.api('/api/state')).body.agents.filter((a) => a.delegatedBy === C1.id).length, 1, 'no second worker');
@@ -314,13 +316,15 @@ test('agents: the restart matrix — a pending result is resumed in the original
     args = argsOf(dir2, 'claude'); assert.equal(args.resume, 'co-r2'); assert.match(args.prompt, new RegExp(`Delivery ${DR2} `)); assert.match(args.prompt, /RESULT_TWO/);
     d = (await H.api(`/api/agents/${C2.id}/deliveries`)).body.items.find((x) => x.id === DR2); assert.deepEqual(d.attempts.map((x) => x.transport), ['stop-hook', 'cli-resume-prompt'], 'the same delivery, once more');
     assert.equal((await H.api('/api/agents')).body.items.length, agentsBefore, 'no new agent after the restart');
-    r = await client('/api/agents/inbox', null, 'GET', hC2); assert.equal(r.status, 200, JSON.stringify(r.body)); const item2 = r.body.items.find((x) => x.id === DR2); assert.ok(item2, 'the handle survived the restart and the resume');
-    r = await client(`/api/agents/deliveries/${DR2}/acknowledge`, { text: item2.text }, 'POST', hC2); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.state, 'consumed');
+    r = await client('/api/agents/inbox', null, 'GET', hC2); assert.equal(r.status, 403, JSON.stringify(r.body)); assert.equal(r.body.code, 'attempt_superseded');
+    r = await client('/api/mcp/connect', { token: tokenIn(args.prompt), requestId: 'co-r2-resume' }); assert.equal(r.status, 200, JSON.stringify(r.body)); const resumedHC2 = r.body.handle; assert.notEqual(resumedHC2, hC2); assert.equal(r.body.sessionId, 'claude:co-r2');
+    r = await client('/api/agents/inbox', null, 'GET', resumedHC2); assert.equal(r.status, 200, JSON.stringify(r.body)); const item2 = r.body.items.find((x) => x.id === DR2); assert.ok(item2, 'the same delivery survives with a new attempt credential');
+    r = await client(`/api/agents/deliveries/${DR2}/acknowledge`, { text: item2.text }, 'POST', resumedHC2); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.state, 'consumed');
     // ---- case 3: the acknowledgement committed; the hub dies before anything else: nothing is resumed, the retry replays
     await crash(); await restart();
     await sleep(3000);
     const c2d = (await H.api(`/api/agents/${C2.id}`)).body; assert.equal(c2d.attempts.filter((x) => x.kind === 'resume').length, 1, 'a consumed delivery is never resumed'); assert.equal(c2d.pending, 0);
-    r = await client(`/api/agents/deliveries/${DR2}/acknowledge`, { text: item2.text }, 'POST', hC2); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.replayed, true);
+    r = await client(`/api/agents/deliveries/${DR2}/acknowledge`, { text: item2.text }, 'POST', resumedHC2); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.replayed, true);
     // ---- case 4: nobody acknowledges: the hub stops at the limit with one alert; the owner's stop clears it
     const p3 = dummy('claude'); procs.push(p3);
     const { agent: C3, handle: hC3 } = await coordinator(H, client, { sid: 'co-r3', dir: dir3, pid: p3.pid });
@@ -328,9 +332,13 @@ test('agents: the restart matrix — a pending result is resumed in the original
     r = await client('/api/mcp/connect', { token: W3.token, requestId: 'w3' }); const hW3 = r.body.handle;
     p3.kill('SIGKILL'); await waitFor(async () => !alive(p3.pid));
     r = await client(`/api/agents/tasks/${W3.taskId}/complete`, { requestId: 'c3', result: 'RESULT_THREE' }, 'POST', hW3); assert.equal(r.status, 200, JSON.stringify(r.body)); const DR3 = r.body.receipt.deliveryId;
+    st = await H.until((s) => resumed(s, C3.id), 20000);
+    r = await client('/api/agents/me', null, 'GET', hC3); assert.equal(r.status, 403); assert.equal(r.body.code, 'attempt_superseded');
+    r = await client('/api/mcp/connect', { token: tokenIn(argsOf(dir3, 'claude').prompt), requestId: 'co-r3-first-resume' }); assert.equal(r.status, 200, JSON.stringify(r.body)); const firstResumeHC3 = r.body.handle;
     st = await H.until((s) => agentOf(s, C3.id)?.recovery?.blocked === true, 40000);
     const c3 = agentOf(st, C3.id); assert.equal(c3.recovery.blocked, true, JSON.stringify(c3.recovery)); assert.equal(c3.recovery.attempts, 2); assert.match(c3.recovery.reason, /resumed 2 time/);
     const c3d = (await H.api(`/api/agents/${C3.id}`)).body; assert.equal(c3d.attempts.filter((x) => x.kind === 'resume').length, 2); assert.equal(c3d.pending, 1);
+    r = await client('/api/agents/me', null, 'GET', firstResumeHC3); assert.equal(r.status, 403); assert.equal(r.body.code, 'attempt_superseded', 'the second resume fences the first resume too');
     d = (await H.api(`/api/agents/${C3.id}/deliveries`)).body.items.find((x) => x.id === DR3); assert.equal(d.attempts.filter((x) => x.transport === 'cli-resume-prompt').length, 2); assert.equal(d.consumedAt, null);
     assert.equal(st.alerts.filter((a) => a.key === `agent-recovery:${C3.id}`).length, 1, 'one alert'); assert.match(st.alerts.find((a) => a.key === `agent-recovery:${C3.id}`).detail, new RegExp(DR3));
     await sleep(2500); assert.equal((await H.api(`/api/agents/${C3.id}`)).body.attempts.filter((x) => x.kind === 'resume').length, 2, 'blocked: no further attempt');
@@ -347,7 +355,9 @@ test('agents: the restart matrix — a pending result is resumed in the original
     const c4 = agentOf(st, C4.id); assert.equal(c4.attempt.kind, 'resume', JSON.stringify(c4)); assert.equal(c4.sessionId, 'codex:co-c4');
     args = argsOf(dir4, 'codex'); assert.equal(args.resume, 'co-c4'); const ri = args.argv.indexOf('resume'); assert.ok(ri > args.argv.indexOf('--sandbox') && ri < args.argv.indexOf('--'), 'resume <id> after the flags, before the delimiter'); assert.match(args.prompt, new RegExp(`Delivery ${DR4} `));
     assert.match(fs.readFileSync(c4.attempt.logFile, 'utf8'), /"type":"thread\.started"/);
-    r = await client('/api/agents/inbox', null, 'GET', hC4); r = await client(`/api/agents/deliveries/${DR4}/acknowledge`, { text: r.body.items.find((x) => x.id === DR4).text }, 'POST', hC4); assert.equal(r.status, 200, JSON.stringify(r.body));
+    r = await client('/api/agents/me', null, 'GET', hC4); assert.equal(r.status, 403); assert.equal(r.body.code, 'attempt_superseded');
+    r = await client('/api/mcp/connect', { token: tokenIn(args.prompt), requestId: 'co-c4-resume' }); assert.equal(r.status, 200, JSON.stringify(r.body)); const resumedHC4 = r.body.handle; assert.equal(r.body.sessionId, 'codex:co-c4');
+    r = await client('/api/agents/inbox', null, 'GET', resumedHC4); r = await client(`/api/agents/deliveries/${DR4}/acknowledge`, { text: r.body.items.find((x) => x.id === DR4).text }, 'POST', resumedHC4); assert.equal(r.status, 200, JSON.stringify(r.body));
   } finally { for (const p of procs) { try { p.kill('SIGKILL'); } catch { /* gone */ } } await H.stop(); }
 });
 
@@ -368,8 +378,9 @@ test('agents: a Codex worker that dies before any hook gets its thread id from i
     w = agentOf(st, W.agentId); assert.equal(w.attempt.kind, 'resume', JSON.stringify(w)); assert.equal(w.sessionId, `codex:${first.sessionId}`, 'the same thread');
     const second = argsOf(dir, 'codex'); assert.equal(second.resume, first.sessionId); assert.equal(second.sessionId, first.sessionId); assert.match(second.prompt, new RegExp(`Delivery ${D1} from agent ${C.id}`)); assert.match(second.prompt, /Are you there\?/);
     const d = (await H.api(`/api/agents/${W.agentId}/deliveries`)).body.items.find((x) => x.id === D1); assert.equal(d.attempts.at(-1).transport, 'cli-resume-prompt');
-    // the resumed worker's token (from the first prompt) still connects: the credentials moved with the session
-    r = await client('/api/mcp/connect', { token: tokenIn(first.prompt), requestId: 'wx' }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.agent.id, W.agentId);
+    // Even an unused token from the failed process is fenced; the resume prompt enrolls its replacement.
+    r = await client('/api/mcp/connect', { token: tokenIn(first.prompt), requestId: 'wx' }); assert.equal(r.status, 409, JSON.stringify(r.body)); assert.equal(r.body.code, 'attempt_superseded');
+    r = await client('/api/mcp/connect', { token: tokenIn(second.prompt), requestId: 'wx-resume' }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.agent.id, W.agentId);
     r = await client(`/api/agents/tasks/${W.taskId}/complete`, { requestId: 'cx', result: 'Here now.' }, 'POST', r.body.handle); assert.equal(r.status, 200, JSON.stringify(r.body));
     await H.until((s) => agentOf(s, W.agentId)?.state === 'ended', 15000);
   } finally { await H.stop(); }
@@ -385,7 +396,7 @@ test('migration 9 upgrades a version-8 database in place: the agent tables appea
   try {
     db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
     for (let i = 0; i < 8; i += 1) { db.exec('BEGIN'); db.exec(MIGRATION_SQL[i]); db.exec(`PRAGMA user_version = ${i + 1}`); db.exec('COMMIT'); }
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 8); assert.equal(SCHEMA_VERSION, 9);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 8); assert.ok(SCHEMA_VERSION >= 9);
     db.prepare('INSERT INTO runs (id, flow_id, status, created_at, ended_at, deleted_at, flow_snapshot, data) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)').run('old1', 'implement-review', 'done', 1700000000000, 1700000001000, JSON.stringify({ id: 'implement-review', name: 'x', roles: { a: {} }, steps: [{ id: 's', role: 'a', terminal: true }] }), JSON.stringify({ id: 'old1', flowId: 'implement-review', status: 'done', bindings: {}, history: [], params: {} }));
     db.prepare(`INSERT INTO enrollments (${Object.keys(en).join(', ')}) VALUES (${Object.keys(en).map(() => '?').join(', ')})`).run(...Object.values(en));
     db.prepare(`INSERT INTO role_handles (${Object.keys(h).join(', ')}) VALUES (${Object.keys(h).map(() => '?').join(', ')})`).run(...Object.values(h));
@@ -395,7 +406,7 @@ test('migration 9 upgrades a version-8 database in place: the agent tables appea
   try {
     const after = new DatabaseSync(file);
     try {
-      assert.equal(after.prepare('PRAGMA user_version').get().user_version, 9);
+      assert.equal(after.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
       const cols = (t) => after.prepare(`PRAGMA table_info(${t})`).all();
       for (const t of ['agents', 'agent_tasks', 'agent_attempts', 'agent_deliveries']) assert.ok(cols(t).length > 5, `${t} exists`);
       const enCols = cols('enrollments'); assert.ok(enCols.some((c) => c.name === 'agent_id') && enCols.some((c) => c.name === 'attempt_id')); assert.equal(enCols.find((c) => c.name === 'run_id').notnull, 0); assert.equal(enCols.find((c) => c.name === 'role').notnull, 0);

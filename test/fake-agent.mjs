@@ -7,7 +7,7 @@
  *
  * Behaviour comes from <cwd>/fake-agent.json: { "<agent>": { "mode": "ok" | "exit" | "silent",
  * "reply": "text", "flushLate": true, "dieAt": "before-hook" | "after-start" | "after-prompt" | "after-stop",
- * "dieCode": 1, "once": true } }. It records its argv and environment facts in <cwd>/fake-<agent>-args.json
+ * "dieCode": 1, "once": true, "resumeDelayMs": 0 } }. It records its argv and environment facts in <cwd>/fake-<agent>-args.json
  * (`sessionId`, `launchId`, `name` from --name, `resume` when it continued a session). In "ok" mode every
  * turn's reply is the READY word for the hub's READY prompt, otherwise `reply`; a held Stop answered with
  * {decision:"block"} starts the next turn. `dieAt` exits with `dieCode` at that point (a process that dies
@@ -58,7 +58,12 @@ const cfgFile = path.join(cwd, 'fake-agent.json');
 let all = {}; let cfg = {};
 try { all = JSON.parse(fs.readFileSync(cfgFile, 'utf8')); cfg = all[agent] || {}; } catch { /* defaults */ }
 const dash = argv.indexOf('--');
-const prompt0 = dash >= 0 ? argv.slice(dash + 1).join(' ') : '';
+let prompt0 = dash >= 0 ? argv.slice(dash + 1).join(' ') : '';
+if (!prompt0 || (agent === 'codex' && prompt0 === '-')) {
+  prompt0 = '';
+  process.stdin.setEncoding('utf8');
+  for await (const chunk of process.stdin) prompt0 += chunk;
+}
 const flagValue = (flag) => { const i = argv.indexOf(flag); return i >= 0 && (dash < 0 || i < dash) ? argv[i + 1] : null; };
 const codexResume = agent === 'codex' && argv.indexOf('resume') >= 0 && (dash < 0 || argv.indexOf('resume') < dash) ? argv[argv.indexOf('resume') + 1] : null;
 const resume = agent === 'claude' ? flagValue('--resume') : codexResume;
@@ -108,6 +113,7 @@ if (cfg.mode === 'silent') {
   for (let turn = 0; turn < 20; turn += 1) {
     await hook('UserPromptSubmit', { prompt });
     die('after-prompt');
+    if (resume && cfg.resumeDelayMs) await new Promise(resolve => setTimeout(resolve, cfg.resumeDelayMs));
     line('user', prompt);
     const reply = /reply with the single word READY/.test(prompt) ? 'READY' : `${cfg.reply || 'done'} (turn ${turn})`;
     if (!cfg.flushLate) line('assistant', reply);

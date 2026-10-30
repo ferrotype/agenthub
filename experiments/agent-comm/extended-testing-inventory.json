@@ -1,0 +1,3482 @@
+{
+  "task": "agenthub-testing-20261029",
+  "root": "/private/tmp/agenthub-testing-20261029-W37upO",
+  "paths": [
+    "backend-all",
+    "browser",
+    "collect-inventory.mjs",
+    "final-changed-files",
+    "grants",
+    "home",
+    "hub",
+    "inventory.json",
+    "lifecycle",
+    "live",
+    "logs",
+    "recovery",
+    "run-live.mjs",
+    "run-tests.mjs",
+    "tmp"
+  ],
+  "processes": [
+    {
+      "phase": "browser",
+      "pid": 54444,
+      "group": 54444,
+      "command": [
+        "node",
+        "--test",
+        "--test-concurrency=3",
+        "test/review-ui.test.mjs",
+        "test/run-layout.test.mjs",
+        "test/ui.test.mjs"
+      ],
+      "log": "/private/tmp/agenthub-testing-20261029-W37upO/logs/browser.log",
+      "state": "exited",
+      "sourceSha256AtStart": {
+        "server/agents.mjs": "e51a096e12d8890100bb77cdae460ceb4eb18b1b3a26f22cbc96ad890e37861d",
+        "server/adapters.mjs": "c2e3275b890379844dcbcc7627498988301e7e286ca8e0be430cc3b9b38a6bcb",
+        "server/hub.mjs": "cc260a5acf49ec3a97b817d5928d4e2e78c4154ea6c8abb200017e4e28278960",
+        "server/launch.mjs": "398fa490ed2871ad714d680369ef154d3adc96235bfaf85537003d330bc53ae8",
+        "cli/headless-grants.mjs": "5618fa6589e3dbd71429a05735b0510d6a6ceda81440d3ba592c782b25b98774"
+      },
+      "code": 0,
+      "signal": null,
+      "sourceSha256AtEnd": {
+        "server/agents.mjs": "77141f41e75c23262d2ca9e7472c4d4dcdd8907bdb85cc7da6e637f16c959d99",
+        "server/adapters.mjs": "c2e3275b890379844dcbcc7627498988301e7e286ca8e0be430cc3b9b38a6bcb",
+        "server/hub.mjs": "cc260a5acf49ec3a97b817d5928d4e2e78c4154ea6c8abb200017e4e28278960",
+        "server/launch.mjs": "398fa490ed2871ad714d680369ef154d3adc96235bfaf85537003d330bc53ae8",
+        "cli/headless-grants.mjs": "e7957e7ac0c17643b126e5c28de2c75aedcb0548592c8f20b63f3805231566a3"
+      }
+    },
+    {
+      "phase": "backend-all",
+      "pid": 63401,
+      "group": 63401,
+      "command": [
+        "node",
+        "--test",
+        "--test-concurrency=3",
+        "test/active-summary.test.mjs",
+        "test/adapter-label-lifecycle.test.mjs",
+        "test/agent-delivery.test.mjs",
+        "test/agent-hook-recovery.test.mjs",
+        "test/agent-identity-recovery.test.mjs",
+        "test/agent-lifecycle-stress.test.mjs",
+        "test/agent-recovery-readiness.test.mjs",
+        "test/agent-recovery-stress.test.mjs",
+        "test/agents.test.mjs",
+        "test/archive-ux.test.mjs",
+        "test/artifacts.test.mjs",
+        "test/attention.test.mjs",
+        "test/check-engine.test.mjs",
+        "test/check-history.test.mjs",
+        "test/check-resolution.test.mjs",
+        "test/check-ui.test.mjs",
+        "test/cli.test.mjs",
+        "test/conversation-state.test.mjs",
+        "test/conversation-window.test.mjs",
+        "test/delivery.test.mjs",
+        "test/discovery.test.mjs",
+        "test/executions.test.mjs",
+        "test/gate-launch.test.mjs",
+        "test/gate.test.mjs",
+        "test/headless-grants-adversarial.test.mjs",
+        "test/headless-grants.test.mjs",
+        "test/highlight.test.mjs",
+        "test/hook-casing.test.mjs",
+        "test/hub-restart.test.mjs",
+        "test/hub.test.mjs",
+        "test/launch-process-group.test.mjs",
+        "test/launch-stdin.test.mjs",
+        "test/launch-workspace.test.mjs",
+        "test/launch.test.mjs",
+        "test/live-tabs.test.mjs",
+        "test/llm-gateway.test.mjs",
+        "test/mcp.test.mjs",
+        "test/patch.test.mjs",
+        "test/pending-input.test.mjs",
+        "test/persistence.test.mjs",
+        "test/review-drafts.test.mjs",
+        "test/review-fixes.test.mjs",
+        "test/review-surface.test.mjs",
+        "test/review-workspace.test.mjs",
+        "test/run-titles.test.mjs",
+        "test/scripts.test.mjs",
+        "test/snapshots.test.mjs",
+        "test/task-summary.test.mjs",
+        "test/ux.test.mjs"
+      ],
+      "log": "/private/tmp/agenthub-testing-20261029-W37upO/logs/backend-all.log",
+      "state": "exited",
+      "sourceSha256AtStart": {
+        "server/agents.mjs": "0deea26a471979b38567c7ffee18f55c1e53bf4a91b11d57904328e016f6be2c",
+        "server/adapters.mjs": "be571f68e1af6d677fc2a532b411968fe82f83652f1c2fbb1d6200cc4cb02599",
+        "server/hub.mjs": "cc260a5acf49ec3a97b817d5928d4e2e78c4154ea6c8abb200017e4e28278960",
+        "server/launch.mjs": "398fa490ed2871ad714d680369ef154d3adc96235bfaf85537003d330bc53ae8",
+        "cli/headless-grants.mjs": "e7957e7ac0c17643b126e5c28de2c75aedcb0548592c8f20b63f3805231566a3"
+      },
+      "code": 0,
+      "signal": null,
+      "sourceSha256AtEnd": {
+        "server/agents.mjs": "0deea26a471979b38567c7ffee18f55c1e53bf4a91b11d57904328e016f6be2c",
+        "server/adapters.mjs": "be571f68e1af6d677fc2a532b411968fe82f83652f1c2fbb1d6200cc4cb02599",
+        "server/hub.mjs": "cc260a5acf49ec3a97b817d5928d4e2e78c4154ea6c8abb200017e4e28278960",
+        "server/launch.mjs": "398fa490ed2871ad714d680369ef154d3adc96235bfaf85537003d330bc53ae8",
+        "cli/headless-grants.mjs": "e7957e7ac0c17643b126e5c28de2c75aedcb0548592c8f20b63f3805231566a3"
+      }
+    },
+    {
+      "phase": "live",
+      "pid": 66156,
+      "group": 66156,
+      "command": [
+        "node",
+        "experiments/agent-comm/milestone-one-probe.mjs",
+        "/private/tmp/agenthub-milestone-one-testing-20261029-1oYnHR",
+        "codex,claude",
+        "extended-testing-live"
+      ],
+      "log": "/private/tmp/agenthub-testing-20261029-W37upO/logs/live.log",
+      "state": "exited",
+      "code": 0,
+      "signal": null
+    },
+    {
+      "phase": "final-changed-files",
+      "pid": 88001,
+      "group": 88001,
+      "command": [
+        "node",
+        "--test",
+        "--test-concurrency=3",
+        "test/agent-recovery-stress.test.mjs",
+        "test/review-ui.test.mjs",
+        "test/run-layout.test.mjs",
+        "test/ui.test.mjs"
+      ],
+      "log": "/private/tmp/agenthub-testing-20261029-W37upO/logs/final-changed-files.log",
+      "state": "exited",
+      "sourceSha256AtStart": {
+        "server/agents.mjs": "0deea26a471979b38567c7ffee18f55c1e53bf4a91b11d57904328e016f6be2c",
+        "server/adapters.mjs": "be571f68e1af6d677fc2a532b411968fe82f83652f1c2fbb1d6200cc4cb02599",
+        "server/hub.mjs": "cc260a5acf49ec3a97b817d5928d4e2e78c4154ea6c8abb200017e4e28278960",
+        "server/launch.mjs": "398fa490ed2871ad714d680369ef154d3adc96235bfaf85537003d330bc53ae8",
+        "cli/headless-grants.mjs": "e7957e7ac0c17643b126e5c28de2c75aedcb0548592c8f20b63f3805231566a3"
+      },
+      "code": 0,
+      "signal": null,
+      "sourceSha256AtEnd": {
+        "server/agents.mjs": "0deea26a471979b38567c7ffee18f55c1e53bf4a91b11d57904328e016f6be2c",
+        "server/adapters.mjs": "be571f68e1af6d677fc2a532b411968fe82f83652f1c2fbb1d6200cc4cb02599",
+        "server/hub.mjs": "cc260a5acf49ec3a97b817d5928d4e2e78c4154ea6c8abb200017e4e28278960",
+        "server/launch.mjs": "398fa490ed2871ad714d680369ef154d3adc96235bfaf85537003d330bc53ae8",
+        "cli/headless-grants.mjs": "e7957e7ac0c17643b126e5c28de2c75aedcb0548592c8f20b63f3805231566a3"
+      }
+    }
+  ],
+  "runs": [],
+  "flows": [],
+  "sessions": [],
+  "worktrees": [],
+  "liveHubUsed": false,
+  "cleanup": {
+    "rootRemoved": true,
+    "procedure": "All recorded PIDs/groups verified absent. Remove only the exact task root; the separate live probe has already removed its recorded temporary root. Retain implementation and sanitized evidence files.",
+    "removedAt": "2026-10-29T17:39:13.188Z"
+  },
+  "externalTaskRoots": [
+    {
+      "path": "/private/tmp/agenthub-milestone-one-testing-20261029-1oYnHR",
+      "inventory": "experiments/agent-comm/extended-testing-live-inventory.json",
+      "reason": "Live probe requires its own dedicated root prefix and owns cleanup."
+    }
+  ],
+  "fixtures": [
+    {
+      "path": "backend-all/tmp/agent-hub-test-0U9zhM/hub/state.db",
+      "sessions": [
+        "claude:t1",
+        "codex:old1",
+        "claude:t9"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-14kD51/hub/state.db",
+      "sessions": [
+        "claude:hc-first",
+        "claude:hc-1",
+        "claude:hc-mb",
+        "codex:hc-l"
+      ],
+      "runs": [
+        "0413c5"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-1RdvFj/hub/state.db",
+      "sessions": [],
+      "runs": [
+        "48207b"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-2twuzF/hub/state.db",
+      "sessions": [
+        "codex:ls-a",
+        "claude:ls-b",
+        "claude:ls-a2",
+        "claude:ls-b2"
+      ],
+      "runs": [
+        "059ae1",
+        "81417d"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-3ecJNK/hub/state.db",
+      "sessions": [
+        "claude:n1"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-3sRMS9/hub/state.db",
+      "sessions": [
+        "claude:sa",
+        "claude:sb"
+      ],
+      "runs": [
+        "6fa3c5"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-3vfOoN/hub/state.db",
+      "sessions": [
+        "claude:ei",
+        "codex:er"
+      ],
+      "runs": [
+        "7b0d3f"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-4DDqXm/hub/state.db",
+      "sessions": [
+        "claude:4837bea3-3808-465e-a7a1-1c248b65b4f3"
+      ],
+      "runs": [
+        "7b33fe"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-7HtYZL/hub/state.db",
+      "sessions": [
+        "codex:0199aaaa-bbbb-4ccc-8ddd-eeeeffff0001",
+        "claude:m1"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-7ObUT4/hub/state.db",
+      "sessions": [
+        "claude:h-i",
+        "codex:h-r",
+        "claude:ci11",
+        "codex:cr11"
+      ],
+      "runs": [
+        "cd3245",
+        "f5e2ad"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-81Hdxn/hub/state.db",
+      "sessions": [
+        "claude:rb-1",
+        "claude:ok-1",
+        "claude:pp-1",
+        "claude:dh-a",
+        "codex:dh-b",
+        "claude:nb-i",
+        "codex:nb-r",
+        "claude:sc-i",
+        "codex:sc-r",
+        "claude:np-1",
+        "claude:cap-1",
+        "codex:helper-1",
+        "codex:real-1"
+      ],
+      "runs": [
+        "081e15",
+        "9f1c04",
+        "d0c2fb",
+        "f40e89"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-89pkFs/hub/state.db",
+      "sessions": [],
+      "runs": [
+        "e4ddb8"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-8gt1hr/hub/state.db",
+      "sessions": [
+        "claude:ci6",
+        "codex:cr6"
+      ],
+      "runs": [
+        "401799"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-9gKoe4/hub/state.db",
+      "sessions": [
+        "claude:g-i",
+        "codex:g-r",
+        "claude:g-i2",
+        "codex:g-r2"
+      ],
+      "runs": [
+        "a7872c",
+        "c160d4"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-AWKNOi/hub/state.db",
+      "sessions": [
+        "claude:hh-a",
+        "codex:hh-b"
+      ],
+      "runs": [
+        "6ff913"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-CaeVEA/hub/state.db",
+      "sessions": [],
+      "runs": [
+        "820a53",
+        "869287"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-D4SOAS/hub/state.db",
+      "sessions": [
+        "claude:ci2",
+        "codex:cr2"
+      ],
+      "runs": [
+        "d39e43"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-EAElEp/hub/state.db",
+      "sessions": [
+        "claude:ci4",
+        "codex:cr4"
+      ],
+      "runs": [
+        "96b62e"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-Ejwaq8/hub/state.db",
+      "sessions": [
+        "claude:ci1",
+        "codex:cr1"
+      ],
+      "runs": [
+        "9df0fe"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-FPBcuA/hub/state.db",
+      "sessions": [
+        "claude:li",
+        "codex:lr"
+      ],
+      "runs": [
+        "e3aabe"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-FPC1at/hub/state.db",
+      "sessions": [
+        "claude:gr-i",
+        "codex:gr-r"
+      ],
+      "runs": [
+        "62c14c"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-FvW3S9/hub/state.db",
+      "sessions": [],
+      "runs": [
+        "e6c4a7"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-G7MhLo/hub/state.db",
+      "sessions": [
+        "claude:gm-i",
+        "codex:gm-r",
+        "claude:gm-i2",
+        "codex:gm-r2"
+      ],
+      "runs": [
+        "a3f971",
+        "2299a1"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-H865wT/hub/state.db",
+      "sessions": [
+        "claude:hc-1"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-IZkb29/hub/state.db",
+      "sessions": [
+        "claude:oa",
+        "claude:ob"
+      ],
+      "runs": [
+        "a20077"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-Iw2mWu/hub/state.db",
+      "sessions": [
+        "claude:ci3",
+        "codex:cr3"
+      ],
+      "runs": [
+        "8e8ab5"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-J9X9VR/hub/state.db",
+      "sessions": [
+        "claude:pl-p",
+        "claude:pl-i",
+        "codex:pl-r"
+      ],
+      "runs": [
+        "aac4db"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-JpRjkx/hub/state.db",
+      "sessions": [
+        "claude:xb-p",
+        "claude:xb-i",
+        "codex:xb-r"
+      ],
+      "runs": [
+        "1fb60a"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-KUb46H/hub/state.db",
+      "sessions": [
+        "claude:xs-i",
+        "codex:xs-r"
+      ],
+      "runs": [
+        "740075"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-Kgty0g/hub/state.db",
+      "sessions": [
+        "claude:ci2",
+        "codex:cr2"
+      ],
+      "runs": [
+        "834bf6"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-L6zu1y/hub/state.db",
+      "sessions": [
+        "claude:ui",
+        "codex:ur"
+      ],
+      "runs": [
+        "88e8b5"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-LX62oY/hub/state.db",
+      "sessions": [
+        "codex:hid1",
+        "codex:help1",
+        "claude:2751c421-d2b7-47e2-a35f-24c577183417",
+        "codex:a203d791-652c-4851-91fe-d830cd8fb747",
+        "claude:de71594e-2de3-4048-9ca9-45c66967eba3"
+      ],
+      "runs": [
+        "1fb537",
+        "ec81aa"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-LZ4JQM/hub/state.db",
+      "sessions": [
+        "claude:e77aad89-41a5-47a2-8a4c-6cdd5beae85f"
+      ],
+      "runs": [
+        "ec5588"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-NUEOgX/hub/state.db",
+      "sessions": [
+        "codex:desk-other",
+        "codex:desk-rev",
+        "claude:7382a8b1-920e-41b8-b9e3-6e22e70bdad2",
+        "claude:hr-a",
+        "codex:hr-b",
+        "claude:lv-1",
+        "claude:40194c21-8b79-4134-9914-97a610487500",
+        "codex:8b0791d1-e6a9-41c8-9de9-7bafb1c89c31",
+        "claude:2914187a-60f5-4022-839e-e6eb4a6a2aab",
+        "claude:bc-1",
+        "claude:q-imp-1",
+        "codex:q-rev-1"
+      ],
+      "runs": [
+        "718e6f",
+        "2eda1a",
+        "039993",
+        "807e60",
+        "6ea9bf",
+        "3679bd",
+        "647b54",
+        "a87e71"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-NtKniH/hub/state.db",
+      "sessions": [
+        "claude:si",
+        "codex:sr",
+        "claude:bi",
+        "codex:br"
+      ],
+      "runs": [
+        "0f41e9",
+        "98d4da"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-PD7A0s/hub/state.db",
+      "sessions": [
+        "claude:pi",
+        "codex:pr"
+      ],
+      "runs": [
+        "cc3af1"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-QLmyxj/hub/state.db",
+      "sessions": [
+        "claude:mb-resume"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-RJ8M8L/hub/state.db",
+      "sessions": [],
+      "runs": [
+        "59e121",
+        "2f7f91"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-RQek77/hub/state.db",
+      "sessions": [
+        "claude:r2-i",
+        "codex:r2-r",
+        "claude:r2-i2",
+        "codex:r2-r2",
+        "claude:r2-p",
+        "claude:r2-i3",
+        "codex:r2-r3"
+      ],
+      "runs": [
+        "50071e",
+        "ca7297",
+        "4d2d51"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-RZQWlb/hub/state.db",
+      "sessions": [
+        "codex:ld-a",
+        "claude:ld-b"
+      ],
+      "runs": [
+        "f9717f"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-Rh4JOD/hub/state.db",
+      "sessions": [
+        "claude:ci5",
+        "codex:cr5"
+      ],
+      "runs": [
+        "7ae0d4"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-RwYJNK/hub/state.db",
+      "sessions": [
+        "claude:g1",
+        "claude:g2",
+        "claude:g3"
+      ],
+      "runs": [
+        "6267ec",
+        "656cd4"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-SAsD4L/hub/state.db",
+      "sessions": [
+        "codex:677f9155-74e1-4b2e-9f55-650e34e73960",
+        "claude:4ce48e39-6dbd-41b9-9ebd-1bad2c6442a9",
+        "claude:keep"
+      ],
+      "runs": [
+        "79d289",
+        "6b670e"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-Sqnw0V/hub/state.db",
+      "sessions": [
+        "claude:kn"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-TU0Xu9/hub/state.db",
+      "sessions": [],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-UZXxS0/hub/state.db",
+      "sessions": [
+        "claude:ci7",
+        "codex:cr7"
+      ],
+      "runs": [
+        "5dfea8"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-UaMo4f/hub/state.db",
+      "sessions": [
+        "claude:cs",
+        "claude:ct"
+      ],
+      "runs": [
+        "8bc671"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-UehIWR/hub/state.db",
+      "sessions": [
+        "claude:gp-p",
+        "claude:gp-i",
+        "codex:gp-r"
+      ],
+      "runs": [
+        "334d31"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-VPzT3A/hub/state.db",
+      "sessions": [
+        "claude:fa21826b-6b13-4305-98f4-c242e790406e",
+        "codex:54900c3f-4936-417e-a79d-2b7c56d296c5"
+      ],
+      "runs": [
+        "ec32a1"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-WTA89r/hub/state.db",
+      "sessions": [
+        "claude:ai",
+        "codex:ar"
+      ],
+      "runs": [
+        "c59391"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-ZJh8LS/hub/state.db",
+      "sessions": [
+        "claude:ci8",
+        "codex:cr8"
+      ],
+      "runs": [
+        "7b6894"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-ZsJjtp/hub/state.db",
+      "sessions": [
+        "claude:ir-i2",
+        "codex:ir-r2"
+      ],
+      "runs": [
+        "5f39fb"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-ahGG2g/hub/state.db",
+      "sessions": [
+        "claude:burst"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-as6KRs/hub/state.db",
+      "sessions": [
+        "claude:al-a",
+        "claude:al-b"
+      ],
+      "runs": [
+        "b1ae21"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-b39rmX/hub/state.db",
+      "sessions": [
+        "claude:hc-1"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-dENxDM/hub/state.db",
+      "sessions": [
+        "claude:ei",
+        "codex:er"
+      ],
+      "runs": [
+        "aff6c8"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-dVwBTl/hub/state.db",
+      "sessions": [
+        "claude:ci9",
+        "codex:cr9"
+      ],
+      "runs": [
+        "ed06f9"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-dtrhX3/hub/state.db",
+      "sessions": [
+        "claude:mi",
+        "codex:mr"
+      ],
+      "runs": [
+        "6331a8"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-ejS7c7/hub/state.db",
+      "sessions": [
+        "claude:tr1",
+        "claude:tr2"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-gxi8XH/hub/state.db",
+      "sessions": [
+        "claude:ci3",
+        "codex:cr3"
+      ],
+      "runs": [
+        "ca06d6"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-hr2UvC/hub/state.db",
+      "sessions": [],
+      "runs": [
+        "416090"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-i5XR2e/hub/state.db",
+      "sessions": [
+        "claude:ci6",
+        "codex:cr6",
+        "claude:ci7",
+        "codex:cr7"
+      ],
+      "runs": [
+        "8c0692",
+        "dbad01"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-i5o8F8/hub/state.db",
+      "sessions": [
+        "claude:ci4",
+        "codex:cr4",
+        "claude:ci5",
+        "codex:cr5"
+      ],
+      "runs": [
+        "0e1189",
+        "c6cc75"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-in4s9H/hub/state.db",
+      "sessions": [
+        "claude:ci8",
+        "codex:cr8",
+        "claude:ci9",
+        "codex:cr9"
+      ],
+      "runs": [
+        "934a33",
+        "a06343"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-jHQ93q/hub/state.db",
+      "sessions": [
+        "claude:missed-while-hidden",
+        "claude:fallback-probe"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-jYHerQ/hub/state.db",
+      "sessions": [
+        "claude:bc-a",
+        "claude:bc-b"
+      ],
+      "runs": [
+        "093eef"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-k8yUrp/hub/state.db",
+      "sessions": [
+        "claude:pa",
+        "claude:pb"
+      ],
+      "runs": [
+        "efcaac"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-n0Y4zv/hub/state.db",
+      "sessions": [
+        "claude:rv-i",
+        "codex:rv-r",
+        "claude:rv-p",
+        "claude:rv-i2",
+        "codex:rv-r2"
+      ],
+      "runs": [
+        "29441a",
+        "b37281"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-nTvR63/hub/state.db",
+      "sessions": [
+        "claude:ci2",
+        "codex:cr2"
+      ],
+      "runs": [
+        "177218"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-nfagIx/hub/state.db",
+      "sessions": [
+        "claude:wi",
+        "codex:wr"
+      ],
+      "runs": [
+        "bb3300"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-ng8U28/hub/state.db",
+      "sessions": [
+        "claude:live-probe-1",
+        "claude:live-probe-2",
+        "claude:live-probe-3",
+        "claude:live-probe-4",
+        "claude:live-probe-5"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-nlV6UD/hub/state.db",
+      "sessions": [],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-oCxzV5/hub/state.db",
+      "sessions": [
+        "claude:wa",
+        "codex:wb",
+        "claude:missed-before-open"
+      ],
+      "runs": [
+        "760edf"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-oXWK7e/hub/state.db",
+      "sessions": [
+        "claude:life-1",
+        "claude:deliv-a",
+        "codex:deliv-c",
+        "claude:v1",
+        "codex:v2",
+        "codex:v3",
+        "codex:v4",
+        "claude:inact-i",
+        "codex:inact-r",
+        "claude:inact-i-fork",
+        "claude:ir-i",
+        "codex:ir-r",
+        "claude:rl-a",
+        "claude:rl-b",
+        "claude:resume-a",
+        "claude:resume-b",
+        "codex:ro",
+        "claude:rc-a",
+        "codex:rc-b",
+        "claude:sc-p",
+        "claude:sc-i",
+        "codex:sc-r",
+        "claude:tr-c",
+        "codex:tr-x",
+        "claude:reg-1",
+        "codex:stale-1",
+        "codex:stale-2",
+        "claude:al-1",
+        "claude:sse-1",
+        "claude:uh-a",
+        "codex:uh-b",
+        "claude:mu-m",
+        "claude:mu-p",
+        "claude:dup-1"
+      ],
+      "runs": [
+        "5754cd",
+        "90f2bd",
+        "9872ba",
+        "103620",
+        "ef648a",
+        "05985b",
+        "b11e43",
+        "c13ab2",
+        "ba475b",
+        "45fd74",
+        "622262",
+        "4be29b",
+        "5b0dca",
+        "2e9b96",
+        "e8c9fa",
+        "08b495"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-paSE1C/hub/state.db",
+      "sessions": [
+        "claude:oi",
+        "codex:or",
+        "claude:bi",
+        "codex:br"
+      ],
+      "runs": [
+        "4a164f",
+        "be47e2"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-px4Fsf/hub/state.db",
+      "sessions": [
+        "claude:gb-i",
+        "codex:gb-r"
+      ],
+      "runs": [
+        "749f06"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-q7qDfW/hub/state.db",
+      "sessions": [
+        "claude:dr-a",
+        "codex:dr-r"
+      ],
+      "runs": [
+        "d122fe"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-qXDd39/hub/state.db",
+      "sessions": [
+        "claude:di",
+        "codex:dr"
+      ],
+      "runs": [
+        "5c8ddb"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-qnWutD/hub/state.db",
+      "sessions": [
+        "claude:xa-p",
+        "claude:xa-i",
+        "codex:xa-r"
+      ],
+      "runs": [
+        "85c704"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-rsHSyR/hub/state.db",
+      "sessions": [
+        "claude:oi",
+        "codex:or"
+      ],
+      "runs": [
+        "5deb2f"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-t7yho2/hub/state.db",
+      "sessions": [
+        "claude:ci10",
+        "codex:cr10"
+      ],
+      "runs": [
+        "008602"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-tSNOhR/hub/state.db",
+      "sessions": [
+        "claude:mb-1"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-wIvQp9/hub/state.db",
+      "sessions": [
+        "claude:ci1",
+        "codex:cr1"
+      ],
+      "runs": [
+        "6a6ff4"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-wSnmws/hub/state.db",
+      "sessions": [
+        "claude:ci1",
+        "codex:cr1"
+      ],
+      "runs": [
+        "e6e710"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-x5jqQn/hub/state.db",
+      "sessions": [
+        "claude:st-a",
+        "claude:st-b"
+      ],
+      "runs": [
+        "656cd7"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-y4eAxP/hub/state.db",
+      "sessions": [],
+      "runs": [
+        "25041c"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agent-hub-test-ySPjav/hub/state.db",
+      "sessions": [
+        "claude:ai",
+        "codex:ar"
+      ],
+      "runs": [
+        "b6ed58"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-agents-4jfoUK/hub/state.db",
+      "sessions": [
+        "claude:co-x1",
+        "codex:4ba8c000-0a22-43c8-a7e8-c454e76b4ec5"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": [
+        {
+          "id": "at08d94359e7",
+          "agent_id": "ag8dae6305",
+          "pid": null,
+          "launch_id": "9806eb6182ea57d4"
+        },
+        {
+          "id": "atc21b7552ff",
+          "agent_id": "agd8cab51e",
+          "pid": 66919,
+          "launch_id": "24529906c52d2f50"
+        },
+        {
+          "id": "at8e13e145a4",
+          "agent_id": "agd8cab51e",
+          "pid": 67025,
+          "launch_id": "8059d9e0b11dace7"
+        },
+        {
+          "id": "atf33182344a",
+          "agent_id": "agd8cab51e",
+          "pid": 67203,
+          "launch_id": "ba774a0500f3e8c7"
+        }
+      ]
+    },
+    {
+      "path": "backend-all/tmp/agenthub-agents-Lqfsut/hub/state.db",
+      "sessions": [
+        "claude:co-s1",
+        "claude:2ec95b7c-79b7-4f53-a729-410a55be4622"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": [
+        {
+          "id": "at37866b45bf",
+          "agent_id": "ag190510cf",
+          "pid": null,
+          "launch_id": "1f84d4a581a727be"
+        },
+        {
+          "id": "at67bec3f459",
+          "agent_id": "ag401d1f3d",
+          "pid": 63770,
+          "launch_id": "4959446a6c4078c9"
+        },
+        {
+          "id": "atb04419f974",
+          "agent_id": "ag401d1f3d",
+          "pid": 64075,
+          "launch_id": "78ef0909a273d3ab"
+        },
+        {
+          "id": "at08766ba804",
+          "agent_id": "ag1098aa7c",
+          "pid": 64091,
+          "launch_id": "6c417077f8563bb5"
+        },
+        {
+          "id": "at2e5b865382",
+          "agent_id": "ag1098aa7c",
+          "pid": 64782,
+          "launch_id": "aab1780325e6c095"
+        },
+        {
+          "id": "ate84802708d",
+          "agent_id": "ag6c79cbd5",
+          "pid": 65353,
+          "launch_id": "19f7ad25c3c5adef"
+        }
+      ]
+    },
+    {
+      "path": "backend-all/tmp/agenthub-agents-bl5A79/hub/state.db",
+      "sessions": [
+        "claude:co-1",
+        "claude:pp-a",
+        "codex:pp-b",
+        "claude:f069dd6c-b037-4f8c-8372-8f40c1b3c388",
+        "claude:a858b732-7177-4a0a-96cb-2a99d9910718"
+      ],
+      "runs": [
+        "f1b724"
+      ],
+      "flows": [],
+      "attempts": [
+        {
+          "id": "atf52406fa45",
+          "agent_id": "agfb7a0c30",
+          "pid": null,
+          "launch_id": "5b34e3a003881fb4"
+        },
+        {
+          "id": "at13970a4c64",
+          "agent_id": "agefacc4b0",
+          "pid": 63745,
+          "launch_id": "37208ff46628c8ff"
+        },
+        {
+          "id": "at8bb89fe95a",
+          "agent_id": "ag3705c155",
+          "pid": 63749,
+          "launch_id": "710f34c659a98381"
+        }
+      ]
+    },
+    {
+      "path": "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db",
+      "sessions": [
+        "claude:co-r1",
+        "claude:4aeb2c9a-e69c-4f58-9d53-69c087314c88",
+        "claude:co-r2",
+        "claude:3e575b17-dc34-4fe3-a13e-33cace018200",
+        "claude:co-r3",
+        "claude:ba77386c-5596-441d-9861-fc639d5bfbb5",
+        "codex:co-c4",
+        "claude:02940cb0-b7b3-449a-b122-593ef2f5893d"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": [
+        {
+          "id": "at4456f6c1b9",
+          "agent_id": "agff19d02a",
+          "pid": 65473,
+          "launch_id": "723295bc9d31e45b"
+        },
+        {
+          "id": "at149c2e157b",
+          "agent_id": "ag60e63801",
+          "pid": 65477,
+          "launch_id": "12007402e0a8017d"
+        },
+        {
+          "id": "at4939e72d2d",
+          "agent_id": "agff19d02a",
+          "pid": 65587,
+          "launch_id": "477ea3010d399902"
+        },
+        {
+          "id": "at52894ba0bf",
+          "agent_id": "ag31a6e411",
+          "pid": 65914,
+          "launch_id": "0a1d5e4788d7edcb"
+        },
+        {
+          "id": "atb4d939f6ac",
+          "agent_id": "agf4731971",
+          "pid": 65917,
+          "launch_id": "fdb9ace04e6bea66"
+        },
+        {
+          "id": "atef416ace8e",
+          "agent_id": "ag31a6e411",
+          "pid": 65939,
+          "launch_id": "9b8158f76d3e166e"
+        },
+        {
+          "id": "ateb458e79b6",
+          "agent_id": "agccdec4d5",
+          "pid": 66151,
+          "launch_id": "bfa729bc3d6dfa66"
+        },
+        {
+          "id": "at2910f86cf3",
+          "agent_id": "ag8eaf97dc",
+          "pid": 66154,
+          "launch_id": "fb7db45084ca2548"
+        },
+        {
+          "id": "at1df39b3061",
+          "agent_id": "agccdec4d5",
+          "pid": 66237,
+          "launch_id": "38870b3496594de9"
+        },
+        {
+          "id": "atdfce4aaf7f",
+          "agent_id": "agccdec4d5",
+          "pid": 66454,
+          "launch_id": "b586955d804a22f3"
+        },
+        {
+          "id": "atcc1d760b91",
+          "agent_id": "agfd187715",
+          "pid": 66855,
+          "launch_id": "dceb88553d6cf322"
+        },
+        {
+          "id": "at4755913a4b",
+          "agent_id": "agda1a62cf",
+          "pid": 66859,
+          "launch_id": "7eb5d2aad30f790a"
+        },
+        {
+          "id": "at5fdfc05b94",
+          "agent_id": "agfd187715",
+          "pid": 66913,
+          "launch_id": "7a12f3115c9b8879"
+        }
+      ]
+    },
+    {
+      "path": "backend-all/tmp/agenthub-agents-x2S4Eu/hub/state.db",
+      "sessions": [
+        "claude:co-b1",
+        "codex:0633a41d-cb31-4b48-9634-e40fc740a4b7"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": [
+        {
+          "id": "atbd1903863c",
+          "agent_id": "ag9b53c8fa",
+          "pid": null,
+          "launch_id": "c338b75628121ec7"
+        },
+        {
+          "id": "at3a93261be0",
+          "agent_id": "ag1c694a5b",
+          "pid": 65417,
+          "launch_id": "85073b30c525c382"
+        }
+      ]
+    },
+    {
+      "path": "backend-all/tmp/agenthub-archfail-kNysdd/hub/state.db",
+      "sessions": [
+        "claude:af"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-archive-OhLBox/hub/state.db",
+      "sessions": [
+        "claude:big-1"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-attr-STnS1G/state.db",
+      "sessions": [],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-bigtr-9oYhHk/state.db",
+      "sessions": [],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-casing-Di4hOB/hub/state.db",
+      "sessions": [
+        "claude:rp-bug",
+        "claude:rp-reason",
+        "claude:rp-resumed",
+        "claude:rp-ended"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-codextwin-mJHkaR/state.db",
+      "sessions": [],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-corrupt-PNwvWa/hub/state.db",
+      "sessions": [
+        "claude:c1"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-discovery-KGnmiF/hub/state.db",
+      "sessions": [
+        "codex:01a1aaaa-0000-7000-8000-000000000001",
+        "codex:01a1bbbb-0000-7000-8000-000000000002",
+        "codex:no-rollout-1"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-discovery-off-byxm4u/hub/state.db",
+      "sessions": [],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-forget-qEUW8I/hub/state.db",
+      "sessions": [
+        "claude:fa",
+        "claude:fb"
+      ],
+      "runs": [
+        "8c3abc"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-gate-restart-3KGdLy/hub/state.db",
+      "sessions": [
+        "claude:gs-i",
+        "codex:gs-r"
+      ],
+      "runs": [
+        "fa0c1f"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-import-qKlcqt/hub/state.db",
+      "sessions": [
+        "claude:m1"
+      ],
+      "runs": [
+        "r1"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-launch-restart-AkVTpq/hub/state.db",
+      "sessions": [
+        "claude:4aa617cb-980d-4864-90aa-0a4672715e62"
+      ],
+      "runs": [
+        "6d941e"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-loadpass-GxYGHJ/hub/state.db",
+      "sessions": [
+        "codex:01a1ffff-0000-7000-8000-000000000006"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-mcp-Nrxmlz/hub/state.db",
+      "sessions": [
+        "claude:rt-a",
+        "claude:rt-b"
+      ],
+      "runs": [
+        "1b4444"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-mcp-TGHhCy/hub/state.db",
+      "sessions": [
+        "claude:ml-p",
+        "claude:ml-i",
+        "codex:ml-r"
+      ],
+      "runs": [
+        "917ab9"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-mcp-X7A1GG/hub/state.db",
+      "sessions": [
+        "claude:mb-i",
+        "codex:mb-r"
+      ],
+      "runs": [
+        "152476"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-mcp-eiEJIq/hub/state.db",
+      "sessions": [
+        "claude:mc-p",
+        "claude:mc-i",
+        "codex:mc-r",
+        "claude:mc-p2",
+        "claude:mc-i2",
+        "codex:mc-r2"
+      ],
+      "runs": [
+        "1043ad",
+        "134384"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-migrate-X0KBIO/HOME/.agenthub/state.db",
+      "sessions": [
+        "claude:old-1"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-repair-UW418L/hub/state.db",
+      "sessions": [
+        "claude:new1",
+        "claude:m1"
+      ],
+      "runs": [
+        "r1"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-restart-aJjzyZ/hub/state.db",
+      "sessions": [
+        "claude:p1",
+        "codex:p2"
+      ],
+      "runs": [
+        "0c2a5c"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-rollback-eYQhNV/state.db",
+      "sessions": [
+        "claude:r1"
+      ],
+      "runs": [
+        "rr1",
+        "rr2"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-subagent-s83siA/hub/state.db",
+      "sessions": [
+        "codex:01a1cccc-0000-7000-8000-000000000003",
+        "codex:01a1dddd-0000-7000-8000-000000000004",
+        "codex:01a1aaaa-0000-7000-8000-000000000001",
+        "codex:01a1eeee-0000-7000-8000-000000000005"
+      ],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "backend-all/tmp/agenthub-sumdb-LSPp8p/state.db",
+      "sessions": [],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "browser/tmp/agent-hub-test-0TtPYy/hub/state.db",
+      "sessions": [
+        "claude:wa",
+        "codex:wb"
+      ],
+      "runs": [
+        "475cc7"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "browser/tmp/agent-hub-test-4aetKd/hub/state.db",
+      "sessions": [
+        "claude:li",
+        "codex:lr",
+        "claude:li2",
+        "codex:lr2"
+      ],
+      "runs": [
+        "3c8b52",
+        "229b40"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "browser/tmp/agent-hub-test-ArrXHX/hub/state.db",
+      "sessions": [
+        "claude:la",
+        "claude:lb"
+      ],
+      "runs": [
+        "786b23"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "browser/tmp/agent-hub-test-F2bYXZ/hub/state.db",
+      "sessions": [
+        "claude:cli1",
+        "codex:desk2"
+      ],
+      "runs": [
+        "7d4878"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "browser/tmp/agent-hub-test-MiPHsO/hub/state.db",
+      "sessions": [],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "browser/tmp/agent-hub-test-WGWXNT/hub/state.db",
+      "sessions": [],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "browser/tmp/agent-hub-test-bg8YXZ/hub/state.db",
+      "sessions": [
+        "claude:ua",
+        "claude:ub",
+        "claude:uc"
+      ],
+      "runs": [
+        "da8cf9"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "browser/tmp/agent-hub-test-c6YLrE/hub/state.db",
+      "sessions": [
+        "codex:desk"
+      ],
+      "runs": [
+        "b275d9"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "browser/tmp/agent-hub-test-gZGaNr/hub/state.db",
+      "sessions": [
+        "claude:fa",
+        "claude:fb"
+      ],
+      "runs": [
+        "1bac23"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "browser/tmp/agent-hub-test-hbYCBc/hub/state.db",
+      "sessions": [
+        "claude:pg1",
+        "claude:ra",
+        "claude:rb"
+      ],
+      "runs": [
+        "7dd3c0"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "browser/tmp/agent-hub-test-jbIHfZ/hub/state.db",
+      "sessions": [
+        "claude:ri",
+        "codex:rr"
+      ],
+      "runs": [
+        "38257b"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "final-changed-files/tmp/agent-hub-test-68W0Yr/hub/state.db",
+      "sessions": [
+        "claude:cli1",
+        "codex:desk2"
+      ],
+      "runs": [
+        "816a71"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "final-changed-files/tmp/agent-hub-test-F0tqRA/hub/state.db",
+      "sessions": [
+        "claude:ua",
+        "claude:ub",
+        "claude:uc"
+      ],
+      "runs": [
+        "907dea"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "final-changed-files/tmp/agent-hub-test-FnuKfH/hub/state.db",
+      "sessions": [
+        "claude:la",
+        "claude:lb"
+      ],
+      "runs": [
+        "629c5a"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "final-changed-files/tmp/agent-hub-test-MEsZI1/hub/state.db",
+      "sessions": [
+        "claude:ri",
+        "codex:rr"
+      ],
+      "runs": [
+        "91f864"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "final-changed-files/tmp/agent-hub-test-SUtGcr/hub/state.db",
+      "sessions": [
+        "claude:fa",
+        "claude:fb"
+      ],
+      "runs": [
+        "576853"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "final-changed-files/tmp/agent-hub-test-Vq32EK/hub/state.db",
+      "sessions": [
+        "claude:li",
+        "codex:lr",
+        "claude:li2",
+        "codex:lr2"
+      ],
+      "runs": [
+        "d11d27",
+        "6f4b96"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "final-changed-files/tmp/agent-hub-test-fJsyYt/hub/state.db",
+      "sessions": [
+        "claude:pg1",
+        "claude:ra",
+        "claude:rb"
+      ],
+      "runs": [
+        "80a01e"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "final-changed-files/tmp/agent-hub-test-fqLE9f/hub/state.db",
+      "sessions": [],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "final-changed-files/tmp/agent-hub-test-nilLvw/hub/state.db",
+      "sessions": [],
+      "runs": [],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "final-changed-files/tmp/agent-hub-test-yAFTAn/hub/state.db",
+      "sessions": [
+        "codex:desk"
+      ],
+      "runs": [
+        "f618a1"
+      ],
+      "flows": [],
+      "attempts": []
+    },
+    {
+      "path": "final-changed-files/tmp/agent-hub-test-zE8s1c/hub/state.db",
+      "sessions": [
+        "claude:wa",
+        "codex:wb"
+      ],
+      "runs": [
+        "b31781"
+      ],
+      "flows": [],
+      "attempts": []
+    }
+  ],
+  "cleanupCandidates": [
+    {
+      "pid": 54444,
+      "sources": [
+        "browser"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 63401,
+      "sources": [
+        "backend-all"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 66156,
+      "sources": [
+        "live"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 88001,
+      "sources": [
+        "final-changed-files"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 55628,
+      "sources": [
+        "grants",
+        "grants"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 60427,
+      "sources": [
+        "grants",
+        "grants"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 63148,
+      "sources": [
+        "recovery",
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 63713,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 63198,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 63280,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 63296,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 63439,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 63708,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 66089,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 66132,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 66394,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 63737,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 63740,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 63828,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 64231,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 64244,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 64344,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 64872,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 64876,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 65190,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 65726,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 66032,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 66038,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 66075,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 63168,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 63179,
+      "sources": [
+        "recovery"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 61697,
+      "sources": [
+        "lifecycle"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 66196,
+      "sources": [
+        "live"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 66207,
+      "sources": [
+        "live"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 67642,
+      "sources": [
+        "live"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 70793,
+      "sources": [
+        "live"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 71611,
+      "sources": [
+        "live"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 76016,
+      "sources": [
+        "live"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 76139,
+      "sources": [
+        "live"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 81528,
+      "sources": [
+        "live"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 84980,
+      "sources": [
+        "live"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 85070,
+      "sources": [
+        "live"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 85995,
+      "sources": [
+        "live"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 87100,
+      "sources": [
+        "live"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 84515,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-1RdvFj/hub/state.db:runs:48207b",
+        "backend-all/tmp/agent-hub-test-1RdvFj/ws-fail/.worktrees/codex-pf-implementer/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 84516,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-1RdvFj/hub/state.db:runs:48207b",
+        "backend-all/tmp/agent-hub-test-1RdvFj/ws-fail/.worktrees/codex-pf-reviewer/fake-codex-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 84981,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-4DDqXm/hub/state.db:sessions:claude:4837bea3-3808-465e-a7a1-1c248b65b4f3",
+        "backend-all/tmp/agent-hub-test-4DDqXm/hub/state.db:runs:7b33fe",
+        "backend-all/tmp/agenthub-role-7HdFlq/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 86332,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-89pkFs/hub/state.db:runs:e4ddb8",
+        "backend-all/tmp/agent-hub-test-89pkFs/ws-pin/.worktrees/codex-pin/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 85629,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-CaeVEA/hub/state.db:runs:869287",
+        "backend-all/tmp/agent-hub-test-CaeVEA/ws-real/.worktrees/codex-ln2/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 84019,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-LX62oY/hub/state.db:sessions:claude:2751c421-d2b7-47e2-a35f-24c577183417",
+        "backend-all/tmp/agent-hub-test-LX62oY/hub/state.db:runs:1fb537",
+        "backend-all/tmp/agenthub-role-omue21/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 84020,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-LX62oY/hub/state.db:sessions:codex:a203d791-652c-4851-91fe-d830cd8fb747",
+        "backend-all/tmp/agent-hub-test-LX62oY/hub/state.db:runs:1fb537",
+        "backend-all/tmp/agenthub-role-omue21/fake-codex-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 84108,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-LX62oY/hub/state.db:sessions:claude:de71594e-2de3-4048-9ca9-45c66967eba3",
+        "backend-all/tmp/agent-hub-test-LX62oY/hub/state.db:runs:ec81aa",
+        "backend-all/tmp/agenthub-role-CQwkhq/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 70186,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-LZ4JQM/hub/state.db:sessions:claude:e77aad89-41a5-47a2-8a4c-6cdd5beae85f",
+        "backend-all/tmp/agent-hub-test-LZ4JQM/hub/state.db:runs:ec5588",
+        "backend-all/tmp/agenthub-role-nh6Fcq/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 70187,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-LZ4JQM/hub/state.db:runs:ec5588",
+        "backend-all/tmp/agenthub-role-nh6Fcq/fake-codex-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 69882,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-NUEOgX/hub/state.db:sessions:claude:7382a8b1-920e-41b8-b9e3-6e22e70bdad2",
+        "backend-all/tmp/agent-hub-test-NUEOgX/hub/state.db:runs:718e6f",
+        "backend-all/tmp/agenthub-role-nSuJl3/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 70056,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-NUEOgX/hub/state.db:sessions:claude:40194c21-8b79-4134-9914-97a610487500",
+        "backend-all/tmp/agent-hub-test-NUEOgX/hub/state.db:runs:807e60",
+        "backend-all/tmp/agenthub-role-CCiFW0/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 70057,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-NUEOgX/hub/state.db:sessions:codex:8b0791d1-e6a9-41c8-9de9-7bafb1c89c31",
+        "backend-all/tmp/agent-hub-test-NUEOgX/hub/state.db:runs:807e60",
+        "backend-all/tmp/agenthub-role-CCiFW0/fake-codex-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 70148,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-NUEOgX/hub/state.db:sessions:claude:2914187a-60f5-4022-839e-e6eb4a6a2aab",
+        "backend-all/tmp/agent-hub-test-NUEOgX/hub/state.db:runs:3679bd",
+        "backend-all/tmp/agenthub-role-xxNL0Y/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 70146,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-NUEOgX/hub/state.db:runs:6ea9bf",
+        "backend-all/tmp/agenthub-role-ytU0wM/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 70147,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-NUEOgX/hub/state.db:runs:6ea9bf",
+        "backend-all/tmp/agenthub-role-ytU0wM/fake-codex-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 70149,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-NUEOgX/hub/state.db:runs:3679bd",
+        "backend-all/tmp/agenthub-role-xxNL0Y/fake-codex-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 85485,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-RJ8M8L/hub/state.db:runs:59e121",
+        "backend-all/tmp/agent-hub-test-RJ8M8L/ws-def/.worktrees/codex-review-only-ae9312/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 85502,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-RJ8M8L/hub/state.db:runs:2f7f91",
+        "backend-all/tmp/agent-hub-test-RJ8M8L/ws-def/.worktrees/codex-review-only-eeb654/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 84238,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-SAsD4L/hub/state.db:sessions:codex:677f9155-74e1-4b2e-9f55-650e34e73960",
+        "backend-all/tmp/agent-hub-test-SAsD4L/hub/state.db:runs:79d289",
+        "backend-all/tmp/agent-hub-test-SAsD4L/ws-repo/.worktrees/codex-implement-review-sh1/fake-codex-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 84237,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-SAsD4L/hub/state.db:sessions:claude:4ce48e39-6dbd-41b9-9ebd-1bad2c6442a9",
+        "backend-all/tmp/agent-hub-test-SAsD4L/hub/state.db:runs:79d289",
+        "backend-all/tmp/agent-hub-test-SAsD4L/ws-repo/.worktrees/codex-implement-review-sh1/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 84381,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-SAsD4L/hub/state.db:runs:6b670e"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 67664,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-VPzT3A/hub/state.db:sessions:claude:fa21826b-6b13-4305-98f4-c242e790406e",
+        "backend-all/tmp/agent-hub-test-VPzT3A/hub/state.db:runs:ec32a1",
+        "backend-all/tmp/agenthub-gaterole-xiH2Oz/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 67665,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-VPzT3A/hub/state.db:sessions:codex:54900c3f-4936-417e-a79d-2b7c56d296c5",
+        "backend-all/tmp/agent-hub-test-VPzT3A/hub/state.db:runs:ec32a1",
+        "backend-all/tmp/agenthub-gaterole-xiH2Oz/fake-codex-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 84654,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-hr2UvC/hub/state.db:runs:416090",
+        "backend-all/tmp/agent-hub-test-hr2UvC/ws-restart/.worktrees/codex-rs/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 68611,
+      "sources": [
+        "backend-all/tmp/agent-hub-test-oXWK7e/hub/state.db:sessions:claude:reg-1"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 67203,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-4jfoUK/hub/state.db:sessions:codex:4ba8c000-0a22-43c8-a7e8-c454e76b4ec5",
+        "backend-all/tmp/agenthub-agents-4jfoUK/hub/state.db:attempt:atf33182344a",
+        "backend-all/tmp/agenthub-agentwork-sHLewe/fake-codex-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 66919,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-4jfoUK/hub/state.db:attempt:atc21b7552ff"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 67025,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-4jfoUK/hub/state.db:attempt:at8e13e145a4"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 64075,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-Lqfsut/hub/state.db:sessions:claude:2ec95b7c-79b7-4f53-a729-410a55be4622",
+        "backend-all/tmp/agenthub-agents-Lqfsut/hub/state.db:attempt:atb04419f974",
+        "backend-all/tmp/agenthub-agentwork-JVdVra/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 63770,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-Lqfsut/hub/state.db:attempt:at67bec3f459"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 64091,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-Lqfsut/hub/state.db:attempt:at08766ba804"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 64782,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-Lqfsut/hub/state.db:attempt:at2e5b865382",
+        "backend-all/tmp/agenthub-agentwork-mHS1mC/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 65353,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-Lqfsut/hub/state.db:attempt:ate84802708d"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 63745,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-bl5A79/hub/state.db:sessions:claude:f069dd6c-b037-4f8c-8372-8f40c1b3c388",
+        "backend-all/tmp/agenthub-agents-bl5A79/hub/state.db:attempt:at13970a4c64"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 63749,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-bl5A79/hub/state.db:sessions:claude:a858b732-7177-4a0a-96cb-2a99d9910718",
+        "backend-all/tmp/agenthub-agents-bl5A79/hub/state.db:attempt:at8bb89fe95a",
+        "backend-all/tmp/agenthub-agentwork-pa02Oi/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 65587,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:sessions:claude:co-r1",
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:attempt:at4939e72d2d",
+        "backend-all/tmp/agenthub-agentwork-XrHbpt/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 65477,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:sessions:claude:4aeb2c9a-e69c-4f58-9d53-69c087314c88",
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:attempt:at149c2e157b"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 65939,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:sessions:claude:co-r2",
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:attempt:atef416ace8e",
+        "backend-all/tmp/agenthub-agentwork-UIfMib/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 65917,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:sessions:claude:3e575b17-dc34-4fe3-a13e-33cace018200",
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:attempt:atb4d939f6ac"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 66454,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:sessions:claude:co-r3",
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:attempt:atdfce4aaf7f",
+        "backend-all/tmp/agenthub-agentwork-XFhDt3/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 66154,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:sessions:claude:ba77386c-5596-441d-9861-fc639d5bfbb5",
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:attempt:at2910f86cf3"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 66913,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:sessions:codex:co-c4",
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:attempt:at5fdfc05b94",
+        "backend-all/tmp/agenthub-agentwork-lPrqoV/fake-codex-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 66859,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:sessions:claude:02940cb0-b7b3-449a-b122-593ef2f5893d",
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:attempt:at4755913a4b",
+        "backend-all/tmp/agenthub-agentwork-lPrqoV/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 65473,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:attempt:at4456f6c1b9"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 65914,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:attempt:at52894ba0bf"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 66151,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:attempt:ateb458e79b6"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 66237,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:attempt:at1df39b3061"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 66855,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-restart-3G3agu/hub/state.db:attempt:atcc1d760b91"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 65417,
+      "sources": [
+        "backend-all/tmp/agenthub-agents-x2S4Eu/hub/state.db:sessions:codex:0633a41d-cb31-4b48-9634-e40fc740a4b7",
+        "backend-all/tmp/agenthub-agents-x2S4Eu/hub/state.db:attempt:at3a93261be0",
+        "backend-all/tmp/agenthub-agentwork-7l1VHF/fake-codex-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 70283,
+      "sources": [
+        "backend-all/tmp/agenthub-launch-restart-AkVTpq/hub/state.db:sessions:claude:4aa617cb-980d-4864-90aa-0a4672715e62",
+        "backend-all/tmp/agenthub-launch-restart-AkVTpq/hub/state.db:runs:6d941e",
+        "backend-all/tmp/agenthub-role-eejQm3/fake-claude-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 70284,
+      "sources": [
+        "backend-all/tmp/agenthub-launch-restart-AkVTpq/hub/state.db:runs:6d941e",
+        "backend-all/tmp/agenthub-role-eejQm3/fake-codex-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    },
+    {
+      "pid": 84113,
+      "sources": [
+        "backend-all/tmp/agenthub-role-CQwkhq/fake-codex-args.json"
+      ],
+      "processPresent": false,
+      "groupPresent": false
+    }
+  ],
+  "inspectedAt": "2026-10-29T17:38:07.370Z",
+  "childCampaigns": {
+    "grants": {
+      "task": "headless-grants-adversarial",
+      "root": "/private/tmp/agenthub-testing-20261029-W37upO/grants",
+      "paths": [
+        "tmp",
+        "home",
+        "hub",
+        "initial.log",
+        "inventory.json",
+        "final.log"
+      ],
+      "processes": [
+        {
+          "pid": 55628,
+          "group": 55628,
+          "state": "exited",
+          "code": 1,
+          "signal": null
+        },
+        {
+          "pid": 60427,
+          "group": 60427,
+          "state": "exited",
+          "command": [
+            "node",
+            "--test",
+            "test/headless-grants.test.mjs",
+            "test/headless-grants-adversarial.test.mjs",
+            "test/cli.test.mjs"
+          ],
+          "code": 0,
+          "signal": null
+        }
+      ],
+      "liveHubUsed": false,
+      "cleanup": "Verify recorded test PID/group absent, then remove this exact root after parent retains sanitized results.",
+      "fixtures": [],
+      "processChecks": [
+        {
+          "pid": 55628,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 60427,
+          "processPresent": false,
+          "groupPresent": false
+        }
+      ],
+      "results": {
+        "initial": {
+          "passed": 9,
+          "failed": 1,
+          "reason": "Reproduced restrictive ancestor config omitted through symlinked cwd."
+        },
+        "final": {
+          "passed": 25,
+          "failed": 0,
+          "durationMs": 5176.288417
+        },
+        "generatedCodexCases": 450,
+        "generatedClaudePrecedenceCases": 64
+      },
+      "sourceChanges": [
+        "cli/headless-grants.mjs",
+        "test/headless-grants-adversarial.test.mjs"
+      ],
+      "ownedFixturesRemoved": [],
+      "cleanedAt": "2026-10-29T17:32:22.776Z",
+      "retained": [
+        "inventory.json",
+        "initial.log",
+        "final.log"
+      ]
+    },
+    "recovery": {
+      "task": "agenthub-testing-recovery",
+      "root": "/private/tmp/agenthub-testing-20261029-W37upO/recovery",
+      "paths": [
+        "failure-transaction.log",
+        "final-stress.log",
+        "first.log",
+        "fixed.log",
+        "focused.log",
+        "home",
+        "hub",
+        "run-focused.mjs",
+        "tmp"
+      ],
+      "processes": [
+        {
+          "pid": 63148,
+          "group": 63148,
+          "state": "exited",
+          "code": 0,
+          "signal": null
+        }
+      ],
+      "sessions": [],
+      "flows": [],
+      "runs": [],
+      "worktrees": [],
+      "liveHubUsed": false,
+      "command": "node --test test/agent-recovery-stress.test.mjs test/agent-delivery.test.mjs test/agent-identity-recovery.test.mjs test/agent-recovery-readiness.test.mjs test/agents.test.mjs",
+      "cleanup": "All recorded PIDs/groups absent; fixture tmp/home/hub trees removed. Parent may retain sanitized metadata and remove this exact remaining recovery root (logs and runner only).",
+      "fixtures": [
+        {
+          "path": "/private/tmp/agenthub-testing-20261029-W37upO/recovery/tmp/agenthub-agents-8UW9z9/hub/state.db",
+          "sessions": [
+            "claude:co-b1",
+            "codex:9454a878-e347-4264-995e-615eb07cfb63"
+          ],
+          "runs": [],
+          "flows": [],
+          "agents": [
+            "ag17c8dc8c",
+            "ag8fb64e85"
+          ],
+          "tasks": [
+            "t23ee6a475f"
+          ],
+          "attempts": [
+            {
+              "id": "at8f798947eb",
+              "agent_id": "ag8fb64e85",
+              "pid": null
+            },
+            {
+              "id": "at442e5f9fbe",
+              "agent_id": "ag17c8dc8c",
+              "pid": 63713
+            }
+          ]
+        },
+        {
+          "path": "/private/tmp/agenthub-testing-20261029-W37upO/recovery/tmp/agenthub-agents-GZTysi/hub/state.db",
+          "sessions": [
+            "claude:ade976f3-6980-4234-af0c-e527acfecb5b",
+            "claude:co-s1"
+          ],
+          "runs": [],
+          "flows": [],
+          "agents": [
+            "ag3b968426",
+            "ag4720e87e",
+            "ag9f4fe010",
+            "agdae9ab34"
+          ],
+          "tasks": [
+            "t46fa837f20",
+            "ta83cc22dcf",
+            "tac49ec3156"
+          ],
+          "attempts": [
+            {
+              "id": "at0cb6b1ea6e",
+              "agent_id": "ag4720e87e",
+              "pid": null
+            },
+            {
+              "id": "atc88803d994",
+              "agent_id": "ag9f4fe010",
+              "pid": 63198
+            },
+            {
+              "id": "at23ab1d3186",
+              "agent_id": "ag9f4fe010",
+              "pid": 63280
+            },
+            {
+              "id": "at350c7c7460",
+              "agent_id": "agdae9ab34",
+              "pid": 63296
+            },
+            {
+              "id": "ata9a299746c",
+              "agent_id": "agdae9ab34",
+              "pid": 63439
+            },
+            {
+              "id": "at109963cc3c",
+              "agent_id": "ag3b968426",
+              "pid": 63708
+            }
+          ]
+        },
+        {
+          "path": "/private/tmp/agenthub-testing-20261029-W37upO/recovery/tmp/agenthub-agents-LaQX9w/hub/state.db",
+          "sessions": [
+            "claude:co-x1",
+            "codex:a7940375-4b5b-4991-9251-b8a80cb1d2d4"
+          ],
+          "runs": [],
+          "flows": [],
+          "agents": [
+            "ag787e3ad4",
+            "agf4a05894"
+          ],
+          "tasks": [
+            "tf2a299f716"
+          ],
+          "attempts": [
+            {
+              "id": "atac799f0b49",
+              "agent_id": "ag787e3ad4",
+              "pid": null
+            },
+            {
+              "id": "at7d0ca296b6",
+              "agent_id": "agf4a05894",
+              "pid": 66089
+            },
+            {
+              "id": "at545f2f36d1",
+              "agent_id": "agf4a05894",
+              "pid": 66132
+            },
+            {
+              "id": "at4fa90bf8ea",
+              "agent_id": "agf4a05894",
+              "pid": 66394
+            }
+          ]
+        },
+        {
+          "path": "/private/tmp/agenthub-testing-20261029-W37upO/recovery/tmp/agenthub-agents-restart-Y6gHF2/hub/state.db",
+          "sessions": [
+            "claude:a172d51d-8510-4ea0-9fb3-f749ab3dabea",
+            "claude:ae80d71a-688e-4894-85b4-357c40fa1ae3",
+            "claude:co-r1",
+            "claude:co-r2",
+            "claude:co-r3",
+            "claude:d47ba001-0089-4816-a822-414d44ee04ed",
+            "claude:e3c4fabb-e43b-48dc-85bb-0ad8183f8833",
+            "codex:co-c4"
+          ],
+          "runs": [],
+          "flows": [],
+          "agents": [
+            "ag2a8fa9fe",
+            "ag5d92fb62",
+            "ag6ddfa6a5",
+            "ag8452f0bc",
+            "agb091de24",
+            "agb6dae349",
+            "agc1acf5b7",
+            "agd03397de"
+          ],
+          "tasks": [
+            "t3274648e1f",
+            "t5d383c45f4",
+            "tbb0fe2e203",
+            "tfc4c21bd0f"
+          ],
+          "attempts": [
+            {
+              "id": "atec69d5dc3e",
+              "agent_id": "ag2a8fa9fe",
+              "pid": 63737
+            },
+            {
+              "id": "at050a5ce3c6",
+              "agent_id": "ag8452f0bc",
+              "pid": 63740
+            },
+            {
+              "id": "at03d171ecee",
+              "agent_id": "ag2a8fa9fe",
+              "pid": 63828
+            },
+            {
+              "id": "atacc442b6d0",
+              "agent_id": "agb091de24",
+              "pid": 64231
+            },
+            {
+              "id": "ate856c6308c",
+              "agent_id": "agc1acf5b7",
+              "pid": 64244
+            },
+            {
+              "id": "at4f4b57cece",
+              "agent_id": "agb091de24",
+              "pid": 64344
+            },
+            {
+              "id": "atd8156e2009",
+              "agent_id": "ag6ddfa6a5",
+              "pid": 64872
+            },
+            {
+              "id": "at957a7c5499",
+              "agent_id": "ag5d92fb62",
+              "pid": 64876
+            },
+            {
+              "id": "at54a6fb041a",
+              "agent_id": "ag6ddfa6a5",
+              "pid": 65190
+            },
+            {
+              "id": "at28c66cb565",
+              "agent_id": "ag6ddfa6a5",
+              "pid": 65726
+            },
+            {
+              "id": "at2283330100",
+              "agent_id": "agb6dae349",
+              "pid": 66032
+            },
+            {
+              "id": "atd3c65b75c1",
+              "agent_id": "agd03397de",
+              "pid": 66038
+            },
+            {
+              "id": "atea1d332c4b",
+              "agent_id": "agb6dae349",
+              "pid": 66075
+            }
+          ]
+        },
+        {
+          "path": "/private/tmp/agenthub-testing-20261029-W37upO/recovery/tmp/agenthub-agents-xxeLK8/hub/state.db",
+          "sessions": [
+            "claude:90daac33-e0ce-40ce-b1dc-537e9533f879",
+            "claude:co-1",
+            "claude:d7d42e28-3afd-462c-aad7-d64072ffbd85",
+            "claude:pp-a",
+            "codex:pp-b"
+          ],
+          "runs": [
+            "92a5de"
+          ],
+          "flows": [],
+          "agents": [
+            "ag6e805a9b",
+            "age1ce34a0",
+            "ageaeea5d9"
+          ],
+          "tasks": [
+            "t1e635610b7",
+            "t641b879b7d"
+          ],
+          "attempts": [
+            {
+              "id": "ata9a8f8df8d",
+              "agent_id": "ageaeea5d9",
+              "pid": null
+            },
+            {
+              "id": "atd33b0f8a24",
+              "agent_id": "ag6e805a9b",
+              "pid": 63168
+            },
+            {
+              "id": "atef0f998c27",
+              "agent_id": "age1ce34a0",
+              "pid": 63179
+            }
+          ]
+        }
+      ],
+      "verifiedProcesses": [
+        {
+          "pid": 63148,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 63713,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 63198,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 63280,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 63296,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 63439,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 63708,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 66089,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 66132,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 66394,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 63737,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 63740,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 63828,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 64231,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 64244,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 64344,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 64872,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 64876,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 65190,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 65726,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 66032,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 66038,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 66075,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 63168,
+          "processPresent": false,
+          "groupPresent": false
+        },
+        {
+          "pid": 63179,
+          "processPresent": false,
+          "groupPresent": false
+        }
+      ],
+      "results": {
+        "focused": {
+          "passed": 92,
+          "failed": 0,
+          "durationMs": 54587.129792
+        },
+        "finalStress": {
+          "passed": 44,
+          "failed": 0,
+          "seededTraces": 32,
+          "stepsPerTrace": 80
+        },
+        "faultsReproducedBeforeFix": [
+          "stop cache ended on rolled-back save",
+          "ack history appended on rolled-back save",
+          "resume cache points to nonexistent rolled-back attempt",
+          "failed worker cache remains failed after rollback"
+        ]
+      },
+      "cleanedAt": "2026-10-29T17:34:41.937Z",
+      "retainedForParent": [
+        "inventory.json",
+        "run-focused.mjs",
+        "first.log",
+        "fixed.log",
+        "failure-transaction.log",
+        "final-stress.log",
+        "focused.log"
+      ]
+    },
+    "lifecycle": {
+      "task": "agent-lifecycle-stress",
+      "root": "/private/tmp/agenthub-testing-20261029-W37upO/lifecycle",
+      "paths": [
+        "tmp",
+        "home",
+        "hub",
+        "logs",
+        "run-tests.mjs"
+      ],
+      "processes": [
+        {
+          "pid": 61697,
+          "group": 61697,
+          "command": [
+            "node",
+            "--test",
+            "test/agent-lifecycle-stress.test.mjs",
+            "test/adapter-label-lifecycle.test.mjs",
+            "test/launch-stdin.test.mjs",
+            "test/launch-process-group.test.mjs"
+          ],
+          "state": "verified-absent",
+          "code": 0,
+          "signal": null,
+          "processPresent": false,
+          "groupPresent": false
+        }
+      ],
+      "fixtures": [],
+      "liveHubUsed": false,
+      "cleanup": "Verify recorded owned PIDs/groups are absent, then remove only recorded fixture directories; parent removes retained evidence/logs at final cleanup.",
+      "results": {
+        "initial": {
+          "passed": 5,
+          "failed": 1,
+          "reason": "Malformed JSON null line caused uncaught TypeError before guard fix."
+        },
+        "final": {
+          "passed": 17,
+          "failed": 0,
+          "durationMs": 2307.975958,
+          "newTests": 7,
+          "rapidExitChildren": 24
+        },
+        "sourceSha256": {
+          "server/adapters.mjs": "be571f68e1af6d677fc2a532b411968fe82f83652f1c2fbb1d6200cc4cb02599",
+          "test/agent-lifecycle-stress.test.mjs": "141bd967a37c06de6490c316caf9adb1110c4308a72b5e669ef0f795d804dba7"
+        }
+      },
+      "fixtureCleanup": {
+        "remaining": [],
+        "scope": "Each new test records exact owned PIDs/groups in its fixture inventory, verifies absence before recursively removing that fixture. All temporary fixture directories were absent after the run."
+      },
+      "retainedForParent": [
+        "logs/first.log",
+        "logs/final.log",
+        "inventory.json",
+        "run-tests.mjs"
+      ],
+      "cleanupVerifiedAt": "2026-10-29T17:33:10.748Z"
+    }
+  },
+  "retention": "Development artifact inventory only; no private runtime configs, credentials, full model transcripts or raw logs retained."
+}

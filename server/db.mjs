@@ -113,7 +113,13 @@ const MIGRATIONS = [
   `CREATE TABLE review_drafts (
      run_id TEXT NOT NULL REFERENCES runs(id), key TEXT NOT NULL, rev INTEGER NOT NULL, data TEXT NOT NULL, client TEXT, updated_at INTEGER NOT NULL,
      PRIMARY KEY (run_id, key));`,
-  // 9: cross-runtime delegation (docs/api.md: Agents): agents (a coordinator or a worker, labelled, never hidden), the
+  // 9: provider-reported usage and durable incremental transcript cursors.
+  `CREATE TABLE usage_events (
+     session_id TEXT NOT NULL, event_key TEXT NOT NULL, ts INTEGER, model TEXT, run_id TEXT, role TEXT, data TEXT NOT NULL,
+     PRIMARY KEY(session_id, event_key));
+   CREATE INDEX usage_events_run ON usage_events(run_id);
+   CREATE TABLE usage_cursors (session_id TEXT NOT NULL, file TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(session_id,file));`,
+  // 10: cross-runtime delegation (docs/api.md: Agents): agents (a coordinator or a worker, labelled, never hidden), the
   //    one task a coordinator delegates to a worker, the attempts (processes) the hub starts for an agent, and the
   //    deliveries between agents with their three states (accepted, injected, consumed). Enrollments and handles may
   //    stand for an agent's attempt instead of a flow role: the two tables are rebuilt with run_id and role nullable
@@ -141,27 +147,27 @@ const MIGRATIONS = [
      message_id INTEGER, accepted_at INTEGER NOT NULL, injected_at INTEGER, consumed_at INTEGER, attempts TEXT NOT NULL);
    CREATE UNIQUE INDEX agent_deliveries_send ON agent_deliveries(from_agent_id, send_request_id) WHERE send_request_id IS NOT NULL;
    CREATE INDEX agent_deliveries_pending ON agent_deliveries(to_agent_id, consumed_at);
-   CREATE TABLE enrollments_v9 (
+   CREATE TABLE enrollments_v10 (
      id TEXT PRIMARY KEY, run_id TEXT REFERENCES runs(id), role TEXT, session_id TEXT, generation INTEGER NOT NULL,
      token_hash TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER, revoked_at INTEGER, reason TEXT,
      request_id TEXT, receipt TEXT, agent_id TEXT REFERENCES agents(id), attempt_id TEXT REFERENCES agent_attempts(id));
-   INSERT INTO enrollments_v9 (id, run_id, role, session_id, generation, token_hash, created_at, expires_at, used_at, revoked_at, reason, request_id, receipt)
+   INSERT INTO enrollments_v10 (id, run_id, role, session_id, generation, token_hash, created_at, expires_at, used_at, revoked_at, reason, request_id, receipt)
      SELECT id, run_id, role, session_id, generation, token_hash, created_at, expires_at, used_at, revoked_at, reason, request_id, receipt FROM enrollments;
    DROP TABLE enrollments;
-   ALTER TABLE enrollments_v9 RENAME TO enrollments;
+   ALTER TABLE enrollments_v10 RENAME TO enrollments;
    CREATE INDEX enrollments_run ON enrollments(run_id, role, created_at);
    CREATE INDEX enrollments_agent ON enrollments(agent_id, created_at);
-   CREATE TABLE role_handles_v9 (
+   CREATE TABLE role_handles_v10 (
      id TEXT PRIMARY KEY, run_id TEXT REFERENCES runs(id), role TEXT, session_id TEXT, generation INTEGER NOT NULL,
      enrollment_id TEXT REFERENCES enrollments(id), handle_hash TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER, revoked_at INTEGER, reason TEXT,
      agent_id TEXT REFERENCES agents(id), attempt_id TEXT REFERENCES agent_attempts(id));
-   INSERT INTO role_handles_v9 (id, run_id, role, session_id, generation, enrollment_id, handle_hash, created_at, last_used_at, revoked_at, reason)
+   INSERT INTO role_handles_v10 (id, run_id, role, session_id, generation, enrollment_id, handle_hash, created_at, last_used_at, revoked_at, reason)
      SELECT id, run_id, role, session_id, generation, enrollment_id, handle_hash, created_at, last_used_at, revoked_at, reason FROM role_handles;
    DROP TABLE role_handles;
-   ALTER TABLE role_handles_v9 RENAME TO role_handles;
+   ALTER TABLE role_handles_v10 RENAME TO role_handles;
    CREATE INDEX role_handles_run ON role_handles(run_id, role);
    CREATE INDEX role_handles_agent ON role_handles(agent_id);`,
-  // 10: an owner dropping a delivery is not acknowledgement by its recipient.
+  // 11: an owner dropping a delivery is not acknowledgement by its recipient.
   `ALTER TABLE agent_deliveries ADD COLUMN dropped_at INTEGER;
    UPDATE agent_deliveries SET dropped_at = consumed_at, consumed_at = NULL
      WHERE consumed_at IS NOT NULL AND EXISTS (
@@ -171,7 +177,7 @@ const MIGRATIONS = [
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const MIGRATION_SQL = MIGRATIONS; // read by the upgrade tests, which build older databases from the first migrations
 /** Tables a migration rebuilds (other tables reference them): their foreign keys are checked before the version moves on. */
-const REBUILT_TABLES = { 9: ['enrollments', 'role_handles'] };
+const REBUILT_TABLES = { 10: ['enrollments', 'role_handles'] };
 const LISTING_META_CHARS = 4000;
 const ARTIFACT_META = 'id, run_id, execution_id, step, role, session_id, kind, schema, hash, bytes, summary, parent_id, source, message_id, idempotency_key, audit, created_at';
 const SNAPSHOT_META = 'id, run_id, execution_id, role, session_id, workspace_id, path, kind, state, files, bytes, created_at';

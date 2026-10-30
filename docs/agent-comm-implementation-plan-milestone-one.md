@@ -17,7 +17,7 @@ supersede conflicting descriptions in the original plan below:
   successful current launch receipt and means prompt submission; it does not
   prove stdin drain or model consumption.
 - Cancellation is `dropped`, with `droppedAt`; only acknowledgement sets
-  `consumedAt`. Migration 10 upgrades version-9 databases and distinguishes their
+  `consumedAt`. Migration 11 upgrades version-10 databases and distinguishes their
   recorded owner drops from actual acknowledgements.
 - Managed hook identity is checked before session, hold, or outbox mutation,
   including `SessionEnd`. Stale attempts cannot end the current session.
@@ -28,6 +28,8 @@ supersede conflicting descriptions in the original plan below:
 - The implemented spawn API exposes `maxBudgetUsd` for Claude, but does not
   expose the proposal's `maxTurns` option. Unattended MCP calls also require
   suitable runtime tool permissions; installation alone does not grant them.
+
+After PR #22 merged, usage retains migration 9; delegation and cancellation are migrations 10 and 11. The migration numbers in the original slices and dated experiment notes below describe the pre-merge branch.
 
 The original slices remain a record of the proposal. Current API behavior is
 documented in the Agents section of [the API reference](api.md).

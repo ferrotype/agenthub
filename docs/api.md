@@ -6,9 +6,11 @@ Base URL `http://127.0.0.1:4777`. All responses are JSON unless noted. If the hu
 
 ## Storage
 
-State lives in `<AGENTHUB_HOME>/state.db` (SQLite through `node:sqlite`, WAL journal, `synchronous=NORMAL`; schema version in `PRAGMA user_version`, numbered migrations in `server/db.mjs`, currently 8). Tables: `sessions` (one JSON row per session, `forgotten_at` on forget), `runs` (status, data, and a `flow_snapshot` that a trigger makes immutable; `deleted_at` on delete), `run_sessions` (which session held which role when, including swaps and launches), `messages` (append-only archive, full text, `run_id`/`run_role`), `transcript_entries` + `transcript_cursors` (run transcript cache), `message_summaries` (hub summaries keyed by a typed source reference `(source, ref_id)`; `source = 'message'` → `messages.id`; the original rows are never changed), `step_executions` (every visit of a step that waits for an answer, with its completion receipt and the state of its effects; see Step execution), `artifact_revisions` (plans, reviews and designs exactly as validated, immutable by trigger, addressed by id; see Artifact revision), `enrollments`, `role_handles` and `preflight_probes` (MCP role identity: hashed one-use tokens with their connect receipts, hashed role handles, short-lived probes; see MCP), `workspace_snapshots` and `blob_refs` (review evidence: the changed files a reviewer was given, immutable by trigger, with the blobs each snapshot or baseline keeps alive; see Review evidence), `review_drafts` (the owner's working copy at a review pause and the viewed marks of a finished review, one row per run and review revision, with a revision counter; see Review workspace), `alerts`, `meta` (repos, digest, message sequence, import record). Session/run/alert changes are written in one transaction per debounced flush (250 ms) and on shutdown; the flush only marks a row as written after its transaction commits, so a failed flush is retried in full. A run row and its bindings are written before `POST /api/runs` answers. Archive rows are written immediately; if a write fails, the row (and every later one) waits in an uncapped in-memory queue that is retried in order every 2 s. While it is non-empty, `GET /api/state` → `hub.archivePending` counts it and a warn alert "Message archive writes are failing" is raised; queued rows are lost only if the hub stops before writes work again (the log then says how many). Flow definitions are not in the database: built-ins in `flows/*.json`, user flows in `<AGENTHUB_HOME>/flows/<id>.json`.
+State lives in `<AGENTHUB_HOME>/state.db` (SQLite through `node:sqlite`, WAL journal, `synchronous=NORMAL`; schema version in `PRAGMA user_version`, numbered migrations in `server/db.mjs`, currently 11). Tables: `sessions` (one JSON row per session, `forgotten_at` on forget), `runs` (status, data, and a `flow_snapshot` that a trigger makes immutable; `deleted_at` on delete), `run_sessions` (which session held which role when, including swaps and launches), `messages` (append-only archive, full text, `run_id`/`run_role`), `transcript_entries` + `transcript_cursors` (run transcript cache), `message_summaries` (hub summaries keyed by a typed source reference `(source, ref_id)`; `source = 'message'` → `messages.id`; the original rows are never changed), `step_executions` (every visit of a step that waits for an answer, with its completion receipt and the state of its effects; see Step execution), `artifact_revisions` (plans, reviews and designs exactly as validated, immutable by trigger, addressed by id; see Artifact revision), `enrollments`, `role_handles` and `preflight_probes` (MCP role identity: hashed one-use tokens with their connect receipts, hashed role handles, short-lived probes; see MCP), `workspace_snapshots` and `blob_refs` (review evidence: the changed files a reviewer was given, immutable by trigger, with the blobs each snapshot or baseline keeps alive; see Review evidence), `review_drafts` (the owner's working copy at a review pause and the viewed marks of a finished review, one row per run and review revision, with a revision counter; see Review workspace), `alerts`, `meta` (repos, digest, message sequence, import record). Session/run/alert changes are written in one transaction per debounced flush (250 ms) and on shutdown; the flush only marks a row as written after its transaction commits, so a failed flush is retried in full. A run row and its bindings are written before `POST /api/runs` answers. Archive rows are written immediately; if a write fails, the row (and every later one) waits in an uncapped in-memory queue that is retried in order every 2 s. While it is non-empty, `GET /api/state` → `hub.archivePending` counts it and a warn alert "Message archive writes are failing" is raised; queued rows are lost only if the hub stops before writes work again (the log then says how many). Flow definitions are not in the database: built-ins in `flows/*.json`, user flows in `<AGENTHUB_HOME>/flows/<id>.json`.
 
 Upgrading from a JSON-state hub: on the first start the hub imports `state.json` in one transaction, records its SHA-256, and renames it to `state.json.imported-<time>.bak` (byte-identical backup). The same file is never imported twice (a crash before the rename is safe). A `state.json` that is not valid JSON, not agenthub state, or that differs from the imported one is left in place untouched and reported in the log and as a warn alert; malformed entries inside an otherwise valid file are skipped, counted in the alert, and remain in the backup. Fix or replace a rejected file and restart: it is imported then, even if the hub has run meanwhile. Message ids the hub has used meanwhile are not overwritten: a legacy message whose id is taken is renumbered above every id in use (its old id is kept in `meta.importedId`, the outbox follows it), a session the hub already knows keeps its current row and gains the old messages, and a run whose id is taken by a different run is not imported (reported, kept in the backup). The import note in the log/alert counts each case. A database with a newer schema version than the hub understands is refused at startup.
+
+The upgrade from main after PR #22 preserves usage migration 9 and adds delegation in migration 10 and cancellation timestamps in migration 11. Existing flow runs, MCP role credentials and usage history are retained. Stop the hub and back up its home before upgrading: older hub versions refuse the resulting version-11 database, so rolling back requires restoring the matching backup. Pre-merge PR #21 experimental databases used different migrations numbered 9 and 10; they are not an upgrade source for this sequence. Use a fresh disposable home for those experiments.
 
 ## Live updates
 
@@ -427,7 +429,7 @@ apply. See Claude's [permissions documentation](https://code.claude.com/docs/en/
 and [headless usage](https://code.claude.com/docs/en/headless). MCP installation
 sets up the connection, not these grants.
 
-Migration 10 adds cancellation timestamps without changing the meaning of acknowledgement. It upgrades existing version-9 databases transactionally, moving legacy `transport: "dropped"` timestamps out of `consumedAt` into `droppedAt` while preserving genuine acknowledgements.
+Migration 11 adds cancellation timestamps without changing the meaning of acknowledgement. It upgrades version-10 databases transactionally, moving legacy `transport: "dropped"` timestamps out of `consumedAt` into `droppedAt` while preserving genuine acknowledgements.
 
 Cross-runtime delegation: a coordinator session in Codex or Claude Code delegates one task at a time to a worker the hub launches in either runtime, the two exchange messages and the worker's result through hub tools, and the hub owns identity, delivery state and recovery. Milestone one is one hub process on one host; the API makes workers visible, never hidden. The records (each with its own id; `GET /api/agents` lists them, `GET /api/state` carries `agents`, every session that is an agent carries `agentId`):
 * **Agent** `{ id: "ag…", runtime: "claude" | "codex", role: "coordinator" | "worker", label, state, ownerId, delegatedBy, sessionId, cwd, model, createdAt, endedAt, endReason, budget, codexLabel, liveness, recovery, relaunches, attempt, task, pending }`. `label` is `agenthub:coordinator:<id>` or `agenthub:worker:<id>`, set once and passed to Claude as `--name`; a Codex worker's thread is named through the App Server (`thread/name/set`), with bounded retries, recorded in `codexLabel: { state: "set" | "failed" | "pending", sessionId, attemptId, attempts, at, nextAt, exhausted, error? }`. `state`: `reserved` (records written, no process yet), `launching` (process started, no hook yet), `registered`, `working`, `idle` (no live process; a delivery or a resume may still reach it), `ended`, `failed`. `sessionId` is the hub session (`claude:<uuid>`: preassigned at reservation; `codex:<thread>`: learned from the first hook or from the `thread.started` event in the attempt's log). `GET /api/agents/:id` adds `attempts`, `pendingDeliveries` and `history`.
@@ -594,3 +596,85 @@ If input is already queued when a role finishes its turn, the Stop hook delivers
 the same step. Checks and routing wait for the role's next response. This includes notes sent through either the
 run-role or session composer, so the reviewer does not start while the implementer is still addressing an owner
 note. The earlier response remains in the message archive.
+
+
+### Parallel alternatives
+
+`parallel-research` and `parallel-implementation` are comparison flows. Their saved definition
+has `comparison: { mode: "research" | "implementation" }` and a coordinator role. Starting one
+also requires `workers: [{ label?, instructions? }, ...]` (2–12 workers, at most 20,000 characters
+of extra instructions each). The server expands `worker1`, `worker2`, etc. into the immutable run
+snapshot. Bind or launch every expanded role using the ordinary `bindings` / `launch` fields.
+Workspace previews accept the same `workers` list. The UI retains each worker's model, provider,
+custom instructions and existing-session choice when changing the worker count.
+
+Stages: `brief` (coordinator), `workers` (parallel child runs), `compare` (coordinator), `choice`
+(owner pause), `done`. The coordinator's brief is sent verbatim with the original task and the
+worker's own instructions. Results are not relayed between workers. Each child is an ordinary run
+with `parentRunId` and `parentRole`, its own executions, checks, messages and MCP enrollment.
+In MCP mode only the coordinator enrolls in the parent. Workers, including fresh launches, get
+their enrollment token from their child run when dispatched; its handle scopes context, probes
+and completion to that child. Reissue a worker token from its child run, not the parent.
+Children are grouped under the parent in the run UI. Successful and failed results are presented
+separately. The coordinator gets all results and check outcomes after every child settles.
+Implementation children run the configured/auto-detected tests and get up to two repair turns
+before returning a failed result. Research instructions request read-only investigation; fresh
+CLI researcher and coordinator roles use read-only/plan mode in the setup UI. Bound desktop
+sessions retain their own permissions and model settings.
+
+Independent implementation workers must have separate non-overlapping folders. The UI defaults
+to worktree per role, using one resolved base commit for all fresh roles. Existing sessions keep
+their folders; their starting revisions are not changed or assumed identical. As with other flows,
+all initial role launches must register before work begins; an initial launch failure stops startup.
+
+`POST /api/runs/:id/comparison/choose { role: "worker2" }` records an owner's choice, only from a
+successfully completed alternative with a result, and ends the parent. It never merges files.
+`POST /api/runs/:id/comparison/retry { role }` retries a stopped/failed worker during the worker
+phase or after the report, retaining completed peers. It sends a new assignment to the same
+session: inactive sessions must be resumed, as with other existing-session runs. The report is
+regenerated after the retry. Stopping the parent stops active children and processes the parent
+launched; it does not kill external desktop sessions. Stop a child to cancel that alternative.
+Generic role swaps and manual advances are refused for comparison parents.
+
+A restart keeps the child identities and completed results and does not launch duplicate workers.
+`run.comparison` exposes each worker's run/session id, state, final result and check outcomes, plus
+the report and selected role. Parent bindings overlap child bindings intentionally; accounting
+attributes each usage event once, to the child where its interval applies.
+
+### Usage accounting
+
+`GET /api/sessions/:id/usage` returns direct session lifetime totals, excluding subagents.
+`GET /api/runs/:id/usage` returns run totals and per-role/session rows with both attributed and
+lifetime totals; both exclude subagents. The same data is included as `session.usage` and
+`run.usage`. `hub.usage` is shared overhead recorded since this collector was enabled, not a
+subtotal to add to every run.
+
+The SQLite `usage_events` ledger retains event identities, native counter metadata, model, source,
+attribution and price assumptions; `usage_cursors` checkpoints bounded transcript reads. Claude
+assistant message IDs reconcile streamed updates. All-zero synthetic messages have zero cost.
+Codex cumulative counters become deltas; cached input and reasoning output remain subsets rather
+than being counted twice. Duplicate records and restarts do not add the same event again. Known inherited fork history is excluded;
+unknown baseline intervals, resets or skipped/unreadable data are not invented.
+
+Normalized totals: `input` (uncached), `cacheRead`, `cacheWrite`, `output`, `reasoning` (included
+in output), `total` (input + cacheRead + cacheWrite + output), `events`, `models`, `coverage`
+(complete for the observed transcript, partial, unavailable), `updatedAt`, and `estimatedCost`.
+Cost is USD at the installed model catalog's API rates, **not an actual subscription charge**.
+`null` means unavailable, including unknown model prices. `pricedCost` and `unpricedEvents`
+preserve known subtotals without presenting an incomplete price as a complete one. Codex deltas
+that match every counter in `last_token_usage` carry that request as `requestUsage`, allowing its
+input size to select the catalog tier. Deltas spanning multiple requests or lacking matching request counters keep tiered cost unavailable. Historical records
+without a model stay unknown instead of being labelled with the session's current model.
+
+Collection reads at most 8 MiB per session per pass, with a bounded session batch every three
+seconds. Active-session priority rotates independently of historical backfill; updates touch only
+active runs. Finished-run usage is refreshed when read, without repeated run events. It never
+starts/resumes an agent or estimates tokens from message lengths. Backfill uses available provider
+transcript files; catalog-only chats without files have unavailable usage.
+The collector retains already recorded totals if a source later disappears. Run portions use
+binding timestamp windows, prefer a child's interval over its comparison parent's, and are marked
+partial because a request may cross a binding boundary. Direct session lifetime includes work outside
+runs but excludes Claude subagent files and Codex helper threads. `scope: "direct-session"` and
+`scopeLabel` expose this limit; complete coverage means the observed direct transcript, not a
+rollup of delegated work. Shared hub calls are stored separately with their purpose; attribution
+of shared summarizer overhead to individual runs is not yet implemented.

@@ -116,14 +116,14 @@ test('migration 8 upgrades a version-7 database in place: the drafts table appea
   try {
     db.exec('PRAGMA journal_mode = WAL;');
     for (let i = 0; i < 7; i += 1) { db.exec('BEGIN'); db.exec(MIGRATION_SQL[i]); db.exec(`PRAGMA user_version = ${i + 1}`); db.exec('COMMIT'); }
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 7); assert.equal(SCHEMA_VERSION, 10);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 7); assert.ok(SCHEMA_VERSION >= 8);
     db.prepare('INSERT INTO runs (id, flow_id, status, created_at, ended_at, deleted_at, flow_snapshot, data) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)').run('old1', 'implement-review', 'done', 1700000000000, 1700000001000, JSON.stringify({ id: 'implement-review', name: 'x', roles: { a: {} }, steps: [{ id: 's', role: 'a', terminal: true }] }), JSON.stringify({ id: 'old1', flowId: 'implement-review', status: 'done', bindings: {}, history: [], params: {} }));
   } finally { db.close(); }
   const H = await startHub({ home });
   try {
     const after = new DatabaseSync(file);
     try {
-      assert.equal(after.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION, 'every later migration ran too');
+      assert.equal(after.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
       const cols = after.prepare('PRAGMA table_info(review_drafts)').all().map((c) => [c.name, c.pk > 0]);
       assert.deepEqual(cols, [['run_id', true], ['key', true], ['rev', false], ['data', false], ['client', false], ['updated_at', false]]);
       assert.equal(after.prepare('SELECT count(*) AS n FROM runs WHERE id = ?').get('old1').n, 1, 'the old row is intact');

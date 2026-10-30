@@ -90,17 +90,17 @@ test('agent operations revalidate a principal captured before the owner revoked 
   assert.equal(db.task('task-fixture').state, 'open');
 });
 
-test('migration 10 preserves version-9 delivery data and separates owner drops from consumption', t => {
+test('migration 11 preserves version-10 delivery data and separates owner drops from consumption', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-identity-upgrade-'));
   const file = path.join(root, 'state.db');
   fs.writeFileSync(path.join(root, 'inventory.json'), JSON.stringify({ task: 'agent-identity-upgrade', root, paths: ['state.db', 'state.db-wal', 'state.db-shm'], processes: [], cleanup: 'Close this fixture database and remove this exact root.', liveHubUsed: false }));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const old = new DatabaseSync(file);
-  const text = 'A persisted version-9 result';
+  const text = 'A persisted version-10 result';
   try {
     old.exec('PRAGMA foreign_keys = OFF; BEGIN');
-    for (let i = 0; i < 9; i++) old.exec(MIGRATION_SQL[i]);
-    old.exec('PRAGMA user_version = 9; COMMIT; PRAGMA foreign_keys = ON');
+    for (let i = 0; i < 10; i++) old.exec(MIGRATION_SQL[i]);
+    old.exec('PRAGMA user_version = 10; COMMIT; PRAGMA foreign_keys = ON');
     old.exec('BEGIN');
     for (const id of ['a', 'b']) old.prepare('INSERT INTO agents (id,runtime,role,owner_id,cwd,label,state,created_at,data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, 'claude', 'coordinator', 'owner', root, id, 'registered', 1, '{}');
     old.prepare('INSERT INTO agent_deliveries (id,to_agent_id,from_agent_id,kind,text,text_hash,accepted_at,attempts) VALUES (?,?,?,?,?,?,?,?)').run('d-old', 'a', 'b', 'message', text, crypto.createHash('sha256').update(text).digest('hex'), 5, '[]');
@@ -112,7 +112,7 @@ test('migration 10 preserves version-9 delivery data and separates owner drops f
   const db = new Db(file);
   try {
     assert.equal(db.db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
-    assert.ok(SCHEMA_VERSION >= 10);
+    assert.ok(SCHEMA_VERSION >= 11);
     assert.equal(db.delivery('d-old').text, text);
     assert.equal(db.delivery('d-old').acceptedAt, 5);
     assert.equal(db.delivery('d-old').droppedAt, null);

@@ -87,6 +87,16 @@ export function openSendTo(targetId = null) {
   openDialog({ type: 'send-to', title: 'Send to a session', form: { target, text: '', q: '' } });
 }
 
+function comparisonWorkers(f) {
+  const n = Math.max(2, Math.min(12, Math.floor(Number(f.workerCount) || 2)));
+  return Array.from({ length: n }, (_, i) => ({ label: `Option ${i + 1}`, instructions: f.workerNotes?.[`worker${i + 1}`] || '' }));
+}
+function setupFlow(flow, f) {
+  if (!flow?.comparison) return flow;
+  const roles = { coordinator: flow.roles.coordinator };
+  comparisonWorkers(f).forEach((w, i) => { roles[`worker${i + 1}`] = { label: w.label, hint: 'Independent alternative' }; });
+  return { ...flow, roles };
+}
 function defaultParams(flow) {
   const out = {};
   for (const [k, p] of Object.entries(F.obj(flow?.params))) {
@@ -118,7 +128,7 @@ export function openStartRun(flowId = null) {
     title: 'Start a run',
     // Every role defaults to a fresh session the hub launches; "existing" binds a live or inactive session instead.
     // ws: where the fresh roles work — the folder below (default), one new shared worktree, or one per role.
-    form: { flowId: flow?.id || '', bindings: {}, mode: {}, launch: {}, cwd, params: defaultParams(flow), hold: flow ? flow.hold === true : false, pickedFlow: !!flow, ws: { mode: 'folder', root: repoOf(cwd)?.root || st.repos[0]?.root || '', base: '', branch: '', suffix } },
+    form: { flowId: flow?.id || '', workerCount: 2, workerNotes: {}, bindings: {}, mode: {}, launch: {}, cwd, params: defaultParams(flow), hold: flow ? flow.hold === true : false, pickedFlow: !!flow, ws: { mode: flow?.comparison?.mode === 'implementation' ? 'role-worktrees' : 'folder', root: repoOf(cwd)?.root || st.repos[0]?.root || '', base: '', branch: '', suffix } },
   });
 }
 
@@ -327,7 +337,7 @@ function ensurePlan(d, flow) {
   clearTimeout(d.planTimer);
   d.planTimer = setTimeout(async () => {
     try {
-      const plan = await api('/api/runs/plan-workspace', { method: 'POST', body: { flowId: flow.id, roles, workspace: { mode: f.ws.mode, root: f.ws.root.trim(), base: f.ws.base.trim(), branch: f.ws.branch.trim(), suffix: f.ws.suffix } } });
+      const plan = await api('/api/runs/plan-workspace', { method: 'POST', body: { flowId: flow.id, roles, ...(flow.comparison ? { workers: comparisonWorkers(f) } : {}), workspace: { mode: f.ws.mode, root: f.ws.root.trim(), base: f.ws.base.trim(), branch: f.ws.branch.trim(), suffix: f.ws.suffix } } });
       if (d.planKey === key) { d.plan = plan; d.planError = null; }
     } catch (err) { if (d.planKey === key) { d.plan = null; d.planError = err.message; } }
     if (d.planKey === key) d.planLoading = false;
@@ -414,7 +424,7 @@ function runCheck(flow, f) {
 
 function startRunDialog(d) {
   const f = d.form;
-  const flow = flowById(f.flowId);
+  const flow = setupFlow(flowById(f.flowId), f);
   const candidates = bindCandidates();
   const { errors, notes } = runCheck(flow, f);
   const flows = [...st.flows].sort((a, b) => Number(!!b.builtin) - Number(!!a.builtin) || String(a.name).localeCompare(String(b.name)));
@@ -431,6 +441,7 @@ function startRunDialog(d) {
   const body = html`${step1}
     ${workspaceStep(d, flow, anyFresh)}
     <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">3</span>Roles</h3>
+      ${flow.comparison ? field('Independent workers', html`<input class="input" id="worker-count" type="number" min="2" max="12" data-bind="ui.dialog.form.workerCount" data-rerender value="${f.workerCount || 2}">`, { id: 'worker-count', hint: 'Each receives the shared brief plus its own instructions.' }) : ''}
       <div class="role-setups">${roles.map(([r, def], i) => roleSetup(flow, f, r, def, candidates, i === 0 && f.pickedFlow, d))}</div>
       ${st.providers !== null && !providerList().some(launchable) ? html`<p class="dim">This hub cannot launch sessions (no claude or codex CLI on its PATH, or an older hub). Bind existing sessions instead.</p>` : ''}
     </section>
@@ -511,6 +522,7 @@ function roleSetup(flow, f, r, def, candidates, focus, d) {
   } else {
     const L = roleLaunch(f, flow, r);
     const p = providerById(L.provider);
+    const comparisonReadOnly = flow.comparison && (r === 'coordinator' || flow.comparison.mode === 'research');
     const cli = providerList().filter((x) => x.kind === 'cli');
     const desk = providerList().filter((x) => x.kind !== 'cli');
     const opt = (x) => html`<option value="${x.id}"${x.id === L.provider ? raw(' selected') : ''}>${x.label}${x.assisted ? ' — you press Send' : !x.available ? ' — not found' : ''}</option>`;
@@ -518,8 +530,9 @@ function roleSetup(flow, f, r, def, candidates, focus, d) {
     body = html`<div class="field-grid">
         ${field('Start with', html`<select id="${`rl-${r}-provider`}" class="input" ${bindL('provider')} data-rerender${focus ? raw(' data-dialog-focus') : ''}><optgroup label="Launched by the hub (automatic)">${cli.map(opt)}</optgroup>${desk.length ? html`<optgroup label="Desktop apps (assisted)">${desk.map(opt)}</optgroup>` : ''}</select>`, { id: `rl-${r}-provider` })}
         ${p?.assisted ? html`<div class="field"><span class="field-label">Model</span><p class="field-hint">Chosen in the app: desktop sessions keep their own model setting.</p></div>` : modelPicker({ id: `rl-${r}-model`, agent: p?.agent || 'claude', bind: `ui.dialog.form.launch.${r}.models.${L.provider}`, state: L.models })}
-        ${p?.agent === 'codex' && !p.assisted ? field('Sandbox', html`<select id="${`rl-${r}-sandbox`}" class="input" ${bindL('sandbox')}>${[['', `default (${p.defaultSandbox && p.defaultSandbox === p.configuredSandbox ? `${p.configuredSandbox}, from your config` : p.defaultSandbox || 'workspace-write'})`], ['workspace-write', 'workspace-write'], ['read-only', 'read-only (cannot edit)']].map(([v, t]) => html`<option value="${v}"${L.sandbox === v ? raw(' selected') : ''}>${t}</option>`)}</select>`, { id: `rl-${r}-sandbox`, hint: 'Never danger-full-access; approvals are not bypassed.' }) : ''}
-        ${p?.agent === 'claude' && !p.assisted ? field('Permission mode', html`<select id="${`rl-${r}-perm`}" class="input" ${bindL('permissionMode')}>${[['', 'auto (default)'], ['acceptEdits', 'acceptEdits'], ['plan', 'plan (read-only)'], ['dontAsk', 'dontAsk'], ['manual', 'manual']].map(([v, t]) => html`<option value="${v}"${L.permissionMode === v ? raw(' selected') : ''}>${t}</option>`)}</select>`, { id: `rl-${r}-perm`, hint: 'auto: Claude\'s safety classifier approves routine commands such as tests. acceptEdits: file edits only, other commands are denied. Never bypassPermissions.' }) : ''}
+        ${p?.agent === 'codex' && !p.assisted && !comparisonReadOnly ? field('Sandbox', html`<select id="${`rl-${r}-sandbox`}" class="input" ${bindL('sandbox')}>${[['', `default (${p.defaultSandbox && p.defaultSandbox === p.configuredSandbox ? `${p.configuredSandbox}, from your config` : p.defaultSandbox || 'workspace-write'})`], ['workspace-write', 'workspace-write'], ['read-only', 'read-only (cannot edit)']].map(([v, t]) => html`<option value="${v}"${L.sandbox === v ? raw(' selected') : ''}>${t}</option>`)}</select>`, { id: `rl-${r}-sandbox`, hint: 'Never danger-full-access; approvals are not bypassed.' }) : ''}
+        ${p?.agent === 'claude' && !p.assisted && !comparisonReadOnly ? field('Permission mode', html`<select id="${`rl-${r}-perm`}" class="input" ${bindL('permissionMode')}>${[['', 'auto (default)'], ['acceptEdits', 'acceptEdits'], ['plan', 'plan (read-only)'], ['dontAsk', 'dontAsk'], ['manual', 'manual']].map(([v, t]) => html`<option value="${v}"${L.permissionMode === v ? raw(' selected') : ''}>${t}</option>`)}</select>`, { id: `rl-${r}-perm`, hint: 'auto: Claude\'s safety classifier approves routine commands such as tests. acceptEdits: file edits only, other commands are denied. Never bypassPermissions.' }) : ''}
+        ${comparisonReadOnly && !p?.assisted ? html`<div class="field"><span class="field-label">Permissions</span><p class="field-hint">${p?.agent === 'codex' ? 'read-only sandbox' : 'plan (read-only)'} — this role prepares or compares results.</p></div>` : ''}
         ${f.ws?.mode === 'folder' || !f.ws ? field('Working directory', html`<input id="${`rl-${r}-cwd`}" class="input mono" type="text" list="rw-cwd-list" ${bindL('cwd')} data-rerender value="${L.cwdOverride}" placeholder="${f.cwd || 'same as above'}" autocomplete="off" spellcheck="false">`, { id: `rl-${r}-cwd`, hint: 'Optional override for this role.', wide: true })
           : html`<div class="field field-wide"><span class="field-label">Working directory</span><p class="mono ws-role-path">${(() => { const t = F.arr(d?.plan?.trees).find((x) => F.arr(x.roles).includes(r)); return t ? html`<span title="${t.path}">${F.shortPath(t.path)}</span> <span class="dim">(new worktree, branch ${t.branch})</span>` : html`<span class="dim">the new worktree (see Workspace)</span>`; })()}</p></div>`}
       </div>
@@ -530,12 +543,13 @@ function roleSetup(flow, f, r, def, candidates, focus, d) {
     <div class="role-setup-head"><span class="strong">${label}</span>${def?.hint ? html`<span class="dim">${def.hint}</span>` : ''}<span class="grow"></span>
       <div class="seg seg-sm" role="radiogroup" aria-label="${`How to fill the ${label} role`}">${seg('fresh', 'Fresh session')}${seg('existing', 'Existing session')}</div></div>
     ${body}
+    ${flow.comparison && r !== 'coordinator' ? field('Custom instructions', html`<textarea class="input" id="${`instructions-${r}`}" rows="3" data-bind="${`ui.dialog.form.workerNotes.${r}`}">${f.workerNotes?.[r] || ''}</textarea>`, { id: `instructions-${r}`, hint: 'Optional direction or constraints for this alternative.' }) : ''}
   </div>`;
 }
 
 async function submitStartRun(d) {
   const f = d.form;
-  const flow = flowById(f.flowId);
+  const flow = setupFlow(flowById(f.flowId), f);
   const { errors } = runCheck(flow, f);
   if (errors.length) throw new Error(errors[0]);
   const params = {};
@@ -554,9 +568,10 @@ async function submitStartRun(d) {
     if (providerById(L.provider)?.assisted) continue;
     if (L.model) launch[r].model = L.model;
     if (L.sandbox) launch[r].sandbox = L.sandbox;
-    if (L.permissionMode) launch[r].permissionMode = L.permissionMode;
+    if (flow.comparison && (r === 'coordinator' || flow.comparison.mode === 'research')) { if (providerById(L.provider)?.agent === 'codex') launch[r].sandbox = 'read-only'; else launch[r].permissionMode = 'plan'; }
+    if (L.permissionMode && !(flow.comparison && (r === 'coordinator' || flow.comparison.mode === 'research'))) launch[r].permissionMode = L.permissionMode;
   }
-  const body = { flowId: flow.id, bindings, params, hold: !!f.hold };
+  const body = { flowId: flow.id, bindings, params, hold: !!f.hold, ...(flow.comparison ? { workers: comparisonWorkers(f) } : {}) };
   if (f.artifacts === 'mcp') body.artifacts = 'mcp';
   if (Object.keys(launch).length) body.launch = launch;
   // The previewed commit goes along: the hub refuses the start if the base moved since the preview.
@@ -699,6 +714,7 @@ export const dialogActions = {
     d.form.flowId = flow.id;
     d.form.params = defaultParams(flow);
     d.form.hold = flow.hold === true;
+    if (flow.comparison?.mode === 'implementation') d.form.ws.mode = 'role-worktrees';
     const keep = {};
     for (const r of Object.keys(F.obj(flow.roles))) if (d.form.bindings[r]) keep[r] = d.form.bindings[r];
     d.form.bindings = keep;

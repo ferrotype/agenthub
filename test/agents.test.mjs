@@ -2,7 +2,7 @@
 // launches (test/fake-agent.mjs behind wrapper scripts on PATH) and labels, messages both ways with their three
 // delivery states, exactly-once completion and acknowledgement, attempt-bound identity, supersede and relaunch,
 // the bridge's agent tools over stdio, hub-owned resume across hub crashes (the restart matrix of the resume
-// experiment), the Codex thread id learned from a log, and migration 9.
+// experiment), the Codex thread id learned from a log, and migration 10.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -386,7 +386,7 @@ test('agents: a Codex worker that dies before any hook gets its thread id from i
   } finally { await H.stop(); }
 });
 
-test('migration 9 upgrades a version-8 database in place: the agent tables appear, enrollments and handles are rebuilt row for row with the probe still pointing at its handle', async () => {
+test('migration 10 upgrades a version-8 database in place: the agent tables appear, enrollments and handles are rebuilt row for row with the probe still pointing at its handle', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-agents-upgrade-'));
   const hubHome = path.join(home, 'hub'); fs.mkdirSync(hubHome, { recursive: true });
   const file = path.join(hubHome, 'state.db');
@@ -396,7 +396,7 @@ test('migration 9 upgrades a version-8 database in place: the agent tables appea
   try {
     db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
     for (let i = 0; i < 8; i += 1) { db.exec('BEGIN'); db.exec(MIGRATION_SQL[i]); db.exec(`PRAGMA user_version = ${i + 1}`); db.exec('COMMIT'); }
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 8); assert.ok(SCHEMA_VERSION >= 9);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 8); assert.ok(SCHEMA_VERSION >= 10);
     db.prepare('INSERT INTO runs (id, flow_id, status, created_at, ended_at, deleted_at, flow_snapshot, data) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)').run('old1', 'implement-review', 'done', 1700000000000, 1700000001000, JSON.stringify({ id: 'implement-review', name: 'x', roles: { a: {} }, steps: [{ id: 's', role: 'a', terminal: true }] }), JSON.stringify({ id: 'old1', flowId: 'implement-review', status: 'done', bindings: {}, history: [], params: {} }));
     db.prepare(`INSERT INTO enrollments (${Object.keys(en).join(', ')}) VALUES (${Object.keys(en).map(() => '?').join(', ')})`).run(...Object.values(en));
     db.prepare(`INSERT INTO role_handles (${Object.keys(h).join(', ')}) VALUES (${Object.keys(h).map(() => '?').join(', ')})`).run(...Object.values(h));

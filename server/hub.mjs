@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { Usage } from './usage.mjs';
+import { expandComparison } from './comparisons.mjs';
 /**
  * agenthub — local coordination server for Claude Code and Codex CLI sessions (v2).
  *
@@ -143,6 +145,12 @@ class Hub {
     for (const x of Object.values(this.sessions)) if (x.agent === 'codex' && x.transcriptPath) { try { this.applyRolloutMeta(x); } catch { /* header unreadable */ } }
     this.startedAt = now();
     this.llm = new LLM({ log: (t) => this.log(t) });
+    this.usage = new Usage(this, { rates: (agent, model) => {
+      const m = model && this.llm.models?.getModel(agent === 'claude' ? 'anthropic' : 'openai', model);
+      const cost = m?.cost;
+      return cost && typeof cost.input === 'number' ? { ...cost, source: '@earendil-works/pi-ai installed model catalog' } : null;
+    } });
+    this.llm.recordUsage = event => this.usage.hubCall(event);
     this.brain = new Brain(this, this.llm);
     this.summaries = new MessageSummaries(this, this.llm);
     this.taskSummaries = new TaskSummaries(this, this.llm);
@@ -325,7 +333,7 @@ class Hub {
     // Every run this session took part in (ended ones too), from run_sessions; live status from memory.
     const runs = (this.db.sessionRunsMap().get(s.id) || []).map((x) => ({ ...x, status: this.runs[x.runId]?.status || x.status }));
     return {
-      ...rest,
+      ...rest, usage: this.usage.session(s.id),
       launchWorkspace: this.flows.workspaceStatus(this.runs[s.runId || s.launch?.runId] || { launch: {} }, s.id),
       status, waitingFor,
       repoKey: s.mainRoot || s.repoRoot || null, // canonical repository identity (the main checkout), never a basename
@@ -1035,7 +1043,7 @@ class Hub {
   stateView() {
     const sessions = Object.values(this.sessions).filter((s) => !s.helper && !s.codexArchived).map((s) => this.publicSession(s)).sort((a, b) => (b.lastEventAt || 0) - (a.lastEventAt || 0));
     return {
-      hub: { version: VERSION, startedAt: this.startedAt, home: HOME, archivePending: this.archiveQueue.length, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], liveStreams: this.sse.size, hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status(), mcp: { configured: this.mcp.configured(), fingerprint: this.mcp.credential.fingerprint(), file: this.mcp.credential.file }, evidence: this.snapshots.status() },
+      hub: { usage: this.usage.session('hub'), version: VERSION, startedAt: this.startedAt, home: HOME, archivePending: this.archiveQueue.length, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], liveStreams: this.sse.size, hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status(), mcp: { configured: this.mcp.configured(), fingerprint: this.mcp.credential.fingerprint(), file: this.mcp.credential.file }, evidence: this.snapshots.status() },
       sessions,
       runs: Object.values(this.runs).map((r) => this.flows.publicRun(r)).sort((a, b) => b.createdAt - a.createdAt),
       agents: this.agents.list().map((a) => this.agents.publicAgent(a)).sort((a, b) => b.createdAt - a.createdAt),
@@ -1257,6 +1265,22 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { summary });
     }
 
+    if ((m = p.match(/^\/api\/sessions\/([^/]+)\/usage$/)) && req.method === 'GET') {
+      const sid = decodeURIComponent(m[1]); const s = hub.sessions[sid];
+      if (!s && !hub.usage.rows(sid).length) return send(res, 404, { error: 'unknown session' });
+      if (s) hub.usage.collect(s);
+      return send(res, 200, hub.usage.session(sid));
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/usage$/)) && req.method === 'GET') {
+      const run = hub.flows.run(m[1]); if (!run) return send(res, 404, { error: 'unknown run' });
+      for (const sid of Object.values(run.bindings)) if (hub.sessions[sid]) hub.usage.collect(hub.sessions[sid]);
+      return send(res, 200, hub.usage.run(run));
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/comparison\/(choose|retry)$/)) && req.method === 'POST') {
+      const run = hub.flows.run(m[1]); if (!run) return send(res, 404, { error: 'unknown run' });
+      await hub.flows.comparisons[m[2]](run, await json(req));
+      return send(res, 200, hub.flows.publicRun(run));
+    }
     // ---- flows / runs
     if (p === '/api/flows' && req.method === 'GET') return send(res, 200, hub.flows.list());
     if ((m = p.match(/^\/api\/flows\/([\w-]+)$/))) {
@@ -1274,7 +1298,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/runs/plan-workspace' && req.method === 'POST') {
       const body = await json(req);
-      const flow = hub.flows.get(body.flowId);
+      let flow = hub.flows.get(body.flowId);
+      if (flow?.comparison) flow = expandComparison(flow, body.workers);
       if (!flow) return send(res, 404, { error: 'unknown flow' });
       const roles = Array.isArray(body.roles) ? body.roles.filter((r) => typeof r === 'string' && Object.hasOwn(flow.roles, r)) : Object.keys(flow.roles);
       return send(res, 200, (await hub.flows.planWorkspace(flow, body.workspace, roles)) || { mode: 'folder', errors: [], trees: [] });
@@ -1549,6 +1574,7 @@ process.on('uncaughtException', (err) => { hub.log(`uncaught exception: ${err?.s
 server.listen(PORT, HOST, async () => {
   hub.log(`agenthub ${VERSION} listening on http://${HOST}:${PORT} (state in ${path.join(HOME, 'state.db')})`);
   hub.reportStartup();
+  setInterval(() => { hub.usage.tick(); for (const r of Object.values(hub.runs)) if (r.flow.comparison) hub.flows.comparisons.reconcile(r); }, 3000).unref();
   hub.syncCodexThreads(); // first: it records catalog names, which the registry pass then keeps
   setInterval(() => hub.syncCodexThreads(), 30_000).unref();
   hub.syncRegistry();

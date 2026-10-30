@@ -37,6 +37,18 @@ implementer / reviewer loops between two sessions across the two tools.
   `implement-review` (implementer / reviewer until approved, optional `gh pr review`), `ping-pong`
   (roles alternate every turn), `relay`, `review-only`. Roles can be swapped mid-run; a run can be
   advanced to any step by hand.
+* **Parallel alternatives.** `parallel-research` and `parallel-implementation` use one coordinator
+  and 2–12 independent workers. Choose models and existing or fresh sessions per role, provide
+  optional instructions for each worker, and let the coordinator prepare a shared brief. Worker
+  runs execute concurrently, then the coordinator compares their results and the run waits for
+  your choice. Implementation defaults to one worktree per role; workers cannot share an editing
+  folder. Selecting an alternative records your decision and keeps its files; it does not merge.
+* **Session usage.** Session lists and conversations show reported token consumption and estimated
+  API cost when a model price is known. A run's **Usage** tab separates this run's portion from
+  session lifetime totals and shared Hub overhead. Collection is incremental and durable in SQLite;
+  cached and reasoning tokens are not added twice. Missing transcripts/prices stay unavailable.
+  Run attribution currently uses binding time windows and is labelled partial; estimates are not
+  subscription charges. See [usage details and limits](docs/api.md#usage-accounting).
 * **Structured artifacts.** Plans, reviews and designs are JSON blocks that follow a schema
   (`flows/schemas/plan.v1.json`, `review.v1.json`, `design.v1.json`); the prompt carries the
   format guide (`flows/blueprints/*.md`, injected as `{{blueprint.plan}}` …). A `schema` check

@@ -175,6 +175,7 @@ export class LLM {
         messages: [{ role: 'user', content: prompt, timestamp: Date.now() }],
       }, { reasoning, signal: controller.signal });
       const u = res.usage || {};
+      try { this.recordUsage?.({ model: this.modelSpec, purpose, usage: u }); } catch (err) { this.log(`usage: ${err.message}`); }
       this.stats.inputTokens += u.input || 0; this.stats.outputTokens += u.output || 0; this.stats.cost += u.cost?.total || 0;
       by.inputTokens += u.input || 0; by.outputTokens += u.output || 0;
       if (res.stopReason === 'error') throw new Error(res.errorMessage || 'model error');

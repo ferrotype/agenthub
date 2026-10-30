@@ -113,6 +113,12 @@ const MIGRATIONS = [
   `CREATE TABLE review_drafts (
      run_id TEXT NOT NULL REFERENCES runs(id), key TEXT NOT NULL, rev INTEGER NOT NULL, data TEXT NOT NULL, client TEXT, updated_at INTEGER NOT NULL,
      PRIMARY KEY (run_id, key));`,
+  // 9: provider-reported usage and durable incremental transcript cursors.
+  `CREATE TABLE usage_events (
+     session_id TEXT NOT NULL, event_key TEXT NOT NULL, ts INTEGER, model TEXT, run_id TEXT, role TEXT, data TEXT NOT NULL,
+     PRIMARY KEY(session_id, event_key));
+   CREATE INDEX usage_events_run ON usage_events(run_id);
+   CREATE TABLE usage_cursors (session_id TEXT NOT NULL, file TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(session_id,file));`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const MIGRATION_SQL = MIGRATIONS; // read by the upgrade tests, which build older databases from the first migrations

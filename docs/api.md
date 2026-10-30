@@ -447,3 +447,76 @@ If input is already queued when a role finishes its turn, the Stop hook delivers
 the same step. Checks and routing wait for the role's next response. This includes notes sent through either the
 run-role or session composer, so the reviewer does not start while the implementer is still addressing an owner
 note. The earlier response remains in the message archive.
+
+
+### Parallel alternatives
+
+`parallel-research` and `parallel-implementation` are comparison flows. Their saved definition
+has `comparison: { mode: "research" | "implementation" }` and a coordinator role. Starting one
+also requires `workers: [{ label?, instructions? }, ...]` (2–12 workers, at most 20,000 characters
+of extra instructions each). The server expands `worker1`, `worker2`, etc. into the immutable run
+snapshot. Bind or launch every expanded role using the ordinary `bindings` / `launch` fields.
+Workspace previews accept the same `workers` list. The UI retains each worker's model, provider,
+custom instructions and existing-session choice when changing the worker count.
+
+Stages: `brief` (coordinator), `workers` (parallel child runs), `compare` (coordinator), `choice`
+(owner pause), `done`. The coordinator's brief is sent verbatim with the original task and the
+worker's own instructions. Results are not relayed between workers. Each child is an ordinary run
+with `parentRunId` and `parentRole`, its own executions, checks, messages and MCP enrollment.
+Children are grouped under the parent in the run UI. Successful and failed results are presented
+separately. The coordinator gets all results and check outcomes after every child settles.
+Implementation children run the configured/auto-detected tests and get up to two repair turns
+before returning a failed result. Research instructions request read-only investigation; fresh
+CLI researcher and coordinator roles use read-only/plan mode in the setup UI. Bound desktop
+sessions retain their own permissions and model settings.
+
+Independent implementation workers must have separate non-overlapping folders. The UI defaults
+to worktree per role, using one resolved base commit for all fresh roles. Existing sessions keep
+their folders; their starting revisions are not changed or assumed identical. As with other flows,
+all initial role launches must register before work begins; an initial launch failure stops startup.
+
+`POST /api/runs/:id/comparison/choose { role: "worker2" }` records an owner's choice, only from a
+successfully completed alternative with a result, and ends the parent. It never merges files.
+`POST /api/runs/:id/comparison/retry { role }` retries a stopped/failed worker during the worker
+phase or after the report, retaining completed peers. It sends a new assignment to the same
+session: inactive sessions must be resumed, as with other existing-session runs. The report is
+regenerated after the retry. Stopping the parent stops active children and processes the parent
+launched; it does not kill external desktop sessions. Stop a child to cancel that alternative.
+Generic role swaps and manual advances are refused for comparison parents.
+
+A restart keeps the child identities and completed results and does not launch duplicate workers.
+`run.comparison` exposes each worker's run/session id, state, final result and check outcomes, plus
+the report and selected role. Parent bindings overlap child bindings intentionally; accounting
+attributes each usage event once, to the child where its interval applies.
+
+### Usage accounting
+
+`GET /api/sessions/:id/usage` returns session lifetime totals. `GET /api/runs/:id/usage` returns
+run totals and per-role/session rows with both attributed and lifetime totals. The same data is
+included as `session.usage` and `run.usage`. `hub.usage` is shared overhead recorded since this
+collector was enabled, not a subtotal to add to every run.
+
+The SQLite `usage_events` ledger retains event identities, native counter metadata, model, source,
+attribution and price assumptions; `usage_cursors` checkpoints bounded transcript reads. Claude
+assistant message IDs reconcile streamed updates. Codex cumulative counters become deltas;
+cached input and reasoning output remain subsets rather than being counted twice. Duplicate
+records and restarts do not add the same event again. Known inherited fork history is excluded;
+unknown baseline intervals, resets or skipped/unreadable data are not invented.
+
+Normalized totals: `input` (uncached), `cacheRead`, `cacheWrite`, `output`, `reasoning` (included
+in output), `total` (input + cacheRead + cacheWrite + output), `events`, `models`, `coverage`
+(complete for the observed transcript, partial, unavailable), `updatedAt`, and `estimatedCost`.
+Cost is USD at the installed model catalog's API rates, **not an actual subscription charge**.
+`null` means unavailable, including unknown model prices. `pricedCost` and `unpricedEvents`
+preserve known subtotals without presenting an incomplete price as a complete one. Codex deltas
+that might span requests do not use tiered pricing assumptions. Historical records without a
+model stay unknown instead of being labelled with the session's current model.
+
+Collection reads at most 8 MiB per session per pass, with a bounded session batch every three
+seconds. It never starts/resumes an agent or estimates tokens from message lengths. Backfill uses
+available provider transcript files; catalog-only chats without files have unavailable usage.
+The collector retains already recorded totals if a source later disappears. Run portions use
+binding timestamp windows, prefer a child's interval over its comparison parent's, and are marked
+partial because a request may cross a binding boundary. Session lifetime includes work outside
+runs. Shared hub calls are stored separately with their purpose; request-to-run attribution of
+shared summarizer overhead is not yet implemented.

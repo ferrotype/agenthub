@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { SCHEMA_VERSION } from '../server/db.mjs';
 import { startHub, sleep } from './helpers.mjs';
 
 const tmpHome = (tag) => fs.mkdtempSync(path.join(os.tmpdir(), `agenthub-${tag}-`));
@@ -74,7 +75,7 @@ test('state.json is imported once into SQLite, kept as a backup, never imported 
   } finally { await H.stop(); }
   const db = new DatabaseSync(path.join(hubDir, 'state.db'));
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 8, 'schema version recorded (migrations 1-8)');
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION, 'current schema version recorded');
     assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
     assert.throws(() => db.prepare("UPDATE runs SET flow_snapshot = '{}' WHERE id = 'r1'").run(), /immutable/);
   } finally { db.close(); }

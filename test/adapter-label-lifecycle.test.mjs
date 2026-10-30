@@ -25,6 +25,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const root = process.env.AGENTHUB_LABEL_FIXTURE;
 const mode = process.env.AGENTHUB_LABEL_MODE;
+if (mode === 'timeout-slow-start') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 900);
 process.on('SIGTERM', () => fs.writeFileSync(path.join(root, 'term-received'), 'SIGTERM'));
 fs.writeFileSync(path.join(root, 'helper-pid.json'), JSON.stringify({ pid: process.pid }));
 setInterval(() => {}, 1000);
@@ -42,7 +43,7 @@ process.stdin.on('data', chunk => {
   let i;
   while ((i = buf.indexOf('\\n')) >= 0) {
     const message = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
-    if (mode === 'timeout') continue;
+    if (mode.startsWith('timeout')) continue;
     if (message.id === 1) send({ id: 1, result: {} });
     else if (message.id === 2) {
       send(mode === 'rpc-error' ? { id: 2, error: { code: -32000, message: 'fixture rejected label' } } : { id: 2, result: {} });
@@ -73,15 +74,17 @@ async function boundedCall(options) {
   try {
     return await Promise.race([
       codexSetThreadName('fixture-thread', 'fixture label', options),
-      new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('label helper did not finish within 5 seconds')), 5000); }),
+      new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('label helper did not finish within 15 seconds')), 15000); }),
     ]);
   } finally { clearTimeout(timeout); }
 }
 
-for (const mode of ['success', 'rpc-error', 'timeout', 'stdin-error']) {
+for (const mode of ['success', 'rpc-error', 'timeout', 'timeout-slow-start', 'stdin-error']) {
   test(`Codex label helper ${mode}: resolves only after a TERM-resistant child exits`, async t => {
     const f = fixture(t, mode);
-    const result = await boundedCall({ timeoutMs: mode === 'timeout' ? 500 : 2000 });
+    // Includes process startup: allow scheduling headroom during the full suite.
+    // The slow-start case reproduces startup exceeding the former 500 ms budget.
+    const result = await boundedCall({ timeoutMs: 5000 });
     assert.ok(f.pid(), 'helper records its owned PID');
     assert.equal(alive(f.pid()), false, 'no helper may remain when the retry scheduler is released');
     assert.equal(fs.readFileSync(f.termFile, 'utf8'), 'SIGTERM', 'helper ignored the first termination signal');
@@ -89,7 +92,7 @@ for (const mode of ['success', 'rpc-error', 'timeout', 'stdin-error']) {
     else {
       assert.equal(result.ok, false);
       if (mode === 'rpc-error') assert.deepEqual(JSON.parse(result.error), { code: -32000, message: 'fixture rejected label' });
-      else if (mode === 'timeout') assert.match(result.error, /app-server did not answer within/);
+      else if (mode.startsWith('timeout')) assert.match(result.error, /app-server did not answer within/);
       else assert.match(result.error, /app-server stdin:.*(?:EPIPE|closed|destroyed)/i);
     }
   });

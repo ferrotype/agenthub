@@ -61,6 +61,8 @@ export class Agents {
     this.startProcess = start; this.terminationWaitMs = terminationWaitMs;
     this.ownedProcesses = new Map(); // attempts spawned in this hub process, even when ps is unavailable
     this.agents = new Map(this.db.agents().map((a) => [a.id, a])); // the records, written through on every change
+    this.sessionAgents = new Map(); this.indexedSessions = new Map();
+    for (const a of this.agents.values()) this.indexSession(a);
     this.reconciling = false;
     this.dispatching = new Map(); // one transport operation per durable delivery, including reconcile retries
     this.labelThread = labelThread; this.labelAttempts = labelAttempts; this.labelBackoffMs = labelBackoffMs; this.labelPendingMs = labelPendingMs;
@@ -82,7 +84,19 @@ export class Agents {
   /** Two agents are related through a task: a coordinator and the worker it delegated to. */
   related(a, otherId) { return !!otherId && otherId !== a.id && this.tasksOf(a).some((t) => (a.role === 'coordinator' ? t.workerId : t.coordinatorId) === otherId); }
   history(a, entry) { a.history = [...(a.history || []), { ts: now(), ...entry }].slice(-100); }
-  save(a) { this.db.saveAgent(a); }
+  save(a) { this.db.saveAgent(a); this.db.onCommit(() => this.indexSession(a)); }
+  indexSession(a) {
+    const previous = this.indexedSessions.get(a.id);
+    if (previous) {
+      const ids = this.sessionAgents.get(previous);
+      ids?.delete(a.id); if (!ids?.size) this.sessionAgents.delete(previous);
+      this.indexedSessions.delete(a.id);
+    }
+    if (a.sessionId && this.live(a)) {
+      if (!this.sessionAgents.has(a.sessionId)) this.sessionAgents.set(a.sessionId, new Set());
+      this.sessionAgents.get(a.sessionId).add(a.id); this.indexedSessions.set(a.id, a.sessionId);
+    }
+  }
   emit(a) { this.hub.emit('agent', this.publicAgent(a)); }
   live(a) { return a.state !== 'ended' && a.state !== 'failed'; }
   /** Header authentication can precede an await while its body arrives; fence at the operation boundary too. */
@@ -222,6 +236,7 @@ export class Agents {
       });
       recorded = true;
       if (!active) throw new Error('agent stopped or attempt superseded before its prompt was released');
+      if (this.manualContinuationPending(a)) throw new Error('manual continuation observed before the managed prompt was released');
     };
     let p;
     try { p = await this.startProcess(cmd, { cwd: a.cwd, logDir: this.launchOpts.logDir, label: `agent-${a.id}-${attempt.kind}`, onSpawn: recordSpawn, onExit: (x) => this.onAttemptExit(attempt.id, x) }); }
@@ -234,13 +249,13 @@ export class Agents {
       throw fail(502, 'launch_failed', `could not start ${a.runtime}: ${err.message}`, { agentId: a.id });
     }
     this.ownedProcesses.set(attempt.id, p.pid); // also covers an injected launcher without onSpawn
-    if (!this.live(a) || a.attemptId !== attempt.id || ['exited', 'superseded'].includes(this.current(a)?.state)) {
+    if (!this.live(a) || a.attemptId !== attempt.id || ['exited', 'superseded'].includes(this.current(a)?.state) || this.manualContinuationPending(a)) {
       // Stop/supersede may win while the process is being created. Record the
       // late child so it stays owned, then terminate it without reviving the agent.
       this.db.tx(() => this.db.updateAttempt(attempt.id, { pid: p.pid, logFile: p.logFile, command: p.command, state: 'launching', startedAt: now() }));
       const stopped = await this.terminateAttempt(a, { ...attempt, pid: p.pid });
       if (stopped) {
-        this.db.tx(() => this.db.updateAttempt(attempt.id, { state: 'exited', exitedAt: now(), exit: { reason: 'agent stopped or attempt superseded during launch' } }));
+        this.db.tx(() => this.db.updateAttempt(attempt.id, { state: 'exited', exitedAt: now(), exit: { reason: 'agent stopped, attempt superseded or manual continuation observed during launch' } }));
         this.clearLaunchBlock(a, attempt, 'late process termination confirmed');
       }
       else this.blockLaunch(a, attempt, 'a process started after its agent was stopped or its attempt superseded, and termination could not be confirmed');
@@ -271,19 +286,19 @@ export class Agents {
 
   /** A missing launch receipt is not proof that no process started. Preserve the
    * reservation so a late hook can identify/adopt it, but never guess a relaunch. */
-  blockLaunch(a, x, why) {
-    if (a.recovery?.blocked && a.recovery.launchAttemptId === x.id) return;
+  blockLaunch(a, x, why, { cleanup = false } = {}) {
+    if (a.recovery?.blocked && a.recovery.launchAttemptId === x.id && !a.recovery.cleanupPending) return;
     const t = now();
-    a.recovery = { ...(a.recovery || { attempts: 0 }), blocked: true, blockedAt: t, reason: why, launchAttemptId: x.id };
+    a.recovery = { ...(a.recovery || { attempts: 0 }), blocked: true, blockedAt: t, reason: why, launchAttemptId: x.id, cleanupPending: false };
     this.db.tx(() => { this.history(a, { event: 'launch-blocked', note: `${x.id}: ${why}` }); this.save(a); });
-    this.hub.alert({ level: 'warn', sessionId: a.sessionId, title: `Agent ${a.id} (${a.label}) needs launch recovery`, detail: `${why}. No replacement process will be started until the existing launch is accounted for.`, key: `agent-recovery:${a.id}` });
+    this.hub.alert({ level: 'warn', sessionId: a.sessionId, title: `Agent ${a.id} (${a.label}) needs ${cleanup ? 'process cleanup' : 'launch recovery'}`, detail: `${why}. No replacement process will be started until the existing launch is accounted for.`, key: `agent-recovery:${a.id}` });
     this.log(`agent ${a.id}: launch blocked (${x.id}): ${why}`);
     this.emit(a);
   }
 
   clearLaunchBlock(a, x, why) {
     if (a.recovery?.launchAttemptId !== x.id) return;
-    a.recovery = { ...a.recovery, blocked: false, recoveredAt: now(), launchAttemptId: null, reason: null };
+    a.recovery = { ...a.recovery, blocked: false, recoveredAt: now(), launchAttemptId: null, reason: null, cleanupPending: false };
     this.db.tx(() => { this.history(a, { event: 'launch-resolved', note: `${x.id}: ${why}` }); this.save(a); });
     this.hub.resolveAlerts(al => al.key === `agent-recovery:${a.id}`, { by: why });
   }
@@ -305,6 +320,21 @@ export class Agents {
     if (!a) return null; // an ordinary session or a flow launch
     const current = this.current(a);
     const rejected = (code, message) => ({ code, error: `agent ${a.id}: ${message}` });
+    // Stopped enrollment must not fence ordinary use of its visible session.
+    // Identified managed hooks still pass through the stale-attempt fence below.
+    if (!identified && !this.live(a)) return null;
+    if (!lid && current && current.kind !== 'external') {
+      const pid = validPid(runtime === 'claude' ? input?.hub_env?.CLAUDE_PID : input?.hub_env?.PPID);
+      const event = input.hook_event_name?.toLowerCase();
+      if (event !== 'sessionend') this.noteManualContinuation(a, pid);
+      // No takeover while ownership is uncertain or the previous group exists,
+      // even if its persisted state already says exited/superseded.
+      const finished = ['exited', 'superseded'].includes(current.state);
+      if (!finished || (current.pid && (this.processAlive(current.pid) || groupAlive(current.pid)))) return rejected('attempt_superseded', 'managed process termination has not been confirmed');
+      if (!pid) return rejected('external_pid_invalid', 'manual continuation must identify its runtime pid');
+      if (!['sessionstart', 'userpromptsubmit'].includes(event)) return rejected('attempt_superseded', 'manual continuation must begin with SessionStart or UserPromptSubmit');
+      return null;
+    }
     // Hand-started coordinators have no agent launch id until the hub resumes them.
     if (!identified && current?.kind === 'external') {
       if (!this.live(a)) return null; // stopping enrollment does not stop the owner's ordinary session
@@ -340,6 +370,44 @@ export class Agents {
     if (a.runtime !== runtime) return rejected('runtime_mismatch', `expected ${a.runtime}, received ${runtime}`);
     if (a.sessionId && a.sessionId !== sid) return rejected('session_mismatch', `expected session ${a.sessionId}, received ${sid}`);
     return null;
+  }
+
+  noteManualContinuation(a, pid) {
+    const previous = a.manualContinuation || { pids: [] };
+    if ((pid && previous.pids.includes(pid)) || (!pid && previous.ambiguous)) return;
+    const pids = [...previous.pids, ...(pid ? [pid] : [])];
+    const updated = { ...a, manualContinuation: { pids: pids.slice(-32), ambiguous: !!previous.ambiguous || !pid || pids.length > 32 } };
+    this.db.tx(() => { this.save(updated); this.db.onCommit(() => Object.assign(a, updated)); });
+  }
+
+  manualContinuationPending(a) {
+    return !!a.manualContinuation && (a.manualContinuation.ambiguous || a.manualContinuation.pids.some(pid => this.processAlive(pid)));
+  }
+
+  /** Transfer a finished managed attempt back to a hand-started process. Its
+   * enrollment is queued for this hook, without pushing into a second runtime. */
+  adoptExternalSession(a, old, s, input) {
+    const pid = validPid(a.runtime === 'claude' ? input?.hub_env?.CLAUDE_PID : input?.hub_env?.PPID);
+    const t = this.clock();
+    const attempt = { id: `at${rnd(5)}`, agentId: a.id, kind: 'external', launchId: newLaunchId(), pid, state: 'registered', reservedAt: t, startedAt: t, registeredAt: t };
+    const updated = { ...a, attemptId: attempt.id, state: 'registered', history: [...(a.history || [])], liveness: null,
+      recovery: { attempts: 0 }, manualContinuation: null, enrollments: (a.enrollments || 0) + 1,
+      externalObservation: { attemptId: attempt.id, sessionId: s.id, pid, at: t, event: 'manual-continuation',
+        conflictingPids: (a.manualContinuation?.pids || []).filter(p => p !== pid), ambiguous: !!a.manualContinuation?.ambiguous } };
+    let en;
+    this.db.tx(() => {
+      this.db.insertAttempt(attempt);
+      this.hub.mcp.revokeAgent(a, 'session continued by hand');
+      en = this.hub.mcp.issueAgent(updated, attempt, { generation: updated.enrollments });
+      this.history(updated, { event: 'manual-continuation', note: `external attempt ${attempt.id} (pid ${pid}) replaces ${old.id}` });
+      this.save(updated); this.db.onCommit(() => Object.assign(a, updated));
+    });
+    this.hub.resolveAlerts(al => al.key === `agent-recovery:${a.id}`, { by: 'session continued by hand' });
+    this.clearExternalLivenessAlert(a, 'session continued by hand');
+    const text = agentEnrollmentText({ agent: a, token: en.token, expiresAt: en.expiresAt, task: a.role === 'worker' ? this.taskFor(a) : null });
+    const message = this.hub.addMessage(s, { kind: 'hub', direction: 'in', text, meta: { type: 'agent-enroll', agentId: a.id, attemptId: attempt.id } });
+    s.outbox.push({ id: message.id, text, type: 'agent-enroll', transport: 'outbox-next-prompt' });
+    s.agentId = a.id; this.hub.save(); this.emit(a);
   }
 
   externalObservation(a, attempt) {
@@ -412,7 +480,12 @@ export class Agents {
    * flow/managed launch registration still runs in its original order. */
   observeExternalSession(s, input) {
     const a = (s.agentId ? this.agent(s.agentId) : null) || this.agentOfSession(s.id);
-    if (!a || !this.live(a) || this.current(a)?.kind !== 'external') return false;
+    if (!a || !this.live(a)) return false;
+    const current = this.current(a);
+    if (current?.kind !== 'external') {
+      if (!current || input?.hub_env?.AGENTHUB_LAUNCH_ID || this.checkHook(s.agent, input)) return false;
+      this.adoptExternalSession(a, current, s, input);
+    }
     this.onHook(s, input);
     return true;
   }
@@ -459,7 +532,7 @@ export class Agents {
     return { agent: a, attempt };
   }
 
-  agentOfSession(sessionId) { for (const a of this.agents.values()) if (a.sessionId === sessionId && this.live(a)) return a; return null; }
+  agentOfSession(sessionId) { for (const id of this.sessionAgents.get(sessionId) || []) { const a = this.agent(id); if (a?.sessionId === sessionId && this.live(a)) return a; } return null; }
 
   /** Bounded, persisted retries, including ended workers' historical threads.
    * Label RPCs never hold up delivery reconciliation or request inference. */
@@ -505,8 +578,14 @@ export class Agents {
     // The leader can exit while a tool/subagent keeps the owned group alive.
     // Leave the attempt active until reconcile confirms group termination.
     if (x.pid && groupAlive(x.pid)) {
-      this.db.tx(() => this.db.updateAttempt(x.id, { exit: { code, signal, ms, tail } }));
-      this.blockLaunch(a, x, 'the runtime exited but its process group still has live children'); return;
+      const updated = { ...a, history: [...(a.history || [])],
+        recovery: { ...(a.recovery || { attempts: 0 }), blocked: true, launchAttemptId: x.id, cleanupPending: true, reason: 'waiting for owned process-group cleanup' } };
+      this.db.tx(() => {
+        this.db.updateAttempt(x.id, { exit: { code, signal, ms, tail } });
+        this.history(updated, { event: 'process-cleanup', note: `${x.id}: runtime exited; cleaning up remaining owned children` });
+        this.save(updated); this.db.onCommit(() => Object.assign(a, updated));
+      });
+      return; // routine cleanup is not a failed launch; warn only if it fails
     }
     this.settleExit(a, x, { code, signal, ms, tail });
   }
@@ -826,7 +905,7 @@ export class Agents {
         }
         if (x.state === 'reserved') { if (t - x.reservedAt > this.launchTimeoutMs) this.blockLaunch(a, x, `no durable process receipt arrived within ${Math.round(this.launchTimeoutMs / 1000)} s; the original launch outcome is unknown`); continue; }
         if (!this.attemptLive(a, x)) {
-          if (x.pid && groupAlive(x.pid) && !(await this.terminateAttempt(a, x))) { this.blockLaunch(a, x, 'the runtime exited but its process group could not be confirmed stopped'); continue; }
+          if (x.pid && groupAlive(x.pid) && !(await this.terminateAttempt(a, x))) { this.blockLaunch(a, x, 'the runtime exited but its process group could not be confirmed stopped', { cleanup: true }); continue; }
           this.settleExit(a, x, { ms: x.startedAt ? t - x.startedAt : 0, tail: x.logFile ? logTail(x.logFile) : '', reason: 'process not found', ...(x.exit || {}) }); continue;
         }
         if (x.state === 'launching' && x.startedAt && t - x.startedAt > this.launchTimeoutMs) { await this.supersede(a, x, `no hook within ${Math.round(this.launchTimeoutMs / 1000)} s of the start`, { kill: true }); continue; }
@@ -836,6 +915,10 @@ export class Agents {
         const a = this.agent(id);
         if (!a || !this.live(a)) continue;
         const current = this.current(a);
+        if (current?.kind !== 'external' && this.manualContinuationPending(a)) {
+          this.noteExternalLiveness(a, { state: 'unknown', reason: 'a manual continuation was observed while the managed attempt was fenced', requiresReenrollment: !!a.manualContinuation.ambiguous });
+          continue;
+        }
         if (current?.kind === 'external') {
           const evidence = this.externalLiveness(a, current);
           this.noteExternalLiveness(a, evidence);

@@ -4,6 +4,9 @@ This records the conflict resolution after PR #22 merged as `c1db4e0`,
 starting from PR #21 at `11002e1`. It is test evidence for this integration,
 not approval to merge the delegation feature.
 
+The subsequent [review fixes](agent-comm-astra-pr21-review-fixes-2026-10-30.md)
+address the outstanding findings below and record the final passing suite.
+
 ## Resolution and compatibility
 
 - Preserve main's usage migration 9 byte for byte. Move delegation to migration

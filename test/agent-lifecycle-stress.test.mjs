@@ -53,6 +53,7 @@ function fixture(t) {
   return { root, env, own, fakeCodex };
 }
 
+// Naming assertions test protocol/error handling, not a two-second OS startup budget.
 const lineReader = `
 let pending='';
 process.stdin.setEncoding('utf8');
@@ -83,7 +84,7 @@ test('naming ignores non-RPC JSON and malformed lines, and preserves fragmented 
     }
   `);
   const label = 'agenthub:worker:分片😀';
-  assert.deepEqual(await codexSetThreadName('thread-unicode', label, { timeoutMs: 2000 }), { ok: true });
+  assert.deepEqual(await codexSetThreadName('thread-unicode', label, { timeoutMs: 5000 }), { ok: true });
   const request = JSON.parse(fs.readFileSync(received));
   assert.deepEqual(request.params, { threadId: 'thread-unicode', name: label });
   assert.equal(alive(Number(fs.readFileSync(path.join(f.root, 'helper.pid')))), false);
@@ -92,7 +93,7 @@ test('naming ignores non-RPC JSON and malformed lines, and preserves fragmented 
 test('naming reports early process failure with the bounded stderr tail', async t => {
   const f = fixture(t);
   f.fakeCodex(`process.stderr.write('x'.repeat(8000)+'\\nfinal diagnostic\\n',()=>process.exit(23));`);
-  const result = await codexSetThreadName('thread', 'label', { timeoutMs: 2000 });
+  const result = await codexSetThreadName('thread', 'label', { timeoutMs: 5000 });
   assert.equal(result.ok, false);
   assert.match(result.error, /app-server exited with 23: final diagnostic$/);
   assert.ok(result.error.length < 260);
@@ -105,7 +106,7 @@ test('an initialization error remains authoritative when a later success frame f
       process.stdout.write(JSON.stringify({id:1,error:{code:-32001,message:'initialization refused'}})+'\\n'+JSON.stringify({id:2,result:{}})+'\\n');
     }}
   `);
-  const result = await codexSetThreadName('thread', 'label', { timeoutMs: 2000 });
+  const result = await codexSetThreadName('thread', 'label', { timeoutMs: 5000 });
   assert.equal(result.ok, false);
   assert.match(result.error, /initialization refused/);
 });

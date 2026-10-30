@@ -386,6 +386,80 @@ test('agents: a Codex worker that dies before any hook gets its thread id from i
   } finally { await H.stop(); }
 });
 
+for (const runtime of ['claude', 'codex']) {
+  test(`${runtime}: a recovered coordinator can continue by hand, delegate again and survive a hub restart without a duplicate process`, async () => {
+    let { H, client, home } = await hubWithCredential();
+    const coDir = workdir({ [runtime]: { reply: 'resumed', resumeDelayMs: 700 } });
+    const workerRuntime = runtime === 'claude' ? 'codex' : 'claude';
+    const workerDir = workdir({ [workerRuntime]: { reply: 'worker waiting' } });
+    const first = dummy(runtime), manual = dummy(runtime);
+    let held;
+    try {
+      const sid = `manual-${runtime}`;
+      const { agent: C, handle: firstHandle } = await coordinator(H, client, { runtime, sid, dir: coDir, pid: first.pid });
+      const W1 = await spawnWorker(H, client, firstHandle, { runtime: workerRuntime, dir: workerDir, requestId: 'first-task' });
+      let r = await client('/api/mcp/connect', { token: W1.token, requestId: 'first-worker' });
+      first.kill('SIGKILL'); assert.ok(await waitFor(() => !alive(first.pid)));
+      r = await client(`/api/agents/tasks/${W1.taskId}/complete`, { requestId: 'first-result', result: 'FIRST_RESULT' }, 'POST', r.body.handle);
+      assert.equal(r.status, 200); const firstDelivery = r.body.receipt.deliveryId;
+      const resumed = await H.until(s => agentOf(s, C.id)?.attempt?.kind === 'resume' && ['registered', 'exited'].includes(agentOf(s, C.id)?.attempt?.state), 15000);
+      const managed = agentOf(resumed, C.id).attempt;
+      assert.equal(managed.kind, 'resume');
+      r = await client('/api/mcp/connect', { token: tokenIn(argsOf(coDir, runtime).prompt), requestId: 'managed-resume' });
+      assert.equal(r.status, 200); const managedHandle = r.body.handle;
+      r = await client('/api/agents/inbox', null, 'GET', managedHandle);
+      r = await client(`/api/agents/deliveries/${firstDelivery}/acknowledge`, { text: r.body.items.find(d => d.id === firstDelivery).text }, 'POST', managedHandle);
+      assert.equal(r.status, 200);
+      assert.equal(agentOf(await H.until(s => agentOf(s, C.id)?.attempt?.state === 'exited'), C.id).attempt.state, 'exited');
+      const hub_env = runtime === 'claude' ? { CLAUDE_PID: String(manual.pid) } : { PPID: String(manual.pid) };
+      r = await H.hook(runtime, sid, 'SessionStart', { source: 'resume', cwd: coDir, hub_env });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      const token = tokenIn(r.body.hookSpecificOutput?.additionalContext); assert.ok(token, 'manual start receives fresh credentials in its hook');
+      r = await client('/api/mcp/connect', { token, requestId: 'manual-connect' });
+      assert.equal(r.status, 200); const manualHandle = r.body.handle;
+      assert.notEqual(manualHandle, managedHandle);
+      assert.equal((await client('/api/agents/me', null, 'GET', managedHandle)).status, 403);
+      const current = (await H.api(`/api/agents/${C.id}`)).body.attempt;
+      assert.equal(current.kind, 'external'); assert.equal(current.pid, manual.pid);
+      await H.hook(runtime, sid, 'UserPromptSubmit', { prompt: 'delegate a second task', cwd: coDir, hub_env });
+      const W2 = await spawnWorker(H, client, manualHandle, { runtime: workerRuntime, dir: workerDir, requestId: 'second-task' });
+      r = await client('/api/mcp/connect', { token: W2.token, requestId: 'second-worker' });
+      const workerHandle = r.body.handle;
+      r = await client('/api/agents/deliveries', { requestId: 'second-message', to: C.id, text: 'SECOND_MESSAGE' }, 'POST', workerHandle);
+      assert.equal(r.status, 200); const secondDelivery = r.body.deliveryId;
+      await H.stop(); ({ H, client } = await hubWithCredential({ home }));
+      await sleep(2200);
+      const after = (await H.api(`/api/agents/${C.id}`)).body;
+      assert.equal(after.attempt.id, current.id); assert.equal(after.attempts.filter(x => x.kind === 'resume').length, 1);
+      assert.equal(after.liveness.state, 'live'); assert.equal(alive(manual.pid), true);
+      r = await client('/api/agents/inbox', null, 'GET', manualHandle);
+      assert.equal(r.status, 200);
+      r = await client(`/api/agents/deliveries/${secondDelivery}/acknowledge`, { text: r.body.items.find(d => d.id === secondDelivery).text }, 'POST', manualHandle);
+      assert.equal(r.status, 200);
+      // The fake worker's held HTTP request exits on hub shutdown; drain the
+      // resulting peer exit notice before testing a new manual held Stop.
+      await H.hook(runtime, sid, 'UserPromptSubmit', { prompt: 'continue waiting', cwd: coDir, hub_env });
+      held = H.hook(runtime, sid, 'Stop', { last_assistant_message: 'waiting manually', cwd: coDir, hub_env });
+      assert.ok((await H.until(s => s.sessions.find(x => x.id === C.sessionId)?.held)).sessions.find(x => x.id === C.sessionId).held);
+      r = await H.hook(runtime, sid, 'SessionEnd', { hub_env: { AGENTHUB_LAUNCH_ID: managed.launchId } });
+      assert.equal(r.status, 400); assert.equal(r.body.code, 'attempt_superseded');
+      assert.ok((await H.api(`/api/sessions/${C.sessionId}`)).body.held, 'stale managed end cannot release the manual hold');
+      r = await client(`/api/agents/tasks/${W2.taskId}/complete`, { requestId: 'second-result', result: 'SECOND_RESULT' }, 'POST', workerHandle);
+      assert.equal(r.status, 200); assert.match((await held).body.reason, /SECOND_RESULT/); held = null;
+      await H.api(`/api/agents/${C.id}/stop`, {});
+      assert.equal((await H.hook(runtime, sid, 'SessionStart', { hub_env })).status, 200);
+      assert.equal((await H.hook(runtime, sid, 'UserPromptSubmit', { prompt: 'ordinary session again', hub_env })).status, 200);
+      assert.equal((await H.api(`/api/agents/${C.id}`)).body.state, 'ended');
+    } finally {
+      first.kill('SIGKILL'); manual.kill('SIGKILL');
+      await H.stop(); if (held) await held.catch(() => {});
+      assert.ok(await waitFor(() => !alive(first.pid) && !alive(manual.pid)));
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(coDir, { recursive: true, force: true }); fs.rmSync(workerDir, { recursive: true, force: true });
+    }
+  });
+}
+
 test('migration 10 upgrades a version-8 database in place: the agent tables appear, enrollments and handles are rebuilt row for row with the probe still pointing at its handle', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-agents-upgrade-'));
   const hubHome = path.join(home, 'hub'); fs.mkdirSync(hubHome, { recursive: true });

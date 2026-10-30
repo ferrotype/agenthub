@@ -10,7 +10,7 @@ const write = (file, contents) => { fs.mkdirSync(path.dirname(file), { recursive
 const full = name => `mcp__agenthub__${name}`;
 const grant = '[mcp_servers.agenthub]\ndefault_tools_approval_mode="approve"\n';
 function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-grants-adversarial-'));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-grants-adversarial-')));
   const home = path.join(root, 'home'), cwd = path.join(root, 'project'), hub = path.join(root, 'hub');
   for (const dir of [home, cwd, hub, path.join(cwd, '.git')]) fs.mkdirSync(dir, { recursive: true });
   write(path.join(root, 'inventory.json'), JSON.stringify({ task: 'headless-grants-adversarial', root,

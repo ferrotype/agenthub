@@ -453,6 +453,28 @@ For `cli-resume-prompt`, injection is recorded after a successful launch receipt
 
 **Delivery ladder.** A delivery is handed to `Hub.deliver` for the recipient's session as a `peer` message with `meta: { deliveryId, taskId, agentId, fromAgentId }`; it goes through the ordinary ladder (held Stop hook, mailbox, Codex queue, outbox at the next Stop or prompt) and each hand-over records `injectedAt` and an `attempts` entry. A worker or coordinator that ends a turn while its task is open has its Stop hook held, exactly like a flow role waiting for its partner (`held` on the session), so the peer's next delivery arrives as the hook's `block` reason: the fast path. A delivery accepted before a worker registered goes out when its first hook arrives.
 
+**Continuing a visible session by hand.** After a managed attempt is terminal and
+its process and process group are gone, a `SessionStart` or `UserPromptSubmit`
+hook without a launch ID can establish a new external attempt. It must supply
+the runtime PID. The agent and open task remain the same; old credentials are
+revoked and the hook receives a fresh enrollment. The hub records this external
+process before considering further recovery. If a manual hook arrives while
+the managed attempt is still fenced, its process evidence is retained even
+though the hook is rejected, preventing automatic recovery beside that process.
+Unidentified activity blocks recovery until the owner stops and freshly enrolls
+the intended session. Stopping enrollment or finishing a worker does not block
+ordinary hooks on that visible session. Hooks identifying old managed attempts
+remain rejected and cannot release the current session's held connection.
+
+**Owned child processes.** A managed attempt owns its entire process group.
+When its runtime exits, the hub terminates remaining children before settling
+the attempt or starting recovery. This includes background commands such as a
+dev server started in that group; they do not survive worker completion. Start
+services that must outlive the task under a separate owner-managed service.
+Routine cleanup is recorded in history without a launch-recovery warning.
+Unconfirmed termination raises a process-cleanup warning and blocks replacement.
+The hub never terminates a hand-started external attempt.
+
 **Recovery (hub-owned CLI resume).** One reconcile pass runs at startup and every `AGENTHUB_AGENT_RECONCILE_SECONDS` (5), without overlapping another pass.
 
 1. Exited managed attempts are settled using process liveness and command identity. A coordinator stays idle until the owner stops it; a worker stays idle while its task is open or a delivery is pending. Late exits from older attempts cannot change the current session. Accepted deliveries that never reached a transport are dispatched again even when the recipient is still live; concurrent dispatches share one in-flight operation.

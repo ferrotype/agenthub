@@ -44,9 +44,9 @@ function stubHub(f) {
     releaseHold(...args) { releases.push(args); }, mcp: { revokeAgent(a, reason) { f.db.revokeAgentCredentials(a.id, reason); } } };
 }
 const processAlive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
-async function ownedProcess({ ignoreTerm = false } = {}) {
+async function ownedProcess({ ignoreTerm = false, runtime = 'claude' } = {}) {
   const script = `${ignoreTerm ? "process.on('SIGTERM',()=>{});" : ''}process.stdout.write('ready');setInterval(()=>{},1000);`;
-  const child = spawn(process.execPath, ['-e', script, 'claude-test-worker'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  const child = spawn(process.execPath, ['-e', script, `${runtime}-test-worker`], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
   const closed = new Promise(resolve => child.once('close', resolve));
   inventory.processes.push({ pid: child.pid, group: child.pid, state: 'running' }); record();
   await new Promise(resolve => child.stdout.once('data', resolve));
@@ -312,6 +312,7 @@ for (const observedExit of [true, false]) {
       if (observedExit) {
         agents.onAttemptExit(f.attempt.id, { code: 0, ms: 10, tail: '' });
         assert.equal(f.db.attempt(f.attempt.id).state, 'registered'); assert.equal(a.recovery.blocked, true);
+        assert.equal(a.recovery.cleanupPending, true); assert.deepEqual(hub.alerts, [], 'routine child cleanup is not a failed launch');
       }
       let resumed = false;
       agents.resume = async () => { assert.equal(processAlive(proc.descendantPid), false, 'old task children cannot overlap recovery'); resumed = true; };
@@ -319,6 +320,7 @@ for (const observedExit of [true, false]) {
       assert.equal(resumed, true); assert.equal(f.db.attempt(f.attempt.id).state, 'exited');
       assert.equal(f.db.attempt(f.attempt.id).exit.code, observedExit ? 0 : null, 'preserve a known clean leader exit');
       assert.notEqual(a.recovery?.blocked, true);
+      assert.deepEqual(hub.alerts, [], 'successful cleanup does not raise a warning');
     } finally { await stopGroupTail(proc); f.db.close(); }
   });
 }
@@ -339,4 +341,146 @@ test('the launcher receipt callback persists the process before its prompt is re
     await agents.launchAttempt(a, f.attempt, { prompt: 'fixture prompt' });
     assert.equal(callbackUsed, true);
   } finally { f.db.close(); }
+});
+
+for (const runtime of ['claude', 'codex']) {
+  test(`${runtime}: a visible worker with an open task can continue by hand after its process exits`, async () => {
+    const f = fixture(runtime, { kind: 'launch', attemptState: 'exited' }), proc = await ownedProcess({ runtime });
+    f.agent.role = 'worker'; f.agent.delegatedBy = f.worker.id;
+    f.worker.role = 'coordinator'; f.worker.delegatedBy = null;
+    f.db.tx(() => {
+      f.db.saveAgent(f.agent); f.db.saveAgent(f.worker);
+      f.db.db.prepare('UPDATE agents SET role = ?, delegated_by = ? WHERE id = ?').run('worker', f.worker.id, f.agent.id);
+      f.db.db.prepare('UPDATE agents SET role = ?, delegated_by = NULL WHERE id = ?').run('coordinator', f.worker.id);
+      f.db.db.prepare('UPDATE agent_tasks SET worker_id = ?, coordinator_id = ? WHERE id = ?').run(f.agent.id, f.worker.id, f.task.id);
+    });
+    const H = await boot(f);
+    const hub_env = runtime === 'claude' ? { CLAUDE_PID: String(proc.child.pid) } : { PPID: String(proc.child.pid) };
+    try {
+      // A lost SessionStart can be recovered by the first user prompt.
+      let r = await H.hook(runtime, f.session.sessionId, 'UserPromptSubmit', { prompt: 'continue work', hub_env });
+      assert.equal(r.status, 200); assert.match(r.body.hookSpecificOutput?.additionalContext, /agenthub_session_connect/);
+      let a = (await H.api(`/api/agents/${f.agent.id}`)).body;
+      assert.equal(a.role, 'worker'); assert.equal(a.task.id, f.task.id); assert.equal(a.task.state, 'open');
+      assert.equal(a.attempt.kind, 'external'); assert.equal(a.attempt.pid, proc.child.pid);
+      const attemptId = a.attempt.id;
+      assert.equal((await H.hook(runtime, f.session.sessionId, 'SessionStart', { hub_env })).status, 200);
+      assert.equal((await H.api(`/api/agents/${f.agent.id}`)).body.attempt.id, attemptId, 'duplicate/start hooks do not rotate again');
+      await H.api(`/api/agents/${f.agent.id}/stop`, {});
+      r = await H.hook(runtime, f.session.sessionId, 'UserPromptSubmit', { prompt: 'ordinary work after stopping enrollment', hub_env });
+      assert.equal(r.status, 200); assert.equal(r.body.hookSpecificOutput, undefined);
+      r = await H.hook(runtime, f.session.sessionId, 'SessionEnd', { hub_env: { AGENTHUB_LAUNCH_ID: f.attempt.launchId } });
+      assert.equal(r.status, 400); assert.equal(r.body.code, 'attempt_superseded');
+      a = (await H.api(`/api/agents/${f.agent.id}`)).body; assert.equal(a.state, 'ended'); assert.equal(a.attempt.id, attemptId);
+    } finally { await stop(H); await stopOwned(proc); }
+  });
+
+  test(`${runtime}: stopping a managed enrollment permits ordinary hooks without reviving its agent`, async () => {
+    const f = fixture(runtime, { attemptState: 'exited' }), H = await boot(f);
+    try {
+      assert.equal((await H.api(`/api/agents/${f.agent.id}/stop`, {})).status, 200);
+      for (const event of ['SessionStart', 'UserPromptSubmit', 'SessionEnd']) {
+        const r = await H.hook(runtime, f.session.sessionId, event, { prompt: 'ordinary work' });
+        assert.equal(r.status, 200); assert.equal(r.body.hookSpecificOutput, undefined);
+      }
+      const stale = await H.hook(runtime, f.session.sessionId, 'SessionStart', { hub_env: { AGENTHUB_LAUNCH_ID: f.attempt.launchId } });
+      assert.equal(stale.status, 400); assert.equal(stale.body.code, 'attempt_superseded');
+      assert.equal((await H.api(`/api/agents/${f.agent.id}`)).body.state, 'ended');
+    } finally { await stop(H); }
+  });
+
+  for (const pidKnown of [true, false]) {
+    test(`${runtime}: rejected ${pidKnown ? 'identified' : 'PID-less'} manual activity blocks replacement across a restart`, async () => {
+      const f = fixture(runtime, { pending: true }), proc = await ownedProcess({ runtime });
+      const input = { session_id: f.session.sessionId, hook_event_name: 'UserPromptSubmit', hub_env: pidKnown ? (runtime === 'claude' ? { CLAUDE_PID: proc.child.pid } : { PPID: proc.child.pid }) : {} };
+      try {
+        const hub = stubHub(f), agents = new Agents(hub);
+        assert.equal(agents.checkHook(runtime, input).code, 'attempt_superseded');
+        assert.equal(f.session.status, 'working');
+        f.db.tx(() => f.db.updateAttempt(f.attempt.id, { state: 'exited' }));
+        const restored = new Agents(hub);
+        let resumes = 0; restored.resume = async () => { resumes++; };
+        await restored.reconcile('manual process present');
+        assert.equal(resumes, 0); assert.equal(restored.agent(f.agent.id).liveness.state, 'unknown');
+        await stopOwned(proc);
+        await restored.reconcile('manual process gone');
+        assert.equal(resumes, pidKnown ? 1 : 0, 'unknown identity needs explicit owner intervention');
+      } finally { await stopOwned(proc); f.db.close(); }
+    });
+  }
+}
+
+test('terminal attempt state cannot authorize a takeover while its owned process group is alive', async () => {
+  const f = fixture('claude', { attemptState: 'exited' }), proc = await ownedGroupTail();
+  try {
+    f.db.tx(() => f.db.updateAttempt(f.attempt.id, { pid: proc.child.pid }));
+    const agents = new Agents(stubHub(f));
+    const input = { session_id: f.session.sessionId, hook_event_name: 'SessionStart', hub_env: { CLAUDE_PID: process.pid } };
+    assert.equal(agents.checkHook('claude', input).code, 'attempt_superseded', 'leader alive');
+    proc.child.stdin.end('exit'); await proc.closed;
+    assert.equal(agents.checkHook('claude', input).code, 'attempt_superseded', 'leader gone but child still alive');
+  } finally { await stopGroupTail(proc); f.db.close(); }
+});
+
+test('manual takeover rolls back without publishing the new attempt or session index', () => {
+  const f = fixture('claude', { attemptState: 'exited' });
+  try {
+    const hub = stubHub(f), agents = new Agents(hub), a = agents.agent(f.agent.id);
+    const input = { session_id: f.session.sessionId, hook_event_name: 'SessionStart', hub_env: { CLAUDE_PID: process.pid } };
+    assert.equal(agents.checkHook('claude', input), null);
+    f.db.db.exec("CREATE TRIGGER reject_manual BEFORE INSERT ON agent_attempts BEGIN SELECT RAISE(ABORT, 'fixture rejected takeover'); END");
+    assert.throws(() => agents.observeExternalSession(f.session, input), /fixture rejected takeover/);
+    assert.equal(a.attemptId, f.attempt.id); assert.equal(f.db.agent(a.id).attemptId, f.attempt.id);
+    assert.equal(f.db.attemptsOf(a.id).length, 2); assert.equal(agents.agentOfSession(f.session.id), a);
+    assert.deepEqual(f.session.outbox, []);
+  } finally { f.db.close(); }
+});
+
+test('manual activity observed during spawn prevents the managed prompt from being released', async () => {
+  const f = fixture('claude', { kind: 'resume', attemptState: 'reserved' });
+  try {
+    let promptReleased = false;
+    const input = { session_id: f.session.sessionId, hook_event_name: 'SessionStart', hub_env: { CLAUDE_PID: process.pid } };
+    const agents = new Agents(stubHub(f), { launch: { logDir: path.join(f.dir, 'logs') }, start: async (command, options) => {
+      assert.equal(agents.checkHook('claude', input).code, 'attempt_superseded');
+      options.onSpawn({ pid: 987654320, logFile: path.join(f.dir, 'spawn.log'), command: 'claude-test' });
+      promptReleased = true;
+      assert.fail('the receipt callback must stop this launch');
+    } });
+    const a = agents.agent(f.agent.id); a.spec = { agent: 'claude', cwd: f.dir, permissionMode: 'dontAsk' };
+    assert.equal(await agents.launchAttempt(a, f.attempt, { prompt: 'must stay private' }), null);
+    assert.equal(promptReleased, false); assert.equal(f.db.attempt(f.attempt.id).state, 'exited');
+    assert.match(f.db.attempt(f.attempt.id).exit.error, /manual continuation observed/);
+    assert.equal(agents.manualContinuationPending(a), true);
+  } finally { f.db.close(); }
+});
+
+test('session lookup is indexed, follows committed session changes and removes ended agents', () => {
+  const f = fixture('codex');
+  try {
+    const agents = new Agents(stubHub(f)), a = agents.agent(f.agent.id);
+    agents.agents.values = () => { throw new Error('must not scan agent history on hooks'); };
+    assert.equal(agents.agentOfSession('codex:ordinary'), null); assert.equal(agents.agentOfSession(f.session.id), a);
+    assert.throws(() => f.db.tx(() => { agents.save({ ...a, sessionId: 'codex:rolled-back' }); throw new Error('rollback'); }), /rollback/);
+    assert.equal(agents.agentOfSession(f.session.id), a); assert.equal(agents.agentOfSession('codex:rolled-back'), null);
+    a.sessionId = 'codex:new'; f.db.tx(() => agents.save(a));
+    assert.equal(agents.agentOfSession(f.session.id), null); assert.equal(agents.agentOfSession(a.sessionId), a);
+    a.state = 'ended'; f.db.tx(() => agents.save(a));
+    assert.equal(agents.agentOfSession(a.sessionId), null); assert.equal(agents.sessionAgents.size, 0);
+  } finally { f.db.close(); }
+});
+
+test('failed process-group cleanup raises one cleanup warning and prevents recovery', async () => {
+  const f = fixture('claude', { pending: true }), proc = await ownedGroupTail();
+  try {
+    f.db.tx(() => f.db.updateAttempt(f.attempt.id, { pid: proc.child.pid }));
+    const hub = stubHub(f), agents = new Agents(hub);
+    proc.child.stdin.end('exit'); await proc.closed;
+    agents.onAttemptExit(f.attempt.id, { code: 0 }); assert.equal(hub.alerts.length, 0);
+    agents.terminateAttempt = async () => false;
+    agents.resume = async () => assert.fail('no recovery before child cleanup');
+    await agents.reconcile(); await agents.reconcile();
+    assert.equal(hub.alerts.length, 1); assert.match(hub.alerts[0].title, /needs process cleanup/);
+    assert.equal(agents.agent(f.agent.id).recovery.blocked, true);
+  } finally { await stopGroupTail(proc); f.db.close(); }
 });

@@ -70,7 +70,8 @@ changes against every current provider policy.
 The [verification record](../experiments/agent-comm/follow-up-slices-review-checks.json)
 contains command results and source hashes; the
 [cleanup inventory](../experiments/agent-comm/follow-up-slices-inventory.json)
-records fixture identifiers and scoped cleanup. All 91 recorded process/group
+now retains a concise scoped-cleanup summary; raw fixture identifiers were removed
+after cleanup and remain available in earlier commits. All 91 recorded process/group
 candidates were absent before the exact task root was removed, including its
 60 remaining fixture databases, raw logs, private configurations and npm cache.
 Focused tests had already removed their own fixtures. Only sanitized evidence,

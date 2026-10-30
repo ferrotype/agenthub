@@ -89,7 +89,8 @@ reported separately. The three new regression files are included in
 The [automated verification record](../experiments/agent-comm/extended-testing-review-checks.json)
 contains commands, durations, reproduced failures, counts and source hashes.
 The [development inventory](../experiments/agent-comm/extended-testing-inventory.json)
-records fixture identifiers and cleanup. All 97 recorded process/group
+now retains a concise cleanup summary; the raw fixture identifiers were removed
+after cleanup and remain available in earlier commits. All 97 recorded process/group
 candidates were absent before the exact task root was removed, including 138
 remaining fixture databases, browser profiles, private homes and raw logs.
 Focused suites had already removed their own fixtures. The live probe separately

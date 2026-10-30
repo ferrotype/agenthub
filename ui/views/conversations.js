@@ -1,3 +1,4 @@
+import { usageDetail } from './usage.js';
 /** Conversations: session picker, message timeline, composer, full transcript drawer. */
 import { html, raw, cls } from '../lib/html.js';
 import { icon } from '../lib/icons.js';
@@ -235,6 +236,7 @@ function pane(s) {
     </header>
     ${s.attention ? html`<div class="banner banner-attn" role="status">${icon('alert')}<div><strong>${F.humanize(s.attention.type || 'needs you')}</strong><p>${s.attention.message || ''}</p></div><span class="grow"></span><span class="dim">${timeAgo(s.attention.ts)}</span></div>` : ''}
     ${s.muted ? html`<div class="banner banner-muted" role="status">${icon('pause')}<div><strong>Muted</strong><p>Its turn-final messages are not relayed into flows and hub deliveries wait in its outbox${s.pendingCount ? ` (${F.plural(s.pendingCount, 'message')} waiting)` : ''} until you unmute.</p></div></div>` : ''}
+    ${usageDetail(s.usage)}
     ${summaryBox(s)}
     ${runContext(s, det)}
     <div class="tl-bar">

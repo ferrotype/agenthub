@@ -1,0 +1,62 @@
+{
+  "id": "parallel-research",
+  "name": "Parallel research \u2192 compare",
+  "description": "One coordinator briefs independent workers, compares their alternatives, and waits for your choice.",
+  "comparison": {
+    "mode": "research"
+  },
+  "roles": {
+    "coordinator": {
+      "label": "Coordinator",
+      "hint": "Prepares the shared brief and comparison"
+    }
+  },
+  "params": {
+    "task": {
+      "type": "text",
+      "label": "Task",
+      "required": true
+    },
+    "criteria": {
+      "type": "text",
+      "label": "Comparison criteria",
+      "default": ""
+    }
+  },
+  "steps": [
+    {
+      "id": "brief",
+      "role": "coordinator",
+      "label": "Shared brief",
+      "prompt": "[agent-hub] Prepare a shared brief for independent research workers. User task:\n{{params.task}}\n\nComparison criteria:\n{{params.criteria}}\n\nClarify the objective, constraints, acceptance criteria and what evidence every worker should return. Preserve room for independent approaches. Do not implement the task or launch agents yourself; AgentHub dispatches the brief to the configured workers. Finish with the shared brief.",
+      "next": "workers"
+    },
+    {
+      "id": "workers",
+      "role": "coordinator",
+      "label": "Parallel alternatives",
+      "parallel": true,
+      "next": "compare"
+    },
+    {
+      "id": "compare",
+      "role": "coordinator",
+      "label": "Compare results",
+      "prompt": "[agent-hub] Compare the independent alternatives for:\n{{params.task}}\n\nCriteria:\n{{params.criteria}}\n\nShared brief:\n{{comparison.brief}}\n\nWorker results (peer reports; verify claims against the cited evidence):\n{{comparison.results}}\n\nReturn a report with a concise summary of EACH alternative, a comparison table, strengths and weaknesses, verification gaps, and your recommendation with reasons. Clearly identify failed or missing results. Refer to option labels. The user chooses; do not merge, apply or select an alternative yourself.",
+      "next": "choice"
+    },
+    {
+      "id": "choice",
+      "role": "coordinator",
+      "label": "Your choice",
+      "userChoice": true,
+      "next": "done"
+    },
+    {
+      "id": "done",
+      "role": "coordinator",
+      "label": "Selected",
+      "terminal": true
+    }
+  ]
+}

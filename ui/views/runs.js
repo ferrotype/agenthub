@@ -1,3 +1,4 @@
+import { runUsage, usageCompact } from './usage.js';
 /**
  * Runs: the list (search, active / finished, each run's agents beneath it) and one run: a compact
  * header (status, step, actions, one line per role with its model and state, and only actionable
@@ -27,7 +28,7 @@ const PROVIDER = { 'claude-cli': 'Claude CLI', 'codex-cli': 'Codex CLI', 'codex-
 const ACTIVE = new Set(['starting', 'running', 'paused']);
 const FINISHED = new Set(['done', 'failed', 'stopped']);
 export const isActiveRun = (r) => ACTIVE.has(r?.status);
-const TABS = [['messages', 'Messages', 'conversations'], ['roles', 'Roles', 'user'], ['task', 'Task', 'file'], ['checks', 'Checks', 'check'], ['params', 'Parameters', 'code'], ['history', 'History', 'clock'], ['flow', 'Flow', 'flows']];
+const TABS = [['messages', 'Messages', 'conversations'], ['roles', 'Roles', 'user'], ['usage', 'Usage', 'activity'], ['task', 'Task', 'file'], ['checks', 'Checks', 'check'], ['params', 'Parameters', 'code'], ['history', 'History', 'clock'], ['flow', 'Flow', 'flows']];
 const TAB_IDS = TABS.map(([v]) => v);
 const domId = (...parts) => parts.join('-').replace(/[^\w-]/g, '_');
 
@@ -166,7 +167,7 @@ export function runItem(r, selected, { ctx = 'rl' } = {}) {
       <a class="${cls('ritem', selected && 'is-active', `rs-${r.status}`)}" href="${runHref(r.id)}"${selected ? raw(' aria-current="page"') : ''}>
         <span class="ritem-top">${lamp(RUN_LAMP[r.status] || 'idle')}<span class="ritem-name" title="${title}">${title}</span><span class="mono dim">${r.id}</span><span class="grow"></span>${statusChip(r)}</span>
         ${task ? html`<span class="ritem-task" title="${F.clip(task, 600)}">${F.clip(task, 110)}</span>` : ''}
-        <span class="ritem-sub"><span class="ritem-flow" title="Flow">${flow?.name || r.flowId}</span>${repo ? html`<span class="ritem-repo" title="${repo.path || ''}">${icon('repos', 12)}${repo.name}</span>` : ''}<span>${r.status === 'starting' ? 'launching sessions' : r.status === 'running' ? `at ${step?.label || r.step || '?'}` : r.step ? `ended at ${step?.label || r.step}` : 'ended before its first step'}</span><span class="ritem-cast">${Object.values(F.obj(r.bindings)).map((sid) => agentMark(sessionById(sid)?.agent))}</span><span class="grow"></span><time title="${F.stamp(r.createdAt)}">${F.clock(r.createdAt)} · ${F.rel(r.createdAt)}</time></span>
+        <span class="ritem-sub"><span class="ritem-flow" title="Flow">${flow?.name || r.flowId}</span>${repo ? html`<span class="ritem-repo" title="${repo.path || ''}">${icon('repos', 12)}${repo.name}</span>` : ''}<span>${r.status === 'starting' ? 'launching sessions' : r.status === 'paused' ? `paused at ${step?.label || r.step || '?'}` : r.status === 'running' ? `at ${step?.label || r.step || '?'}` : r.step ? `ended at ${step?.label || r.step}` : 'ended before its first step'}</span><span class="ritem-cast">${Object.values(F.obj(r.bindings)).map((sid) => agentMark(sessionById(sid)?.agent))}</span><span class="grow"></span><time title="${F.stamp(r.createdAt)}">${F.clock(r.createdAt)} · ${F.rel(r.createdAt)}</time></span>
       </a>
     </div>
     <ul class="ritem-kids" id="${kidsId}" aria-label="${`Agents of run ${r.id}`}"${open ? '' : raw(' hidden')}>${open ? (roles.length ? roles.map((role) => runKid(r, flow, role)) : html`<li class="rkid dim">No roles.</li>`) : ''}</ul>
@@ -177,6 +178,7 @@ export function filteredRuns() {
   const { filter, q } = st.ui.runs;
   const words = String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
   return st.runs.filter((r) => {
+    if (r.parentRunId && st.route.id !== r.id) return false;
     if (filter === 'active' && !ACTIVE.has(r.status)) return false;
     if (filter === 'finished' && !FINISHED.has(r.status)) return false;
     if (!words.length) return true;
@@ -606,6 +608,10 @@ function roleCard(run, flow, role) {
 /** An MCP run: where the role's connection stands (enrollment sent, connected, verified, revoked) and the way to send it a new token. */
 function mcpLine(run, flow, role) {
   if (run.transport !== 'mcp') return '';
+  if (run.comparison && role !== 'coordinator') {
+    const worker = run.comparison.workers.find(w => w.role === role);
+    return html`<p class="cast-mcp dim">${worker?.runId ? html`MCP connection belongs to <a href="${`#/runs/${worker.runId}`}">this worker's run</a>.` : 'MCP enrollment is sent when this worker starts.'}</p>`;
+  }
   const en = F.obj(run.enrollment)[role]; const cap = F.obj(run.capabilities)[role];
   const active = ['starting', 'running', 'paused'].includes(run.status);
   let label; let kind; let note;
@@ -771,6 +777,7 @@ function titleBlock(run, flow) {
 }
 
 function runActions(run, flow) {
+  if (run.comparison && ACTIVE.has(run.status)) return html`<div class="run-actions">${btn('Stop run', { act: 'run-stop', data: { id: run.id }, ic: 'stop', size: 'sm', variant: 'danger' })}</div>`;
   if (run.status === 'starting') return html`<div class="run-actions">${btn('Stop run', { act: 'run-stop', data: { id: run.id }, ic: 'stop', size: 'sm', variant: 'danger', busyKey: `stop:${run.id}`, title: 'Stops the run and the sessions it launched' })}</div>`;
   if (run.status !== 'running' && run.status !== 'paused') return '';
   const roles = Object.keys(F.obj(run.bindings));
@@ -869,6 +876,9 @@ function taskLine(run) {
 }
 
 function statusLine(run, flow) {
+  if (run.comparison && run.status === 'paused' && run.step === 'choice') return html`Compare the results below and choose an alternative.`;
+  if (run.comparison && run.status === 'running' && run.step === 'workers') { const workers = F.arr(run.comparison.workers); return html`${workers.filter(w => ['done','failed','stopped'].includes(w.status)).length} of ${workers.length} alternatives finished. The coordinator compares them when every worker has finished or stopped.`; }
+
   const step = F.arr(flow?.steps).find((s) => s.id === run.step);
   const ended = F.toMs(run.endedAt);
   if (run.status === 'starting') return html`Launching ${F.plural(Object.keys(F.obj(run.launch)).length, 'fresh session')}: ${Object.values(F.obj(run.launch)).filter((L) => L.state === 'registered').length} registered so far. The first step starts once every role has registered.`;
@@ -881,6 +891,22 @@ function statusLine(run, flow) {
 }
 
 // ------------------------------------------------------------------ detail: tab panels
+function comparisonPanel(run) {
+  const c = run.comparison;
+  if (!c?.workers) return run.parentRunId ? html`<p><a href="${`#/runs/${run.parentRunId}`}">← Parent comparison</a></p>` : '';
+  return html`<section class="comparison-panel"><h3>Independent alternatives</h3>${c.error ? html`<p class="err-text">${c.error}</p>` : ''}
+    <div class="comparison-options">${c.workers.map(w => html`<article class="comparison-option"><header><strong>${w.label}</strong><span class="chip">${w.status}</span>${c.selected === w.role ? html`<span class="chip">Selected</span>` : ''}</header>
+      ${usageCompact(run.usage?.sessions?.find(s => s.role === w.role)?.usage)}
+      ${w.runId ? html`<a class="linkbtn" href="${`#/runs/${w.runId}`}">Open worker run</a>` : ''}
+      ${w.result ? html`<details><summary>${F.clip(w.result.split('\n').find(l => l.trim()) || 'Result', 180)}</summary><div class="md">${raw(md(w.result))}</div></details>` : html`<p class="dim">Awaiting result</p>`}
+      ${w.error ? html`<p class="err-text">${w.error}</p>` : ''}
+      ${run.status === 'paused' && run.step === 'choice' && w.status === 'done' && w.outcome !== 'failed' ? html`<button class="btn btn-primary btn-sm" data-act="comparison-choose" data-id="${run.id}" data-role="${w.role}">Choose ${w.label}</button>` : ''}
+      ${['running','paused'].includes(run.status) && (['failed', 'stopped'].includes(w.status) || w.outcome === 'failed') ? html`<button class="btn btn-sm" data-act="comparison-retry" data-id="${run.id}" data-role="${w.role}">Retry this alternative</button>` : ''}</article>`)}</div>
+    ${c.report ? html`<details open><summary>Coordinator comparison</summary><div class="md">${raw(md(c.report))}</div></details>` : ''}
+    ${c.selected ? html`<p class="dim">Your choice is recorded. Its changes remain in its workspace; nothing was merged.</p>` : ''}
+  </section>`;
+}
+
 function rolesPanel(run, flow) {
   const roles = runRoles(run, flow);
   return html`<section class="run-roles" aria-label="Roles">
@@ -985,6 +1011,7 @@ function runDetail(run) {
   else if (tab === 'task') panel = taskPanel(run);
   else if (tab === 'params') panel = paramsPanel(run, flow);
   else if (tab === 'history') panel = historyPanel(run, flow, entry);
+  else if (tab === 'usage') panel = runUsage(run);
   else if (tab === 'checks') panel = checksPanel(run, flow);
   else if (tab === 'flow') panel = flowPanel(run, flow);
   else panel = html`${archiveSection(run)}${run.status === 'running' || run.status === 'paused' ? messageRole(run, flow) : ''}`;
@@ -998,6 +1025,7 @@ function runDetail(run) {
     ${runAlerts(run, flow, { startFailed })}
     ${gateSection(run, flow)}
     ${roleStrip(run, flow)}
+    ${comparisonPanel(run)}
     ${taskLine(run)}
     <div class="tabs run-tabs" role="tablist" aria-label="Run">${TABS.map(tabBtn)}</div>
     <div id="run-tabpanel" class="run-tabpanel" role="tabpanel" aria-labelledby="${`runtab-${tab}`}">${panel}</div>
@@ -1136,6 +1164,8 @@ function stopBody(run) {
 }
 
 export const runsActions = {
+  'comparison-choose': el => runPost(el.dataset.id, 'comparison/choose', { role: el.dataset.role }, 'Choose alternative', `choose:${el.dataset.id}`, 'Choice recorded'),
+  'comparison-retry': el => runPost(el.dataset.id, 'comparison/retry', { role: el.dataset.role }, 'Retry alternative', `retry:${el.dataset.id}`, 'Retry started'),
   'runs-filter': (el) => { st.ui.runs.filter = el.dataset.v; invalidate(); },
   'runs-show-all': () => { st.ui.runs.filter = 'all'; st.ui.runs.q = ''; invalidate(); },
   // From outside the tab list (e.g. "Read the task") focus moves to the tab it opened.

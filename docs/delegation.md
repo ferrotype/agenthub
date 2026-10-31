@@ -319,3 +319,27 @@ These settings authorize the named operations, including worker launches. AgentH
 | 409 `delivery_mismatch` | Acknowledge with the exact text; `agenthub_agent_receive` returns it verbatim. |
 | 403 `attempt_superseded` | A newer attempt replaced this one. Use its token. |
 | 502 `launch_failed` | The runtime's binary could not start. Check that it is on the hub's PATH. |
+
+## Launch controls and follow-up visibility
+
+`agenthub_agent_spawn` accepts optional `effort`: `low`, `medium`, `high`, `xhigh`,
+or Claude-only `max`. Claude receives `--effort`; Codex receives
+`model_reasoning_effort`. Omission preserves the runtime default. Agent status
+reports `requestedEffort`; this is the launch request, not runtime attestation.
+Recovery of a managed worker retains its stored launch specification.
+
+Agent status includes `oldestPendingAt` and `oldestPendingAgeMs` (null for an empty
+inbox). These measure unacknowledged delivery age at the time of the response;
+they do not promise interruption or prove when the model first read a message.
+
+A completed task keeps its original result. `latestUpdate` identifies the most
+recent non-dropped worker-to-coordinator message after completion, with its text
+in detailed status. It is a follow-up message, not a revised completion verdict.
+Coordinators should inspect it before treating the original result as current.
+
+Managed Claude launches provide lifecycle hooks and a mailbox, and mark their
+exact runtime session with `AGENTHUB_MANAGED_HOOK_SESSION`. Updated installed
+AgentHub hooks defer to those launch hooks for that session; unrelated hooks,
+notifications and other runtime sessions remain enabled. After upgrading, run
+`node install.mjs --claude` to refresh copied hook scripts and
+`agenthub mcp install --client <client>` to refresh the bridge.

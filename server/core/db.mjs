@@ -341,6 +341,7 @@ export class Db {
       atLive: q("SELECT * FROM agent_attempts WHERE state IN ('reserved', 'launching', 'registered') ORDER BY reserved_at, rowid"),
       dlInsert: q('INSERT INTO agent_deliveries (id, to_agent_id, from_agent_id, task_id, kind, text, text_hash, send_request_id, message_id, accepted_at, injected_at, consumed_at, attempts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, ?)'),
       dlUpdate: q('UPDATE agent_deliveries SET message_id = coalesce(?, message_id), injected_at = coalesce(?, injected_at), consumed_at = coalesce(?, consumed_at), dropped_at = coalesce(?, dropped_at), attempts = coalesce(?, attempts) WHERE id = ?'),
+      dlTaskUpdate: q("SELECT * FROM agent_deliveries WHERE to_agent_id = ? AND from_agent_id = ? AND task_id = ? AND kind = 'message' AND accepted_at > ? AND dropped_at IS NULL ORDER BY accepted_at DESC, rowid DESC LIMIT 1"),
       dlGet: q('SELECT * FROM agent_deliveries WHERE id = ?'),
       dlBySend: q('SELECT * FROM agent_deliveries WHERE from_agent_id = ? AND send_request_id = ?'),
       dlPending: q('SELECT * FROM agent_deliveries WHERE to_agent_id = ? AND consumed_at IS NULL AND dropped_at IS NULL ORDER BY accepted_at, rowid'),
@@ -893,6 +894,7 @@ export class Db {
   updateDelivery(id, { messageId = null, injectedAt = null, consumedAt = null, droppedAt = null, attempts = null } = {}) { this.q.dlUpdate.run(n(messageId), n(injectedAt), n(consumedAt), n(droppedAt), j(attempts), id); }
   delivery(id) { const r = this.q.dlGet.get(String(id)); return r ? this.toDelivery(r) : null; }
   deliveryBySend(fromAgentId, requestId) { const r = this.q.dlBySend.get(fromAgentId, requestId); return r ? this.toDelivery(r) : null; }
+  latestTaskUpdate(t) { const r = this.q.dlTaskUpdate.get(t.coordinatorId, t.workerId, t.id, t.completedAt); return r ? this.toDelivery(r) : null; }
   pendingDeliveries(toAgentId) { return this.q.dlPending.all(toAgentId).map((r) => this.toDelivery(r)); }
   deliveriesOf(agentId) { return this.q.dlOfAgent.all(agentId, agentId).map((r) => this.toDelivery(r)); }
   agentsWithPendingDeliveries() { return this.q.dlPendingAgents.all().map((r) => r.agentId); }

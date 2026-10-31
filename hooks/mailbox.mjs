@@ -26,6 +26,12 @@ const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 
 let input = {};
 try { const raw = fs.readFileSync(0, 'utf8'); input = raw.trim() ? JSON.parse(raw) : {}; } catch { /* ignore */ }
+// Managed launches own these hooks only for their exact runtime session. Other sessions
+// (including a nested manual CLI) keep their installed hooks. Never suppress Notification.
+if (agent === 'claude' && process.env.AGENTHUB_MANAGED_HOOK_SESSION
+    && process.env.AGENTHUB_MANAGED_HOOK_SESSION === input.session_id
+    && input.hook_event_name !== 'Notification' && !process.argv.includes('--managed')) process.exit(0);
+
 if (!input.session_id) process.exit(0);
 const sid = `${agent}:${input.session_id}`;
 const started = Date.now();

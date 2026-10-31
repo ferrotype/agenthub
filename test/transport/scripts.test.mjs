@@ -164,3 +164,33 @@ test('inlineHooks: every lifecycle event, quoted paths, async where expected', a
   const cl = inlineHooks('claude', '/x/hook-client.mjs');
   assert.ok(!cl.Interrupt, 'claude has no Interrupt event'); assert.match(cl.SessionStart[0].hooks[0].command, / claude$/);
 });
+
+test('managed Claude hooks suppress inherited copies only for the assigned session, including mailbox wakeups', async t => {
+  const { createServer } = await import('node:http');
+  const received = [];
+  const server = createServer((req, res) => {
+    let raw = ''; req.on('data', c => { raw += c; }); req.on('end', () => {
+      received.push({ path: req.url, body: raw && JSON.parse(raw) });
+      res.end(JSON.stringify(req.url.startsWith('/mailbox/') ? { text: 'peer message' } : { decision: 'block', reason: 'peer instruction' }));
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const env = { AGENTHUB_URL: `http://127.0.0.1:${server.address().port}`, AGENTHUB_MANAGED_HOOK_SESSION: 'managed' };
+  for (const hook_event_name of ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Stop', 'SessionEnd']) {
+    const input = JSON.stringify({ session_id: 'managed', hook_event_name });
+    const before = received.length;
+    const [inherited, own] = await Promise.all([run('hook-client.mjs', ['claude'], { input, env }), run('hook-client.mjs', ['claude', '--managed'], { input, env })]);
+    assert.equal(inherited.out, ''); assert.equal(inherited.code, 0);
+    assert.match(own.out, /peer instruction/); assert.equal(received.length, before + 1);
+  }
+  for (const input of [{ session_id: 'nested', hook_event_name: 'SessionStart' }, { session_id: 'managed', hook_event_name: 'Notification' }]) {
+    assert.match((await run('hook-client.mjs', ['claude'], { input: JSON.stringify(input), env })).out, /peer instruction/);
+  }
+  const input = JSON.stringify({ session_id: 'managed', hook_event_name: 'Stop' }), before = received.length;
+  assert.equal((await run('mailbox.mjs', ['claude'], { input, env })).code, 0);
+  assert.equal(received.length, before);
+  const wake = await run('mailbox.mjs', ['claude', '--managed'], { input, env });
+  assert.equal(wake.code, 2); assert.equal(wake.err, 'peer message');
+  assert.equal(received.length, before + 1);
+});

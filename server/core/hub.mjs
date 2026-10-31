@@ -767,7 +767,9 @@ class Hub {
     const prev = this.recent.get(s.id);
     if (prev && prev.key === dedupKey && now() - prev.at < DEDUP_MS && key !== 'notification') {
       s.duplicates = (s.duplicates || 0) + 1;
-      if (!prev.warnedAt || now() - prev.warnedAt > 60_000) { prev.warnedAt = now(); this.log(`${s.id}: duplicate ${ev} ignored (${s.duplicates} so far — hooks installed twice? user-level and project-level both fire)`); }
+      s.duplicatesByEvent ||= {};
+      s.duplicatesByEvent[key] = (s.duplicatesByEvent[key] || 0) + 1;
+      if (!prev.warnedAt || now() - prev.warnedAt > 60_000) { prev.warnedAt = now(); this.log(`${s.id}: duplicate ${ev} ignored (${s.duplicatesByEvent[key]} ${ev}; ${s.duplicates} total across events; check overlapping installed and launch-injected hooks)`); }
       return {};
     }
     this.recent.set(s.id, { key: dedupKey, at: now(), warnedAt: prev?.warnedAt || 0 });

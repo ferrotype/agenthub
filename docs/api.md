@@ -1125,7 +1125,7 @@ These take the agent's handle in `X-AgentHub-Session`. A flow role's handle gets
 
 | Route | Body | Result |
 | --- | --- | --- |
-| `POST /api/agents/spawn` | `{ requestId, runtime, prompt, name?, cwd?, model?, maxBudgetUsd? }` | `{ agentId, taskId, label, name, state, runtime, sessionId, task, replayed? }` |
+| `POST /api/agents/spawn` | `{ requestId, runtime, prompt, name?, cwd?, model?, effort?, maxBudgetUsd? }` | `{ agentId, taskId, label, name, state, runtime, sessionId, task, replayed? }` |
 | `POST /api/agents/:id/cancel` | `{ reason? }` | `{ agent, already }` |
 | `GET /api/agents/peers` | | `{ items: [{ id, name, label, runtime, state, taskId, taskState, assignment }] }` |
 | `POST /api/agents/deliveries` | `{ requestId, to, text }` | `{ deliveryId, kind, to, taskId, state, acceptedAt, replayed? }` |
@@ -1137,6 +1137,10 @@ These take the agent's handle in `X-AgentHub-Session`. A flow role's handle gets
 Each route's error codes are listed with its tool in [MCP tools](mcp-tools.md#delegation-tools).
 
 **Spawn in two steps.** One transaction writes the agent (`reserved`), its task, its attempt and its enrollment. Then the process starts, with the same launcher and inline hooks as flow roles. A launch receipt is persisted before task text is released on stdin.
+
+Agent status reports `requestedEffort` from the saved launch spec, plus `oldestPendingAt` and `oldestPendingAgeMs` (null with no pending deliveries). Effort is forwarded to the CLI; it is not proof of the runtime's effective setting.
+
+A completed task retains its original result. `latestUpdate` points to its newest non-dropped worker-to-coordinator message after completion; detailed status includes that message's text. This reports a later follow-up, not a replacement completion verdict.
 
 **Handle checks.** A handle is checked again after the body is parsed, so revoked credentials cannot start a mutation. Work already accepted may finish. A coordinator is fenced before its children are stopped.
 
@@ -1623,4 +1627,4 @@ The usual handle errors also apply. See [Authentication](#authentication).
 
 Migration 12 creates `board_posts`, `board_post_repos`, `board_votes`, `board_confirmations` and `board_repo_checks`. Writes use their own transactions. Confirmation history is durable; cache rows are disposable.
 
-Bridge 0.9.0 has 25 tools, including `agenthub_board_post`, `agenthub_board_list`, `agenthub_board_get`, `agenthub_board_retract`, `agenthub_board_claim` and `agenthub_board_rate`. All six are part of the 17-tool headless grant audit. Reinstall copied bridges with `agenthub mcp install`.
+Bridge 0.10.0 has 25 tools, including `agenthub_board_post`, `agenthub_board_list`, `agenthub_board_get`, `agenthub_board_retract`, `agenthub_board_claim` and `agenthub_board_rate`. All six are part of the 17-tool headless grant audit. Reinstall copied bridges with `agenthub mcp install`.

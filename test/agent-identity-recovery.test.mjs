@@ -10,7 +10,7 @@ import { Db, MIGRATION_SQL, SCHEMA_VERSION } from '../server/db.mjs';
 import { Agents, renderDelivery } from '../server/agents.mjs';
 import { Identity } from '../server/mcp.mjs';
 
-function fixture(t) {
+function fixture(t, coordinatorKind = 'launch') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-identity-recovery-'));
   const home = path.join(root, 'hub');
   fs.mkdirSync(home);
@@ -25,7 +25,7 @@ function fixture(t) {
   db.tx(() => {
     for (const a of [coordinator, worker]) {
       db.saveAgent(a);
-      db.insertAttempt({ id: a.attemptId, agentId: a.id, kind: 'launch', launchId: `launch-${a.id}`, state: 'registered', registeredAt: 3, reservedAt: 2 });
+      db.insertAttempt({ id: a.attemptId, agentId: a.id, kind: a === coordinator ? coordinatorKind : 'launch', launchId: `launch-${a.id}`, state: 'registered', registeredAt: 3, reservedAt: 2 });
       agents.agents.set(a.id, a);
       hub.sessions[a.sessionId] = { id: a.sessionId, agent: a.runtime, sessionId: a.sessionId.split(':')[1], cwd: root, outbox: [] };
     }
@@ -68,6 +68,48 @@ test('resume keeps the runtime session but rotates credentials and fences the pr
   assert.equal(receipt.state, 'consumed');
   assert.equal(receipt.replayed, false);
   assert.equal(db.delivery(delivery.id).attempts.at(-1).attemptId, coordinator.attemptId);
+});
+
+test('resume closes each replaced external attempt without rewriting terminal attempt history', async t => {
+  const { db, agents, coordinator } = fixture(t, 'external');
+  agents.launchAttempt = async () => undefined;
+  const first = coordinator.attemptId;
+  await agents.resume(coordinator, []);
+  const closed = db.attempt(first);
+  assert.equal(closed.state, 'superseded');
+  assert.ok(closed.exitedAt >= closed.registeredAt);
+  assert.deepEqual(closed.exit, { reason: 'replaced by hub resume', replacementAttemptId: coordinator.attemptId });
+  const managed = coordinator.attemptId;
+  db.updateAttempt(managed, { state: 'exited', exitedAt: 123, exit: { code: 0 } });
+  const managedExit = db.attempt(managed);
+  // A subsequent hand continuation followed by another unattended recovery.
+  db.insertAttempt({ id: 'at-manual', agentId: coordinator.id, kind: 'external', launchId: 'manual-launch', state: 'registered', reservedAt: 124, registeredAt: 125 });
+  coordinator.attemptId = 'at-manual';
+  db.saveAgent(coordinator);
+  await agents.resume(coordinator, []);
+  assert.equal(db.attempt('at-manual').state, 'superseded');
+  assert.equal(db.attempt('at-manual').exit.replacementAttemptId, coordinator.attemptId);
+  assert.deepEqual(db.attempt(first), closed);
+  assert.deepEqual(db.attempt(managed), managedExit);
+  // An external attempt already closed by another path retains its exit evidence.
+  db.updateAttempt('at-manual', { state: 'exited', exitedAt: 456, exit: { reason: 'observed SessionEnd' } });
+  const externalExit = db.attempt('at-manual');
+  coordinator.attemptId = 'at-manual';
+  await agents.resume(coordinator, []);
+  assert.deepEqual(db.attempt('at-manual'), externalExit);
+});
+
+test('failed resume reservation rolls back closing the external attempt and credential revocation', async t => {
+  const { db, agents, identity, coordinator, connected } = fixture(t, 'external');
+  const original = db.attempt(coordinator.attemptId);
+  const originalAgent = structuredClone(coordinator);
+  agents.launchAttempt = async () => assert.fail('an uncommitted reservation must not launch');
+  identity.issueAgent = () => { throw new Error('fixture enrollment persistence failure'); };
+  await assert.rejects(agents.resume(coordinator, []), /fixture enrollment persistence failure/);
+  assert.deepEqual(db.attempt(original.id), original);
+  assert.deepEqual(coordinator, originalAgent);
+  assert.deepEqual(db.attemptsOf(coordinator.id), [original]);
+  assert.equal(identity.resolve(connected.handle).attemptId, original.id);
 });
 
 test('agent operations revalidate a principal captured before the owner revoked its handle', async t => {

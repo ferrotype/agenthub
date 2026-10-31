@@ -29,7 +29,20 @@ configured local MCP servers for headless tool calls, and does not edit global
 settings. An optional third argument selects `codex` or `claude` as coordinator;
 the default runs both directions. An optional fourth argument selects an evidence
 filename prefix (for example `extended-testing-live`), keeping a new campaign
-separate from earlier results. The probe retains compact results and a
+separate from earlier results. A fifth argument, `--manual-continuation`, also
+continues each recovered coordinator using the real CLI and private user-level
+hooks, without a launch ID or inline hook configuration. It verifies that the
+hook identifies the running CLI, fresh credentials replace the old ones, the
+original context survives, and reconciliation leaves the manual process alone.
+This uses `claude -p --resume` / `codex exec resume`; interactive TUI attachment
+is not exercised. For example:
+
+```sh
+TASK_ROOT=$(mktemp -d /private/tmp/agenthub-milestone-one-XXXXXXXX)
+node experiments/agent-comm/milestone-one-probe.mjs "$TASK_ROOT" codex,claude manual-continuation-live --manual-continuation
+```
+
+The probe retains compact results and a
 sanitized inventory, including failed trials, and removes its task root only
 after owned process groups are verified absent. If cleanup cannot be confirmed,
 the inventory reports the retained root and scoped cleanup procedure.

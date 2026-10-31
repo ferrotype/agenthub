@@ -1,0 +1,302 @@
+{
+  "startedAt": "2026-10-31T04:15:18.718Z",
+  "implementation": "real server/hub.mjs and real mcp/agenthub-mcp.mjs",
+  "runtimeSelection": [
+    "codex",
+    "claude"
+  ],
+  "manualContinuation": true,
+  "cases": [
+    {
+      "id": "codex-2eb185f6",
+      "coordinatorRuntime": "codex",
+      "assertions": {
+        "duplicateSpawn": {
+          "pass": true,
+          "calls": [
+            {
+              "tool": "agenthub_agent_spawn",
+              "requestId": "spawn-codex-2eb185f6",
+              "callId": "item_7",
+              "status": "completed",
+              "workerId": "age35040a7",
+              "replayed": false
+            },
+            {
+              "tool": "agenthub_agent_spawn",
+              "requestId": "spawn-codex-2eb185f6",
+              "callId": "item_8",
+              "status": "completed",
+              "workerId": "age35040a7",
+              "replayed": true
+            }
+          ],
+          "scope": "Sanitized metadata from the real coordinator JSONL; tokens, handles, task prompts and tool result bodies are omitted."
+        },
+        "coordinatorHeldBeforeCrash": {
+          "pass": true,
+          "consumedPeerGreeting": true
+        },
+        "externalProcessIdentity": {
+          "pass": true,
+          "observedPid": 67252,
+          "liveness": {
+            "state": "live",
+            "reason": "runtime process present",
+            "pid": 67252,
+            "attemptId": "at863be566fc",
+            "sessionId": "codex:01a1902b-4caa-74f0-8ee5-afdf26c48676",
+            "alertKey": null,
+            "at": 1793420145897
+          }
+        },
+        "labelledWorker": {
+          "pass": true,
+          "label": "agenthub:worker:age35040a7",
+          "nativeLabel": "agenthub:worker:age35040a7",
+          "nativeEvidence": "claude agents --json",
+          "codexLabel": null
+        },
+        "originalCoordinatorExited": {
+          "pass": true
+        },
+        "sameSessionAndContext": {
+          "pass": true,
+          "sessionId": "codex:01a1902b-4caa-74f0-8ee5-afdf26c48676"
+        },
+        "resultConsumedByModel": {
+          "pass": true,
+          "acceptedAt": 1793420164070,
+          "injectedAt": 1793420164104,
+          "consumedAt": 1793420177177
+        },
+        "workerConsumedParentMessage": {
+          "pass": true
+        },
+        "oneWorkerRecord": {
+          "pass": true,
+          "scope": "Durable worker record count; duplicateSpawn separately verifies the repeated real model calls."
+        },
+        "replacedExternalAttemptClosed": {
+          "pass": true
+        },
+        "automaticResume": {
+          "pass": true,
+          "count": 1,
+          "launchIds": [
+            "14f577507cbf7987"
+          ],
+          "firstResumeAfterRestartMs": 7107
+        },
+        "pendingEmpty": {
+          "pass": true
+        },
+        "noReplayAfterAcknowledgement": {
+          "pass": true,
+          "observationMs": 2500,
+          "reconcileIntervalMs": 1000
+        },
+        "manualContinuation": {
+          "pass": true,
+          "sessionId": "codex:01a1902b-4caa-74f0-8ee5-afdf26c48676",
+          "launcherPid": 91827,
+          "observedRuntimePid": 91827,
+          "processGroup": 91827,
+          "executable": "codex",
+          "pidSource": "process.ppid of hook-client.mjs",
+          "hooks": "private user-level configuration; no launch id or inline hook flags",
+          "contextMatched": true,
+          "freshHandleIssued": true,
+          "oldHandlesRevoked": true,
+          "observationMs": 3000,
+          "attemptStates": [
+            {
+              "kind": "external",
+              "state": "superseded"
+            },
+            {
+              "kind": "resume",
+              "state": "exited"
+            },
+            {
+              "kind": "external",
+              "state": "registered"
+            }
+          ]
+        }
+      },
+      "startedAt": "2026-10-31T04:15:19.059Z",
+      "initialCoordinatorPid": 67252,
+      "originalSessionId": "codex:01a1902b-4caa-74f0-8ee5-afdf26c48676",
+      "coordinatorId": "ageef1f8f4",
+      "workerId": "age35040a7",
+      "taskId": "t6ea0de76e3",
+      "deliveryId": "deef7cea6b0",
+      "pass": true,
+      "finishedAt": "2026-10-31T04:16:45.078Z"
+    },
+    {
+      "id": "claude-295718c5",
+      "coordinatorRuntime": "claude",
+      "assertions": {
+        "duplicateSpawn": {
+          "pass": true,
+          "calls": [
+            {
+              "tool": "mcp__agenthub__agenthub_agent_spawn",
+              "requestId": "spawn-claude-295718c5",
+              "callId": "toolu_014FdQLShR4oKbsYoPnKL48c",
+              "status": "completed",
+              "workerId": "agf00f580a",
+              "replayed": false
+            },
+            {
+              "tool": "mcp__agenthub__agenthub_agent_spawn",
+              "requestId": "spawn-claude-295718c5",
+              "callId": "toolu_0147ehE833j1WcRixnhiCmty",
+              "status": "completed",
+              "workerId": "agf00f580a",
+              "replayed": true
+            }
+          ],
+          "scope": "Sanitized metadata from the real coordinator JSONL; tokens, handles, task prompts and tool result bodies are omitted."
+        },
+        "coordinatorHeldBeforeCrash": {
+          "pass": true,
+          "consumedPeerGreeting": true
+        },
+        "externalProcessIdentity": {
+          "pass": true,
+          "observedPid": 92648,
+          "liveness": {
+            "state": "live",
+            "reason": "runtime process present",
+            "pid": 92648,
+            "attemptId": "atda5298654b",
+            "sessionId": "claude:4208b4b9-18bf-4460-988c-6f849c6fbec6",
+            "alertKey": null,
+            "at": 1793420249015
+          }
+        },
+        "labelledWorker": {
+          "pass": true,
+          "label": "agenthub:worker:agf00f580a",
+          "nativeLabel": "agenthub:worker:agf00f580a",
+          "nativeEvidence": "App Server thread/list with sourceKinds:[exec]",
+          "codexLabel": {
+            "state": "set",
+            "sessionId": "codex:01a1902d-1b5f-7220-81a9-c05d0dcb9426",
+            "attemptId": "atb66585acc2",
+            "attempts": 1,
+            "at": 1793420239048,
+            "nextAt": null,
+            "exhausted": false
+          }
+        },
+        "originalCoordinatorExited": {
+          "pass": true
+        },
+        "sameSessionAndContext": {
+          "pass": true,
+          "sessionId": "claude:4208b4b9-18bf-4460-988c-6f849c6fbec6"
+        },
+        "resultConsumedByModel": {
+          "pass": true,
+          "acceptedAt": 1793420286871,
+          "injectedAt": 1793420287829,
+          "consumedAt": 1793420310143
+        },
+        "workerConsumedParentMessage": {
+          "pass": true
+        },
+        "oneWorkerRecord": {
+          "pass": true,
+          "scope": "Durable worker record count; duplicateSpawn separately verifies the repeated real model calls."
+        },
+        "replacedExternalAttemptClosed": {
+          "pass": true
+        },
+        "automaticResume": {
+          "pass": true,
+          "count": 1,
+          "launchIds": [
+            "98c81f446e7fda67"
+          ],
+          "firstResumeAfterRestartMs": 8106
+        },
+        "pendingEmpty": {
+          "pass": true
+        },
+        "noReplayAfterAcknowledgement": {
+          "pass": true,
+          "observationMs": 2500,
+          "reconcileIntervalMs": 1000
+        },
+        "manualContinuation": {
+          "pass": true,
+          "sessionId": "claude:4208b4b9-18bf-4460-988c-6f849c6fbec6",
+          "launcherPid": 98201,
+          "observedRuntimePid": 98201,
+          "processGroup": 98201,
+          "executable": "claude",
+          "pidSource": "CLAUDE_PID supplied by Claude Code",
+          "hooks": "private user-level configuration; no launch id or inline hook flags",
+          "contextMatched": true,
+          "freshHandleIssued": true,
+          "oldHandlesRevoked": true,
+          "observationMs": 3000,
+          "attemptStates": [
+            {
+              "kind": "external",
+              "state": "superseded"
+            },
+            {
+              "kind": "resume",
+              "state": "exited"
+            },
+            {
+              "kind": "external",
+              "state": "registered"
+            }
+          ]
+        }
+      },
+      "startedAt": "2026-10-31T04:16:45.078Z",
+      "initialCoordinatorPid": 92648,
+      "originalSessionId": "claude:4208b4b9-18bf-4460-988c-6f849c6fbec6",
+      "coordinatorId": "age879773d",
+      "workerId": "agf00f580a",
+      "taskId": "t2aa0c7ef9d",
+      "deliveryId": "d656da052b8",
+      "pass": true,
+      "finishedAt": "2026-10-31T04:19:25.135Z"
+    }
+  ],
+  "errors": [],
+  "sourceSha256": {
+    "server/agents.mjs": "564a1fd7929ec6fce5fb2640af1ec95f79425c59286d3dbce1879122df74e3f7",
+    "server/adapters.mjs": "be571f68e1af6d677fc2a532b411968fe82f83652f1c2fbb1d6200cc4cb02599",
+    "server/hub.mjs": "7a1c2a8eafe33f5a1b9797bc91fb26397eacddc52c296a80caeaf3503e265864",
+    "server/launch.mjs": "398fa490ed2871ad714d680369ef154d3adc96235bfaf85537003d330bc53ae8",
+    "server/mcp.mjs": "4e96bde817b77ac876842a19b8ee95c790bfbe5e6311c2bab8d366ad189e4e17",
+    "server/db.mjs": "b43b0f00e3d8bf8aaf4f9994633a50b98bb412a411720d44245865f99d215215",
+    "hooks/hook-client.mjs": "6f835a312f76cab66bc15b8c2f6ed574b561743fd9e2a8eebc68526844efe326",
+    "mcp/agenthub-mcp.mjs": "e1788a97cc5bb49a546be9c43842d9d506fd353c44ee6478f25593b496c1bfa2"
+  },
+  "versions": {
+    "codex": "codex-cli 0.163.0",
+    "claude": "2.1.311 (Claude Code)",
+    "node": "v24.22.1"
+  },
+  "authentication": {
+    "claude": "Access token only in child environment; no refresh credential copied",
+    "expiresAt": 1793445083354
+  },
+  "finishedAt": "2026-10-31T04:19:25.266Z",
+  "cleanup": {
+    "ownedGroupsAbsent": true,
+    "taskKeychainAbsent": true,
+    "liveHubUsed": false,
+    "errors": []
+  }
+}

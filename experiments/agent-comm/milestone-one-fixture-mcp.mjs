@@ -7,7 +7,7 @@ import readline from 'node:readline';
 
 const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const tools = [
-  { name: 'checkpoint', description: 'Wait at a controlled live-test barrier. Use exactly the caseId and stage from your original test instructions.', inputSchema: { type: 'object', properties: { caseId: { type: 'string' }, stage: { type: 'string', enum: ['coordinator-enrollment', 'worker-result'] } }, required: ['caseId', 'stage'], additionalProperties: false } },
+  { name: 'checkpoint', description: 'Wait at a controlled live-test barrier. Use exactly the caseId and stage from your original test instructions.', inputSchema: { type: 'object', properties: { caseId: { type: 'string' }, stage: { type: 'string', enum: ['coordinator-enrollment', 'worker-result', 'manual-continuation'] } }, required: ['caseId', 'stage'], additionalProperties: false } },
   { name: 'context_receipt', description: 'After the production AgentHub result acknowledgement succeeds, prove that the resumed conversation remembers its ORIGINAL contextProof. This fixture does not acknowledge any AgentHub delivery.', inputSchema: { type: 'object', properties: { caseId: { type: 'string' }, deliveryId: { type: 'string' }, contextProof: { type: 'string' } }, required: ['caseId', 'deliveryId', 'contextProof'], additionalProperties: false } },
 ];
 for (const tool of tools) tool.annotations = { readOnlyHint: tool.name === 'checkpoint', destructiveHint: false, openWorldHint: false, idempotentHint: true };

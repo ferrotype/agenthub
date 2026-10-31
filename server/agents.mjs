@@ -989,9 +989,16 @@ export class Agents {
     const rec = a.recovery || { attempts: 0 };
     const attempts = (rec.attempts || 0) + 1;
     const runtimeSession = a.sessionId.split(':').slice(1).join(':');
+    const previous = this.current(a);
     let enrollment;
     this.db.tx(() => {
       this.db.insertAttempt(attempt);
+      // Recovery already established that the external process is gone. Close
+      // its record atomically with replacement so history reflects that handoff.
+      if (previous?.kind === 'external' && !['exited', 'superseded'].includes(previous.state)) {
+        this.db.updateAttempt(previous.id, { state: 'superseded', exitedAt: t,
+          exit: { reason: 'replaced by hub resume', replacementAttemptId: attempt.id } });
+      }
       this.hub.mcp.revokeAgent(a, 'resumed in a new attempt');
       const updated = { ...a, spec, history: [...(a.history || [])], attemptId: attempt.id, state: 'reserved', liveness: null,
         recovery: { attempts, lastAt: t, nextAt: t + this.resumeBackoffMs * 2 ** (attempts - 1), blocked: false, pending: pending.map((d) => d.id) },

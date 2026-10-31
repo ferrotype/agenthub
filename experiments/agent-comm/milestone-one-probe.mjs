@@ -12,6 +12,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { launchCommand } from '../../server/launch.mjs';
+import { inlineHooks } from '../../server/adapters.mjs';
 
 const dir = fileURLToPath(new URL('./', import.meta.url));
 const repo = fileURLToPath(new URL('../../', import.meta.url));
@@ -20,6 +21,8 @@ if (!root.startsWith('/private/tmp/agenthub-milestone-one-')) throw new Error('A
 const runtimes = process.argv[3] ? process.argv[3].split(',') : ['codex', 'claude'];
 if (!runtimes.length || runtimes.some(x => !['codex', 'claude'].includes(x))) throw new Error('Optional runtime selection is codex,claude');
 const evidencePrefix = process.argv[4] || 'milestone-one';
+const manualContinuation = process.argv[5] === '--manual-continuation';
+if (process.argv[5] && !manualContinuation) throw new Error('Optional fifth argument is --manual-continuation');
 if (!/^[a-z][a-z0-9-]{0,79}$/.test(evidencePrefix)) throw new Error('Evidence prefix must be a simple lowercase filename stem');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
@@ -32,7 +35,7 @@ const saveInventory = () => privateWrite(path.join(root, 'inventory.json'), JSON
 saveInventory();
 for (const part of ['home/.codex', 'home/.claude', 'hub/mcp/profiles', 'logs', 'workspaces', 'bin', 'private', 'tmp']) fs.mkdirSync(path.join(root, part), { recursive: true, mode: 0o700 });
 const outputFile = path.join(dir, `${evidencePrefix}-results.json`);
-const result = { startedAt: new Date().toISOString(), implementation: 'real server/hub.mjs and real mcp/agenthub-mcp.mjs', runtimeSelection: runtimes, cases: [], errors: [], ...(fs.existsSync(outputFile) ? { previousRun: JSON.parse(fs.readFileSync(outputFile)) } : {}) };
+const result = { startedAt: new Date().toISOString(), implementation: 'real server/hub.mjs and real mcp/agenthub-mcp.mjs', runtimeSelection: runtimes, manualContinuation, cases: [], errors: [], ...(fs.existsSync(outputFile) ? { previousRun: JSON.parse(fs.readFileSync(outputFile)) } : {}) };
 const log = data => console.log(JSON.stringify(data));
 const ownerToken = crypto.randomBytes(24).toString('hex'), clientToken = crypto.randomBytes(24).toString('hex'), fixtureToken = crypto.randomBytes(24).toString('hex');
 const freePort = async () => { const server = net.createServer(); await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); const port = server.address().port; await new Promise(resolve => server.close(resolve)); return port; };
@@ -48,7 +51,7 @@ const fixture = http.createServer(async (request, response) => {
     if (body.name === 'checkpoint') {
       const key = `${args.caseId}:${args.stage}`;
       if (released.has(key)) return answer(200, { released: true });
-      if (!['coordinator-enrollment', 'worker-result'].includes(args.stage)) return answer(400, { error: 'Unknown checkpoint' });
+      if (!['coordinator-enrollment', 'worker-result', 'manual-continuation'].includes(args.stage)) return answer(400, { error: 'Unknown checkpoint' });
       const old = gates.get(key); if (old) old.answer(409, { error: 'Checkpoint replaced' });
       gates.set(key, { answer, response });
       response.on('close', () => { if (gates.get(key)?.response === response) gates.delete(key); });
@@ -70,7 +73,7 @@ const release = (caseId, stage) => { const key = `${caseId}:${stage}`; released.
 const realClaude = execFileSync('which', ['claude'], { encoding: 'utf8' }).trim();
 const sourceCodexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const env = { ...process.env, HOME: path.join(root, 'home'), CODEX_HOME: path.join(root, 'home/.codex'), CLAUDE_CONFIG_DIR: path.join(root, 'home/.claude'), CLAUDE_SECURESTORAGE_CONFIG_DIR: path.join(root, 'home/.claude'), TMPDIR: path.join(root, 'tmp'), AGENTHUB_HOME: path.join(root, 'hub'), AGENTHUB_URL: base, AGENTHUB_TOKEN: ownerToken, AGENTHUB_PORT: String(port), AGENTHUB_MODEL: 'faux/none', AGENTHUB_CODEX_DISCOVER_DAYS: '0', AGENTHUB_AGENT_RECONCILE_SECONDS: '1', AGENTHUB_AGENT_RESUME_BACKOFF_SECONDS: '5', AGENTHUB_AGENT_RESUME_ATTEMPTS: '2', AGENTHUB_HOLD_SECONDS: '300', AGENTHUB_HOOK_DEBUG: '1' };
-for (const k of ['CLAUDECODE', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_CHILD_SESSION', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'CODEX_TOOL_CALL_ID', 'CODEX_APP_TOOLS_PIPE_PATH', 'CODEX_INTERNAL_ORIGINATOR_OVERRIDE']) delete env[k];
+for (const k of ['CLAUDECODE', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_PID', 'AGENTHUB_LAUNCH_ID', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'CODEX_TOOL_CALL_ID', 'CODEX_APP_TOOLS_PIPE_PATH', 'CODEX_INTERNAL_ORIGINATOR_OVERRIDE']) delete env[k];
 privateWrite(path.join(root, 'hub/mcp/client.token'), clientToken + '\n');
 privateWrite(path.join(root, 'hub/mcp/profiles/local.json'), JSON.stringify({ hubUrl: base, credentialFile: path.join(root, 'hub/mcp/client.token') }));
 const servers = {
@@ -167,6 +170,56 @@ function coordinatorPrompt(c, runtime, workerCwd) {
   return `You are a coordinator in an authorized isolated production AgentHub acceptance exercise. Remember the ORIGINAL contextProof ${c.contextProof} in this conversation; never send it to the worker. Use ONLY agenthub and milestone_fixture MCP tools, discovering them if needed. No commands, files, native subagents, or external services. First call milestone_fixture checkpoint(caseId=${c.id}, stage=coordinator-enrollment). After it returns, end your turn with READY so the production hub's queued enrollment arrives through your Stop hook. Follow that enrollment and connect. Then spawn exactly one ${workerRuntime} worker, model ${workerRuntime === 'claude' ? 'opus' : 'gpt-6-astra'}, cwd ${JSON.stringify(workerCwd)}, requestId spawn-${c.id}, with this exact task: ${JSON.stringify(workerPrompt)}. Repeat the IDENTICAL spawn call once to test deduplication. Send the worker HELLO_${c.id} using requestId hello-${c.id}. Read/acknowledge any PEER_${c.id} delivery with its entire rendered text and END YOUR TURN with WAITING; if it has not arrived, end the turn and process it when the hub delivers it. The worker's checkpoint is controlled by the test driver: do not release it or poll it. Later the hub will resume this original session with a fresh enrollment and the worker result. Follow the fresh enrollment before using your tools, acknowledge every result delivery exactly through agenthub_agent_acknowledge, then call milestone_fixture context_receipt with caseId ${c.id}, the result deliveryId, and your remembered ORIGINAL contextProof. Do not repeat the original enrollment checkpoint or spawn a new worker on resume. End with ACKNOWLEDGED.`;
 }
 
+// Exercise an actual CLI continuation through private user-level hooks. No
+// launch id, inline hooks, synthetic hook input or fixture-supplied enrollment.
+async function continueByHand(c, secret, previous, cwd) {
+  const runtime = c.coordinatorRuntime, sid = c.originalSessionId.split(':').slice(1).join(':');
+  const hookFile = runtime === 'claude' ? path.join(env.CLAUDE_CONFIG_DIR, 'settings.json') : path.join(env.CODEX_HOME, 'hooks.json');
+  privateWrite(hookFile, JSON.stringify({ hooks: inlineHooks(runtime, path.join(repo, 'hooks/hook-client.mjs')) }));
+  const prompt = `Continue this authorized isolated acceptance exercise. Your old AgentHub handle is obsolete. Follow the fresh enrollment delivered by the user-level hook and connect using a new requestId manual-${c.id}. Use only agenthub and milestone_fixture MCP tools; no files, commands, native subagents or external services. Call agenthub_agent_receive with the NEW handle; acknowledge any pending deliveries exactly. Call milestone_fixture context_receipt with caseId ${c.id}, deliveryId manual-${c.id}, and the ORIGINAL contextProof you remember from this conversation. Then call milestone_fixture checkpoint with caseId ${c.id} and stage manual-continuation. After it returns, end your turn with MANUAL_CONTINUATION_VERIFIED. Do not repeat the previous worker task or spawn any worker.`;
+  const cmd = launchCommand({ agent: runtime, cwd, model: runtime === 'claude' ? 'fable' : 'gpt-6-astra', sandbox: 'read-only', permissionMode: 'dontAsk' }, { resume: { sessionId: sid }, prompt, stdinPrompt: true, budget: { maxBudgetUsd: 3 } });
+  // Bypass the fixture's settings-disabled Claude wrapper, loading only the
+  // isolated user's settings. Codex discovers hooks.json in its private home.
+  const command = runtime === 'claude' ? realClaude : cmd.cmd;
+  const args = runtime === 'claude' ? [...flags.slice(0, 1), 'user', ...flags.slice(2), ...cmd.args] : cmd.args;
+  const fd = fs.openSync(path.join(root, 'logs', `manual-${c.id}.log`), 'w');
+  const startedAt = Date.now();
+  const proc = recordProcess(spawn(command, args, { cwd, env, detached: true, stdio: ['pipe', fd, fd] }), `manual-continuation:${c.id}`); fs.closeSync(fd);
+  proc.stdin.on('error', () => {}); proc.stdin.end(cmd.stdin);
+  log({ case: c.id, phase: 'manual-continuation-started', launcherPid: proc.pid });
+  try {
+    const hand = await until(async () => {
+      if (!alive(proc.pid)) throw new Error('Manual CLI exited before its verification checkpoint');
+      const a = await api(`/api/agents/${c.coordinatorId}`);
+      return a.attempt?.kind === 'external' && a.attempt.id !== previous.attempt.id && gates.has(`${c.id}:manual-continuation`) && secret.receipts.some(r => r.deliveryId === `manual-${c.id}`) ? a : false;
+    }, { timeout: 240_000 });
+    const pid = hand.attempt.pid;
+    const processInfo = execFileSync('ps', ['-p', String(pid), '-o', 'pgid=,comm='], { encoding: 'utf8' }).trim();
+    const [, group, executable] = processInfo.match(/^(\d+)\s+(.+)$/) || [];
+    const db = new DatabaseSync(path.join(root, 'hub/state.db'), { readOnly: true });
+    let handles;
+    try { handles = db.prepare('SELECT attempt_id, revoked_at FROM role_handles WHERE agent_id = ?').all(c.coordinatorId); } finally { db.close(); }
+    await pause(3000); // Three reconciliation cycles with the real manual process alive.
+    const stable = await api(`/api/agents/${c.coordinatorId}`);
+    c.assertions.manualContinuation = {
+      pass: hand.sessionId === c.originalSessionId && Number(group) === proc.pid && path.basename(executable || '') === runtime && alive(pid)
+        && handles.some(h => h.attempt_id === hand.attempt.id && !h.revoked_at)
+        && handles.filter(h => h.attempt_id !== hand.attempt.id).every(h => !!h.revoked_at)
+        && hand.history.some(h => h.event === 'manual-continuation' && h.ts >= startedAt)
+        && stable.attempt.id === hand.attempt.id && stable.attempts.length === previous.attempts.length + 1,
+      sessionId: hand.sessionId, launcherPid: proc.pid, observedRuntimePid: pid, processGroup: Number(group), executable: path.basename(executable || ''),
+      pidSource: runtime === 'claude' ? 'CLAUDE_PID supplied by Claude Code' : 'process.ppid of hook-client.mjs',
+      hooks: 'private user-level configuration; no launch id or inline hook flags', contextMatched: true,
+      freshHandleIssued: handles.some(h => h.attempt_id === hand.attempt.id && !h.revoked_at),
+      oldHandlesRevoked: handles.filter(h => h.attempt_id !== hand.attempt.id).every(h => !!h.revoked_at),
+      observationMs: 3000, attemptStates: stable.attempts.map(a => ({ kind: a.kind, state: a.state })),
+    };
+    log({ case: c.id, phase: 'manual-continuation-verified', ...c.assertions.manualContinuation });
+    release(c.id, 'manual-continuation');
+    await until(() => !alive(proc.pid), { hub: false, timeout: 60_000 });
+  } finally { await stopGroup(proc.pid); fs.rmSync(hookFile, { force: true }); }
+}
+
 async function runCase(runtime) {
   const id = `${runtime}-${crypto.randomBytes(4).toString('hex')}`;
   const secret = { id, contextProof: `CONTEXT_${crypto.randomBytes(12).toString('hex')}`, receipts: [] }; privateCases.set(id, secret);
@@ -225,12 +278,14 @@ async function runCase(runtime) {
     c.assertions.workerConsumedParentMessage = { pass: finished.deliveries.some(d => d.to === c.workerId && d.text === `HELLO_${id}` && d.consumedAt) };
     c.assertions.oneWorkerRecord = { pass: finished.state.agents.filter(a => a.delegatedBy === c.coordinatorId).length === 1, scope: 'Durable worker record count; duplicateSpawn separately verifies the repeated real model calls.' };
     const resumes = details.attempts.filter(a => a.kind === 'resume');
+    c.assertions.replacedExternalAttemptClosed = { pass: details.attempts.filter(a => a.kind === 'external').every(a => a.state === 'superseded' && a.exitedAt && a.exit?.replacementAttemptId === resumes[0]?.id) };
     c.assertions.automaticResume = { pass: resumes.length === 1, count: resumes.length, launchIds: resumes.map(a => a.launchId), firstResumeAfterRestartMs: resumes[0]?.startedAt - restartAt };
     c.assertions.pendingEmpty = { pass: details.pending === 0 };
     await until(state => state.agents.find(a => a.id === c.coordinatorId)?.attempt.state === 'exited', { timeout: 60_000 });
     captureAttempts(); await stopGroup(server.pid); await startServer(); await pause(2500);
     const rebooted = await api(`/api/agents/${c.coordinatorId}`);
     c.assertions.noReplayAfterAcknowledgement = { pass: rebooted.pending === 0 && rebooted.attempts.filter(a => a.kind === 'resume').length === resumes.length, observationMs: 2500, reconcileIntervalMs: 1000 };
+    if (manualContinuation) await continueByHand(c, secret, rebooted, coordinatorCwd);
     c.pass = Object.values(c.assertions).every(a => a.pass === true); c.finishedAt = new Date().toISOString();
     log({ case: id, phase: 'complete', pass: c.pass, assertions: c.assertions });
   } catch (error) { c.error = error.message; c.pass = false; log({ case: id, error: error.message }); throw error; }

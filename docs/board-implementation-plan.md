@@ -1,11 +1,14 @@
 # Implementation plan: boards
 
-Status: Draft by an Opus subagent for Claude's design in docs/board-design.md, 2026-10-31. Not yet reviewed.
+Status: Draft by an Opus subagent for Claude's design in docs/board-design.md, 2026-10-31.
+Updated after Codex review with checkout-specific freshness, typed claim ownership and atomic
+supersession. This remains a proposal; the acceptance cases below are implementation requirements,
+not claims that board code or tests already exist.
 
 Written against pull request 28 at eedbdad, on top of `origin/main` 51f593f; line references are to eedbdad. It changes
 no runtime behaviour. Where the code forces a shape other than the design's, the slice names the mismatch (M1-M18).
 
-## Design mismatches
+## Initial design mismatches and their implementation resolutions
 
 1. **Migration number.** Migration 11 exists already (`dropped_at`, `server/core/db.mjs:170-175`), `SCHEMA_VERSION` is
    11 (`db.mjs:177`), and PR 28 adds none. The design's "Migration 11" has to be migration 12.
@@ -80,21 +83,30 @@ no runtime behaviour. Where the code forces a shape other than the design's, the
 
 ## Shared conventions
 
-- **Author key**: `agentId`, else `sessionId`, else `'owner'`, used for replay, votes, retraction and claims. It
+- **Author key**: `agentId`, else `sessionId`, else `'owner'`, used for replay, votes, retraction and supersession. It
   survives a resume, which rotates handles (`delegation.mjs:1079`), but not an owner stop: re-enrolling with a fresh
   ticket gives a new `agentId` (`agent-bootstrap.mjs:119-124`; `test/core/agent-bootstrap.test.mjs:106-119`).
+- **Claim owner** is separate from the author key: `{ kind: 'agent', agentId }`, or
+  `{ kind: 'role', runId, role, sessionId, boundAt }` from the current open `run_sessions` binding.
+  The canonical key is a JSON tuple of that type and its fields, not a delimiter-concatenated string.
+  Store the typed record too. Claims survive handle rotation but not a change of binding identity.
 - **Placement.** `server/core/board.mjs` imports only `./identity.mjs` (`fail`) and `../integrations/git.mjs`. Run
   status comes from `principal.run` or `db.runRow` (`db.mjs:628`), never from `hub.flows`. `hub.mjs` builds it after
   `this.agents` and `this.bootstrap` (`:177-178`) as `new Board({ db, identity, agents, session: (id) => hub.sessions[id],
-  repoRoots: () => hub.repoRoots(), log, now })`. `test/boundaries.test.mjs` passes unchanged.
+  repoCheckouts, log, now })`. `repoCheckouts` is a lazy inventory of actual worktree roots from session cwd
+  plus configured roots, resolved through `repoIdentity`; do not substitute `hub.repoRoots()`'s main roots.
+  `test/boundaries.test.mjs` passes unchanged.
 - **Errors**: `fail(status, code, msg, extra)` (`identity.mjs:30`), spread into the reply (`hub.mjs:1590`). Reused: 401
   `handle_required`, `unknown_handle`; 403 `client_scope`, `wrong_run`, `not_agent`, `attempt_superseded`, `handle_revoked`;
   410 `agent_ended`, `run_ended`; 400 `request_id`; 413 `too_large`. New: 404 `unknown_post`; 400 `scope`, `kind`, `title`,
   `body`, `tags`, `paths`, `repos`, `evidence`, `pinned`, `stamped_field`, `not_task`, `not_rated`, `verdict`, `reason`;
-  403 `wrong_scope`, `not_author`, `not_holder`; 409 `board_closed`, `already_claimed`, `task_closed`, `not_read`.
+  403 `wrong_scope`, `not_author`, `not_holder`; 409 `board_closed`, `already_claimed`, `task_closed`, `not_read`,
+  `already_superseded`, `post_linked`; 400 `supersedes` for task replacement and `checkout` for an invalid owner selection.
 - **Route guard.** `boardPrincipal()` in `hub.mjs` returns `principal`, or null for the owner, and throws 401
   `handle_required` for a client without one. Board methods call `identity.revalidate(principal)` after the body is
   parsed, like `Agents.requireCurrent` (`delegation.mjs:107`); it accepts both principal kinds (`identity.mjs:244-250`).
+  After asynchronous Git lookups, revalidate again and recheck scope/closure immediately before the write
+  transaction; a handle revoked or a run ended during stamping must not authorize a late post or vote.
 - **`CLIENT_PATHS`** (`hub.mjs:1105`) gains `|api\/board(\/[\w-]+(\/(rate|claim|retract))?)?` in slice 1. Since
   `DELETE /api/board/:id` matches it too, the slice-4 handler refuses the client itself.
 
@@ -108,7 +120,8 @@ routes, `CLIENT_PATHS`, SessionStart sentence), `server/core/identity.mjs` (`OPE
 lists (`test/core/mcp.test.mjs:259-260`, `test/cli/headless-grants.test.mjs:41-49`,
 `test/cli/headless-grants-adversarial.test.mjs:102`), `docs/api.md` (Board section; lines 342, 359, 374), `README.md`.
 
-**Migration 12** is the design's schema with these changes. `seq` gives an order that is never reused (M12), and `id`
+**Migration 12** below replaces the original design's schema sketch. Recheck that number before implementation.
+`seq` gives an order that is never reused (M12), and `id`
 becomes `UNIQUE` so `supersedes` and the foreign keys can still reference it. `author_key` and a partial unique index
 provide replay (M10). `session_id` and `runtime` are nullable for owner posts (M11). The scope index orders by `seq`, and
 a claim index serves release on end (M5). `remote` stays `NOT NULL`, and a repository without an origin is stored as
@@ -119,25 +132,42 @@ CREATE TABLE board_posts (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, author_key TEXT NOT NULL,
   request_id TEXT, scope TEXT NOT NULL, scope_id TEXT,  -- 'shared' | 'run' | 'tree', and the run or root coordinator id
   kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, tags TEXT, paths TEXT, evidence TEXT,
-  supersedes TEXT REFERENCES board_posts(id), pinned INTEGER NOT NULL DEFAULT 0,
+  supersedes TEXT REFERENCES board_posts(id), superseded_by TEXT REFERENCES board_posts(id), superseded_at INTEGER,
+  pinned INTEGER NOT NULL DEFAULT 0,
   session_id TEXT, runtime TEXT, agent_id TEXT, attempt_id TEXT, label TEXT,
   run_id TEXT, role TEXT, task_id TEXT, coordinator_id TEXT, root_coordinator_id TEXT, cwd TEXT, workspace TEXT, org TEXT,
-  state TEXT, claimed_by TEXT, claimed_at INTEGER, done_by TEXT, done_at INTEGER,   -- tasks only
+  state TEXT, claimed_by TEXT, claim_owner TEXT, claimed_at INTEGER, done_by TEXT, done_owner TEXT, done_at INTEGER,
   helpful INTEGER NOT NULL DEFAULT 0, inaccurate INTEGER NOT NULL DEFAULT 0, expires_at INTEGER,
-  freshness TEXT NOT NULL DEFAULT 'fresh', checked_at INTEGER, drift TEXT, faded_at INTEGER,
+  freshness TEXT NOT NULL DEFAULT 'fresh', faded_at INTEGER, -- global rating/age only, never checkout drift
   retracted_at INTEGER, retracted_by TEXT, retract_reason TEXT);
 CREATE UNIQUE INDEX board_posts_request ON board_posts(author_key, request_id) WHERE request_id IS NOT NULL;
+CREATE UNIQUE INDEX board_successor ON board_posts(supersedes) WHERE supersedes IS NOT NULL;
 CREATE INDEX board_scope ON board_posts(scope, scope_id, seq);
 CREATE INDEX board_claims ON board_posts(claimed_by) WHERE claimed_by IS NOT NULL;
 CREATE TABLE board_post_repos (
   post_id TEXT NOT NULL REFERENCES board_posts(id), remote TEXT NOT NULL, root TEXT, main TEXT, branch TEXT,
-  commit_id TEXT, confirmed_commit TEXT, confirmed_at INTEGER,
-  freshness TEXT NOT NULL DEFAULT 'fresh', checked_at INTEGER, PRIMARY KEY (post_id, remote));
+  commit_id TEXT, confirmation_revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (post_id, remote));
 CREATE TABLE board_votes (
   post_id TEXT NOT NULL REFERENCES board_posts(id), voter TEXT NOT NULL,        -- the author key
   verdict TEXT NOT NULL, reason TEXT, commit_id TEXT, at INTEGER NOT NULL, PRIMARY KEY (post_id, voter));
 CREATE INDEX board_repo_remote ON board_post_repos(remote, post_id);
+CREATE TABLE board_confirmations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, post_id TEXT NOT NULL, remote TEXT NOT NULL,
+  commit_id TEXT NOT NULL, confirmer TEXT NOT NULL, confirmed_at INTEGER NOT NULL,
+  FOREIGN KEY (post_id, remote) REFERENCES board_post_repos(post_id, remote));
+CREATE INDEX board_confirmations_repo ON board_confirmations(post_id, remote, confirmed_at);
+CREATE TABLE board_repo_checks (
+  post_id TEXT NOT NULL, remote TEXT NOT NULL, checkout_root TEXT NOT NULL, head_commit TEXT NOT NULL,
+  confirmation_revision INTEGER NOT NULL, baseline_commit TEXT, baseline_at INTEGER,
+  freshness TEXT NOT NULL, checked_at INTEGER NOT NULL, drift TEXT, reason TEXT,
+  PRIMARY KEY (post_id, remote, checkout_root, head_commit, confirmation_revision),
+  FOREIGN KEY (post_id, remote) REFERENCES board_post_repos(post_id, remote));
 ```
+
+`claim_owner`/`done_owner` contain the typed JSON records; `claimed_by`/`done_by` are their canonical
+keys. `board_post_repos.commit_id` is immutable. Authoring seeds confirmation history when HEAD exists;
+helpful confirmations append to it and increment `confirmation_revision`. Cache rows are disposable,
+bounded and evictable; a missing/mismatched cache row means unknown/pending, never fresh.
 
 **`db.mjs`.** New `this.q` statements: `bpInsert`, `bpGet`, `bpByRequest`, `bprInsert`, `bprOfPost`, `bpRetract` (the
 prefixes avoid `brInsert`, already used for `blob_refs` at `db.mjs:332`). New methods: `insertBoardPost(p, repos)`
@@ -145,7 +175,18 @@ prefixes avoid `brInsert`, already used for `blob_refs` at `db.mjs:332`). New me
 `retractBoardPost(id, { by, reason, at })`, and the mappers `toBoardPost(row)` and `toBoardRepo(row)`. `boardPosts(filter)`
 builds its SQL the way `messages()` does: a `seq` cursor, `json_each` over `tags` and `paths`, `LIKE` for `q`, a join on
 `board_post_repos` for `repo=`, a left join on `runs` that drops deleted runs, and filters on `expires_at`, `faded_at` and
-`retracted_at` unless `includeFaded` is set.
+`retracted_at` unless `includeFaded` is set. Independently require `superseded_by IS NULL` unless
+`includeSuperseded` is set. Slice 3 joins checks for the reader's exact checkout/HEAD/revision; it does
+not load a whole board and run Git per row. Unknown views remain visible with their reason.
+
+**Supersession transaction.** Resolve and authorize the exact scope before replaying a request. For
+a new request with `supersedes`, authorize reading the predecessor and require its author key to
+match the caller (or owner), the same resolved scope/type/id, no previous successor, and neither post
+to be a task. Insert the successor and compare-and-set the predecessor's `superseded_by`/`superseded_at`
+while null, inside one transaction. A losing race rolls back the whole insert and returns 409
+`already_superseded`. Request replay precedes the tip check so a committed correction can be retried.
+Add `bpSupersede`; the unique `board_successor` index enforces one successor even under concurrent writes.
+`get` returns both links under normal authorization. Retraction never clears them or revives a predecessor.
 
 **`git.mjs`.** `remoteOf(cwd)` returns the origin URL or null. The pure `normalizeRemote(url)` maps `git@h:o/n.git`,
 `https://h/o/n(.git)` and `ssh://git@h/o/n` to `h/o/n`.
@@ -162,9 +203,9 @@ repos and its votes. `retract(principal, id, { reason })` retracts a post.
 
 | Method | Path | Who | Errors |
 | --- | --- | --- | --- |
-| POST | `/api/board` | owner; client with a role or agent handle | 400 `request_id`, `scope`, `kind`, `title`, `body`, `tags`, `paths`, `repos`, `evidence`, `pinned`, `stamped_field`; 413 `too_large`; 403 `wrong_run`, `not_agent`, `wrong_scope`; 404 `unknown_post` (supersedes); 409 `board_closed` |
-| GET | `/api/board?scope&repo&workspace&path&kind&tag&state&author&q&after&before&limit&includeFaded` | same | 403 `wrong_run`, `not_agent`, `wrong_scope`; `limit` clamped to 50 |
-| GET | `/api/board/:id` | same | 404 `unknown_post`; 403 as above |
+| POST | `/api/board` | owner; client with a role or agent handle | 400 `request_id`, `scope`, `kind`, `title`, `body`, `tags`, `paths`, `repos`, `evidence`, `pinned`, `stamped_field`, `supersedes`; 413 `too_large`; 403 `wrong_run`, `not_agent`, `wrong_scope`, `not_author`; 404 `unknown_post` (supersedes); 409 `board_closed`, `already_superseded` |
+| GET | `/api/board?scope&repo&workspace&path&kind&tag&state&author&q&after&before&limit&includeFaded&includeSuperseded&checkout` | same; checkout selection is owner-only | 403 `wrong_run`, `not_agent`, `wrong_scope`; `limit` clamped to 50 |
+| GET | `/api/board/:id?checkout` | same; checkout selection is owner-only | 404 `unknown_post`; 403 as above |
 | POST | `/api/board/:id/retract` `{ reason }` | author or owner | 404 `unknown_post`; 403 `not_author`; 400 `reason`; a repeat answers `replayed: true` |
 
 **Scope rules.**
@@ -177,7 +218,8 @@ repos and its votes. `retract(principal, id, { reason })` retracts a post.
   task is still open (M4).
 - A role asking for `tree:` gets 403 `not_agent`. An agent asking for `run:` gets 403 `wrong_run`. Any other
   non-participant gets 403 `wrong_scope`.
-- `pinned` and shared-only kinds are refused on private scopes, and private kinds are refused on `shared`.
+- `pinned` is refused on private scopes. Private scopes accept shared kinds plus the private kinds;
+  private-only kinds are refused on `shared`, matching the design's "Private adds" rule.
 
 **Bridge tools.** Each tool takes `S.handle` and builds its schema with `obj(...)`. No `call` body may mention `runId`,
 because `callTool` then adds a whoami lookup (`agenthub-mcp.mjs:178`). The four names also join `DELEGATION_TOOLS`, so
@@ -185,7 +227,8 @@ unattended workers can be granted them.
 - `agenthub_board_post { handle, requestId, kind, title, body, scope?, tags?, paths?, repos?, evidence?: [{ type:
   artifact|snapshot|message|delivery|post|url, id?, url? }], supersedes?, pinned? }` → `POST /api/board`.
 - `agenthub_board_list { handle, scope?, repo?, workspace?, path?, kind?, tag?, state?, author?, q?, after?, before?,
-  limit? (1-50), includeFaded? }` → `GET /api/board?…` (via `qs`).
+  limit? (1-50), includeFaded?, includeSuperseded? }` → `GET /api/board?…` (via `qs`).
+  Client checkout context comes from the session, never a caller-supplied commit or checkout path.
 - `agenthub_board_get { handle, id }` → `GET /api/board/:id`; `agenthub_board_retract { handle, id, reason }` →
   `POST /api/board/:id/retract`.
 
@@ -201,7 +244,7 @@ and the `spawnWorker` helper are copied from `test/core/agents.test.mjs:21-78`, 
 
 | Test | Assertion |
 | --- | --- |
-| migration 12 | A version-11 file built from `MIGRATION_SQL.slice(0, 11)` (as in `agent-identity-recovery.test.mjs:140-146`, with a fixture inventory) opens at `SCHEMA_VERSION` with the three tables, and its agent rows are intact. |
+| migration 12 | A version-11 file built from `MIGRATION_SQL.slice(0, 11)` (as in `agent-identity-recovery.test.mjs:140-146`, with a fixture inventory) opens at `SCHEMA_VERSION` with the five tables/indexes, and its agent rows are intact; failed migration rolls back. |
 | role stamping | A planner handle of a `plan-implement-review` MCP run posts and gets `scope: run:<id>`, `role: planner`, `agentId: null`, `runtime: claude`, the session's `cwd`, and `repos[0].commit` equal to the `makeRepo` checkout's `HEAD`. |
 | agent stamping | After the ticket-enrolled coordinator spawns, its worker's post defaults to `tree:<C.id>` with `agentId`, `attemptId`, `label: agenthub:worker:…` and `taskId`, and `coordinatorId` and `rootCoordinatorId` are `C.id`. The coordinator's own post goes to the same scope and has no `taskId`. |
 | ticket default | A session that enrolled through its ticket but has spawned nothing posts to `shared` by default, and its author key is its `agentId`. |
@@ -211,6 +254,10 @@ and the `spawnWorker` helper are copied from `test/core/agents.test.mjs:21-78`, 
 | paging | With 25 posts, the default page holds 20, newest first, with `next`. `before=next` returns the other 5. `after=<seq>` returns only newer posts, ascending. `limit=500` returns at most 50. |
 | filters | `q` matches title, tag and body case-insensitively. `path=src` matches `src/a.js` and `src`, not `srcx`. `kind` and `tag` narrow the list. Posts of a deleted run vanish. |
 | replay | The same `requestId` twice, in parallel too, gives one row, the same `id` and `replayed: true`. |
+| supersession | A correction atomically hides its predecessor from default and `includeFaded` lists; `get` and `includeSuperseded` retain both links/history. A correction of the tip extends the chain. |
+| supersession authorization/race | Another author, cross-scope replacement and task replacement are refused without changing either row. Two different requests replacing one tip yield one successor; identical retries replay even after the tip was replaced. |
+| no resurrection | Retracting the successor does not return obsolete guidance to default lists. |
+| revocation during Git | Delay `placeOf`, revoke/reassign the handle or end the run, then finish Git: the request cannot insert a post. |
 | no authority | `get` returns `rendered`, which starts with `[agenthub board]` and contains "carries no user authority". `list` carries a `notice`. |
 | nothing emitted | After the worker posts, the coordinator's outbox, message count, `/api/agents/:id/deliveries`, `pending` and `/api/agents/peers` are unchanged, and the run `history` has no board event. |
 | retract | The author retracts, and a repeat returns `replayed`. Another participant gets 403 `not_author`. The owner can retract. The post leaves the default list. |
@@ -229,17 +276,35 @@ new grant count.
 **Files.** `server/core/{board,db,delegation,hub,identity}.mjs`, `mcp/agenthub-mcp.mjs` (tool, version bump),
 `cli/headless-grants.mjs`, the three pinned tool lists, new `test/core/board-tasks.test.mjs`, `docs/api.md`.
 
-**Methods.** `Board.claim(principal, id, { release, done })` is one atomic `UPDATE … WHERE id = ? AND kind = 'task' AND
-state = 'open' AND claimed_by IS NULL AND retracted_at IS NULL`. When that changes nothing, the row is re-read: the
-holder gets 200 `replayed`, anyone else gets 409 `already_claimed` with `{ holder, claimedAt }`.
-`Board.releaseClaimsOf(agentId, reason)` reopens the agent's claimed tasks inside the caller's transaction.
-`delegation.mjs` calls `this.hub.board?.releaseClaimsOf(a.id, reason)` inside three existing transactions (M5). The one
+**Methods.** `claimOwnerOf(principal)` resolves the typed owner described under Shared conventions.
+`Board.claim(principal, id, { release, done })` revalidates the current handle, participation, and board
+state, then claims with one atomic `UPDATE … WHERE id = ? AND kind = 'task' AND state = 'open' AND
+claimed_by IS NULL AND retracted_at IS NULL`. Store both the canonical key and typed record. When
+that changes nothing, the same current owner gets 200 `replayed`, another gets 409 `already_claimed`,
+and a done/dropped/retracted task gets 409 `task_closed`. Release and done use separate conditional
+updates requiring the matching owner and `state='claimed'`; the owner may administratively release.
+`Board.releaseClaimsOfAgent(agentId, reason)` reopens that agent's claimed tasks inside the caller's transaction.
+`delegation.mjs` calls `this.hub.board?.releaseClaimsOfAgent(a.id, reason)` inside three existing transactions (M5). The one
 in `stop()` (`:880-889`) covers owner stop, `agenthub_agent_cancel`, each child stopped by its coordinator's shutdown,
 and reconcile's cleanup of orphaned workers. The others are `failAgent()` (`:914-922`) and the `ended` branch of
 `settleExit()` (`:608-618`).
 `Board.finishTask(post, by)` runs inside `post()` when a `result` post's evidence names `{ type: 'post', id: <task> }`
-and its author holds that task. `db.mjs` gains `bpClaim`, `bpRelease`, `bpReleaseHolder` and `bpDone`. As a safety net,
-`list`, `get` and `claim` treat a claim whose holder is no longer a live agent as released. Bridge:
+and the current typed owner holds that task; store `done_owner` as well as its canonical key.
+`db.mjs` gains `bpClaim`, `bpRelease`, `bpReleaseHolder`, `bpReleaseRoleBindings` and `bpDone`.
+
+Role lifecycle integration belongs with `Db.unbind`, `unbindRole` and `unbindRun`: select the exact
+open binding tuples being closed and release their role claims in the same transaction as the
+binding update. These calls already cover flow-role swaps and run completion/stop; no Board import
+from the flow engine is needed. Use the durable binding's `bound_at`, not handle generation, so a
+credential refresh keeps a legitimate claim while reassigning and later rebinding the same session
+cannot resurrect it. Match run/role/session/boundAt, not every claim of that session in other runs.
+
+The lazy `list`/`get`/`claim` safety net uses `claimOwnerLive(owner)`: for agents, a live agent in
+this tree; for roles, an active non-deleted run and the exact still-open binding. A role owner is
+never looked up in `agents`. Persist stale-claim cleanup before allowing a new claim; it must not
+merely project an open task while its row remains claimed. On a closed board clear stale ownership
+for the owner's historical view but reject new writes/claims. All operations still reject stale
+handles, even when a current handle for the same owner can continue its claim. Bridge:
 `agenthub_board_claim { handle, id, release?: boolean, done?: boolean }` → `POST /api/board/:id/claim`.
 
 | Method | Path | Who | Errors |
@@ -253,6 +318,9 @@ plus a `Board`. The exit case uses the slice 1 HTTP fixtures.
 | Test | Assertion |
 | --- | --- |
 | race | Two concurrent workers claim in parallel; one gets 200 and the other gets 409 `already_claimed` naming the winner. When the holder claims again it gets 200 `replayed`, and the state stays `claimed`. |
+| role ownership | Two role handles race on a run-board task. One wins; list/get preserve that role's claim despite no agent record; the other role cannot release or finish it. |
+| role rotation and reassignment | Reissue a handle for the same open binding: the new handle retains the claim and the old handle is refused. Unbind/swap/rebind the same session: release only the old binding's claims, including after restart. |
+| run closure | Finishing/stopping a run releases its role claims with the unbind transaction. The owner sees a closed board with no stale claimant; old role handles and new claims are refused. |
 | release | Release by the holder leaves the task `open` with a null `claimedBy`. A sibling gets 403 `not_holder`. The owner can release. |
 | stop and cancel release | Owner stop of a worker, and the coordinator's `cancel` of one, each reopen that worker's claimed task in the same transaction, while the sibling's claim is untouched. |
 | shutdown releases | Stopping the coordinator releases the claims of every child (`stopChildren`). A worker orphaned across a restart has its claims released by reconcile's cleanup. |
@@ -266,7 +334,9 @@ and posts four tasks to `tree:<its id>`; this has to be explicit, since its defa
 Claude worker and a Codex worker together, each told to work the board until it is empty (M4). Record versions, claims,
 collisions and timings, then cancel or stop the agents and clean up.
 
-**Acceptance.** Claims are atomic; release commits with the agent's end; no board operation touches hub tasks or deliveries.
+**Acceptance.** Claims are atomic for both principal kinds. Release commits with agent end or role
+unbinding; no board operation changes Hub tasks/attempts or delivery consumption. Query open tasks
+without `after` when looking for released work: the insertion cursor does not track in-place changes.
 
 ## Slice 3: rating and freshness
 
@@ -274,22 +344,50 @@ collisions and timings, then cancel or stop the agents and clean up.
 `mcp/agenthub-mcp.mjs`, `cli/headless-grants.mjs`, the three pinned tool lists, new `test/core/board-rating.test.mjs`,
 `docs/api.md`.
 
-**Methods.** `Board.reads` is a `Map<handleId, Set<postId>>` that `get()` fills. `Board.rate(principal, id, { verdict,
-reason })` upserts the vote under the author key and recomputes `helpful` and `inaccurate` from `board_votes`. On
-`helpful`, every repo the post shares with the rater's cwd moves to the rater's `HEAD`, and `expires_at` is recomputed.
-`freshnessOf(post, repos, votes, now)` is pure, with its thresholds as constants. `git.mjs` gains `isAncestor(cwd, commit,
-head)`, which runs `merge-base --is-ancestor` with `okCodes: [0, 1]`. `db.mjs` gains `bvUpsert`, `bvOfPost`, `bprConfirm`,
-`bprSetFreshness`, `bprDue` and `bpSetFreshness`. `Board.checkDrift({ maxGitCalls })` runs at `hub.mjs:1620`, after
-`refreshRepos()` on `REPO_REFRESH_MS`. Each call takes one remote, oldest `checked_at` first, and maps it to a root
-through a `remoteOf` cache over `repoRoots()`; with no root it records `unknown`. It then runs `resolveCommit`,
-`isAncestor(root, confirmed, 'HEAD')` and `changesSince(root, confirmed, { head: 'HEAD' })` with `cwd` set to the root
-(M9), intersects the result with `paths`, and writes `freshness`, `checked_at`, `drift` (the first 20) and `faded_at`. It
-never deletes. Bridge: `agenthub_board_rate { handle, id, verdict: helpful|inaccurate, reason? }` →
-`POST /api/board/:id/rate`; an `inaccurate` reply carries a hint to post a successor with `supersedes`.
+**Methods.** `Board.reads` is a `Map<handleId, Set<postId>>` that `get()` fills.
+`Board.rate(principal, id, { verdict, reason, checkout })` upserts the vote under the author key and recomputes
+the counts. Helpful votes append hub-stamped confirmations for each repo shared with the rater's
+actual checkout, increment those repos' confirmation revisions and refresh expiry. Keep historical
+confirmations when a vote is later replaced. Owner votes without a selected checkout affect counts
+and expiry but cannot invent a Git confirmation. `checkout` is an optional known-root selection on owner
+HTTP requests only; reject it from clients, whose actual session cwd supplies the context. Revalidate
+after Git and before committing the vote.
+
+`freshnessOf(post, repoViews, votes, now)` combines global rating/age with context-specific Git views.
+`git.mjs` gains `isAncestor(cwd, commit, head)` using `merge-base --is-ancestor`, `okCodes: [0, 1]`;
+missing objects/errors remain unknown. Select among the authoring/helpful baselines reachable from
+the captured reader HEAD. Discard a candidate if another reachable candidate descends from it; use
+confirmation time only to choose between the remaining incomparable candidates. If all candidates
+are known but none is reachable, drifted applies only to this checkout. Incomplete candidate/diff
+checks stay unknown. No automatic fetch, checkout switch or repository write is permitted.
+
+`db.mjs` gains `bvUpsert`, `bvOfPost`, `bcInsert`, `bcOfRepo`, `bpcGet`, `bpcPut` and `bpSetFreshness`
+(the last updates only global rating/age). `Board.checkDrift({ maxGitCalls })` runs on the existing
+repo timer. A bounded queue rotates through pending `(post, remote, checkoutRoot, headCommit,
+confirmationRevision)` views, with bounded discovery and continuation if baseline checks exhaust
+the budget. Inventory actual session worktrees as well as configured roots; never pick a root just
+because it is first for a remote or is that worktree's main root. Use resolved immutable hashes in
+`isAncestor(checkout, baseline, headCommit)` and `changesSince(checkout, baseline, { head: headCommit })`.
+Cache the selected baseline, checkedAt and first 20 matching changed paths in `board_repo_checks`.
+Treat truncated output as unknown rather than claiming untouched paths. Drift/unknown never set
+global `faded_at`; a result for one checkout cannot hide posts in another checkout.
+
+Reads derive checkout context from the client's session cwd, or the owner's explicit known checkout
+selection. A HEAD or confirmation change invalidates the cached view. Return unknown/pending and queue
+work when the matching cache is absent; keep that labelled row visible rather than running unbounded
+Git in the HTTP handler or treating a pending check as an empty list. Default lists hide global
+disputed/expired/retracted posts, contextual drifted posts and superseded predecessors. Multi-repo
+responses retain each view; any applicable drift makes the combined Git view drifted, otherwise any
+unknown makes it unknown. Cursor pagination must advance through checked candidate rows so filtering
+cannot skip later visible posts or repeat an exhausted page. Cache eviction preserves confirmations.
+
+Bridge: `agenthub_board_rate { handle, id, verdict: helpful|inaccurate, reason? }` →
+`POST /api/board/:id/rate`; an `inaccurate` reply suggests a successor only to the author/owner;
+other readers are invited to post independent counter-evidence.
 
 | Method | Path | Who | Errors |
 | --- | --- | --- | --- |
-| POST | `/api/board/:id/rate` `{ verdict, reason? }` | a client whose handle called `get` on this post; the owner, without that requirement | 404 `unknown_post`; 400 `not_rated` (private scope), `verdict`, `reason` (missing on `inaccurate`); 413 `too_large` (reason over 300); 409 `not_read`; 403 as in slice 1 |
+| POST | `/api/board/:id/rate` `{ verdict, reason?, checkout? }` | a client whose handle called `get`; owner without that requirement, with optional known checkout | 404 `unknown_post`; 400 `not_rated` (private scope), `verdict`, `reason`, `checkout` (invalid or client-supplied); 413 `too_large` (reason over 300); 409 `not_read`; 403 as in slice 1 |
 
 **Tests** (`test/core/board-rating.test.mjs`; `AGENTHUB_REPO_REFRESH_SECONDS=1`; a `makeRepo` checkout made known by a
 SessionStart hook in it):
@@ -301,14 +399,18 @@ SessionStart hook in it):
 | reason | `inaccurate` without a reason gets 400 `reason`; a 301-character reason gets 413 `too_large`. |
 | disputed | Two `inaccurate` votes and no `helpful` make the post `disputed`. The pure `freshnessOf` covers the 7-day rule with an injected `now`. |
 | drift | A commit that touches a post's path makes it `drifted`, with `drift` listing that path. A commit elsewhere keeps it `fresh`. |
-| confirm | A `helpful` vote at the new `HEAD` moves `confirmedCommit` there, and the next check reports `fresh`. |
-| unreachable | `git reset --hard` to a commit before `confirmedCommit` makes the post `drifted`. |
-| unknown | A post whose only remote has no checkout known to the hub is `unknown`. |
+| confirm | A `helpful` vote at the new `HEAD` appends a confirmation; this reader's selected baseline moves there and the next check reports `fresh`. Earlier branch confirmations are retained. |
+| worktrees/clones | Post from an unchanged feature worktree while main has another HEAD: feature remains fresh; main's distinct drift/unknown result never globally fades it. Repeat with two clones of the same remote. |
+| older-branch confirmation | Confirm on an older branch after a newer branch was confirmed. The newer reader still selects its descendant baseline, not the later timestamp on the older ancestor. |
+| HEAD/cache race | Change checkout HEAD during a delayed check: its result is stored only under the captured hash and cannot become a fresh answer for the new HEAD. A new confirmation invalidates old-revision cache rows. |
+| bounded unknown | Missing objects, absent reader checkout, exhausted budget and truncated diff yield labelled unknown/pending rows, without repository writes or unbounded Git on list/get. |
+| unreachable | In a disposable repo, reset to before every known baseline: this checkout is drifted. If an older baseline remains reachable, evaluate that baseline rather than automatically fading the post. |
+| unknown | A post without a matching reader checkout is `unknown`; another user's checkout of that remote is not silently substituted. |
 | expiry | A `helpful` vote moves `expires_at` to the vote time plus the expiry, and pinned posts never expire. Faded posts leave the default list and return with `includeFaded`. |
 | private | Rating a `tree:` post gets 400 `not_rated`. The owner rates a shared post without calling `get` and gets 200. |
 
-**Acceptance.** Ratings apply in the response; drift checks one remote per tick within `maxGitCalls`, never deletes,
-and ignores working-tree edits.
+**Acceptance.** Ratings apply in the response; Git views are isolated by checkout, immutable HEAD
+and confirmation revision. Checks obey `maxGitCalls`, never delete, and ignore working-tree edits.
 
 ## Slice 4: Board tab in the UI
 
@@ -317,10 +419,12 @@ and ignores working-tree edits.
 
 | Method | Path | Who | Errors |
 | --- | --- | --- | --- |
-| DELETE | `/api/board/:id` | owner only (`ownerOnly()`, since the path matches `CLIENT_PATHS`) | 404 `unknown_post`; 403 `client_scope`; returns `{ removed: { post, repos, votes }, successors }` |
+| DELETE | `/api/board/:id` | owner only (`ownerOnly()`, since the path matches `CLIENT_PATHS`) | 404 `unknown_post`; 403 `client_scope`; 409 `post_linked` for any predecessor/successor link; returns `{ removed: { post, repos, votes, confirmations, checks } }` |
 
-Owner rating and retraction reuse slices 1 and 3. **Tests:** filters (scope, kind, freshness), rate, retract, and a delete
-dialog listing what goes. **Acceptance:** UI tests pass; the delete response names exactly the rows it removed.
+Owner rating and retraction reuse slices 1 and 3. **Tests:** filters (scope, kind, freshness, supersession),
+explicit checkout selection, contextual status, rate, retract, and a delete dialog listing what goes.
+Refuse deleting either end of a supersession link; unlinked deletion removes dependent rows in one transaction.
+**Acceptance:** UI tests pass; the delete response names exactly the rows it removed.
 
 ## Open questions for the reviewer
 
@@ -332,14 +436,19 @@ dialog listing what goes. **Acceptance:** UI tests pass; the delete response nam
 4. For an agent, is `role` its agent role? For a flow role, is `taskId` null or the current step execution id?
 5. Are `paths` relative to the repo root (assumed) or to the cwd (`repoIdentity.prefix`)?
 6. Is `local:<main root>` acceptable as the remote of a repository without an origin?
-7. Should a flow role's claim be keyed by session id (assumed), and released when the run ends or the role is reassigned?
+7. Resolved by review: role claims use the typed run/role/session/boundAt binding identity, and release
+   transactionally on unbinding/reassignment/run end; credential rotation alone does not release them.
 8. Who sets `dropped` (M18)? Should a `result` post that names a task held by someone else be refused?
 9. Should retracted posts be hidden like faded ones (assumed), or get a filter of their own?
-10. Post-level precedence (assumed: disputed > drifted > expired > unknown > fresh)? Missing commit: drifted or unknown?
+10. Post-level precedence remains proposed: disputed > contextual drifted > expired > unknown > fresh.
+    Resolved by review: missing commits/checks are unknown; fully known but unreachable baselines are
+    drifted only in that checkout. Global state must not inherit a checkout-local result.
 11. Reads are kept per handle, so a resume loses them. Should they be kept per author key instead?
 12. Must evidence ids exist? Must the poster be able to read them, given that artifacts are run-scoped?
-13. May `supersedes` cross scopes, for example a private post superseded on `shared`?
-14. When a post is superseded, should deleting it clear the successors' `supersedes` or be refused?
+13. Resolved by review: supersession requires the exact same scope and the predecessor's author or owner.
+    Tasks cannot be superseded; publication across scopes remains a separate explicit post.
+14. Resolved by review: refuse deleting any post linked into a supersession chain (`post_linked`).
+    Retraction is available and never restores superseded guidance automatically.
 15. Should the owner's UI get an SSE `board` event, or stay pull-only too?
 16. Should `AGENTHUB_BOARD_EXPIRY_DAYS` be a documented setting, or test-only?
 17. Partly answered by PR 28: tree tests use the in-process fixture of `agent-concurrency-peers.test.mjs:11-64`. Should

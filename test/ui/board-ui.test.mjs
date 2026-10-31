@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { freePort, sleep, startHub, makeRepo } from '../helpers.mjs';
@@ -30,8 +31,9 @@ async function mockFixture(fn) {
   } finally { await new Promise((resolve) => { if (child.exitCode !== null) return resolve(); child.once('exit', resolve); child.kill('SIGTERM'); }); }
 }
 /** `allowErrors`: console errors a test provokes on purpose, such as the browser's log line for an expected refusal. */
-async function withPage(base, fn, { allowErrors = [] } = {}) {
+async function withPage(base, fn, { allowErrors = [], direct = false } = {}) {
   const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 } });
+  if (direct) await ctx.addInitScript(() => { delete window.SharedWorker; });
   const page = await ctx.newPage(), errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error' && !allowErrors.some((re) => re.test(m.text()))) errors.push(m.text()); });
@@ -163,7 +165,7 @@ test('older pages stay reachable, returning to the tab refetches, superseded his
   assert.deepEqual(reads.slice(before).map((r) => r.replace(/bp-demo-\d+/, ':id')), ['GET /api/board/:id', 'GET /api/board/:id']);
   assert.equal(await cards(page).getByRole('link', { name: 'Paged note 2', exact: true }).getAttribute('aria-current'), 'page');
   assert.equal(await cards(page).getByRole('link', { name: 'Paged note 3', exact: true }).getAttribute('aria-current'), null);
-  // Superseded history keeps expiring, so the superseded filter must also ask for faded rows.
+  // Explicit freshness filters still apply when correction history includes expired predecessors.
   await page.getByLabel('Freshness', { exact: true }).selectOption('superseded');
   const superseded = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/board' && new URL(r.url()).searchParams.get('freshness') === 'superseded');
   await apply(page);
@@ -171,6 +173,16 @@ test('older pages stay reachable, returning to the tab refetches, superseded his
   assert.equal(query.get('includeSuperseded'), '1');
   assert.equal(query.get('includeFaded'), '1');
   assert.deepEqual(await titles(page), ['Old retry rounding rule']);
+  await fetch(`${base}/api/board/bp-demo-2/retract`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reason: 'Withdrawn predecessor' }) });
+  await page.getByLabel('Freshness', { exact: true }).selectOption('');
+  await page.getByLabel('Include superseded').check();
+  assert.equal(await page.getByLabel('Include faded and retracted').isChecked(), false);
+  await page.getByLabel('Post kind').selectOption('gotcha'); await apply(page);
+  assert.deepEqual(await titles(page), ['Old retry rounding rule'], 'history alone includes withdrawn predecessors, not unrelated expired notes');
+  assert.match(await cards(page).first().innerText(), /Retracted/);
+  await page.getByLabel('Freshness', { exact: true }).selectOption('superseded'); await apply(page);
+  assert.deepEqual(await titles(page), [], 'a withdrawn predecessor retains its retracted freshness');
+  await page.getByLabel('Post kind').selectOption('');
   // A finished run's board is read-only: its tasks can no longer be claimed or released, while the owner can
   // still withdraw a post by retraction and delete one outside a replacement chain.
   await page.getByLabel('Freshness', { exact: true }).selectOption('');
@@ -196,6 +208,40 @@ test('older pages stay reachable, returning to the tab refetches, superseded his
   assert.equal(await page.getByLabel('Board scope').inputValue(), 'tree:ag-board-demo');
   assert.doesNotMatch(await page.locator('.board-view').innerText(), /Read-only board/);
 }));
+
+for (const direct of [false, true]) test(`coordinator enrollment updates board scopes through ${direct ? 'direct' : 'shared'} SSE without fetching board contents`, options, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-board-agent-events-'));
+  const credential = crypto.randomBytes(32).toString('hex');
+  fs.mkdirSync(path.join(root, 'hub', 'mcp'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'hub', 'mcp', 'client.token'), credential, { mode: 0o600 });
+  let H;
+  try {
+    H = await startHub({ home: root, env: { AGENTHUB_CODEX_DISCOVER_DAYS: '0' } });
+    const sid = 'board-live-coordinator';
+    fs.writeFileSync(path.join(root, 'inventory.json'), JSON.stringify({ task: 'board-agent-events', root, processes: [H.child.pid], sessions: [`claude:${sid}`], liveHubUsed: false, cleanup: 'Stop fixture hub and remove this exact root.' }));
+    const hook = await H.hook('claude', sid, 'SessionStart', { source: 'startup' });
+    const ticket = String(hook.body.hookSpecificOutput?.additionalContext).match(/agenthub-bootstrap:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/)?.[0];
+    assert.ok(ticket);
+    await withPage(H.base, async (page) => {
+      await page.locator('.conn-live').waitFor();
+      await sleep(500); // let the initial stream-open state resync finish
+      const reads = [];
+      page.on('request', (r) => { const p = new URL(r.url()).pathname; if (p === '/api/state' || p.startsWith('/api/board')) reads.push(p); });
+      const response = await fetch(`${H.base}/api/mcp/agent-enroll`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${credential}` }, body: JSON.stringify({ ticket, requestId: 'board-live-enroll', capabilities: ['instruction_read'] }) });
+      assert.equal(response.status, 200);
+      const { agent } = await response.json();
+      const scope = page.getByLabel('Board scope');
+      await scope.locator(`option[value="tree:${agent.id}"]`).waitFor({ state: 'attached' });
+      // Replayed/updated metadata merges by id, retaining the coordinator role.
+      await page.evaluate(async (id) => { const { applyLiveEvent } = await import('/ui/lib/ops.js'); applyLiveEvent('agent', { id, name: 'Renamed coordinator' }); applyLiveEvent('agent', { id, state: 'idle' }); }, agent.id);
+      await page.waitForFunction((id) => document.querySelector(`option[value="tree:${id}"]`)?.textContent === 'Delegation: Renamed coordinator', agent.id);
+      assert.equal(await scope.locator(`option[value="tree:${agent.id}"]`).count(), 1);
+      assert.equal(await page.evaluate(async (id) => { const { st } = await import('/ui/lib/store.js'); return st.agents.filter(a => a.id === id).length; }, agent.id), 1);
+      await sleep(300);
+      assert.deepEqual(reads, [], 'agent metadata causes no state reload or board read');
+    }, { direct });
+  } finally { await H?.stop(); fs.rmSync(root, { recursive: true, force: true }); }
+});
 
 test('real hub board API supports owner browser actions and permanent deletion with disposable state', options, async () => {
   // Git reports canonical checkout roots (macOS /var is /private/var); the picker offers those.

@@ -144,7 +144,7 @@ Per shared post and per reader checkout, maintained by the hub, never deleting:
 | State | Meaning | Determined by |
 | --- | --- | --- |
 | `fresh` | No applicable contradiction was found | A completed check for this checkout/HEAD plus the global rating/age rules |
-| `disputed` | Readers found it wrong | `inaccurate` votes ≥ 2 and more than `helpful` votes, or one `inaccurate` and no `helpful` within 7 days of it. **Open:** these thresholds. |
+| `disputed` | Readers found it wrong | `inaccurate` votes ≥ 2 and more than `helpful` votes, or an `inaccurate` vote at least 7 days old with no `helpful` vote at or after it. A later helpful vote clears the age-based condition, even after 7 days. |
 | `drifted` | The code it describes changed in this checkout | `changesSince(checkout, baseline, { head: observedHead })` touches a post path, or all known baseline candidates are outside this checkout's ancestry |
 | `expired` | Not used for 30 days | `expiresAt` passed and not `pinned` |
 | `unknown` | Cannot check this view | No applicable reader checkout, missing commit/object, truncated diff or pending check |

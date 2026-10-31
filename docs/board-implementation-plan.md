@@ -400,7 +400,7 @@ SessionStart hook in it):
 | read first | `rate` before `get` gets 409 `not_read`; after `get`, 200. |
 | one vote | Voting twice under one author key leaves one row, and the counts follow the last verdict. |
 | reason | `inaccurate` without a reason gets 400 `reason`; a 301-character reason gets 413 `too_large`. |
-| disputed | Two `inaccurate` votes and no `helpful` make the post `disputed`. The pure `freshnessOf` covers the 7-day rule with an injected `now`. |
+| disputed | Two `inaccurate` votes outnumbering `helpful` make the post `disputed`. At 7 days, an unanswered complaint also disputes it: earlier helpful votes do not answer it, but a helpful vote at or after it does, including a late reply. Test boundaries and list visibility with an injected clock. |
 | drift | A commit that touches a post's path makes it `drifted`, with `drift` listing that path. A commit elsewhere keeps it `fresh`. |
 | confirm | A `helpful` vote at the new `HEAD` appends a confirmation; this reader's selected baseline moves there and the next check reports `fresh`. Earlier branch confirmations are retained. |
 | worktrees/clones | Post from an unchanged feature worktree while main has another HEAD: feature remains fresh; main's distinct drift/unknown result never globally fades it. Repeat with two clones of the same remote. |

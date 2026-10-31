@@ -55,6 +55,53 @@ test('read-gated ratings use author votes, preserve confirmations, validate reas
   assert.equal(globalFreshness({ ...p, pinned: true }, [], p.expiresAt + 1), 'fresh');
 });
 
+test('aged complaints ignore earlier endorsements, accept later replies and retain the majority rule', async t => {
+  const f = fixture(t), a = f.user('a'), b = f.user('b'), day = 86_400_000;
+  const p = (await f.post(null, { repos: [], paths: [], pinned: true })).post;
+  await f.board.rate(null, p.id, { verdict: 'helpful' });
+  f.advance(1);
+  await f.board.get(a, p.id);
+  await f.board.rate(a, p.id, { verdict: 'inaccurate', reason: 'Unanswered complaint' });
+  f.advance(7 * day - 1);
+  assert.equal((await f.board.get(null, p.id)).freshness, 'fresh', 'seven days have not elapsed');
+  f.advance(1);
+  assert.equal((await f.board.get(null, p.id)).freshness, 'disputed', 'an earlier endorsement does not answer the complaint');
+  assert.deepEqual((await f.board.list(null, { scope: 'shared' })).items, []);
+  assert.equal((await f.board.list(null, { scope: 'shared', includeFaded: true })).items[0].freshness, 'disputed');
+  f.advance(day);
+  await f.board.rate(null, p.id, { verdict: 'helpful' });
+  assert.equal((await f.board.list(null, { scope: 'shared' })).items[0].freshness, 'fresh', 'a late reply clears the age-based dispute');
+  assert.equal(f.db.boardVotes(p.id).length, 2, 'revoting replaces the endorsement');
+  f.advance(1);
+  await f.board.rate(a, p.id, { verdict: 'inaccurate', reason: 'New complaint after the reply' });
+  f.advance(7 * day);
+  assert.equal((await f.board.get(null, p.id)).freshness, 'disputed');
+  await f.board.rate(null, p.id, { verdict: 'helpful' });
+  await f.board.get(b, p.id);
+  await f.board.rate(b, p.id, { verdict: 'inaccurate', reason: 'Independent complaint' });
+  f.advance(1);
+  assert.equal((await f.board.rate(null, p.id, { verdict: 'helpful' })).post.freshness, 'disputed', 'a later minority endorsement cannot defeat two inaccurate votes');
+  const complaint = { verdict: 'inaccurate', at: 100 };
+  for (const at of [100, 101]) assert.equal(globalFreshness(p, [complaint, { verdict: 'helpful', at }], 100 + 7 * day), 'fresh', 'an equal-time or later endorsement answers the complaint');
+});
+
+test('correction history includes retracted and expired predecessors without including unrelated faded posts', async t => {
+  const f = fixture(t), extras = { repos: [], paths: [] };
+  const original = (await f.post(null, extras)).post;
+  const middle = (await f.post(null, { ...extras, supersedes: original.id })).post;
+  f.advance(31 * 86_400_000);
+  const current = (await f.post(null, { ...extras, supersedes: middle.id })).post;
+  f.board.retract(null, original.id, { reason: 'Withdrawn guidance' });
+  const unrelated = (await f.post(null, extras)).post;
+  f.board.retract(null, unrelated.id, { reason: 'Unrelated withdrawal' });
+  assert.deepEqual((await f.board.list(null, { scope: 'shared' })).items.map(p => p.id), [current.id]);
+  const history = { scope: 'shared', includeSuperseded: true };
+  assert.deepEqual((await f.board.list(null, history)).items.map(p => [p.id, p.freshness]), [[current.id, 'fresh'], [middle.id, 'superseded'], [original.id, 'retracted']]);
+  assert.deepEqual((await f.board.list(null, { ...history, freshness: 'superseded' })).items.map(p => p.id), [middle.id]);
+  assert.deepEqual((await f.board.list(null, { ...history, freshness: 'retracted' })).items.map(p => p.id), [original.id]);
+  assert.deepEqual((await f.board.list(null, { ...history, limit: 1, before: middle.seq })).items.map(p => p.id), [original.id], 'history survives cursor filtering');
+});
+
 test('worktree drift is contextual, ignores dirty files, and confirmations on older branches cannot regress a newer baseline', async t => {
   const f = fixture(t), p = (await f.post()).post;
   const feature = path.join(f.root, 'feature'); git(f.repo, 'worktree', 'add', '-qb', 'feature', feature); f.known.push(feature);

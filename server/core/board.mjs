@@ -309,7 +309,8 @@ export class Board {
         // The cheap test first: a row the path filter drops costs no queries and queues no Git check.
         if (!requestedPath || p.paths.some((own) => pathsOverlap(own, requestedPath))) {
           const item = this.compact(p, now, ctx);
-          if ((filter.includeFaded || !FADED.includes(item.freshness)) && (!wantedFreshness || wantedFreshness === item.freshness)) items.push(item);
+          const visible = filter.includeFaded || (filter.includeSuperseded && p.supersededBy) || !FADED.includes(item.freshness);
+          if (visible && (!wantedFreshness || wantedFreshness === item.freshness)) items.push(item);
         }
         if (items.length >= limit || scanned >= SCAN_MAX) break;
       }

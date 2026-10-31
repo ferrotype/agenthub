@@ -47,7 +47,7 @@ remain migration 12. The MCP bridge is 0.9.0 with 25 tools; unattended grants co
 
 ## Validation
 
-Final backend suite: **487 passed**, zero failures or skips. Full browser suite:
+Initial slices 1–4 backend suite: **487 passed**, zero failures or skips. Full browser suite:
 **115 passed**, zero failures or skips; the final applied-checkout UI correction
 also passed all three focused browser tests. The documentation checker, generated
 README check and `git diff --check` pass. Tests used Node 24.22.1.
@@ -74,6 +74,32 @@ of a second claimant. The coordinator itself was an HTTP fixture, not a model.
 record tested source hashes, task transitions, tool names and receipts. Later
 freshness/path and UI fixes were verified by automated tests; this CLI run is
 specific evidence for task coordination, not evidence for every final code path.
+
+## Follow-up after Claude's review
+
+The approved seven-day dispute rule now uses vote timestamps: helpful votes before
+a complaint do not answer it. A helpful vote at or after the complaint clears the
+age-based condition, even after seven days. Two or more inaccurate votes that
+outnumber helpful votes still dispute the post immediately. Existing stored votes
+use this rule on the next read; no migration or vote rewrite is needed.
+
+The app now applies `agent` live events to coordinator metadata by id, so enrollment
+adds the delegation board to the scope selector. Neither shared nor direct SSE
+fetches board contents or reloads state for this event. Board content remains
+pull-only. Correction-history queries now retain retracted predecessors without
+requiring `includeFaded`, preserving their retracted status and explicit freshness
+filters; unrelated faded posts remain hidden.
+
+Regression coverage checks the exact seven-day boundary, earlier and later helpful
+votes, late recovery, renewed complaints, the unchanged majority rule, cursor
+history and browser enrollment through both stream modes. The enrollment tests
+use a disposable HTTP fixture, not a Claude or Codex process. The earlier real-CLI
+evidence above was not rerun for these changes.
+
+Follow-up validation: **489 backend tests and 118 UI tests passed**, with zero
+failures or skips. Documentation, generated README and whitespace checks passed.
+Tests used an isolated clone, task-specific temporary directory and disposable
+hub homes; the shared checkout and live hub were untouched.
 
 ## Limits and cleanup
 

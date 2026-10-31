@@ -30,9 +30,11 @@ const viewOf = ([postId, remote, checkoutRoot, headCommit, confirmationRevision]
 export function globalFreshness(post, votes, now) {
   if (post.retractedAt) return 'retracted';
   if (post.supersededBy) return 'superseded';
-  const helpful = votes.filter((v) => v.verdict === 'helpful').length;
+  const helpful = votes.filter((v) => v.verdict === 'helpful');
   const inaccurate = votes.filter((v) => v.verdict === 'inaccurate');
-  if ((inaccurate.length >= 2 && inaccurate.length > helpful) || (!helpful && inaccurate.some((v) => now - v.at >= 7 * DAY))) return 'disputed';
+  // Only a helpful vote at or after a complaint answers it; older endorsements do not.
+  const unanswered = inaccurate.some((v) => now - v.at >= 7 * DAY && !helpful.some((h) => h.at >= v.at));
+  if ((inaccurate.length >= 2 && inaccurate.length > helpful.length) || unanswered) return 'disputed';
   if (!post.pinned && post.expiresAt && post.expiresAt <= now) return 'expired';
   return 'fresh';
 }

@@ -1179,7 +1179,7 @@ async function route(req, res, url) {
     const run = getRun(m[1]), role = url.searchParams.get('role') || 'implementer';
     const sessionId = run.bindings[role], cwd = sessions.get(sessionId)?.cwd || '/mock/workspace';
     const meta = { role, sessionId, cwd, repo: true, branch: 'mock-review' };
-    if (m[2] === 'diff') return send(res, 200, { ...meta, base: 'HEAD', diff: 'diff --git a/server/hub.mjs b/server/hub.mjs\n--- a/server/hub.mjs\n+++ b/server/hub.mjs\n@@ -1 +1 @@\n-mailbox.post(event);\n+bucket.check(event);\n', stat: '', files: ['server/core/hub.mjs'], untracked: [], truncated: false });
+    if (m[2] === 'diff') return send(res, 200, { ...meta, base: 'HEAD', diff: 'diff --git a/server/core/hub.mjs b/server/core/hub.mjs\n--- a/server/core/hub.mjs\n+++ b/server/core/hub.mjs\n@@ -1 +1 @@\n-mailbox.post(event);\n+bucket.check(event);\n', stat: '', files: ['server/core/hub.mjs'], untracked: [], truncated: false });
     const from = Number(url.searchParams.get('from')) || 1, to = Number(url.searchParams.get('to')) || from;
     const start = Math.max(1, from - 2), end = to + 2;
     return send(res, 200, { ...meta, path: url.searchParams.get('path'), from, to, start, end, total: end + 10, truncated: false,

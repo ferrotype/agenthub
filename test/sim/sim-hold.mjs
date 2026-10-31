@@ -1,5 +1,5 @@
 // Leaves a live implement-review run in the "implementer held, reviewer has a queued request" state
-// for manual UI testing. Ctrl-C (or stopping the run from the UI) ends it. Usage: SIM_CWD=<repo> node test/sim-hold.mjs
+// for manual UI testing. Ctrl-C (or stopping the run from the UI) ends it. Usage: SIM_CWD=<repo> node test/sim/sim-hold.mjs
 const HUB = process.argv[2] || 'http://127.0.0.1:4777';
 const cwd = process.env.SIM_CWD || process.cwd();
 const j = async (p, body, method = body ? 'POST' : 'GET') => { const r = await fetch(`${HUB}${p}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); const t = await r.text(); try { return JSON.parse(t); } catch { return t; } };

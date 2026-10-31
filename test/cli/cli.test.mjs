@@ -206,8 +206,9 @@ test('claude desktop: other keys kept, invalid JSON refused untouched; claude co
     fs.writeFileSync(path.join(F.base, 'fake-claude.mjs'), `import fs from 'node:fs';
 const a = process.argv.slice(2); fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(a) + '\\n');
 const S = ${JSON.stringify(state)}; const read = () => { try { return JSON.parse(fs.readFileSync(S, 'utf8')); } catch { return {}; } };
-if (a[0] === 'mcp' && a[1] === 'get') { const e = read()[a[2]]; if (!e) { console.error('No MCP server found'); process.exit(1); } console.log(a[2] + ': ' + e.command + ' ' + e.args.join(' ') + ' (' + e.scope + ')'); process.exit(0); }
+if (a[0] === 'mcp' && a[1] === 'get') { const e = read()[a[2]]; if (!e) { console.error('No MCP server found'); process.exit(1); } console.log(a[2] + ': ' + e.command + ' ' + e.args.join(' ') + ' (' + e.scope + ')' + (e.env ? '\\n  Environment:\\n    EXTRA=value' : '')); process.exit(0); }
 if (a[0] === 'mcp' && a[1] === 'add') { const i = a.indexOf('--'); const s = read(); s[a[i - 1]] = { scope: a[a.indexOf('--scope') + 1], command: a[i + 1], args: a.slice(i + 2) }; fs.writeFileSync(S, JSON.stringify(s)); process.exit(0); }
+if (a[0] === 'mcp' && a[1] === 'add-json') { const s = read(); s[a[4]] = JSON.parse(a[5]); fs.writeFileSync(S, JSON.stringify(s)); process.exit(0); }
 if (a[0] === 'mcp' && a[1] === 'remove') { const s = read(); delete s[a[a.length - 1]]; fs.writeFileSync(S, JSON.stringify(s)); process.exit(0); }
 process.exit(1);`);
     const PATH = `${bin}:/usr/bin:/bin`;
@@ -231,6 +232,22 @@ process.exit(1);`);
     assert.equal(cli(F, ['mcp', 'uninstall', '--client', 'claude-code', '--scope', 'user'], { path: PATH }).code, 3, 'nor removed');
     const fcc = cli(F, ['mcp', 'install', '--client', 'claude-code', '--scope', 'user', '--force'], { path: PATH });
     assert.equal(fcc.code, 0, fcc.err); assert.deepEqual(JSON.parse(fs.readFileSync(state, 'utf8')).agenthub.args, add.slice(7));
+    // Migrating a managed old Node command must keep exact environment values, including newlines.
+    const manifestFile = path.join(F.hubHome, 'mcp', 'install.json');
+    const managed = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    const oldEntry = { type: 'stdio', command: '/old/node24', args: add.slice(7), env: { EXTRA: 'a=b c\nsecond line' } };
+    const S1 = JSON.parse(fs.readFileSync(state, 'utf8')); S1.agenthub = oldEntry; fs.writeFileSync(state, JSON.stringify(S1));
+    managed.entries['claude-code:user:-'].command = oldEntry.command; fs.writeFileSync(manifestFile, JSON.stringify(managed));
+    const configDir = path.join(F.base, 'private-claude'); fs.mkdirSync(configDir);
+    const upgrade = () => cli(F, ['mcp', 'install', '--client', 'claude-code'], { path: PATH, env: { CLAUDE_CONFIG_DIR: configDir } });
+    assert.equal(upgrade().code, 3, 'unreadable extra settings are refused without removing the entry');
+    assert.deepEqual(JSON.parse(fs.readFileSync(state)).agenthub, oldEntry);
+    fs.writeFileSync(path.join(configDir, '.claude.json'), JSON.stringify({ mcpServers: { agenthub: oldEntry } }));
+    const upgraded = upgrade(); assert.equal(upgraded.code, 0, upgraded.err);
+    assert.deepEqual(JSON.parse(fs.readFileSync(state)).agenthub, { ...oldEntry, command: add[6] });
+    assert.doesNotMatch(upgraded.out + upgraded.err, /second line/);
+    // Restore the fake's CLI view for the independent local-scope check below.
+    const S2 = JSON.parse(fs.readFileSync(state)); delete S2.agenthub.env; fs.writeFileSync(state, JSON.stringify(S2));
     const loc = cli(F, ['mcp', 'install', '--client', 'claude-code', '--scope', 'local', '--project', F.base], { path: PATH });
     assert.equal(loc.code, 0, loc.err);
     assert.equal(cli(F, ['mcp', 'uninstall', '--client', 'claude-code', '--scope', 'user'], { path: PATH }).code, 0);
@@ -252,7 +269,7 @@ test('doctor against a running hub: installed, reachable, credential accepted, b
     const d = cli(F, ['mcp', 'doctor', '--client', 'codex', '--json']);
     const j = JSON.parse(d.out);
     assert.equal(d.code, 0, `${d.err}\n${d.out}`);
-    assert.equal(j.installed, true); assert.equal(j.hub.reachable, true); assert.equal(j.hub.url, H.base); assert.equal(j.credential.accepted, true); assert.equal(j.bridge.ok, true); assert.equal(j.bridge.tools, 16); assert.equal(j.bridge.stdoutClean, true); assert.equal(j.verified.count, 0);
+    assert.equal(j.installed, true); assert.equal(j.hub.reachable, true); assert.equal(j.hub.url, H.base); assert.equal(j.credential.accepted, true); assert.equal(j.bridge.ok, true); assert.equal(j.bridge.tools, 16); assert.equal(j.bridge.stdoutClean, true); assert.equal(j.guiBridge.ok, true); assert.equal(j.guiBridge.stdoutClean, true); assert.equal(j.verified.count, 0);
     assert.equal(j.bridge.selfTest.home, F.hubHome); assert.equal(j.bridge.selfTest.credentialFile, path.join(F.hubHome, 'mcp', 'client.token'));
     const human = cli(F, ['mcp', 'doctor', '--client', 'codex']);
     assert.match(human.out, /credential accepted:\s+yes/); assert.match(human.out, /bridge self-test:\s+ok \(16 tools/);

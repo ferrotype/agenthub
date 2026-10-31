@@ -49,7 +49,8 @@ const HOME = env('HOME', '') || path.join(os.homedir(), '.agenthub');
 const LEGACY_HOME = path.join(os.homedir(), '.agent-hub');
 const TOKEN = env('TOKEN', '');
 // Public executable contract: an installed command, or the bin declared by this checkout.
-const CLI_ENTRY = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).bin.agenthub;
+const CLI_BIN = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).bin;
+const CLI_ENTRY = typeof CLI_BIN === 'string' ? CLI_BIN : CLI_BIN.agenthub;
 const INSTRUCTION_COMMAND = env('COMMAND', '')
   ? [env('COMMAND'), 'instruction', 'read']
   : [process.execPath, '--no-warnings', path.resolve(ROOT, CLI_ENTRY), 'instruction', 'read'];
@@ -515,8 +516,7 @@ class Hub {
   noteHandoff(s) { s.handoff = { n: (s.handoff?.n || 0) + 1, at: now(), turnSeq: s.turns || 0, turnId: s.turnId || null }; }
 
   deliveryText(s, items) {
-    const oversized = items.reduce((bytes, item) => bytes + Buffer.byteLength(item.text), Math.max(0, items.length - 1) * 2) > 40_000;
-    const mcpReader = oversized ? this.mcp.instructionReaderFor(s.id, items) : null;
+    const mcpReader = () => this.mcp.instructionReaderFor(s.id, items);
     return deliveryText(items, { db: this.db, dbPath: path.resolve(HOME, 'state.db'), sessionId: s.id, mcpReader, instructionCommand: INSTRUCTION_COMMAND });
   }
 

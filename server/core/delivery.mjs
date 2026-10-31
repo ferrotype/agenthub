@@ -15,6 +15,7 @@ export function deliveryText(items, { db, dbPath, sessionId, mcpReader = null, i
     '--ids', items.map((item) => item.id).join(',')].map(shellQuote).join(' ');
   const length = Array.from(text).length;
   const digest = crypto.createHash('sha256').update(text).digest('hex');
+  if (typeof mcpReader === 'function') mcpReader = mcpReader();
   if (mcpReader) return `[agent-hub] The complete instruction is stored in the message archive (${items.length} message(s), ${length} Unicode characters; SHA-256 ${digest}). Nothing has been cut.
 
 Read ALL of it before acting, including the final requirements and output schema. Call agenthub_instruction_read with your session handle for ${JSON.stringify(mcpReader)} and these arguments:

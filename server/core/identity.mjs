@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { canReadInstruction, INSTRUCTION_IDS_LIMIT } from './instructions.mjs';
+import { canReadInstruction, INSTRUCTION_IDS_LIMIT, INSTRUCTION_CHAR_LIMIT } from './instructions.mjs';
 
 export const PROTOCOL = 'agenthub-mcp/1';
 export const OPERATIONS = ['session_probe', 'instruction_read', 'run_context', 'artifact_publish', 'artifact_get', 'artifact_list_findings', 'artifact_get_finding', 'step_complete',
@@ -214,7 +214,9 @@ export class Identity {
 
   instructionReaderFor(sessionId, items) {
     if (items.length > INSTRUCTION_IDS_LIMIT) return null;
+    if (items.reduce((n, item) => n + item.text.length, Math.max(0, items.length - 1) * 2) > INSTRUCTION_CHAR_LIMIT) return null;
     const rows = items.map(item => this.db.messageRow(item.id));
+    if (rows.some(row => { try { return JSON.parse(row?.meta || '{}').type === 'final'; } catch { return true; } })) return null;
     for (const handle of this.db.sessionHandles(sessionId)) {
       // Old installed bridges do not have this tool. Capability is recorded durably in the connect receipt.
       if (!this.db.enrollment(handle.enrollmentId)?.receipt?.clientCapabilities?.includes('instruction_read')) continue;

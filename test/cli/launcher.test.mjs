@@ -11,6 +11,7 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const quote = s => `'${s.replaceAll("'", "'\\''")}'`;
 
 test('service and installed MCP launchers: PATH 24 wins; absent or wrong Node falls back; missing 24 fails cleanly', t => {
+  if (process.versions.node.split('.')[0] !== '24') return t.skip('launcher policy requires a Node 24 fixture');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-launcher-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, 'inventory.json'), JSON.stringify({ root, task: 'launcher-test', processes: 'synchronous children only', cleanup: 'test after hook removes this root', liveHubUsed: false }));
@@ -41,14 +42,16 @@ test('service and installed MCP launchers: PATH 24 wins; absent or wrong Node fa
   assert.equal(fs.existsSync(marker), true);
   for (const [command, args] of commands) {
     const r = call(command, args, { PATH: '/usr/bin:/bin', NVM_DIR: path.join(root, 'missing') });
-    assert.equal(r.status, 1); assert.equal(r.stdout, ''); assert.match(r.stderr, /Node 24 is not on PATH/);
+    if (command === installed.command) { assert.equal(r.status, 0, r.stderr); } // installation-time fallback supports GUI environments
+    else if (r.status === 0) assert.match(r.stdout, /^agenthub /, 'a system package-manager Node 24 is usable');
+    else { assert.equal(r.status, 1); assert.equal(r.stdout, ''); assert.match(r.stderr, /Node 24 is not on PATH/); }
   }
   fs.writeFileSync(path.join(nvm, 'nvm.sh'), 'nvm() { return 1; }\n');
   const missing = call(installed.command, [P.bridge, '--version'], { PATH: '/usr/bin:/bin' });
-  assert.equal(missing.status, 1); assert.equal(missing.stdout, ''); assert.match(missing.stderr, /install Node 24/);
-  // The installed launcher and bridge are self-contained, with no checkout or Node patch embedded.
+  assert.equal(missing.status, 0, missing.stderr);
+  // The installed launcher and bridge are self-contained; the installer Node is only a last resort.
   assert.ok(!fs.readFileSync(P.launcher, 'utf8').includes(ROOT));
-  assert.ok(!fs.readFileSync(P.launcher, 'utf8').includes(process.execPath));
+  assert.ok(fs.readFileSync(P.launcher, 'utf8').includes('AGENTHUB_NODE_FALLBACK='));
   const protocol = call(installed.command, installed.args);
   assert.equal(protocol.status, 0, protocol.stderr);
 });

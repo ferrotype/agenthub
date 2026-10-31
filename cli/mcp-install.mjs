@@ -83,7 +83,8 @@ export function ensureInstalled(P, { hubUrl = 'http://127.0.0.1:4777', dry = fal
   const src = fs.readFileSync(path.join(ROOT, 'mcp', 'agenthub-mcp.mjs'), 'utf8');
   const version = (src.match(/BRIDGE_VERSION = '([^']+)'/) || [])[1] || '0';
   const changes = [];
-  const launcher = `#!/bin/bash\n${fs.readFileSync(path.join(ROOT, 'shared', 'node24.sh'), 'utf8')}\nexec node "$@"\n`;
+  const fallback = process.execPath.replaceAll("'", "'\\''");
+  const launcher = `#!/bin/bash\nAGENTHUB_NODE_FALLBACK='${fallback}'\n${fs.readFileSync(path.join(ROOT, 'shared', 'node24.sh'), 'utf8')}\nexec node "$@"\n`;
   let haveLauncher = null; try { haveLauncher = fs.readFileSync(P.launcher, 'utf8'); } catch { /* not installed */ }
   const launcherChanged = process.platform !== 'win32' && (haveLauncher !== launcher || (fs.statSync(P.launcher).mode & 0o111) !== 0o111);
   if (launcherChanged) changes.push({ file: P.launcher, action: haveLauncher === null ? 'create' : 'update', note: 'Node 24 on PATH, then locally installed nvm 24' });
@@ -339,7 +340,7 @@ function claudeBin(env = process.env) {
 }
 function runClaude(bin, args, { cwd } = {}) {
   const r = spawnSync(bin, args, { cwd: cwd || process.cwd(), encoding: 'utf8', timeout: 30_000 });
-  if (r.error) throw new CliError(`${bin} ${args.join(' ')}: ${r.error.message}`, 1);
+  if (r.error) throw new CliError(`${bin} MCP operation: ${r.error.message}`, 1);
   return { code: r.status, out: `${r.stdout || ''}${r.stderr || ''}` };
 }
 /** What `claude mcp get agenthub` knows: { present, ours, text }. */
@@ -406,7 +407,10 @@ export async function mcpCommand(sub, rawArgs, { stdout = process.stdout, stderr
       // combine grants from CODEX_HOME with an install check of another file.
       if (headless && client === 'codex' && env.CODEX_HOME) P.codexConfig = path.join(path.resolve(env.CODEX_HOME), 'config.toml');
       const st = await status({ P, client, scope, project, c, hubUrl, env });
-      if (sub === 'doctor') st.bridge = await bridgeCheck(P, c, { env, hubUrl });
+      if (sub === 'doctor') {
+        st.bridge = await bridgeCheck(P, c, { env, hubUrl });
+        if (process.platform !== 'win32') st.guiBridge = await bridgeCheck(P, c, { env: { HOME: env.HOME || os.homedir(), PATH: '/usr/bin:/bin:/usr/sbin:/sbin' }, hubUrl });
+      }
       st.runtimePermissionsVerified = false;
       if (headless) st.headless = auditHeadlessGrants({ client, cwd: a.values.cwd || project || process.cwd(), userHome: P.userHome, env });
       const states = [
@@ -418,6 +422,7 @@ export async function mcpCommand(sub, rawArgs, { stdout = process.stdout, stderr
         `restart required:     ${st.restart}`,
       ];
       if (st.bridge) states.push(`bridge self-test:     ${st.bridge.ok ? `ok (${st.bridge.tools} tools, protocol ${st.bridge.protocol || '?'})` : `failed (${st.bridge.error})`}`);
+      if (st.guiBridge) states.push(`minimal-PATH startup: ${st.guiBridge.ok ? 'ok' : `failed (${st.guiBridge.error})`}`);
       if (st.headless) {
         states.push(`headless grants:      ${st.headless.assessment} (static audit; effective runtime policy unverified)`);
         states.push(`audit scope:          ${st.headless.scope}; cwd ${st.headless.cwd}`);
@@ -428,7 +433,7 @@ export async function mcpCommand(sub, rawArgs, { stdout = process.stdout, stderr
       } else states.push('runtime permissions:  not checked (use --headless for a static delegation-tool grant audit)');
       emit(st, states.join('\n'));
       if (st.headless && headlessAuditExitCode(st.headless) !== 0) return headlessAuditExitCode(st.headless);
-      return st.installed && st.hub.reachable && st.credential.accepted && (!st.bridge || st.bridge.ok) ? 0 : 1;
+      return st.installed && st.hub.reachable && st.credential.accepted && (!st.bridge || st.bridge.ok) && (!st.guiBridge || st.guiBridge.ok) ? 0 : 1;
     }
     throw new CliError(`unknown mcp command ${sub}`);
   } catch (err) {
@@ -467,7 +472,20 @@ function applyClaudeCode({ c, scope, project, uninstall, dry, env, recorded = nu
     return { file, changed: true, action: 'remove', note: 'remove the agenthub entry', diff: `claude mcp remove --scope ${scope} ${SERVER_NAME}` };
   }
   if (have.present && !have.ours) throw new CliError(`claude mcp already has an ${SERVER_NAME} entry that this installer did not write:\n${have.text.trim()}\nIt is left alone. Remove or rename it, then install again.`, 3, { conflict: true });
-  const args = ['mcp', 'add', '--scope', scope, SERVER_NAME, '--', c.command, ...c.args];
+  let args = ['mcp', 'add', '--scope', scope, SERVER_NAME, '--', c.command, ...c.args];
+  let preserved = false;
+  if (have.present && /\n\s+Environment:/.test(have.text)) {
+    // Get the exact JSON rather than reparsing human-readable KEY=value lines (which can contain newlines).
+    const configFile = env.CLAUDE_CONFIG_DIR ? path.join(env.CLAUDE_CONFIG_DIR, '.claude.json') : path.join(os.homedir(), '.claude.json');
+    let entry;
+    try {
+      const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+      entry = scope === 'user' ? config.mcpServers?.[SERVER_NAME] : config.projects?.[fs.realpathSync(project)]?.mcpServers?.[SERVER_NAME];
+    } catch { /* refuse rather than drop settings */ }
+    if (!entry || !rec || entry.command !== rec.command || !same(entry.args, rec.args)) throw new CliError('Claude MCP has additional settings that could not be verified; no entry was replaced. Preserve them before migrating.', 3, { conflict: true });
+    args = ['mcp', 'add-json', '--scope', scope, SERVER_NAME, JSON.stringify({ ...entry, command: c.command, args: c.args })];
+    preserved = true;
+  }
   if (have.present && have.text.includes(c.command) && have.text.includes(c.args.join(' '))) return { file, changed: false, action: 'none', note: 'the agenthub entry is up to date' };
   if (edited && !force) throw new CliError(`claude mcp: the ${SERVER_NAME} entry was changed since this installer wrote it:\n${have.text.trim()}\nIt is left alone. Restore or remove it, or run again with --force to replace it (claude mcp keeps no part of an entry).`, 3, { conflict: true, edited: true });
   if (!dry) {
@@ -475,7 +493,7 @@ function applyClaudeCode({ c, scope, project, uninstall, dry, env, recorded = nu
     const r = runClaude(bin, args, { cwd });
     if (r.code !== 0) throw new CliError(`claude mcp add failed: ${r.out.trim()}`, 1);
   }
-  return { file, changed: true, action: have.present ? 'update' : 'add', note: have.present ? 'update the agenthub entry' : 'add the agenthub entry', diff: `${bin} ${args.map((x) => (/\s/.test(x) ? JSON.stringify(x) : x)).join(' ')}` };
+  return { file, changed: true, action: have.present ? 'update' : 'add', note: have.present ? 'update the agenthub entry' : 'add the agenthub entry', diff: `${bin} ${preserved ? 'mcp add-json (existing settings preserved; values redacted)' : args.map((x) => (/\s/.test(x) ? JSON.stringify(x) : x)).join(' ')}` };
 }
 
 async function status({ P, client, scope, project, c, hubUrl, env }) {
@@ -487,7 +505,7 @@ async function status({ P, client, scope, project, c, hubUrl, env }) {
   if (client === 'codex') { try { const plan = codexPlan(P.codexConfig, c, { recorded: entry }); installed = !plan.changed && fs.existsSync(P.codexConfig); note = describe(plan, P.codexConfig); } catch (err) { installed = false; note = failed(err); } }
   else if (client === 'claude-desktop') { try { const plan = desktopPlan(P.claudeDesktopConfig, c, { recorded: entry }); installed = !plan.changed && fs.existsSync(P.claudeDesktopConfig); note = describe(plan, P.claudeDesktopConfig); } catch (err) { installed = false; note = failed(err); } }
   else { const bin = claudeBin(env); if (!bin) { installed = null; note = 'claude is not on PATH'; } else { const have = claudeEntry(bin, c, scope === 'local' ? project : undefined); installed = have.present && have.ours; note = have.present ? (have.ours ? 'claude mcp get lists it' : 'a different agenthub entry is there') : 'claude mcp get does not list it'; clientLoaded = installed || null; } }
-  if (process.platform !== 'win32' && !fs.existsSync(P.launcher)) { installed = false; note = 'the Node launcher is missing; install again'; }
+  if (process.platform !== 'win32' && !fs.existsSync(P.launcher)) { installed = false; note = `${note ? `${note}; ` : ''}the Node launcher is missing; install again`; }
   if (!fs.existsSync(P.bridge)) { installed = false; note = `${note ? `${note}; ` : ''}the bridge is not installed at ${P.bridge}`; }
   const hub = { url: hubUrl, reachable: false, version: null, error: null };
   const credential = { present: fs.existsSync(P.credential), accepted: null, error: null };

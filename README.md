@@ -242,7 +242,9 @@ node cli/agenthub.mjs mcp uninstall --client codex           # removes exactly t
 The bridge (`mcp/agenthub-mcp.mjs`, no dependencies) is copied to `~/.agenthub/mcp/` with a profile
 and a client credential (mode 0600) that never enters an agent prompt; the client is pointed at that
 copy through a stable launcher on macOS/Linux: Node 24 on PATH first, then the newest locally
-installed nvm 24. No Node patch path is pinned. Native Windows keeps direct Node startup.
+installed nvm 24. If neither is available, it checks common package-manager locations and the
+Node executable used at installation (only if it is still Node 24). This last fallback lets GUI
+clients work with other Node managers and a minimal PATH. Native Windows keeps direct Node startup.
 The hub home travels as an argument (`--home`), so a GUI client that
 inherits no `AGENTHUB_HOME` still finds a custom home's profile and credential. Other tables and keys
 in the client's configuration are kept as they are, and so is what you add to the installed entry

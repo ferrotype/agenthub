@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readInstructionPage, canReadInstruction } from '../../server/core/instructions.mjs';
+import { readInstructionPage, canReadInstruction, INSTRUCTION_CHAR_LIMIT } from '../../server/core/instructions.mjs';
 
 test('instruction authorization separates roles, runs, agents and incoming messages in the same session', () => {
   const role = { sessionId: 'claude:one', runId: 'run-one', role: 'implementer' };
@@ -25,4 +25,20 @@ test('instruction authorization separates roles, runs, agents and incoming messa
   for (const args of [{ messageIds: [] }, { messageIds: [1, 1] }, { messageIds: [1], offset: 100 }, { messageIds: [1], limit: Infinity }]) {
     assert.throws(() => readInstructionPage(db, role, args));
   }
+});
+
+test('instruction pages bound text loads, reuse the split, and reauthorize cached content', () => {
+  const who = { sessionId: 'claude:bounded', runId: 'run', role: 'worker' };
+  let row = { session_id: who.sessionId, run_id: who.runId, run_role: who.role, direction: 'in', meta: '{}', text_chars: INSTRUCTION_CHAR_LIMIT + 1 };
+  let loads = 0;
+  const db = { instructionMeta: () => row, messageRow: () => { loads++; return { text: '🚀abcdef' }; } };
+  assert.throws(() => readInstructionPage(db, who, { messageIds: [1] }), { status: 413 });
+  assert.equal(loads, 0, 'reject oversized batches before reading the text');
+  row.text_chars = 8;
+  assert.equal(readInstructionPage(db, who, { messageIds: [1], limit: 2 }).text, '🚀a');
+  assert.equal(readInstructionPage(db, who, { messageIds: [1], offset: 2 }).text, 'bcdef');
+  assert.equal(loads, 1, 'later pages reuse the bounded split and digest');
+  row = { ...row, run_role: 'other' };
+  assert.throws(() => readInstructionPage(db, who, { messageIds: [1] }), { status: 404 });
+  assert.equal(loads, 1, 'cached content is not returned after scope changes');
 });

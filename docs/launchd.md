@@ -7,7 +7,8 @@ Use a stable installed command as launchd's entry point. Package files beneath
 `cli/agenthub-nvm.sh` supplies a user-level launcher. It first checks whether
 `node` on PATH runs Node 24. If so, it uses that installation without loading nvm.
 Otherwise it initializes `$NVM_DIR/nvm.sh` explicitly and selects the newest
-**locally installed Node 24**. It reads the package's public executable from
+**locally installed Node 24**. If neither is available, it checks common Homebrew,
+Volta and asdf locations (`AGENTHUB_NODE` can name another Node executable). It reads the package's public executable from
 `package.json` and replaces itself with Node using `exec`. Selection happens on
 each invocation, including each launchd restart. It does not download Node or
 load interactive shell profiles. No absolute or versioned Node path is required.
@@ -17,8 +18,17 @@ On macOS/Linux, `agenthub mcp install` installs the same Node selection policy
 inside `<AGENTHUB_HOME>/mcp/agenthub-node`. Client configuration names that stable
 launcher and the installed bridge, not a Node patch or checkout path. Re-run
 `agenthub mcp install --client <client>` to upgrade an existing managed entry;
-user-added settings are preserved. Start a fresh client session afterward.
+user-added settings are preserved. The installed MCP launcher also records the installer's
+Node executable as a last resort for GUI clients using other Node managers. It validates
+that fallback is still Node 24; PATH and nvm always take precedence. `mcp doctor`
+checks startup with both the current environment and a minimal GUI PATH. Start a
+fresh client session afterward.
 Native Windows retains its existing direct Node startup; nvm-sh is POSIX-only.
+
+These managed launchers deliberately select major version 24. The package itself
+continues to support Node >=22.19 when invoked directly. Hook installation is
+separate: `install.mjs` still records its Node executable in hook commands; these
+launcher changes do not migrate existing hooks.
 
 From the checkout, create the installed command (preserve any existing command
 before replacing it):
@@ -72,5 +82,7 @@ instead names `agenthub_instruction_read` and archived message IDs. The tool rea
 through the authenticated hub API, checks role/agent scope, and returns up to
 12000 Unicode characters plus `nextOffset`, `totalChars`, and the full SHA-256.
 No shell or database path is needed by that agent. Enrollment, revoked/ended
-handles, or mixed batches that no single handle can read use the CLI fallback.
+handles, terminal prompts, or mixed batches that no single handle can read use the CLI
+fallback. Batches above 262144 UTF-16 units also use that fallback. Smaller batches
+are cached briefly with a bounded cache; each page still rechecks scope.
 Fetching pages does not acknowledge peer deliveries or complete flow steps.

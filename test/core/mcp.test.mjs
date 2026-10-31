@@ -386,6 +386,38 @@ for (const fresh of [false, true]) test(`comparison MCP: ${fresh ? 'assisted fre
   } finally { await H.stop(); fs.rmSync(home,{recursive:true,force:true}); }
 });
 
+test('an immediately delivered large final prompt remains readable after the role handle is revoked', async () => {
+  const { H, home, client } = await hubWithCredential();
+  try {
+    const session = 'claude:final-reader';
+    await H.hook('claude', 'final-reader', 'SessionStart');
+    const text = 'Final instruction 🚀\n'.repeat(2500) + 'FINAL REQUIREMENT';
+    const flow = { id: 'final-reader', name: 'Final reader', roles: { worker: {} }, params: {}, steps: [
+      { id: 'work', role: 'worker', prompt: 'Wait for completion.', next: 'finish' },
+      { id: 'finish', role: 'worker', terminal: true, outcome: 'approved', prompt: text },
+    ] };
+    assert.equal((await H.api(`/api/flows/${flow.id}`, flow, 'PUT')).status, 200);
+    const run = (await H.api('/api/runs', { flowId: flow.id, bindings: { worker: session }, artifacts: 'mcp' })).body;
+    const token = tokenIn((await outboxOf(H, session))[0].text);
+    const connected = await client('/api/mcp/connect', { token, requestId: 'final-reader', capabilities: ['instruction_read'] });
+    const handle = connected.body.handle; assert.ok(handle);
+    await client('/api/mcp/probe', {}, 'POST', handle);
+    await H.hook('claude', 'final-reader', 'UserPromptSubmit', { prompt: 'Ready' });
+    await H.hook('claude', 'final-reader', 'SessionStart', { source: 'resume' });
+    // A waiting mailbox receives the final prompt while the run and handle are still live.
+    const poll = fetch(`${H.base}/mailbox/${session}?wait=5000`).then(r => r.json());
+    await sleep(150);
+    assert.equal((await H.api(`/api/runs/${run.id}/advance`, { stepId: 'finish' })).status, 200);
+    const delivered = await poll;
+    assert.equal((await H.api(`/api/runs/${run.id}`)).body.status, 'done');
+    assert.equal((await client('/api/mcp/whoami', null, 'GET', handle)).status, 410);
+    assert.doesNotMatch(delivered.text, /Call agenthub_instruction_read/);
+    const command = delivered.text.split('\n').find(line => line.includes("'instruction' 'read'"));
+    assert.ok(command, JSON.stringify(delivered));
+    assert.equal(execFileSync('/bin/sh', ['-c', command.replace(' --offset 0 --limit 12000', '')], { encoding: 'utf8' }), text);
+  } finally { await H.stop(); fs.rmSync(home, { recursive: true, force: true }); }
+});
+
 test('oversized instructions read through MCP: Unicode paging, exact scope, restart, revocation and fallback', async () => {
   let { H, home, hubHome, client } = await hubWithCredential();
   let mcp;
@@ -432,6 +464,13 @@ test('oversized instructions read through MCP: Unicode paging, exact scope, rest
     await H.api(`/api/sessions/${session}/send`, { text: task });
     const restartedDelivery = (await H.hook('claude', 'instruction-reader', 'UserPromptSubmit', { prompt: 'After restart' })).body;
     assert.match(JSON.stringify(restartedDelivery), /agenthub_instruction_read/, 'negotiated capability survives restart');
+    // The hub bounds its own paging work; larger archives remain accessible through the CLI.
+    assert.equal((await H.api(`/api/sessions/${session}/send`, { text: 'x'.repeat(262145) })).status, 200);
+    const overLimit = (await outboxOf(H, session)).at(-1);
+    assert.equal((await call('agenthub_instruction_read', { handle, messageIds: [overLimit.id] })).body.code, 'instruction_too_large');
+    const boundedDelivery = (await H.hook('claude', 'instruction-reader', 'UserPromptSubmit', { prompt: 'Large archive' })).body;
+    assert.match(JSON.stringify(boundedDelivery), /'instruction' 'read'/);
+    assert.doesNotMatch(JSON.stringify(boundedDelivery), /Call agenthub_instruction_read/);
     const inventoryFile = path.join(home, 'inventory.json'); const inventory = JSON.parse(fs.readFileSync(inventoryFile)); inventory.processes.push(H.child.pid); fs.writeFileSync(inventoryFile, JSON.stringify(inventory));
     const otherId = (await outboxOf(H, 'claude:instruction-other'))[0].id;
     for (const messageIds of [[instruction.id, otherId], [999999999], [instruction.id, instruction.id]]) {

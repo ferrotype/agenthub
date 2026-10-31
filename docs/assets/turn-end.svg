@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 160" width="960" height="160" role="img" aria-labelledby="title desc">
+<title id="title">What happens when a session ends a turn in a run</title>
+<desc id="desc">The Stop hook reaches the hub, the message is archived, the step execution is completed and checks run. The route is decided, then a review is compared with its snapshot and may pause the run. Otherwise the next step is entered and its prompt delivered.</desc>
+<style>
+:root{--bg:#fff;--surface:#f6f8fa;--line:#d0d7de;--text:#1f2328;--muted:#59636e;--arrow:#59636e;--blue:#0969da;--blue-bg:#ddf4ff;--green:#1a7f37;--green-bg:#dafbe1;--amber:#9a6700;--amber-bg:#fff8c5;--purple:#8250df;--purple-bg:#fbefff;--red:#cf222e;--red-bg:#ffebe9}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--surface:#161b22;--line:#3d444d;--text:#e6edf3;--muted:#9198a1;--arrow:#9198a1;--blue:#58a6ff;--blue-bg:#121d2f;--green:#3fb950;--green-bg:#12261e;--amber:#d29922;--amber-bg:#272115;--purple:#ab7df8;--purple-bg:#1f1a33;--red:#f85149;--red-bg:#25171c}}
+text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif;fill:var(--text)}
+.panel{fill:var(--bg);stroke:var(--line)}
+.group{fill:none;stroke:var(--line);stroke-dasharray:5 4}
+.box{fill:var(--surface);stroke:var(--line);stroke-width:1.2}
+.blue{fill:var(--blue-bg);stroke:var(--blue)}.green{fill:var(--green-bg);stroke:var(--green)}.amber{fill:var(--amber-bg);stroke:var(--amber)}.purple{fill:var(--purple-bg);stroke:var(--purple)}.red{fill:var(--red-bg);stroke:var(--red)}
+.h{font-size:15.5px;font-weight:600}.t{font-size:13.5px}.s{font-size:12.5px;fill:var(--muted)}.m{font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace;font-size:12px;fill:var(--muted)}.cap{font-size:12px;font-weight:600;fill:var(--muted);letter-spacing:.04em}
+.tg{fill:var(--green)}.tr{fill:var(--red)}.tb{fill:var(--blue)}.ta{fill:var(--amber)}
+.a{fill:none;stroke:var(--arrow);stroke-width:1.5}.ag{stroke:var(--green)}.ar{stroke:var(--red)}.ab{stroke:var(--blue)}.dash{stroke-dasharray:5 4}
+.ah{fill:var(--arrow)}.ahg{fill:var(--green)}.ahr{fill:var(--red)}.ahb{fill:var(--blue)}
+.dot{fill:var(--bg);stroke:var(--arrow);stroke-width:1.5}
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ah" d="M0 0L10 5L0 10z"/></marker><marker id="arrow-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ahg" d="M0 0L10 5L0 10z"/></marker><marker id="arrow-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ahr" d="M0 0L10 5L0 10z"/></marker><marker id="arrow-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ahb" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="panel" x="0.5" y="0.5" width="959" height="159" rx="12"/>
+<rect class="box blue" x="24" y="24" width="118" height="112" rx="10"/>
+<text class="h" x="83" y="52" text-anchor="middle">Stop hook</text>
+<text class="s" x="83" y="75" text-anchor="middle">session ends</text>
+<text class="s" x="83" y="92" text-anchor="middle">its turn</text>
+<text class="m" x="83" y="124" text-anchor="middle">hooks/</text>
+<path class="a" d="M142 80H154" marker-end="url(#arrow)"/>
+<rect class="box" x="155" y="24" width="118" height="112" rx="10"/>
+<text class="h" x="214" y="52" text-anchor="middle">Archive</text>
+<text class="s" x="214" y="75" text-anchor="middle">message written</text>
+<text class="s" x="214" y="92" text-anchor="middle">to state.db</text>
+<text class="m" x="214" y="124" text-anchor="middle">core/hub</text>
+<path class="a" d="M273 80H285" marker-end="url(#arrow)"/>
+<rect class="box" x="286" y="24" width="118" height="112" rx="10"/>
+<text class="h" x="345" y="52" text-anchor="middle">Complete</text>
+<text class="s" x="345" y="75" text-anchor="middle">step execution</text>
+<text class="s" x="345" y="92" text-anchor="middle">closed once</text>
+<text class="m" x="345" y="124" text-anchor="middle">flows/engine</text>
+<path class="a" d="M404 80H416" marker-end="url(#arrow)"/>
+<rect class="box" x="417" y="24" width="118" height="112" rx="10"/>
+<text class="h" x="476" y="52" text-anchor="middle">Checks</text>
+<text class="s" x="476" y="75" text-anchor="middle">shell, regex, llm,</text>
+<text class="s" x="476" y="92" text-anchor="middle">git-clean, schema</text>
+<text class="m" x="476" y="124" text-anchor="middle">flows/engine</text>
+<path class="a" d="M535 80H547" marker-end="url(#arrow)"/>
+<rect class="box" x="548" y="24" width="118" height="112" rx="10"/>
+<text class="h" x="607" y="52" text-anchor="middle">Route</text>
+<text class="s" x="607" y="75" text-anchor="middle">next step decided,</text>
+<text class="s" x="607" y="92" text-anchor="middle">not entered yet</text>
+<text class="m" x="607" y="124" text-anchor="middle">flows/engine</text>
+<path class="a" d="M666 80H678" marker-end="url(#arrow)"/>
+<rect class="box" x="679" y="24" width="118" height="112" rx="10"/>
+<text class="h" x="738" y="52" text-anchor="middle">Gates</text>
+<text class="s" x="738" y="75" text-anchor="middle">snapshot check,</text>
+<text class="s" x="738" y="92" text-anchor="middle">review pause</text>
+<text class="m" x="738" y="124" text-anchor="middle">flows/evidence</text>
+<path class="a" d="M797 80H809" marker-end="url(#arrow)"/>
+<rect class="box blue" x="810" y="24" width="118" height="112" rx="10"/>
+<text class="h" x="869" y="52" text-anchor="middle">Deliver</text>
+<text class="s" x="869" y="75" text-anchor="middle">next step entered,</text>
+<text class="s" x="869" y="92" text-anchor="middle">prompt sent</text>
+<text class="m" x="869" y="124" text-anchor="middle">core/hub</text>
+</svg>

@@ -28,6 +28,7 @@ Commands
   agenthub mcp uninstall --client <client> [options]
   agenthub mcp serve [--home <dir>] [--profile <name>]  run the MCP bridge on stdio
   agenthub artifact publish --file <json> --handle <handle> [--execution <id>] [--schema <id>] [--parent <id>] [--key <idempotency key>]
+  agenthub instruction read --db <archive> --session <id> --ids <id,id,...> [--offset <n>] [--limit <n>]
   agenthub help | version
 
 Clients: codex (CLI and the ChatGPT/Codex app share ~/.codex/config.toml), claude-code (claude mcp add; --scope user or local),
@@ -60,6 +61,13 @@ async function main() {
     if (sub !== 'publish') fail(`unknown artifact command ${JSON.stringify(sub ?? '')}; only publish exists`);
     const { publishFromFile } = await import(path.join(ROOT, 'cli', 'artifact.mjs'));
     process.exit(await publishFromFile(args));
+  }
+  if (cmd === 'instruction') {
+    const [sub, ...args] = rest;
+    if (sub !== 'read') fail(`unknown instruction command ${JSON.stringify(sub ?? '')}; only read exists`);
+    const { readFromArchive } = await import('./instruction.mjs');
+    process.exitCode = readFromArchive(args);
+    return;
   }
   fail(`unknown command ${JSON.stringify(cmd)}\n${HELP}`);
 }

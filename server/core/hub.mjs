@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { Db } from './db.mjs';
 import { attentionResolutions, stallActivity } from './attention.mjs';
 import { deliveryText } from './delivery.mjs';
+import { readInstructionPage } from './instructions.mjs';
 import { FlowEngine, SCHEMAS } from '../flows/engine.mjs';
 import { Artifacts } from '../flows/artifacts.mjs';
 import { RoleIdentity, PROTOCOL as MCP_PROTOCOL, OPERATIONS as MCP_OPERATIONS, fail as apiFail } from './identity.mjs';
@@ -47,6 +48,12 @@ const PORT = Number(env('PORT', 4777));
 const HOME = env('HOME', '') || path.join(os.homedir(), '.agenthub');
 const LEGACY_HOME = path.join(os.homedir(), '.agent-hub');
 const TOKEN = env('TOKEN', '');
+// Public executable contract: an installed command, or the bin declared by this checkout.
+const CLI_BIN = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).bin;
+const CLI_ENTRY = typeof CLI_BIN === 'string' ? CLI_BIN : CLI_BIN.agenthub;
+const INSTRUCTION_COMMAND = env('COMMAND', '')
+  ? [env('COMMAND'), 'instruction', 'read']
+  : [process.execPath, '--no-warnings', path.resolve(ROOT, CLI_ENTRY), 'instruction', 'read'];
 const HOLD_MAX_MS = Number(env('HOLD_SECONDS', 3300)) * 1000;
 const MAILBOX_MAX_MS = Number(env('MAILBOX_SECONDS', 1500)) * 1000;
 const REPO_REFRESH_MS = Number(env('REPO_REFRESH_SECONDS', 30)) * 1000;
@@ -509,7 +516,8 @@ class Hub {
   noteHandoff(s) { s.handoff = { n: (s.handoff?.n || 0) + 1, at: now(), turnSeq: s.turns || 0, turnId: s.turnId || null }; }
 
   deliveryText(s, items) {
-    return deliveryText(items, { db: this.db, dbPath: path.resolve(HOME, 'state.db'), sessionId: s.id });
+    const mcpReader = () => this.mcp.instructionReaderFor(s.id, items);
+    return deliveryText(items, { db: this.db, dbPath: path.resolve(HOME, 'state.db'), sessionId: s.id, mcpReader, instructionCommand: INSTRUCTION_COMMAND });
   }
 
   /** Only an actually delivered terminal prompt owns the next Stop, even after unbinding. */
@@ -1087,7 +1095,7 @@ function authKind(req, url) {
   if (!TOKEN) return 'owner';
   return bearer === TOKEN ? 'owner' : null;
 }
-const CLIENT_PATHS = /^\/(healthz|api\/mcp\/(connect|probe|whoami)|api\/artifacts(\/[\w-]+(\/findings(\/[^/]+)?)?)?|api\/snapshots\/[\w-]+(\/(source|diff))?|api\/runs\/[\w-]+\/(context|artifacts|snapshots|executions(\/[\w-]+(\/complete)?)?)|api\/agents\/(spawn|deliveries|inbox|me|ag[\w-]*|tasks\/[\w-]+\/complete|deliveries\/[\w-]+\/acknowledge))$/; // agents: the tool routes and one agent's view; listing, enrolling and stopping stay the owner's
+const CLIENT_PATHS = /^\/(healthz|api\/mcp\/(connect|probe|whoami|instructions)|api\/artifacts(\/[\w-]+(\/findings(\/[^/]+)?)?)?|api\/snapshots\/[\w-]+(\/(source|diff))?|api\/runs\/[\w-]+\/(context|artifacts|snapshots|executions(\/[\w-]+(\/complete)?)?)|api\/agents\/(spawn|deliveries|inbox|me|ag[\w-]*|tasks\/[\w-]+\/complete|deliveries\/[\w-]+\/acknowledge))$/; // agents: the tool routes and one agent's view; listing, enrolling and stopping stay the owner's
 
 function serveStatic(res, rel) {
   const file = path.normalize(path.join(ROOT, 'ui', rel));
@@ -1362,12 +1370,19 @@ const server = http.createServer(async (req, res) => {
     }
     // ---- MCP role identity (docs/api.md: MCP)
     if (p === '/api/mcp/whoami' && req.method === 'GET') return send(res, 200, { auth, client: auth === 'client', hub: { version: VERSION }, protocol: MCP_PROTOCOL, operations: MCP_OPERATIONS, principal: !principal ? null : principal.agentId ? { agentId: principal.agentId, attemptId: principal.attemptId, role: principal.agent.role, sessionId: principal.sessionId } : { runId: principal.runId, role: principal.role, sessionId: principal.sessionId } });
-    if (p === '/api/mcp/connect' && req.method === 'POST') { const body = await json(req); const r = hub.mcp.connect({ token: body.token, requestId: body.requestId }); return send(res, 200, { ...r.receipt, replayed: r.replayed }); }
+    if (p === '/api/mcp/connect' && req.method === 'POST') { const body = await json(req); const r = hub.mcp.connect({ token: body.token, requestId: body.requestId, capabilities: body.capabilities }); return send(res, 200, { ...r.receipt, replayed: r.replayed }); }
     if (p === '/api/mcp/probe' && req.method === 'POST') {
       const body = await json(req);
       const who = principal || (typeof body.handle === 'string' ? hub.mcp.resolve(body.handle) : null);
       if (!who) return send(res, 401, { error: 'a session handle is required (X-AgentHub-Session header, or handle in the body)', code: 'handle_required' });
       return send(res, 200, await hub.mcp.probe(who, body.payload));
+    }
+    if (p === '/api/mcp/instructions' && req.method === 'GET') {
+      if (!principal) return send(res, 401, { error: 'a session handle is required', code: 'handle_required' });
+      const ids = url.searchParams.get('messageIds') || '';
+      const number = (key, fallback) => { const v = url.searchParams.get(key); return v === null ? fallback : /^\d+$/.test(v) ? Number(v) : NaN; };
+      const messageIds = /^\d+(,\d+)*$/.test(ids) ? ids.split(',').map(Number) : null;
+      return send(res, 200, readInstructionPage(hub.db, principal, { messageIds, offset: number('offset', 0), limit: number('limit', 12000) }));
     }
     if (p === '/api/mcp/status' && req.method === 'GET') return send(res, 200, hub.mcp.status());
     // ---- agents: cross-runtime delegation (docs/api.md: Agents). Owner routes refuse the client credential; the tool routes act for an agent handle.

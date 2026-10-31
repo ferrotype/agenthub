@@ -168,7 +168,7 @@ test('a large delivery uses a small hook payload with a lossless archive referen
   const r = await runScript('hook-client.mjs', ['claude'], { input: JSON.stringify({ session_id: 'cap-1', cwd: H.tmp, hook_event_name: 'UserPromptSubmit', prompt: 'hi' }), env: { AGENTHUB_URL: H.base } });
   const ctx = JSON.parse(r.out).hookSpecificOutput.additionalContext;
   assert.ok(ctx.length < 4000, `compact (${ctx.length})`); assert.match(ctx, /Nothing has been cut/);
-  const command = ctx.split('\n').find((line) => line.includes('read-instruction.mjs')).replace(' --offset 0 --limit 12000', '');
+  const command = ctx.split('\n').find((line) => line.includes("'instruction' 'read'")).replace(' --offset 0 --limit 12000', '');
   assert.equal(execFileSync('/bin/sh', ['-c', command], { encoding: 'utf8' }), [1, 2, 3].map((i) => `part ${i} ${'x'.repeat(30_000)}`).join('\n\n'));
 });
 

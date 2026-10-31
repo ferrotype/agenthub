@@ -1,0 +1,182 @@
+{
+  "date": "2026-10-31T08:14:29.791Z",
+  "node": "v24.22.1",
+  "versions": {
+    "codexCLI": "0.163.0",
+    "claudeCLI": "2.1.311"
+  },
+  "isolation": "Disposable hub, fixture role identities, synthetic Unicode instructions. Real models and installed launcher/bridge. This checks MCP client integration, not real-session enrollment or recovery hooks.",
+  "clients": [
+    {
+      "client": "codex-cli",
+      "model": "gpt-6-astra",
+      "runId": "de36f3",
+      "messageId": 3,
+      "instructionBytes": 51572,
+      "instructionCharacters": 47972,
+      "artifactId": "a45b676f01984",
+      "markerMatches": true,
+      "runStatus": "done",
+      "probeVerified": true,
+      "passed": true,
+      "tools": [
+        "agenthub_session_connect",
+        "agenthub_session_probe",
+        "agenthub_instruction_read",
+        "agenthub_instruction_read",
+        "agenthub_instruction_read",
+        "agenthub_instruction_read",
+        "agenthub_artifact_publish",
+        "agenthub_artifact_get",
+        "agenthub_step_complete"
+      ],
+      "instructionOffsets": [
+        0,
+        12000,
+        24000,
+        36000
+      ],
+      "exitCode": 0
+    },
+    {
+      "client": "claude-cli",
+      "model": "Fable 5.1",
+      "runId": "28a108",
+      "messageId": 6,
+      "instructionBytes": 51573,
+      "instructionCharacters": 47973,
+      "artifactId": "a6ef6645cd3de",
+      "markerMatches": true,
+      "runStatus": "done",
+      "probeVerified": true,
+      "passed": true,
+      "tools": [
+        "mcp__agenthub__agenthub_session_connect",
+        "mcp__agenthub__agenthub_session_probe",
+        "mcp__agenthub__agenthub_instruction_read",
+        "mcp__agenthub__agenthub_instruction_read",
+        "mcp__agenthub__agenthub_instruction_read",
+        "mcp__agenthub__agenthub_instruction_read",
+        "mcp__agenthub__agenthub_artifact_publish",
+        "mcp__agenthub__agenthub_artifact_get",
+        "mcp__agenthub__agenthub_step_complete"
+      ],
+      "instructionOffsets": [
+        0,
+        12000,
+        24000,
+        36000
+      ],
+      "exitCode": 0
+    },
+    {
+      "client": "codex-gui",
+      "model": "selected by user in Codex GUI",
+      "runId": "3f146b",
+      "messageId": 9,
+      "instructionBytes": 51572,
+      "instructionCharacters": 47972,
+      "artifactId": "a339e8c845319",
+      "markerMatches": true,
+      "runStatus": "done",
+      "probeVerified": true,
+      "passed": true,
+      "interaction": "User submitted the supplied prompt because Computer Use denies access to com.openai.codex; result independently verified through isolated hub API."
+    },
+    {
+      "client": "claude-gui",
+      "model": "Opus 5.5 (High)",
+      "runId": "475427",
+      "messageId": 12,
+      "instructionBytes": 51573,
+      "instructionCharacters": 47973,
+      "artifactId": "a0a7c71f56960",
+      "markerMatches": true,
+      "runStatus": "done",
+      "probeVerified": true,
+      "passed": true,
+      "interaction": "Submitted and final result inspected through native Claude Code GUI; 4 instruction pages reported."
+    }
+  ],
+  "migration": {
+    "client": "Claude Code 2.1.311",
+    "scope": "user",
+    "passed": true,
+    "environmentPreserved": true,
+    "reinstallIdempotent": true,
+    "valuesRedacted": true
+  },
+  "cleanup": {
+    "pending": false,
+    "temporaryRoot": "/private/tmp/agenthub-pr24-real-JDxfV8",
+    "temporaryRootRemoved": true,
+    "ownedProcessesStopped": true,
+    "testProcessInventoryChecked": true,
+    "clientMcpEntriesRestored": true,
+    "preExistingMcpEntriesPreserved": true,
+    "concurrentUserPreferenceChangesPreserved": true,
+    "liveHubSessions": [
+      {
+        "id": "codex:01a19104-a670-7d11-a68d-7640af6ff40f",
+        "name": "Run PR24 codex-gui acceptance",
+        "forgotten": true,
+        "retention": "Live hub archived messages remain; session listing is hidden.",
+        "gui": "Retained as labelled test evidence in Codex GUI; archive Run PR24 codex-gui acceptance manually. Computer Use cannot access this app."
+      },
+      {
+        "id": "claude:68681700-e8ca-4fb7-99f3-55ed14a09cd4",
+        "name": "PR24 disposable client acceptance: claude-gui",
+        "forgotten": true,
+        "retention": "Live hub archived messages remain; session listing is hidden.",
+        "gui": "Archived in Claude GUI"
+      }
+    ],
+    "retainedEvidence": "This sanitized receipt. Claude test chat is archived; Codex test chat is labelled and retained because Computer Use refuses access to that GUI. Live hub Forget hides session listings but keeps archived messages. No production flow or database migration was used."
+  },
+  "sourceSha256": {
+    "shared/node24.sh": "758078c3a517ed66f6ffa66dca907e93c79e0daeb2652ab67fbbc7c4b29a1468",
+    "cli/mcp-install.mjs": "4beecc22872685c056b66c226f09b2afc79c700f801f49453759cce23f8f23f2",
+    "server/core/identity.mjs": "1ba27dd2359eff0bf2cee11f2b23f6bfc5a494f2b717b28e6fe2cabcdfc38869",
+    "server/core/instructions.mjs": "647bfb9cc7722ac6c8a98b63dbd2fdf9fc8dad83dedc8ed29853f32ac3050f2f",
+    "mcp/agenthub-mcp.mjs": "3a6ab7f3f010955529770734e971c93c169c8a48b55ab4bc21bbec92251feeb0"
+  },
+  "automated": {
+    "fullSuite": {
+      "tests": 543,
+      "passed": 543,
+      "failed": 0,
+      "skipped": 0,
+      "command": "node --test --test-concurrency=4 'test/**/*.test.mjs'"
+    },
+    "finalMcp": {
+      "tests": 8,
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    "regressions": [
+      "Immediately delivered final prompt uses CLI reader and remains readable after handle revocation",
+      "Claude environment migration preserves exact values; unverified settings refuse before removal",
+      "Instruction size is rejected before loading text, paging reuses bounded cache, scope is checked on every page",
+      "PATH Node 24 wins, nvm fallback, minimal-PATH bridge startup, preserved installation fallback"
+    ]
+  },
+  "doctor": {
+    "codex": {
+      "installed": true,
+      "hubReachable": true,
+      "credentialAccepted": true,
+      "bridge": true,
+      "minimalPathBridge": true,
+      "stdoutClean": true
+    },
+    "claude": {
+      "installed": true,
+      "hubReachable": true,
+      "credentialAccepted": true,
+      "bridge": true,
+      "minimalPathBridge": true,
+      "stdoutClean": true
+    }
+  }
+}

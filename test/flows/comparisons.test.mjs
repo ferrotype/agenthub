@@ -23,7 +23,10 @@ test('parallel results are independent, gathered before comparison, and await th
   const id = started.body.id;
   const turn = async (sid, text) => { await h.hook('claude', sid, 'UserPromptSubmit', { prompt: 'continue' }); return h.hook('claude', sid, 'Stop', { last_assistant_message: text }); };
   await turn('c', 'Shared brief: compare throughput and memory.');
-  let state = await h.until(s => s.runs.filter(r => r.parentRunId === id).length === 2);
+  // Child run records precede asynchronous baseline capture and prompt delivery.
+  // Both workers must have received their work before either can answer it.
+  let state = await h.until(s => s.runs.filter(r => r.parentRunId === id).length === 2 &&
+    ['claude:a', 'claude:b'].every(id => s.sessions.find(session => session.id === id)?.pendingCount > 0));
   const children = state.runs.filter(r => r.parentRunId === id);
   assert.equal(children.length, 2, h.log());
   assert.ok(children.every(r => r.status === 'running'));

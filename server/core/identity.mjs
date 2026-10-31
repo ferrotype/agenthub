@@ -14,9 +14,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { canReadInstruction, INSTRUCTION_IDS_LIMIT, INSTRUCTION_CHAR_LIMIT } from './instructions.mjs';
 
 export const PROTOCOL = 'agenthub-mcp/1';
-export const OPERATIONS = ['session_probe', 'run_context', 'artifact_publish', 'artifact_get', 'artifact_list_findings', 'artifact_get_finding', 'step_complete',
+export const OPERATIONS = ['session_probe', 'instruction_read', 'run_context', 'artifact_publish', 'artifact_get', 'artifact_list_findings', 'artifact_get_finding', 'step_complete',
   'agent_spawn', 'agent_send', 'agent_receive', 'agent_complete', 'agent_acknowledge', 'agent_status'];
 export const PROBE_TTL_MS = 10 * 60_000;
 export const PROBE_MAX_BYTES = 4096;
@@ -122,7 +123,7 @@ export class Identity {
   revokeAgent(agent, reason) { return this.db.revokeAgentCredentials(agent.id, reason); }
 
   /** The agent branch of connect: the token must belong to the agent's current attempt, which must have registered. */
-  connectAgent(e, requestId) {
+  connectAgent(e, requestId, clientCapabilities) {
     const A = this.hub.agents;
     const agent = A?.agent(e.agentId);
     if (!agent || agent.state === 'ended' || agent.state === 'failed') throw fail(410, 'agent_ended', `agent ${e.agentId} is ${agent ? agent.state : 'gone'}; its enrollment is over`);
@@ -143,7 +144,7 @@ export class Identity {
     const hid = `h${rnd(6)}`; const secret = rnd(24);
     const handle = `${HANDLE_PREFIX}${hid}.${secret}`;
     const task = A.taskFor(agent);
-    const receipt = { handle, handleId: hid, agent: { id: agent.id, role: agent.role, runtime: agent.runtime, label: agent.label, delegatedBy: agent.delegatedBy }, task: task ? { id: task.id, state: task.state, workerId: task.workerId, coordinatorId: task.coordinatorId } : null, sessionId, protocol: PROTOCOL, operations: OPERATIONS, requirements: { probe: false }, issuedAt: now };
+    const receipt = { handle, handleId: hid, agent: { id: agent.id, role: agent.role, runtime: agent.runtime, label: agent.label, delegatedBy: agent.delegatedBy }, task: task ? { id: task.id, state: task.state, workerId: task.workerId, coordinatorId: task.coordinatorId } : null, sessionId, protocol: PROTOCOL, operations: OPERATIONS, clientCapabilities, requirements: { probe: false }, issuedAt: now };
     let used = false;
     this.db.tx(() => {
       used = this.db.useEnrollment(e.id, { at: now, sessionId, requestId, receipt });
@@ -160,12 +161,13 @@ export class Identity {
    * Exchange an enrollment token for a role handle. The token is consumed in one transaction with the handle;
    * the same token with the same requestId again returns the recorded receipt; any other reuse is refused.
    */
-  connect({ token, requestId }) {
+  connect({ token, requestId, capabilities }) {
+    const clientCapabilities = Array.isArray(capabilities) && capabilities.includes('instruction_read') ? ['instruction_read'] : [];
     if (typeof requestId !== 'string' || !requestId.trim() || requestId.length > 128) throw fail(400, 'request_id', 'requestId required: a string (at most 128 characters) that identifies this connect request, reused on a retry');
     const parsed = parseSecret(TOKEN_PREFIX, token);
     const e = parsed ? this.db.enrollment(parsed.id) : null;
     if (!e || !same(sha(parsed.secret), e.tokenHash)) throw fail(404, 'unknown_token', 'unknown enrollment token');
-    if (e.agentId) return this.connectAgent(e, requestId);
+    if (e.agentId) return this.connectAgent(e, requestId, clientCapabilities);
     const run = this.hub.flows.run(e.runId);
     if (!run || !['starting', 'running', 'paused'].includes(run.status)) throw fail(410, 'run_ended', `run ${e.runId} is ${run ? run.status : 'gone'}; its enrollment is over`);
     if (e.usedAt) {
@@ -182,7 +184,7 @@ export class Identity {
     const now = Date.now();
     const hid = `h${rnd(6)}`; const secret = rnd(24);
     const handle = `${HANDLE_PREFIX}${hid}.${secret}`;
-    const receipt = { handle, handleId: hid, run: { id: run.id, flowId: run.flowId, name: run.flow?.name || run.flowId }, role: e.role, sessionId, protocol: PROTOCOL, operations: OPERATIONS, requirements: { probe: true, probeMaxBytes: PROBE_MAX_BYTES }, issuedAt: now };
+    const receipt = { handle, handleId: hid, run: { id: run.id, flowId: run.flowId, name: run.flow?.name || run.flowId }, role: e.role, sessionId, protocol: PROTOCOL, operations: OPERATIONS, clientCapabilities, requirements: { probe: true, probeMaxBytes: PROBE_MAX_BYTES }, issuedAt: now };
     let used = false;
     this.db.tx(() => {
       used = this.db.useEnrollment(e.id, { at: now, sessionId, requestId, receipt });
@@ -208,6 +210,23 @@ export class Identity {
     const h = parsed ? this.db.handle(parsed.id) : null;
     if (!h || !same(sha(parsed.secret), h.handleHash)) throw fail(401, 'unknown_handle', 'unknown session handle');
     return this.principalForHandle(h);
+  }
+
+  instructionReaderFor(sessionId, items) {
+    if (items.length > INSTRUCTION_IDS_LIMIT) return null;
+    if (items.reduce((n, item) => n + item.text.length, Math.max(0, items.length - 1) * 2) > INSTRUCTION_CHAR_LIMIT) return null;
+    const rows = items.map(item => this.db.messageRow(item.id));
+    if (rows.some(row => { try { return JSON.parse(row?.meta || '{}').type === 'final'; } catch { return true; } })) return null;
+    for (const handle of this.db.sessionHandles(sessionId)) {
+      // Old installed bridges do not have this tool. Capability is recorded durably in the connect receipt.
+      if (!this.db.enrollment(handle.enrollmentId)?.receipt?.clientCapabilities?.includes('instruction_read')) continue;
+      try {
+        const who = this.principalForHandle(handle);
+        if (rows.every(row => canReadInstruction(row, who))) return who.agentId
+          ? { agentId: who.agentId } : { runId: who.runId, role: who.role };
+      } catch { /* ended, reassigned or superseded: keep the standalone fallback */ }
+    }
+    return null;
   }
 
   /** Recheck after asynchronous request-body parsing, immediately before a scoped operation. */

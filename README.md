@@ -149,6 +149,10 @@ Nothing here uses undocumented APIs. Everything goes through hooks, public CLI c
 
 ## Install
 
+For a macOS launchd service using the newest locally installed Node 24 through
+nvm, use the [stable launcher setup](docs/launchd.md). The service runs
+`agenthub start`; large instructions use `agenthub instruction read`.
+
 ```bash
 cd agenthub
 npm install
@@ -237,7 +241,11 @@ node cli/agenthub.mjs mcp uninstall --client codex           # removes exactly t
 
 The bridge (`mcp/agenthub-mcp.mjs`, no dependencies) is copied to `~/.agenthub/mcp/` with a profile
 and a client credential (mode 0600) that never enters an agent prompt; the client is pointed at that
-copy with this Node's absolute path and the hub home as an argument (`--home`), so a GUI client that
+copy through a stable launcher on macOS/Linux: Node 24 on PATH first, then the newest locally
+installed nvm 24. If neither is available, it checks common package-manager locations and the
+Node executable used at installation (only if it is still Node 24). This last fallback lets GUI
+clients work with other Node managers and a minimal PATH. Native Windows keeps direct Node startup.
+The hub home travels as an argument (`--home`), so a GUI client that
 inherits no `AGENTHUB_HOME` still finds a custom home's profile and credential. Other tables and keys
 in the client's configuration are kept as they are, and so is what you add to the installed entry
 (`enabled = false`, `env = {…}`, a `[mcp_servers.agenthub.env]` table): an upgrade rewrites only the
@@ -253,6 +261,10 @@ instruction once the probe round-tripped. Steps that ask for a plan or review ar
 `agenthub_artifact_publish` + `agenthub_step_complete`; later prompts name the artifact by id and the
 role reads it with `agenthub_artifact_get` or pages its items. Tokens and handles are revoked on
 swaps and at the end of the run; *Reissue enrollment* on the run page sends a fresh token.
+Oversized instructions use `agenthub_instruction_read` for scoped, paged reads through the hub API.
+Older bridges and sessions without a usable handle keep the public CLI reader fallback. Reading
+never acknowledges peer deliveries or completes a step. Reinstall the bridge and connect with a
+fresh enrollment to use the new tool; existing connect receipts retain their original capabilities.
 `docs/api.md` (MCP) has the contracts and error codes.
 
 Before unattended delegation, inspect the required tool grants without changing
@@ -263,7 +275,7 @@ agenthub mcp doctor --client codex --headless --cwd /path/to/project
 agenthub mcp doctor --client claude-code --headless --cwd /path/to/project
 ```
 
-This checks the seven connection/delegation tools in the configuration files it
+This checks the eight connection/delegation/instruction tools in the configuration files it
 reports. Configured grants and working bridge connectivity are separate from
 effective runtime permission: managed policy and invocation overrides can still
 change the result. Add `--json` for the per-tool assessment and source paths.
@@ -390,7 +402,7 @@ server/core/          the hub without flows or a browser (docs/refactor-plan-mod
   db.mjs              SQLite state + archive (node:sqlite), migrations, one-time state.json import
   identity.mjs        MCP identity: client credential, enrollment tokens, handles for flow roles and for agents' attempts, probes
   delegation.mjs      cross-runtime delegation: agents, tasks, attempts, deliveries; spawn, messages, acknowledgement, hub-owned resume
-  delivery.mjs        oversized payloads become an archive reference (read-instruction.mjs reads them back)
+  delivery.mjs        oversized payloads become an archive reference (agenthub instruction read reads them back)
   usage.mjs           durable provider usage per session and run; attention.mjs: which alerts a state change resolves
 server/transport/     what the hub knows about each agent runtime (Claude Code, Codex)
   launch.mjs          fresh or resumed CLI sessions: providers, command lines, sandbox policy, process cleanup

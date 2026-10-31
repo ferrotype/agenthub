@@ -227,6 +227,7 @@ export class Db {
       msgWindow: q('SELECT * FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT ?'),
       msgConversationWindow: q("SELECT * FROM messages WHERE session_id = ? AND kind NOT IN ('tool', 'event') ORDER BY id DESC LIMIT ?"),
       msgGet: q('SELECT * FROM messages WHERE id = ?'),
+      instructionMeta: q('SELECT id, session_id, run_id, run_role, direction, meta, text_chars FROM messages WHERE id = ?'),
       msgCountSession: q('SELECT count(*) AS c FROM messages WHERE session_id = ?'),
       msgCountRun: q('SELECT count(*) AS c FROM messages WHERE run_id = ?'),
       teInsert: q(`INSERT OR IGNORE INTO transcript_entries (session_id, agent, run_id, run_role, source, file, line_pos, dedup_key, ts, captured_at, entry_role, kind, tool, text, text_chars, is_error, call_id)
@@ -647,6 +648,7 @@ export class Db {
   }
 
   message(id) { const r = this.q.msgGet.get(Number(id)); return r ? this.archiveMessage(r) : null; }
+  instructionMeta(id) { return this.q.instructionMeta.get(Number(id)) || null; }
   messageRow(id) { return this.q.msgGet.get(Number(id)) || null; }
   sessionMessageCount(sessionId) { return this.q.msgCountSession.get(sessionId).c; }
 
@@ -775,6 +777,7 @@ export class Db {
   touchHandle(id, at = Date.now()) { this.q.hTouch.run(at, id); }
   revokeHandles(runId, role, reason, at = Date.now()) { return role == null ? Number(this.q.hRevokeRun.run(at, reason, runId).changes) : Number(this.q.hRevoke.run(at, reason, runId, role).changes); }
   activeHandles() { return this.q.hActive.all(); }
+  sessionHandles(sessionId) { return this.db.prepare('SELECT * FROM role_handles WHERE session_id = ? AND revoked_at IS NULL ORDER BY created_at DESC').all(sessionId).map(r => this.toHandle(r)); }
   toHandle(r) { return { id: r.id, runId: r.run_id, role: r.role, agentId: r.agent_id, attemptId: r.attempt_id, sessionId: r.session_id, generation: r.generation, enrollmentId: r.enrollment_id, handleHash: r.handle_hash, createdAt: r.created_at, lastUsedAt: r.last_used_at, revokedAt: r.revoked_at, reason: r.reason }; }
   /** An agent's unused tokens and live handles are revoked together (stop, reissue) or by attempt. Resume gets a fresh enrollment. */
   revokeAgentCredentials(agentId, reason, at = Date.now()) { return Number(this.q.enRevokeAgent.run(at, reason, agentId).changes) + Number(this.q.hRevokeAgent.run(at, reason, agentId).changes); }

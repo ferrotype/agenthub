@@ -1516,6 +1516,7 @@ a.rkid-name:hover .rkid-sess { text-decoration: underline; }
 .board-list { display: grid; gap: 12px; min-width: 0; }
 .board-card, .board-detail { min-width: 0; overflow-wrap: anywhere; }
 .board-card h3 { font-size: 16px; margin-top: 10px; }
+.board-card.is-active { border-color: var(--line-strong); }
 .board-status { display: inline-block; font-size: 11px; padding: 3px 7px; border-radius: 5px; background: var(--surface-2); color: var(--text-2); }
 .board-status-fresh { color: var(--codex-ink); }
 .board-status-drifted, .board-status-disputed { color: var(--wait); }

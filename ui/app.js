@@ -285,7 +285,7 @@ function onRoute() {
   }
   if (r.view === 'runs' && r.id && (prev.view !== 'runs' || prev.id !== r.id)) { loadRun(r.id); runPicked(); }
   if (r.view === 'activity' && prev.view !== 'activity') loadLlm();
-  if (r.view === 'board') boardRoute();
+  if (r.view === 'board') boardRoute({ entered: prev.view !== 'board' });
   if (r.view !== 'conversations' && (navView(prev) !== navView(r) || prev.id !== r.id)) document.getElementById('view')?.scrollTo?.(0, 0);
   invalidate();
 }

@@ -29,11 +29,12 @@ async function mockFixture(fn) {
     assert.equal(log, '', 'no mock errors');
   } finally { await new Promise((resolve) => { if (child.exitCode !== null) return resolve(); child.once('exit', resolve); child.kill('SIGTERM'); }); }
 }
-async function withPage(base, fn) {
+/** `allowErrors`: console errors a test provokes on purpose, such as the browser's log line for an expected refusal. */
+async function withPage(base, fn, { allowErrors = [] } = {}) {
   const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 } });
   const page = await ctx.newPage(), errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('console', (m) => { if (m.type() === 'error' && !allowErrors.some((re) => re.test(m.text()))) errors.push(m.text()); });
   try { await page.goto(`${base}/#/board`); await page.getByRole('button', { name: 'Apply filters' }).waitFor(); await page.waitForFunction(() => Number(document.querySelector('.board-list')?.dataset.revision) > 0); await fn(page, base); assert.deepEqual(errors, [], 'no page or console errors'); }
   catch (err) { err.message += `\nBrowser errors: ${errors.join('; ')}`; throw err; }
   finally { await ctx.close(); }
@@ -91,8 +92,14 @@ test('board filters preserve contextual statuses, replacement history and privat
   await page.getByLabel('Board scope').selectOption('shared'); await apply(page);
   await page.getByRole('link', { name: 'Close post' }).click();
   // A server-side write does not update this board through SSE or the generic render timer.
+  const boardReads = [];
+  page.on('request', (r) => { if (new URL(r.url()).pathname.startsWith('/api/board')) boardReads.push(r.url()); });
   await fetch(`${base}/api/board`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ requestId: 'pull-only', kind: 'learning', title: 'Appears only after refresh', body: 'No push notification.' }) });
-  await sleep(600);
+  // A live `state` event makes the page reload /api/state; it must not reload the board.
+  const stateReload = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/state');
+  await fetch(`${base}/api/alerts/a1/ack`, { method: 'POST' });
+  await stateReload; await sleep(300);
+  assert.deepEqual(boardReads, [], 'neither the write nor a live event fetches the board');
   assert.ok(!(await titles(page)).includes('Appears only after refresh'));
   await page.getByRole('button', { name: 'Refresh board' }).click();
   await cards(page).getByRole('link', { name: 'Appears only after refresh', exact: true }).waitFor();
@@ -115,6 +122,7 @@ test('owner rating, retraction and deletion dialogs show exact stored effects wi
   await page.getByRole('dialog').getByLabel('Reason', { exact: true }).fill('Replaced by current implementation notes.');
   await page.getByRole('dialog').getByRole('button', { name: 'Retract post', exact: true }).click();
   await detail.locator('.board-history').getByText(/Retracted:/).waitFor();
+  await page.waitForFunction(() => document.activeElement?.id === 'board-post-title'); // the Retract button is gone; focus stays in the post
   assert.ok(!(await titles(page)).includes('Keep one clock read per bucket update'));
   const stored = await (await fetch(`${base}/api/board/bp-demo-1`)).json();
   assert.ok(stored.retractedAt, 'retraction retains data');
@@ -129,8 +137,69 @@ test('owner rating, retraction and deletion dialogs show exact stored effects wi
   assert.equal((await fetch(`${base}/api/board/bp-demo-1`)).status, 404);
 }));
 
+test('older pages stay reachable, returning to the tab refetches, superseded history includes expired rows and closed boards are read-only', options, async () => mockFixture(async (page, base) => {
+  const reads = [];
+  page.on('request', (r) => { const u = new URL(r.url()); if (u.pathname.startsWith('/api/board')) reads.push(`${r.method()} ${u.pathname}`); });
+  for (let i = 1; i <= 25; i++) await fetch(`${base}/api/board`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ requestId: `paged-${i}`, kind: 'learning', title: `Paged note ${i}`, body: 'Older rows stay reachable.' }) });
+  // Leaving the view and coming back refetches the applied board (nothing pushes board changes).
+  const revision = await page.locator('.board-list').getAttribute('data-revision');
+  await page.evaluate(() => { location.hash = '#/runs'; });
+  await page.waitForFunction(() => !document.querySelector('.board-list'));
+  await page.evaluate(() => { location.hash = '#/board'; });
+  await page.waitForFunction((previous) => Number(document.querySelector('.board-list')?.dataset.revision) > Number(previous), revision);
+  assert.equal(await cards(page).count(), 20);
+  assert.ok((await titles(page)).includes('Paged note 25'));
+  assert.ok(!(await titles(page)).includes('Paged note 1'));
+  const older = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/board' && new URL(r.url()).searchParams.has('before'));
+  await page.getByRole('button', { name: 'Load older posts' }).click(); await older;
+  await page.getByRole('button', { name: 'Load older posts' }).waitFor({ state: 'detached' });
+  assert.equal(await cards(page).count(), 28, '25 new rows and three visible seeded rows');
+  assert.ok((await titles(page)).includes('Paged note 1'));
+  assert.ok((await titles(page)).includes('Keep one clock read per bucket update'));
+  // Opening posts neither reloads the list nor re-inspects every checkout; the open card is marked current.
+  const before = reads.length;
+  await openPost(page, 'Paged note 3');
+  await openPost(page, 'Paged note 2');
+  assert.deepEqual(reads.slice(before).map((r) => r.replace(/bp-demo-\d+/, ':id')), ['GET /api/board/:id', 'GET /api/board/:id']);
+  assert.equal(await cards(page).getByRole('link', { name: 'Paged note 2', exact: true }).getAttribute('aria-current'), 'page');
+  assert.equal(await cards(page).getByRole('link', { name: 'Paged note 3', exact: true }).getAttribute('aria-current'), null);
+  // Superseded history keeps expiring, so the superseded filter must also ask for faded rows.
+  await page.getByLabel('Freshness', { exact: true }).selectOption('superseded');
+  const superseded = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/board' && new URL(r.url()).searchParams.get('freshness') === 'superseded');
+  await apply(page);
+  const query = new URL((await superseded).url()).searchParams;
+  assert.equal(query.get('includeSuperseded'), '1');
+  assert.equal(query.get('includeFaded'), '1');
+  assert.deepEqual(await titles(page), ['Old retry rounding rule']);
+  // A finished run's board is read-only: its tasks can no longer be claimed or released, while the owner can
+  // still withdraw a post by retraction and delete one outside a replacement chain.
+  await page.getByLabel('Freshness', { exact: true }).selectOption('');
+  await page.getByLabel('Board scope').selectOption('run:r2'); await apply(page);
+  assert.match(await page.locator('.board-view').innerText(), /Read-only board: run r2 is done/);
+  await openPost(page, 'Follow up on the address form copy');
+  const detail = page.getByRole('complementary', { name: 'Board post' });
+  assert.match(await detail.innerText(), /This board is read-only \(run r2 is done\)/);
+  assert.ok(!(await detail.getByRole('button', { name: 'Delete post', exact: true }).isDisabled()));
+  const refused = await fetch(`${base}/api/board/${await detail.getAttribute('data-post-id')}/claim`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ release: true }) });
+  assert.equal(refused.status, 409);
+  assert.equal((await refused.json()).code, 'board_closed');
+  await detail.getByRole('button', { name: 'Retract', exact: true }).click();
+  await page.getByRole('dialog').getByLabel('Reason', { exact: true }).fill('The run is over.');
+  await page.getByRole('dialog').getByRole('button', { name: 'Retract post', exact: true }).click();
+  await detail.locator('.board-history').getByText(/Retracted: The run is over\./).waitFor();
+  assert.match(await detail.innerText(), /Task state[\s\S]*dropped/);
+  // Following a link to a post on another board loads that board and moves focus to the post's title.
+  const task = (await (await fetch(`${base}/api/board?scope=tree:ag-board-demo`)).json()).items[0];
+  await page.route((u) => u.pathname === '/api/board', async (route) => { await sleep(300); await route.continue(); }); // a board slower than one render, like a hub running Git checks
+  await page.evaluate((id) => { location.hash = `#/board/${id}`; }, task.id);
+  await page.waitForFunction((title) => document.activeElement?.id === 'board-post-title' && document.activeElement.textContent === title && document.querySelector('.board-card h3')?.textContent === title, task.title);
+  assert.equal(await page.getByLabel('Board scope').inputValue(), 'tree:ag-board-demo');
+  assert.doesNotMatch(await page.locator('.board-view').innerText(), /Read-only board/);
+}));
+
 test('real hub board API supports owner browser actions and permanent deletion with disposable state', options, async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-board-ui-'));
+  // Git reports canonical checkout roots (macOS /var is /private/var); the picker offers those.
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-board-ui-')));
   const H = await startHub({ home });
   try {
     const repo = makeRepo(path.join(home, 'repository'));
@@ -162,11 +231,31 @@ test('real hub board API supports owner browser actions and permanent deletion w
       assert.equal(p.helpful, 1);
       assert.equal(p.removalPreview.confirmations, 2, 'Apply selects the checkout for the next helpful confirmation');
       assert.ok(p.votes.some((v) => v.verdict === 'helpful'));
+      await detail.getByRole('button', { name: 'Retract', exact: true }).click();
+      await page.getByRole('dialog').getByLabel('Reason', { exact: true }).fill('Superseded by the README.');
+      await page.getByRole('dialog').getByRole('button', { name: 'Retract post', exact: true }).click();
+      await detail.locator('.board-history').getByText(/Retracted: Superseded by the README\./).waitFor();
+      assert.ok(!(await titles(page)).includes('Browser-owned test note'), 'a retracted post leaves the default listing');
+      assert.ok((await H.api(`/api/board/${id}`)).body.retractedAt, 'retraction keeps the post');
       await detail.getByRole('button', { name: 'Delete post', exact: true }).click();
       assert.match(await page.getByRole('dialog').innerText(), /confirmations: 2/);
       await page.getByRole('dialog').getByRole('button', { name: 'Delete permanently', exact: true }).click();
       await page.getByText(/Deleted 1 post/).waitFor();
       assert.equal((await H.api(`/api/board/${id}`)).status, 404);
-    });
+      // A correction made elsewhere after the post was opened: the hub refuses the deletion (409 post_linked);
+      // the dialog says why and the post is reread, so its history shows and deletion is disabled.
+      const stale = await H.api('/api/board', { requestId: 'real-browser-stale', scope: 'shared', kind: 'gotcha', title: 'Advice corrected elsewhere', body: 'Will be superseded.', paths: ['README.md'], repos: [repo] });
+      await page.getByRole('button', { name: 'Refresh board' }).click();
+      await openPost(page, 'Advice corrected elsewhere');
+      const correction = await H.api('/api/board', { requestId: 'real-browser-correction', scope: 'shared', kind: 'gotcha', title: 'Corrected advice', body: 'The replacement.', supersedes: stale.body.post.id, paths: ['README.md'], repos: [repo] });
+      assert.equal(correction.status, 200, JSON.stringify(correction.body));
+      await detail.getByRole('button', { name: 'Delete post', exact: true }).click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Delete permanently', exact: true }).click();
+      await page.getByRole('dialog').getByText(/linked correction history cannot be deleted/).waitFor();
+      await detail.locator('.board-history').getByText(/Replaced by/).waitFor();
+      await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+      assert.ok(await detail.getByRole('button', { name: 'Delete post', exact: true }).isDisabled());
+      assert.equal((await H.api(`/api/board/${stale.body.post.id}`)).status, 200, 'linked history stays stored');
+    }, { allowErrors: [/status of 409 \(Conflict\)/] });
   } finally { await H.stop(); fs.rmSync(home, { recursive: true, force: true }); }
 });

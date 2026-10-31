@@ -31,21 +31,26 @@ recent session, or infer identity from the shared bridge process. Instead:
 1. SessionStart and UserPromptSubmit hooks supply a short-lived enrollment ticket
    in additional context to an eligible ordinary session, with instructions for
    calling the tool if cross-runtime delegation is needed. This does not enroll
-   or launch anything automatically.
+   or launch anything automatically. Suppress tickets while that session has a
+   live coordinator handle for its current attempt; continue using that handle.
 2. The ticket is bound to the hook-observed runtime/session and a durable session
    generation. Use a server-only signing secret, never the shared MCP credential.
    Bind observed process/attempt identity where available. Reject tickets from
    an ended, replaced, or stopped session generation.
-3. Redeeming the ticket creates or reconnects that session's coordinator through
-   the existing identity machinery. An identical retry must not revoke an active
-   handle, create another coordinator, or deliver a second enrollment prompt.
-   A worker cannot promote itself into a coordinator through this route.
+3. Redeeming the ticket creates that session's coordinator or issues a handle
+   when no current handle remains live. An unused ticket must not recover an
+   existing handle. An identical ticket/request retry returns its original
+   receipt without revoking the handle, creating another coordinator, or
+   delivering a second enrollment prompt. A worker cannot promote itself into
+   a coordinator through this route.
 4. Persist ticket generation/replay state transactionally. Never put tickets,
    secrets, or handle receipts into public session state, SSE, or ordinary logs.
    A hub restart must preserve valid identity and replay behavior.
 
-No hook context means no authenticated automatic enrollment. Explain the missing
-hook/session prerequisite instead of silently enrolling another conversation.
+For an unenrolled session, missing hook context means no automatic enrollment.
+Explain the missing hook/session prerequisite instead of silently enrolling another conversation.
+Already-enrolled sessions should reuse their handle; a lost handle requires owner
+reissue. A bootstrap ticket remains a bearer credential for first enrollment.
 Fresh real CLI and GUI sessions must verify that each runtime actually presents
 the hook context to its model. Existing sessions receive it on a later user turn.
 
@@ -82,9 +87,10 @@ independently after restart. Preserve attempt fencing and manual takeover rules.
 
 Add `agenthub_agent_peers({ handle })`, backed by `GET /api/agents/peers`, returning
 a small current roster. Entries include agent ID, name/label, runtime, state,
-task ID/state and a bounded assignment summary. Include the coordinator and the
-workers in this caller's assignment, with no handles, credentials, full prompts,
-private inboxes, results, or attempt logs. Refreshing discovers later spawns.
+task ID/state and a bounded assignment summary. Prefer the worker's name; without
+one, expose only the first 240 whitespace-normalized prompt characters. Include
+the coordinator and workers in this caller's assignment, with no handles,
+credentials, private inboxes, results, or attempt logs. Refreshing discovers later spawns.
 
 Extend the existing `agenthub_agent_send` authorization to allow siblings with
 open tasks under the same live coordinator. Do not broaden the existing full
@@ -95,7 +101,9 @@ the delivery to the recipient's task and its authenticated sender.
 Reuse durable delivery, receive, and acknowledge. Accepted, injected, and consumed
 remain separate; only an explicit acknowledgement consumes a message. Accepted
 messages survive restart. Idempotent send retries return the original receipt
-even if the task subsequently closes. New messages to closed tasks are rejected.
+even if the task subsequently closes. New sibling messages require both tasks to
+remain open. Coordinator–worker follow-ups remain allowed after completion while
+both agents are live, preserving the completed task reference.
 Messages queued before completion remain pending and can require a bounded resume
 to acknowledge; task completion never silently acknowledges them. Explicit
 cancellation may drop them, recorded as dropped rather than consumed.
@@ -170,7 +178,7 @@ human turns can create a new coordinator after an explicit stop.
 
 Validation on Node 24.22.1:
 
-- Final `npm test`: **565 passed, zero failures, zero skips**. Includes nine
+- Initial `npm test`: **565 passed, zero failures, zero skips**. Includes nine
   bootstrap tests, eleven concurrency/peer tests, shared-bridge MCP identity and
   scope tests, and existing recovery/manual-takeover/installer/UI regressions.
 - Real Codex CLI 0.163.0 enrolled itself through its ordinary hook ticket and
@@ -239,3 +247,24 @@ hook context. Mixed-runtime sibling routing is covered by integration fixtures;
 the real sibling pairs each used the same runtime. Shared-worktree edit isolation,
 nested worker spawning, and coordination between unrelated coordinator assignments
 remain outside this implementation.
+
+### PR #28 review follow-up, 2026-10-31
+
+Confirmed and fixed repeated bootstrap-ticket exposure and the unintended
+coordinator–worker messaging restriction after task completion. Connected
+coordinators receive no fresh tickets; an unused ticket cannot retrieve their
+live handle, while the original ticket/request pair can still replay its receipt.
+Revocation or attempt replacement permits fresh enrollment. Named workers expose
+their names instead of prompt excerpts in the peer roster. The API now documents
+PID-based generation changes and unnamed prompt-summary visibility. GUI inventory
+home prefixes use an `AGENTHUB_HOME` placeholder; earlier Git history is unchanged.
+
+Focused regression tests passed **34/34**; the complete suite passed **570/570**
+with zero failures or skips, including process recovery and headless UI tests.
+The initial sandboxed full run could not inspect processes or start Chromium;
+rerunning with those permissions passed. The earlier real CLI/GUI acceptance
+predates these fixes. Original source hashes remain unchanged in the evidence;
+`reviewValidation` in the GUI evidence records the new tested hashes and counts.
+Refreshed the installed MCP copy and restarted the idle live hub after validation;
+both client doctors passed with normal and minimal GUI PATH. No GUI interaction
+was repeated for this follow-up.

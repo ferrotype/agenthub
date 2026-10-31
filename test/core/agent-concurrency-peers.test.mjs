@@ -130,7 +130,7 @@ test('peer roster discovers later spawns; sibling messages keep recipient task s
   const outsider = await f.spawn(other, 'outside');
   const roster = f.agents.peers(f.who(a.agentId)).items;
   assert.deepEqual(roster.map(x => x.id), [c.id, a.agentId, b.agentId]);
-  assert.equal(roster[2].name, 'Implementer'); assert.equal(roster[2].runtime, 'codex'); assert.ok(roster[2].assignment.length <= 240);
+  assert.equal(roster[2].name, 'Implementer'); assert.equal(roster[2].runtime, 'codex'); assert.equal(roster[2].assignment, 'Implementer');
   assert.deepEqual(Object.keys(roster[2]).sort(), ['assignment', 'id', 'label', 'name', 'runtime', 'state', 'taskId', 'taskState']);
   assert.throws(() => f.agents.status(f.who(a.agentId), b.agentId), { code: 'wrong_agent' }, 'sibling message rights do not expose full status/history');
   await assert.rejects(f.agents.send(f.who(a.agentId), { requestId: 'wrong', to: outsider.agentId, text: 'No cross-assignment access' }), { code: 'wrong_agent' });
@@ -148,6 +148,40 @@ test('peer roster discovers later spawns; sibling messages keep recipient task s
   await assert.rejects(f.agents.send(f.who(b.agentId), { requestId: 'late-out', to: a.agentId, text: 'new message' }), { code: 'task_closed' });
   f.agents.acknowledge(f.who(b.agentId), sent.deliveryId, { text: received.items[0].text });
   assert.ok(f.db.delivery(sent.deliveryId).consumedAt);
+});
+
+test('named peer summaries do not disclose task prompts; unnamed summaries are bounded', async t => {
+  const f = fixture(t), c = f.coordinator();
+  const named = await f.spawn(c, 'named', 'claude', { name: 'Parser', prompt: 'Private task details that peers do not need' });
+  const prompt = `Public\n  assignment ${'detail '.repeat(60)}`;
+  const unnamed = await f.spawn(c, 'unnamed', 'codex', { prompt });
+  const roster = f.agents.peers(f.who(unnamed.agentId)).items;
+  assert.equal(roster.find(p => p.id === named.agentId).assignment, 'Parser');
+  assert.equal(JSON.stringify(roster).includes('Private task details'), false);
+  assert.equal(roster.find(p => p.id === unnamed.agentId).assignment, prompt.replace(/\s+/g, ' ').slice(0, 240));
+});
+
+for (const runtime of ['claude', 'codex']) test(`coordinator and completed ${runtime} worker can follow up while sibling sends stay closed`, async t => {
+  const f = fixture(t), c = f.coordinator();
+  const worker = await f.spawn(c, 'finishes', runtime);
+  const sibling = await f.spawn(c, 'still-working');
+  await f.agents.complete(f.who(worker.agentId), worker.taskId, { requestId: 'done', result: 'Initial result' });
+  const sent = await f.agents.send(f.who(c.id), { requestId: 'follow-up', to: worker.agentId, text: 'Clarify the result' });
+  const reply = await f.agents.send(f.who(worker.agentId), { requestId: 'clarification', to: c.id, text: 'Additional detail' });
+  for (const [recipient, delivery] of [[worker.agentId, sent], [c.id, reply]]) {
+    assert.equal(f.db.delivery(delivery.deliveryId).taskId, worker.taskId);
+    const item = f.agents.receive(f.who(recipient)).items.find(d => d.id === delivery.deliveryId);
+    f.agents.acknowledge(f.who(recipient), delivery.deliveryId, { text: item.text });
+    assert.ok(f.db.delivery(delivery.deliveryId).consumedAt);
+  }
+  assert.equal((await f.agents.send(f.who(c.id), { requestId: 'follow-up', to: worker.agentId, text: 'Retry' })).deliveryId, sent.deliveryId);
+  assert.equal(f.db.task(worker.taskId).state, 'completed', 'follow-up does not reopen work');
+  assert.equal(f.db.task(sibling.taskId).state, 'open');
+  await assert.rejects(f.agents.send(f.who(worker.agentId), { requestId: 'closed-out', to: sibling.agentId, text: 'Late sibling message' }), { code: 'task_closed' });
+  await assert.rejects(f.agents.send(f.who(sibling.agentId), { requestId: 'closed-in', to: worker.agentId, text: 'Late sibling message' }), { code: 'task_closed' });
+  f.db.db.prepare("UPDATE agent_attempts SET kind='external' WHERE agent_id=?").run(worker.agentId);
+  await f.agents.stop(worker.agentId, 'fixture stop');
+  await assert.rejects(f.agents.send(f.who(c.id), { requestId: 'stopped', to: worker.agentId, text: 'Must not revive stopped worker' }), { code: 'agent_ended' });
 });
 
 test('cancel and failure affect only their worker; cancellation records dropped rather than consumed messages', async t => {

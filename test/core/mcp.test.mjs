@@ -65,6 +65,9 @@ test('bridge enrolls the calling Claude and Codex sessions from hook tickets, re
       const context = hook.body.hookSpecificOutput?.additionalContext || '';
       const ticket = context.match(/agenthub-bootstrap:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/)?.[0];
       assert.ok(ticket, `${runtime} hook supplies its enrollment ticket`);
+      const secondHook = await H.hook(runtime, sid, 'UserPromptSubmit', { prompt: 'Before enrollment' });
+      const unusedTicket = secondHook.body.hookSpecificOutput?.additionalContext?.match(/agenthub-bootstrap:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/)?.[0];
+      assert.ok(unusedTicket);
       const r = await call('agenthub_agent_enroll', { ticket, requestId: `enroll-${runtime}` });
       assert.equal(r.error, false, JSON.stringify(r.body));
       assert.equal(r.body.sessionId, `${runtime}:${sid}`); assert.equal(r.body.agent.role, 'coordinator');
@@ -74,6 +77,11 @@ test('bridge enrolls the calling Claude and Codex sessions from hook tickets, re
       assert.match(r.body.instructions, /agenthub_agent_cancel/);
       const again = await call('agenthub_agent_enroll', { ticket, requestId: `enroll-${runtime}` });
       assert.equal(again.error, false); assert.equal(again.body.replayed, true); assert.equal(again.body.handle, r.body.handle);
+      const copied = await call('agenthub_agent_enroll', { ticket: unusedTicket, requestId: `copied-${runtime}` });
+      assert.equal(copied.error, true); assert.equal(copied.body.code, 'bootstrap_connected');
+      assert.equal(JSON.stringify(copied.body).includes(r.body.handle), false);
+      const connectedHook = await H.hook(runtime, sid, 'UserPromptSubmit', { prompt: 'Already enrolled' });
+      assert.doesNotMatch(JSON.stringify(connectedHook.body), /agenthub-bootstrap:/);
       const status = await call('agenthub_agent_status', { handle: r.body.handle });
       assert.equal(status.error, false); assert.equal(status.body.id, r.body.agent.id); assert.deepEqual(status.body.tasks, []);
       const roster = await call('agenthub_agent_peers', { handle: r.body.handle });

@@ -307,9 +307,10 @@ credential is bound to one attempt (process) and replaced on resume. A delivery 
 separately. An agent with an unacknowledged delivery and no live process is resumed by the hub
 in its original session (`claude -p --resume`, `codex exec resume`) a
 bounded number of times before the owner is told. `docs/api.md` (Agents) has the records, routes,
-error codes, the recovery policy and its limits. If hook context has no ticket, verify hooks
-are installed and start a new user turn; the shared MCP connection cannot identify a session
-by itself. Owner HTTP enrollment remains available for manual administration.
+error codes, the recovery policy and its limits. Already-enrolled coordinators keep using
+their handle and receive no further bootstrap tickets. Otherwise, if hook context has no
+ticket, verify hooks are installed and start a new user turn; the shared MCP connection
+cannot identify a session by itself. Owner HTTP enrollment can reissue a lost handle.
 
 **Review evidence.** Before a code review step is prompted, the hub snapshots the implementer's
 workspace: every file that differs from the base the run started from (committed since, staged,

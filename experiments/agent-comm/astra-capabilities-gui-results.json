@@ -223,5 +223,75 @@
     "hubSessionsForgotten": true,
     "historyRetained": true
   },
-  "retention": "Sanitized evidence only; no tickets, handles, credentials, or raw transcripts. Remove with astra-capabilities-gui-inventory.json when no longer needed."
+  "retention": "Sanitized evidence only; no tickets, handles, credentials, or raw transcripts. Remove with astra-capabilities-gui-inventory.json when no longer needed.",
+  "reviewValidation": {
+    "recordedAt": "2026-10-31T10:38:26.727Z",
+    "scope": "PR 28 review fixes: automated fixtures and MCP/HTTP integration. Earlier real CLI and GUI trials predate these changes; no new GUI trial was run.",
+    "focused": {
+      "command": "node --test test/core/agent-bootstrap.test.mjs test/core/agent-concurrency-peers.test.mjs test/core/mcp.test.mjs",
+      "tests": 34,
+      "passed": 34,
+      "failed": 0
+    },
+    "fullSuite": {
+      "command": "npm test",
+      "tests": 570,
+      "passed": 570,
+      "failed": 0,
+      "skipped": 0
+    },
+    "sandboxAttempt": {
+      "tests": 570,
+      "passed": 493,
+      "failed": 77,
+      "reason": "Sandbox denied ps process inspection and headless Chromium startup; the entire suite passed after rerunning with the required permissions."
+    },
+    "sourceSha256": {
+      "server/core/delegation.mjs": "d7f6052760424895cb226d7cdf62a4ba85c09e0a0a1483d81f11d2529932fa24",
+      "server/core/hub.mjs": "c548e2d010e85703159c47fcc62ea940a936909c739250137d2c4fe15e971e70",
+      "server/core/identity.mjs": "8ac222d3bf8697824e00198b640c2867cab7d953a057a927f7a0611820f30d63",
+      "server/core/agent-bootstrap.mjs": "3050eb8666d56a1ae0bb44bda0922de23b28173a1f0d1f3ac08a1dc47406744b",
+      "hooks/hook-client.mjs": "6f835a312f76cab66bc15b8c2f6ed574b561743fd9e2a8eebc68526844efe326",
+      "mcp/agenthub-mcp.mjs": "28f34ea6f18f95e81604eddfc377a951414ef6c1292c3bea6b979cce17f1d713"
+    },
+    "fixes": [
+      "Suppress bootstrap tickets while a current coordinator handle is live, and reject unused tickets recovering it; retain exact-request replay.",
+      "Restore coordinator-worker messages after task completion while retaining sibling open-task restrictions.",
+      "Use a named worker’s name in peer summaries; document the bounded prompt fallback.",
+      "Document PID generation changes and redact machine-specific home prefixes from the GUI inventory."
+    ],
+    "liveRefresh": {
+      "restartedAt": 1793443149472,
+      "idleBeforeRestart": true,
+      "doctors": [
+        {
+          "client": "codex",
+          "normalPathOk": true,
+          "minimalGuiPathOk": true,
+          "tools": 19,
+          "credentialAccepted": true
+        },
+        {
+          "client": "claude-code",
+          "normalPathOk": true,
+          "minimalGuiPathOk": true,
+          "tools": 19,
+          "credentialAccepted": true
+        }
+      ],
+      "guiRetested": false
+    },
+    "cleanup": {
+      "temporaryRoot": "/private/tmp/agenthub-astra-pr28-review-3TPEvf",
+      "temporaryRootRemoved": true,
+      "ownedTestCommandsCompleted": true,
+      "matchingProcessesRemaining": 0,
+      "retained": "Sanitized counts and tested source hashes only; raw test logs and disposable fixtures removed.",
+      "terminatedRemainingFakeProcess": {
+        "pid": 76430,
+        "group": 76430,
+        "verifiedAbsent": true
+      }
+    }
+  }
 }

@@ -124,25 +124,28 @@
     {
       "agentId": "ag0c8fdc34",
       "attemptId": "at23817ab14d",
-      "path": "/Users/cristian/.agenthub/spawned/agent-ag0c8fdc34-launch-2026-10-31T09-16-44-943Z.log"
+      "path": "<AGENTHUB_HOME>/spawned/agent-ag0c8fdc34-launch-2026-10-31T09-16-44-943Z.log"
     },
     {
       "agentId": "agad87ca52",
       "attemptId": "at856470a4f8",
-      "path": "/Users/cristian/.agenthub/spawned/agent-agad87ca52-launch-2026-10-31T09-16-41-815Z.log"
+      "path": "<AGENTHUB_HOME>/spawned/agent-agad87ca52-launch-2026-10-31T09-16-41-815Z.log"
     },
     {
       "agentId": "ag1c053c24",
       "attemptId": "at79a5cfa769",
-      "path": "/Users/cristian/.agenthub/spawned/agent-ag1c053c24-launch-2026-10-31T09-16-17-795Z.log"
+      "path": "<AGENTHUB_HOME>/spawned/agent-ag1c053c24-launch-2026-10-31T09-16-17-795Z.log"
     },
     {
       "agentId": "agca97b91f",
       "attemptId": "at8ef38cd029",
-      "path": "/Users/cristian/.agenthub/spawned/agent-agca97b91f-launch-2026-10-31T09-16-16-443Z.log"
+      "path": "<AGENTHUB_HOME>/spawned/agent-agca97b91f-launch-2026-10-31T09-16-16-443Z.log"
     }
   ],
   "retentionReason": "Sanitized test evidence. Native chat transcripts, live hub agent/task/delivery history, archived messages and launch logs remain as acceptance history; archiving/forgetting does not delete them.",
   "retainedCleanup": "Remove the two astra-capabilities-gui JSON files when evidence is no longer needed. Native chats can be restored from their product archive. Hub sessions are already forgotten and agents stopped. The hub has no supported API to purge its agent history; do not edit its live database. Retained launch logs may be removed individually by exact paths below after confirming their attempts remain ended.",
-  "temporaryRootRemoved": true
+  "temporaryRootRemoved": true,
+  "pathPlaceholders": {
+    "<AGENTHUB_HOME>": "The tested live installation home, normally ~/.agenthub. Expand this placeholder before using a retained log path."
+  }
 }

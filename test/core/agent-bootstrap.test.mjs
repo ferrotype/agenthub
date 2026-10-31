@@ -32,8 +32,9 @@ function fixture(t) {
   return { root, db, hub, session, hook, enroll, advance: ms => { now += ms; } };
 }
 
-test('hook enrollment creates one coordinator atomically and retries/reconnects reuse its handle', t => {
+test('hook enrollment creates one coordinator atomically and only its exact request can replay the handle', t => {
   const f = fixture(t); const s = f.session(); const ticket = f.hook(s);
+  const unused = ticketIn(f.hub.bootstrap.context(s));
   assert.ok(ticket?.startsWith(TICKET_PREFIX));
   assert.equal(f.hub.agents.list().length, 0, 'a ticket does not enroll automatically');
   const first = f.enroll(ticket);
@@ -46,8 +47,8 @@ test('hook enrollment creates one coordinator atomically and retries/reconnects 
   assert.match(first.receipt.instructions, /agenthub_agent_peers/);
   assert.deepEqual(f.enroll(ticket), { receipt: first.receipt, replayed: true });
   assert.throws(() => f.enroll(ticket, 'other'), { code: 'already_used' });
-  const fresh = f.hook(s, 'UserPromptSubmit');
-  assert.equal(f.enroll(fresh, 'later').receipt.handle, first.receipt.handle);
+  assert.throws(() => f.enroll(unused, 'copied-context'), { code: 'bootstrap_connected' });
+  assert.equal(f.hook(s, 'UserPromptSubmit'), undefined);
   assert.equal(f.hub.agents.list().length, 1);
   assert.equal(f.db.attemptsOf(first.receipt.agent.id).length, 1);
   assert.equal(f.db.sessionHandles(s.id).length, 1);
@@ -68,21 +69,50 @@ test('ticket tampering, unknown hooks, caller-selected identity and expiry are r
   assert.equal(f.hub.agents.list().length, 0);
 });
 
-test('session end, PID change and start replace the ticket generation; revocation outranks replay', t => {
+test('session end, PID change and start replace ticket generations; revocation outranks replay', t => {
   const f = fixture(t); const s = f.session();
-  const first = f.hook(s); const receipt = f.enroll(first).receipt;
-  f.advance(1001);
-  assert.equal(f.enroll(first).receipt.handle, receipt.handle, 'lost-response retry remains valid after ticket expiry');
+  const first = f.hook(s);
   f.hook(s, 'SessionEnd');
   assert.throws(() => f.enroll(first), { code: 'bootstrap_generation' });
   assert.equal(f.hook(s, 'PostToolUse'), undefined, 'an old tool hook cannot reopen an ended generation');
   const second = f.hook(s, 'UserPromptSubmit');
-  assert.equal(f.enroll(second, 'resume').receipt.handle, receipt.handle);
   const third = f.hook(s, 'UserPromptSubmit', 123457);
-  assert.throws(() => f.enroll(second, 'resume'), { code: 'bootstrap_generation' });
-  f.enroll(third, 'pid');
+  assert.throws(() => f.enroll(second), { code: 'bootstrap_generation' });
+  const fourth = f.hook(s, 'SessionStart', 123457);
+  assert.throws(() => f.enroll(third), { code: 'bootstrap_generation' });
+  const receipt = f.enroll(fourth).receipt;
+  f.advance(1001);
+  assert.equal(f.enroll(fourth).receipt.handle, receipt.handle, 'lost-response retry remains valid after ticket expiry');
   f.hub.mcp.revokeAgent(f.hub.agents.agent(receipt.agent.id), 'owner reissue');
-  assert.throws(() => f.enroll(third, 'pid'), { code: 'handle_revoked' });
+  assert.throws(() => f.enroll(fourth), { code: 'handle_revoked' });
+});
+
+for (const runtime of ['claude', 'codex']) test(`${runtime} hooks suppress tickets while connected and restore them after revocation or attempt replacement`, t => {
+  const f = fixture(t), s = f.session(runtime);
+  const first = f.enroll(f.hook(s)).receipt;
+  for (const event of ['UserPromptSubmit', 'SessionStart', 'UserPromptSubmit']) {
+    assert.equal(f.hook(s, event), undefined, `${event} must not expose another bearer ticket`);
+    assert.equal(f.hub.mcp.resolve(first.handle).agentId, first.agent.id);
+  }
+  const a = f.hub.agents.agent(first.agent.id);
+  f.hub.mcp.revokeAgent(a, 'fixture revocation');
+  const renewed = f.enroll(f.hook(s, 'UserPromptSubmit'), 'renewed').receipt;
+  assert.equal(renewed.agent.id, first.agent.id);
+  assert.notEqual(renewed.handle, first.handle);
+  const previousAttempt = f.hub.agents.current(a);
+  const currentAgent = f.hub.agents.agent(a.id);
+  currentAgent.attemptId = `${a.attemptId}-replacement`;
+  f.db.tx(() => {
+    f.db.updateAttempt(previousAttempt.id, { state: 'superseded' });
+    f.db.insertAttempt({ ...previousAttempt, id: currentAgent.attemptId, launchId: 'replacement-launch', pid: 123457 });
+    f.hub.agents.save(currentAgent);
+  });
+  assert.throws(() => f.hub.mcp.resolve(renewed.handle), { code: 'attempt_superseded' });
+  const replaced = f.enroll(f.hook(s, 'UserPromptSubmit', 123457), 'replaced').receipt;
+  assert.equal(replaced.agent.id, first.agent.id);
+  assert.notEqual(replaced.handle, renewed.handle);
+  assert.equal(f.hook(s, 'UserPromptSubmit', 123457), undefined);
+  assert.equal(f.hub.agents.list().length, 1);
 });
 
 test('helper, worker, flow-role and ended sessions cannot self-promote', t => {
@@ -132,7 +162,7 @@ test('failed coordinator enrollment rolls back agent, attempt, handle, receipt a
   assert.equal(f.enroll(ticket).replayed, false);
 });
 
-test('existing owner enrollment reconnects without revoking its handle or duplicating the coordinator', async t => {
+test('existing owner enrollment replays its connection and suppresses bootstrap tickets', async t => {
   const f = fixture(t); const s = f.session(); f.hook(s);
   let delivered;
   f.hub.deliver = async (_id, message) => { delivered = message.text; return 'outbox-next-prompt'; };
@@ -144,11 +174,9 @@ test('existing owner enrollment reconnects without revoking its handle or duplic
   const reconnected = f.hub.mcp.connect({ token, requestId: 'owner-connected' }).receipt;
   assert.match(reconnected.instructions, /agenthub_agent_peers/);
   assert.deepEqual(reconnected.tasks, []);
-  f.hub.deliver = async () => assert.fail('bootstrap reconnect must not redeliver enrollment');
-  const restarted = f.hook(s, 'UserPromptSubmit');
-  const bootstrapped = f.enroll(restarted, 'restart').receipt;
-  assert.equal(bootstrapped.handle, first.handle);
-  assert.match(bootstrapped.instructions, /agenthub_agent_peers/);
+  f.hub.deliver = async () => assert.fail('connected coordinator must not redeliver enrollment');
+  assert.equal(f.hook(s, 'UserPromptSubmit'), undefined);
+  assert.equal(f.hook(s, 'SessionStart'), undefined);
   assert.equal(f.db.sessionHandles(s.id).length, 1);
   assert.equal(f.hub.agents.list().length, 1);
   assert.equal(f.hub.mcp.resolve(first.handle).agentId, first.agent.id);
@@ -156,8 +184,8 @@ test('existing owner enrollment reconnects without revoking its handle or duplic
 
 test('owner reissue invalidates used and unused hook tickets until a new user hook', async t => {
   const f = fixture(t); const s = f.session(); const used = f.hook(s);
-  const before = f.enroll(used).receipt;
   const unused = f.hook(s, 'UserPromptSubmit');
+  const before = f.enroll(used).receipt;
   f.hub.deliver = async () => 'outbox-next-prompt';
   await f.hub.agents.enroll({ sessionId: s.id });
   assert.throws(() => f.hub.mcp.resolve(before.handle), { code: 'handle_revoked' });

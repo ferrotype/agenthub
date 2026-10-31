@@ -29,6 +29,11 @@ export class AgentBootstrap {
     this.db.persist({ sessions: s ? { ...h.sessions, [s.id]: s } : h.sessions, runs: h.runs, alerts: h.alerts, repos: h.extraRepos, digest: h.digest, msgSeq: h.msgSeq, messageUpdates: h.messageUpdates });
   }
   agent(s) { return s.agentId ? this.hub.agents.agent(s.agentId) : this.hub.agents.list().find(a => a.sessionId === s.id && this.hub.agents.live(a)); }
+  hasLiveHandle(s) {
+    const a = this.agent(s);
+    return a?.role === 'coordinator' && this.hub.agents.live(a)
+      && this.db.sessionHandles(s.id).some(h => h.agentId === a.id && h.attemptId === a.attemptId);
+  }
   eligible(s) {
     const a = this.agent(s);
     return ['claude', 'codex'].includes(s.agent) && s.hookSeen && !s.helper && !s.appHelper
@@ -57,7 +62,7 @@ export class AgentBootstrap {
   }
   sign(body) { return crypto.createHmac('sha256', this.db.getMeta(KEY)).update(body).digest('base64url'); }
   context(s) {
-    if (!this.hub.mcp.configured() || !this.eligible(s) || s.status === 'ended') return null;
+    if (!this.hub.mcp.configured() || !this.eligible(s) || s.status === 'ended' || this.hasLiveHandle(s)) return null;
     const state = this.db.getMeta(stateKey(s.id));
     if (!state || state.ended) return null;
     const payload = { v: 1, id: rnd(16), sessionId: s.id, runtime: s.agent, generation: state.generation, pid: state.pid, expiresAt: this.clock() + this.ttlMs };
@@ -97,42 +102,30 @@ export class AgentBootstrap {
       return { receipt: previous.receipt, replayed: true };
     }
     if (this.clock() > p.expiresAt) throw fail(410, 'bootstrap_expired', 'this enrollment ticket expired; submit a new user turn to obtain a fresh hook ticket');
+    // A different unused ticket must not recover an already connected session's
+    // bearer handle. Only the original ticket/request receipt can replay it.
+    if (this.hasLiveHandle(s)) throw fail(409, 'bootstrap_connected', 'this coordinator already has a live handle; reuse it or retry the original enrollment request. If the handle was lost, ask the owner to revoke and reissue enrollment');
     const clientCapabilities = Array.isArray(capabilities) && capabilities.includes('instruction_read') ? ['instruction_read'] : [];
-    const supports = candidate => clientCapabilities.every(capability => candidate?.clientCapabilities?.includes(capability));
-    let receipt = state.receipt;
-    if (receipt && !supports(receipt)) receipt = null;
-    if (receipt) { try { this.hub.mcp.resolve(receipt.handle); } catch { receipt = null; } }
-    if (!receipt && a) {
-      // A coordinator enrolled by its owner, or a fresh hook generation, may
-      // already have a current handle. Reconnect without revoking or duplicating it.
-      for (const handle of this.db.sessionHandles(s.id)) {
-        if (handle.agentId !== a.id || handle.attemptId !== a.attemptId) continue;
-        const candidate = this.db.enrollment(handle.enrollmentId)?.receipt;
-        if (!candidate?.handle || !supports(candidate)) continue;
-        try { this.hub.mcp.resolve(candidate.handle); receipt = this.hub.mcp.agentReceipt(candidate, a); break; } catch { /* stale handle */ }
-      }
-    }
-    const replayed = !!receipt;
+    let receipt;
     this.db.tx(() => {
-      if (!receipt) {
-        const at = this.clock();
-        if (!a) {
-          const id = `ag${rnd(4)}`;
-          const attempt = { id: `at${rnd(5)}`, agentId: id, kind: 'external', launchId: newLaunchId(), pid: state.pid, state: 'registered', startedAt: s.startedAt || s.createdAt || at, registeredAt: at, reservedAt: at };
-          a = { id, runtime: s.agent, role: 'coordinator', ownerId: 'owner', delegatedBy: null, sessionId: s.id, cwd: s.cwd || '', model: s.model || null, label: `agenthub:coordinator:${id}`, state: 'registered', createdAt: at, endedAt: null, attemptId: attempt.id, history: [], externalObservation: { attemptId: attempt.id, sessionId: s.id, pid: state.pid, at, event: 'enrolled', endedAt: null } };
-          A.save(a); this.db.insertAttempt(attempt);
-          A.history(a, { event: 'enrolled', note: `${s.id} (self-enrolled through hook ticket)` });
-        } else a = { ...a, history: [...(a.history || [])] }; // rollback cannot mutate the live record
-        const en = this.hub.mcp.issueAgent(a, { id: a.attemptId }, { generation: (a.enrollments || 0) + 1 });
-        a.enrollments = (a.enrollments || 0) + 1;
-        receipt = this.hub.mcp.connectAgent(this.db.enrollment(en.id), requestId, clientCapabilities, { agent: a }).receipt;
-        A.save(a);
-        this.persist({ ...s, agentId: a.id });
-        this.db.onCommit(() => { A.agents.set(a.id, a); s.agentId = a.id; A.emit(a); });
-      }
-      this.db.setMeta(stateKey(s.id), { ...state, attemptId: a.attemptId, receipt });
+      const at = this.clock();
+      if (!a) {
+        const id = `ag${rnd(4)}`;
+        const attempt = { id: `at${rnd(5)}`, agentId: id, kind: 'external', launchId: newLaunchId(), pid: state.pid, state: 'registered', startedAt: s.startedAt || s.createdAt || at, registeredAt: at, reservedAt: at };
+        a = { id, runtime: s.agent, role: 'coordinator', ownerId: 'owner', delegatedBy: null, sessionId: s.id, cwd: s.cwd || '', model: s.model || null, label: `agenthub:coordinator:${id}`, state: 'registered', createdAt: at, endedAt: null, attemptId: attempt.id, history: [], externalObservation: { attemptId: attempt.id, sessionId: s.id, pid: state.pid, at, event: 'enrolled', endedAt: null } };
+        A.save(a); this.db.insertAttempt(attempt);
+        A.history(a, { event: 'enrolled', note: `${s.id} (self-enrolled through hook ticket)` });
+      } else a = { ...a, history: [...(a.history || [])] }; // rollback cannot mutate the live record
+      const en = this.hub.mcp.issueAgent(a, { id: a.attemptId }, { generation: (a.enrollments || 0) + 1 });
+      a.enrollments = (a.enrollments || 0) + 1;
+      receipt = this.hub.mcp.connectAgent(this.db.enrollment(en.id), requestId, clientCapabilities, { agent: a }).receipt;
+      A.save(a);
+      this.persist({ ...s, agentId: a.id });
+      this.db.onCommit(() => { A.agents.set(a.id, a); s.agentId = a.id; A.emit(a); });
+      const { receipt: _legacyReceipt, ...generation } = state;
+      this.db.setMeta(stateKey(s.id), { ...generation, attemptId: a.attemptId });
       this.db.setMeta(receiptKey(p.id), { requestId, receipt });
     });
-    return { receipt, replayed };
+    return { receipt, replayed: false };
   }
 }

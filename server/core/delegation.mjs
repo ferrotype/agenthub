@@ -723,10 +723,10 @@ export class Agents {
     if (!this.live(to)) throw fail(410, 'agent_ended', `agent ${to.id} is ${to.state}`);
     const coordinator = from.role === 'coordinator' ? from : this.agent(from.delegatedBy);
     if (!coordinator || !this.live(coordinator)) throw fail(410, 'agent_ended', 'the coordinator has ended');
-    const sourceTask = from.role === 'worker' ? this.openTaskOf(from) : null;
-    const targetTask = to.role === 'worker' ? this.openTaskOf(to) : null;
-    if ((from.role === 'worker' && (!sourceTask || sourceTask.coordinatorId !== coordinator.id)) ||
-        (to.role === 'worker' && (!targetTask || targetTask.coordinatorId !== coordinator.id))) throw fail(409, 'task_closed', 'new messages require open tasks for the participating workers');
+    const sourceTask = from.role === 'worker' ? this.taskFor(from) : null;
+    const targetTask = to.role === 'worker' ? this.taskFor(to) : null;
+    if (siblings && (sourceTask?.state !== 'open' || targetTask?.state !== 'open'
+      || sourceTask.coordinatorId !== coordinator.id || targetTask.coordinatorId !== coordinator.id)) throw fail(409, 'task_closed', 'new sibling messages require open tasks for both workers');
     const text = textArg(body.text, 'text');
     const task = targetTask || sourceTask; // sibling deliveries belong to the recipient's task
     const d = await this.enqueue({ from, to, task, kind: 'message', text, sendRequestId: requestId });
@@ -742,7 +742,7 @@ export class Agents {
     if (!coordinator || !this.live(coordinator)) return { items: [] };
     const brief = (agent, task = null) => ({ id: agent.id, name: agent.name || null, label: agent.label,
       runtime: agent.runtime, state: agent.state, taskId: task?.id || null, taskState: task?.state || null,
-      assignment: task ? task.prompt.replace(/\s+/g, ' ').slice(0, 240) : null });
+      assignment: task ? (agent.name || task.prompt).replace(/\s+/g, ' ').slice(0, 240) : null });
     const items = [brief(coordinator)];
     for (const task of this.openTasksOf(coordinator)) {
       const worker = this.agent(task.workerId);

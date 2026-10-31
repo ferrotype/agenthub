@@ -1,558 +1,1473 @@
-# agent-hub HTTP API (v2 contract)
+# HTTP API
 
-Base URL `http://127.0.0.1:4777`. All responses are JSON unless noted. If the hub was started with
-`AGENTHUB_TOKEN`, every `/api`, `/hook`, `/mailbox` and `/events` request must carry
-`Authorization: Bearer <token>` or `?token=<token>`. The MCP bridge authenticates with its own client credential instead (see MCP): it reaches only the role-scoped API, never the owner's.
+Reference for the hub's HTTP API, at `http://127.0.0.1:4777`. Responses are JSON unless noted.
 
-## Storage
+[Conventions](#conventions) · [Endpoint index](#endpoint-index) · [Live updates](#live-updates) · [State](#state) · [Sessions](#sessions) · [Flows](#flows) · [Runs](#runs) · [Gates](#gates) · [Check state](#check-state) · [Step execution](#step-execution) · [Artifact revision](#artifact-revision) · [Review evidence](#review-evidence) · [Review source](#review-source-and-working-tree-diff) · [Review workspace](#review-workspace) · [Parallel alternatives](#parallel-alternatives) · [MCP](#mcp) · [Agents](#agents) · [Repos and worktrees](#repos-and-worktrees) · [LLM, digest and alerts](#llm-digest-and-alerts) · [Hooks](#hooks) · [Usage accounting](#usage-accounting) · [Run archive](#run-archive) · [Objects](#objects)
 
-State lives in `<AGENTHUB_HOME>/state.db` (SQLite through `node:sqlite`, WAL journal, `synchronous=NORMAL`; schema version in `PRAGMA user_version`, numbered migrations in `server/core/db.mjs`, currently 11). Tables: `sessions` (one JSON row per session, `forgotten_at` on forget), `runs` (status, data, and a `flow_snapshot` that a trigger makes immutable; `deleted_at` on delete), `run_sessions` (which session held which role when, including swaps and launches), `messages` (append-only archive, full text, `run_id`/`run_role`), `transcript_entries` + `transcript_cursors` (run transcript cache), `message_summaries` (hub summaries keyed by a typed source reference `(source, ref_id)`; `source = 'message'` → `messages.id`; the original rows are never changed), `step_executions` (every visit of a step that waits for an answer, with its completion receipt and the state of its effects; see Step execution), `artifact_revisions` (plans, reviews and designs exactly as validated, immutable by trigger, addressed by id; see Artifact revision), `enrollments`, `role_handles` and `preflight_probes` (MCP role identity: hashed one-use tokens with their connect receipts, hashed role handles, short-lived probes; see MCP), `workspace_snapshots` and `blob_refs` (review evidence: the changed files a reviewer was given, immutable by trigger, with the blobs each snapshot or baseline keeps alive; see Review evidence), `review_drafts` (the owner's working copy at a review pause and the viewed marks of a finished review, one row per run and review revision, with a revision counter; see Review workspace), `alerts`, `meta` (repos, digest, message sequence, import record). Session/run/alert changes are written in one transaction per debounced flush (250 ms) and on shutdown; the flush only marks a row as written after its transaction commits, so a failed flush is retried in full. A run row and its bindings are written before `POST /api/runs` answers. Archive rows are written immediately; if a write fails, the row (and every later one) waits in an uncapped in-memory queue that is retried in order every 2 s. While it is non-empty, `GET /api/state` → `hub.archivePending` counts it and a warn alert "Message archive writes are failing" is raised; queued rows are lost only if the hub stops before writes work again (the log then says how many). Flow definitions are not in the database: built-ins in `flows/*.json`, user flows in `<AGENTHUB_HOME>/flows/<id>.json`.
+## Conventions
 
-Upgrading from a JSON-state hub: on the first start the hub imports `state.json` in one transaction, records its SHA-256, and renames it to `state.json.imported-<time>.bak` (byte-identical backup). The same file is never imported twice (a crash before the rename is safe). A `state.json` that is not valid JSON, not agenthub state, or that differs from the imported one is left in place untouched and reported in the log and as a warn alert; malformed entries inside an otherwise valid file are skipped, counted in the alert, and remain in the backup. Fix or replace a rejected file and restart: it is imported then, even if the hub has run meanwhile. Message ids the hub has used meanwhile are not overwritten: a legacy message whose id is taken is renumbered above every id in use (its old id is kept in `meta.importedId`, the outbox follows it), a session the hub already knows keeps its current row and gains the old messages, and a run whose id is taken by a different run is not imported (reported, kept in the backup). The import note in the log/alert counts each case. A database with a newer schema version than the hub understands is refused at startup.
+### Authentication
 
-The upgrade from main after PR #22 preserves usage migration 9 and adds delegation in migration 10 and cancellation timestamps in migration 11. Existing flow runs, MCP role credentials and usage history are retained. Stop the hub and back up its home before upgrading: older hub versions refuse the resulting version-11 database, so rolling back requires restoring the matching backup. Pre-merge PR #21 experimental databases used different migrations numbered 9 and 10; they are not an upgrade source for this sequence. Use a fresh disposable home for those experiments.
+Without `AGENTHUB_TOKEN`, every caller counts as the owner.
+
+| Caller | Credential | Reaches |
+| --- | --- | --- |
+| Owner | `Authorization: Bearer <AGENTHUB_TOKEN>`, or `?token=<AGENTHUB_TOKEN>` | Everything |
+| Client (the MCP bridge) | `Authorization: Bearer <client.token>` | [Client routes](#client-routes) only |
+| Role or agent | `X-AgentHub-Session: <handle>`, on top of either credential | Acts as that role or agent |
+
+- `/`, `/index.html`, `/ui/*` and `/healthz` need no credential.
+- The client credential is checked first, so a bridge is never the owner because of where it runs.
+- A client beyond connect, enroll and whoami needs a handle: 401 `handle_required`.
+- A client elsewhere gets 403 `client_scope`.
+
+**Request guards**
+
+| Check | Result |
+| --- | --- |
+| Unexpected `Host` header | 400 |
+| Cross-site `Origin` or `Sec-Fetch-Site` | 403 |
+| Non-GET body without `Content-Type: application/json` | 415 |
+| Missing or wrong credential | 401 |
+
+### Errors
+
+Errors are `{ error, code?, … }`. `code` is machine-readable and stable. Extra fields are named per route. Invalid JSON is 400.
+
+### Paging
+
+| Style | Parameters | Used by |
+| --- | --- | --- |
+| By message or entry id | `before`, `after`, `limit` (default 100, at most 500) | Messages, transcripts. Without `before` or `after`: the newest page. |
+| By item id | `after`, `limit` | Findings, snapshot files. The inbox takes `after` only. |
+| By line | `from`, `limit` | Snapshot diffs |
+| By offset | `offset`, `limit` | Instructions |
+| By cursor | `since`, `sinceId`, `limit` | Hub summaries |
+
+### Identifiers
+
+| Thing | Form |
+| --- | --- |
+| Session | `claude:<session_id>`, `codex:<thread_id>`: the ids the tools use with `claude --resume <id>` and `codex resume <id>` |
+| Run | Six hex digits |
+| Execution | `x…` |
+| Artifact revision | `a…` |
+| Snapshot | `sn…` |
+| Agent, task, attempt, delivery | `ag…`, `t…`, `at…`, `d…` |
+
+### Limits
+
+| Item | Limit |
+| --- | --- |
+| Request body | 8 MiB |
+| Hook event | 64 MiB |
+| Messages held in memory per session | 400, text clipped at 40,000 characters; the archive has all of it |
+| Run history | 500 entries |
+| Artifact | 2 MiB of canonical JSON |
+| Review draft | 3 MiB of JSON in the document, 4 MiB request |
+
+## Endpoint index
+
+**State and events**
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/healthz` | [Health](#state) |
+| GET | `/api/state` | [Everything the UI shows](#state) |
+| GET | `/api/log` | [Hub log](#state) |
+| GET | `/events` | [Server-sent events](#live-updates) |
+
+**Sessions and messages**
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET, DELETE | `/api/sessions/:id` | [Read or forget a session](#read-and-forget) |
+| GET | `/api/sessions/:id/messages` | [Session history](#read-and-forget) |
+| GET | `/api/sessions/:id/transcript` | [Transcript from disk](#read-and-forget) |
+| GET | `/api/sessions/:id/usage` | [Usage](#usage-accounting) |
+| POST | `/api/sessions/:id/send` | [Deliver a message](#act-on-a-session) |
+| POST | `/api/sessions/:id/release` | [Release a held Stop hook](#act-on-a-session) |
+| POST | `/api/sessions/:id/mute` | [Mute or unmute](#act-on-a-session) |
+| POST | `/api/sessions/:id/name` | [Rename](#act-on-a-session) |
+| POST | `/api/sessions/:id/summarize` | [Refresh the summary](#act-on-a-session) |
+| POST | `/api/sessions/:id/topic` | [Set or regenerate the topic](#act-on-a-session) |
+| POST | `/api/topics/generate` | [Queue topics](#act-on-a-session) |
+| GET | `/api/messages/:id` | [One archived message](#read-and-forget) |
+| POST | `/api/messages/:id/summary` | [Regenerate a hub summary](#read-and-forget) |
+
+**Flows and runs**
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/flows` | [List flows](#flows) |
+| GET, PUT, DELETE | `/api/flows/:id` | [Read, save or delete a flow](#flows) |
+| GET, POST | `/api/runs` | [List or start runs](#start-a-run) |
+| POST | `/api/runs/plan-workspace` | [Preview worktrees](#preview-a-workspace) |
+| GET | `/api/launch/providers` | [Launch providers](#launch-choices) |
+| GET | `/api/launch/models` | [Model choices](#launch-choices) |
+| GET | `/api/runs/:id` | [One run](#read-a-run) |
+| GET | `/api/runs/:id/messages` | [Run messages](#read-a-run) |
+| GET | `/api/runs/:id/transcript` | [Cached transcript](#read-a-run) |
+| GET | `/api/runs/:id/transcript/:entryId` | [One transcript entry](#read-a-run) |
+| GET | `/api/runs/:id/summaries` | [Hub summaries since a cursor](#read-a-run) |
+| GET | `/api/runs/:id/usage` | [Usage](#usage-accounting) |
+| POST | `/api/runs/:id/task-summary` | [Task summary](#task-summary) |
+| POST | `/api/runs/:id/title` | [Name the run](#run-title) |
+| POST | `/api/runs/:id/title/generate` | [Generate a title](#run-title) |
+| POST | `/api/runs/:id/stop` | [Stop](#control-a-run) |
+| POST | `/api/runs/:id/advance` | [Move to a step](#control-a-run) |
+| POST | `/api/runs/:id/swap` | [Swap two roles](#control-a-run) |
+| POST | `/api/runs/:id/message` | [Message a role](#control-a-run) |
+| POST | `/api/runs/:id/delete` | [Stop and hide](#control-a-run) |
+| POST | `/api/runs/:id/gate` | [Resolve a pause](#gates) |
+| POST | `/api/runs/:id/retry-checks` | [Re-run checks](#check-state) |
+| POST | `/api/runs/:id/waive-check` | [Accept a failure](#check-state) |
+| GET | `/api/runs/:id/context` | [What a role needs](#step-execution) |
+| GET | `/api/runs/:id/executions` | [All executions](#step-execution) |
+| GET | `/api/runs/:id/executions/:xid` | [One execution](#step-execution) |
+| POST | `/api/runs/:id/executions/:xid/complete` | [Complete a step](#step-execution) |
+| GET | `/api/runs/:id/artifacts` | [Revisions of a run](#artifact-revision) |
+| GET | `/api/runs/:id/snapshots` | [Snapshots of a run](#review-evidence) |
+| GET | `/api/runs/:id/code` | [Live source excerpt](#review-source-and-working-tree-diff) |
+| GET | `/api/runs/:id/diff` | [Live diff](#review-source-and-working-tree-diff) |
+| GET, PUT | `/api/runs/:id/review-draft` | [The owner's draft](#review-workspace) |
+| POST | `/api/runs/:id/comparison/choose` | [Pick an alternative](#parallel-alternatives) |
+| POST | `/api/runs/:id/comparison/retry` | [Retry a worker](#parallel-alternatives) |
+| POST | `/api/runs/:id/enroll` | [Reissue a role's token](#enrollment) |
+
+**Artifacts and snapshots**
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/api/artifacts` | [Publish a revision](#artifact-revision) |
+| GET | `/api/artifacts/:id` | [Read a revision](#artifact-revision) |
+| GET | `/api/artifacts/:id/findings` | [Page its items](#artifact-revision) |
+| GET | `/api/artifacts/:id/findings/:itemId` | [One item](#artifact-revision) |
+| GET | `/api/snapshots/:id` | [Snapshot manifest](#review-evidence) |
+| GET | `/api/snapshots/:id/source` | [File lines at the snapshot](#review-evidence) |
+| GET | `/api/snapshots/:id/diff` | [Patch at the snapshot](#review-evidence) |
+
+**MCP and agents**
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/api/mcp/connect` | [Token to handle](#connect) |
+| POST | `/api/mcp/agent-enroll` | [Hook ticket to coordinator handle](#calling-session-enrollment) |
+| POST | `/api/mcp/probe` | [Prove the connection](#probe) |
+| GET | `/api/mcp/whoami` | [Who is asking](#status-routes) |
+| GET | `/api/mcp/status` | [Credential and handles](#status-routes) |
+| GET | `/api/mcp/instructions` | [Read an oversized instruction](#instruction-reads) |
+| GET | `/api/agents` | [List agents](#agent-routes-for-the-owner) |
+| POST | `/api/agents/enroll` | [Enroll a session](#agent-routes-for-the-owner) |
+| GET | `/api/agents/:id` | [One agent](#agent-tool-routes) |
+| POST | `/api/agents/:id/stop` | [Stop an agent](#agent-routes-for-the-owner) |
+| GET | `/api/agents/:id/deliveries` | [Its deliveries](#agent-routes-for-the-owner) |
+| POST | `/api/agents/spawn` | [Start a worker](#agent-tool-routes) |
+| POST | `/api/agents/:id/cancel` | [Cancel a worker](#agent-tool-routes) |
+| GET | `/api/agents/peers` | [Roster](#agent-tool-routes) |
+| POST | `/api/agents/deliveries` | [Send a message](#agent-tool-routes) |
+| GET | `/api/agents/inbox` | [Pending deliveries](#agent-tool-routes) |
+| POST | `/api/agents/deliveries/:id/acknowledge` | [Acknowledge](#agent-tool-routes) |
+| POST | `/api/agents/tasks/:id/complete` | [Finish a task](#agent-tool-routes) |
+
+**Repos, LLM, alerts, hooks**
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET, POST, DELETE | `/api/repos` | [Watched repositories](#repos-and-worktrees) |
+| POST | `/api/repos/refresh` | [Refresh now](#repos-and-worktrees) |
+| POST, DELETE | `/api/repos/worktrees` | [Create or remove a worktree](#repos-and-worktrees) |
+| POST | `/api/spawn` | [Start a headless session](#repos-and-worktrees) |
+| GET | `/api/llm` | [LLM status](#llm-digest-and-alerts) |
+| POST | `/api/llm/ask` | [Ask about current state](#llm-digest-and-alerts) |
+| POST | `/api/digest/refresh` | [Refresh the digest](#llm-digest-and-alerts) |
+| POST | `/api/alerts/:id/ack` | [Acknowledge an alert](#llm-digest-and-alerts) |
+| POST | `/api/alerts/ack-all` | [Acknowledge all](#llm-digest-and-alerts) |
+| DELETE | `/api/alerts` | [Clear all](#llm-digest-and-alerts) |
+| POST | `/hook/claude`, `/hook/codex` | [Hook events](#hooks) |
+| GET | `/mailbox/:id` | [Mailbox long-poll](#hooks) |
 
 ## Live updates
 
-`GET /events` — Server-Sent Events. Event types (the `data` is JSON):
+`GET /events` is a Server-Sent Events stream. Each event's `data` is JSON.
 
-| event | data | when |
+| Event | Data | When |
 | --- | --- | --- |
-| `session` | SessionSummary | any change of a session (status, name, summary…) |
-| `message` | `{ sessionId, message: Message, update?: true }` | a message was recorded for a session; `update: true` (or an id the client already holds) re-sends an existing message with new fields (turn evaluation): merge it, never count it as new |
-| `summary` | `{ source: "message", id, runId, sessionId, summary: HubSummary }` | a hub summary of an archived message changed (`pending` → `done` / `error`) |
-| `run` | Run | a flow run changed (step, status, checks) |
-| `repo` | Repo | repo/worktree info refreshed |
-| `digest` | Digest | the cross-session LLM digest was refreshed |
-| `alert` | Alert | a new attention item (needs-human, failed check, stuck session) |
-| `log` | `{ ts, text }` | hub log line |
-| `archive` | `{ runId, sessionId, added }` | new transcript entries were cached for a run (refetch its `/transcript` page) |
-| `state` | `{ reason }` | something coarse changed; refetch `/api/state` |
+| `session` | [SessionSummary](#sessionsummary) | A session changed |
+| `message` | `{ sessionId, message, update? }` | A message was recorded. `update: true` re-sends one with new fields: merge it, never count it as new. |
+| `summary` | `{ source: "message", id, runId, sessionId, summary }` | A [hub summary](#hubsummary) changed |
+| `run` | [Run](#run) | A run changed |
+| `repo` | [Repo](#repo) | Repository info refreshed |
+| `digest` | [Digest](#digest) | The digest refreshed |
+| `alert` | [Alert](#alert) | A new attention item, or one resolved. Merge by id. |
+| `log` | `{ ts, text }` | A hub log line |
+| `archive` | `{ runId, sessionId, added }` | New transcript entries were cached |
+| `agent` | [Agent](#records) | An agent changed |
+| `state` | `{ reason? }` | Something coarse changed; refetch `/api/state` |
 
-The UI should refetch `/api/state` (debounced) on `session`/`run`/`repo`/`state`, append a new `message` to the open conversation (and merge an `update` into every cache that holds it, without unread/count changes), patch `summary` into the run archive it belongs to, and render `digest`/`alert` directly. After a reconnect, `GET /api/runs/:id/summaries?since=` catches up on summaries of older messages (forward paging by id cannot deliver those).
+After a reconnect, refetch `/api/state`, and use `GET /api/runs/:id/summaries` to catch up on summaries of older messages. A `: ping` comment arrives every 15 s.
 
-The web UI keeps one `/events` connection per browser and token, not per tab: tabs attach to a same-origin
-SharedWorker (`ui/lib/live-worker.js`, named after a SHA-256 of the token, never the token itself) that fans the
-stream out and resyncs tabs after a reconnect. Browsers allow ~6 HTTP/1.1 connections per host, so one stream
-per tab stalled page loads once several tabs were open. Where SharedWorker, `crypto.subtle` (non-localhost plain
-HTTP with a token) or EventSource inside workers is missing, each tab opens its own stream, releases it while
-hidden ("Paused") or unloading, and resyncs when shown; several *visible* fallback tabs can still exhaust the pool.
-`hub.liveStreams` in `/api/state` counts open `/events` connections.
+## State
+
+| Route | Result |
+| --- | --- |
+| `GET /healthz` | `{ ok, version }` |
+| `GET /api/log` | `[{ ts, text }]`, the last 300 hub log lines |
+| `GET /api/state` | See below |
+
+```json
+{
+  "hub": {
+    "version": "0.2.0", "startedAt": 0, "home": "~/.agenthub",
+    "holds": [], "mailboxes": [], "liveStreams": 1, "archivePending": 0,
+    "hookClient": "~/.agenthub/hooks/hook-client.mjs",
+    "llm": { "enabled": true, "model": "…", "reason": null, "calls": 0, "errors": 0, "cost": 0 },
+    "mcp": { "configured": true, "fingerprint": "…", "file": "…" },
+    "evidence": { "dir": "…", "limits": {}, "usage": { "count": 0, "bytes": 0 }, "sweptAt": 0 },
+    "usage": {}
+  },
+  "sessions": [],
+  "runs": [],
+  "agents": [],
+  "flows": [],
+  "repos": [],
+  "digest": null,
+  "alerts": []
+}
+```
+
+| Field | Note |
+| --- | --- |
+| `hub.archivePending` | Rows waiting to reach the archive. Above zero, a warn alert is raised too. |
+| `hub.liveStreams` | Open `/events` connections |
+| `sessions` | Helper threads and threads Codex archived are left out, also from `/events`. They stay readable at `/api/sessions/:id`. |
+| `runs` | Newest first, without the flow snapshot, except comparison runs and their children |
+| `alerts` | Unacknowledged first |
+
+## Sessions
+
+### Read and forget
+
+| Route | Result |
+| --- | --- |
+| `GET /api/sessions/:id` | [SessionSummary](#sessionsummary), plus `messages` (up to 400; tool and event entries are evicted first), `outbox`, `archive: { total }`, `runDetail` |
+| `DELETE /api/sessions/:id` | `{ ok }`. Forget: hidden, hold released, its run stopped. The archive stays. A later hook with the same id brings it back. |
+| `GET /api/sessions/:id/messages?before=&after=&limit=` | `{ items: [ArchivedMessage], hasMore, total }` |
+| `GET /api/sessions/:id/transcript?limit=300` | `{ entries: [TranscriptEntry], total, file }`, or `{ entries: [], error }`. Read live from the CLI's file. |
+| `GET /api/messages/:id` | One [ArchivedMessage](#archivedmessage), full text |
+| `POST /api/messages/:id/summary` | `{ summary: { status: "pending" } }`, or `"deferred"` with `error` when the queue is full. 409 for a short message, one outside a run, a relayed step prompt, or with the LLM off. |
+
+### Act on a session
+
+| Route | Body | Result |
+| --- | --- | --- |
+| `POST /api/sessions/:id/send` | `{ text, kind? }` | `{ ok, transport }`. Delivers through the [ladder](#delivery-ladder). |
+| `POST /api/sessions/:id/release` | | `{ ok }`. Releases a held Stop hook; the session goes idle. |
+| `POST /api/sessions/:id/mute` | `{ muted }` | `{ ok, muted, flushed }`. `flushed` names the transport used on unmute, or is null. |
+| `POST /api/sessions/:id/name` | `{ name }` | `{ ok }`. Empty clears it. |
+| `POST /api/sessions/:id/summarize` | | `{ summary }`. 409 with the LLM off. |
+| `POST /api/sessions/:id/topic` | `{ label }` | `{ topic }`. Empty means Uncategorized. A generation already running is discarded. |
+| `POST /api/sessions/:id/topic` | `{ refresh: true }` | `{ queued, topic, topicState }`. 409 with the LLM off. |
+| `POST /api/topics/generate` | `{ ids?, limit?, retry? }` | `{ queued, remaining }`. Up to `limit` (default 25, at most 100). 409 with the LLM off. |
+
+**Muted sessions.** Their turn-final messages are not relayed into flows, and deliveries wait in the outbox with transport `muted`.
+
+**Topics**
+
+- A topic is generated once per session, after a turn, from its run's task, first prompts and delivered instructions. It stays until renamed or regenerated.
+- `POST /api/topics/generate` takes the most recent sessions first. It skips sessions whose generation failed or that have no prompt, unless `retry`.
+- Loading the hub never generates topics for old sessions.
+
+### Delivery ladder
+
+| Order | Transport | Used when |
+| --- | --- | --- |
+| 1 | `stop-hook` | The session's Stop hook is held. The hook answers `{"decision":"block","reason":<text>}`. |
+| 2 | `mailbox` | An idle Claude session has a live mailbox poller |
+| 3 | `outbox-at-stop` | The session is working or waiting: injected as a `block` when its turn ends |
+| 4 | `codex-queue` | An idle Codex session: `codex queue --thread <id> --message …` |
+| 5 | `outbox-next-prompt` | Anything else: `additionalContext` at the next prompt. A run message here raises an alert. |
+
+| Other value | Meaning |
+| --- | --- |
+| `muted` | Queued for a muted session |
+| `superseded` | A newer step instruction of the run replaced it |
+| `cli-resume-prompt` | Sent in a recovery prompt to a resumed agent |
+| `receive` | Read with `agenthub_agent_receive` |
+| `dropped` | An agent's delivery was dropped |
+| `acknowledged` | Agent attempt record: the recipient acknowledged it |
+| `cancelled` | A queued message of a run that moved on |
+| `settled-before-outbox` | A delivery already settled when the outbox was reached |
+| `resume-prompt-reserved` | Reserved for a recovery prompt about to start |
+
+- Payloads over 40,000 UTF-8 bytes go by reference. See [Run archive](#run-archive).
+- A step prompt to a launched session is queued until its READY turn ends.
+
+## Flows
+
+The definition format is in [Flow authoring](flow-authoring.md).
+
+| Route | Result |
+| --- | --- |
+| `GET /api/flows` | `[Flow]`. Each has `builtin`. |
+| `GET /api/flows/:id` | `Flow`, or 404 |
+| `PUT /api/flows/:id` | Validates and saves to `<AGENTHUB_HOME>/flows/<id>.json`, and returns the flow. 400 lists the problems. |
+| `DELETE /api/flows/:id` | `{ ok }`. Built-in and unknown flows answer 500. |
+
+## Runs
+
+### Start a run
+
+`POST /api/runs` returns a [Run](#run).
+
+| Field | Meaning |
+| --- | --- |
+| `flowId` | Required |
+| `params` | Values for the flow's parameters |
+| `bindings` | `{ <role>: <sessionId> }` for roles played by an existing session |
+| `launch` | `{ <role>: <launch> }` for fresh roles. A role is bound or launched, never both. |
+| `hold` | Keep bound sessions' Stop hooks open. Defaults to the flow's `hold`. |
+| `workspace` | `{ mode, root, base?, branch?, suffix?, baseCommit? }` |
+| `artifacts` | `message` (default) or `mcp` |
+| `workers` | Comparison flows: `[{ label?, instructions? }]`, 2–12 |
+
+**Launch fields**
+
+| Field | Values | Default |
+| --- | --- | --- |
+| `provider` | `claude-cli`, `codex-cli`, `codex-app`, `claude-desktop` | Required, or `agent: "claude"` or `"codex"` for the CLI |
+| `cwd` | A directory. Not the home or the root. | Required, unless a worktree is planned |
+| `model` | Letters, digits and `. : / @ [ ] -` | The CLI's default |
+| `permissionMode` | `auto`, `acceptEdits`, `plan`, `dontAsk`, `manual` | `auto` |
+| `sandbox` | `workspace-write`, `read-only`, `config` | Configured mode if allowed, else `workspace-write` |
+| `hold` | `false` to not hold | Held |
+
+`bypassPermissions` and `danger-full-access` are refused. Desktop providers ignore `model`, `sandbox` and `permissionMode`, and are never held.
+
+**Workspace fields**
+
+| Field | Meaning |
+| --- | --- |
+| `mode` | `folder` (default), `shared-worktree`, `role-worktrees` |
+| `root` | Any absolute path inside the repository (`~` expands); resolved to its main checkout |
+| `base` | Base ref; defaults to the default branch. In `folder` mode: the commit a review's changes are measured from. |
+| `baseCommit` | Pin the commit a preview showed. If `base` has moved, the start is refused. |
+| `branch` | Default `codex/<flowId>-<suffix>`; per role, `<branch>-<role>` |
+| `suffix` | Default: random, unused by any branch or folder |
+
+**Errors**
+
+| Status | Cause |
+| --- | --- |
+| 400 | Unknown role or provider, a role both bound and launched or neither, a bad `cwd`, a refused sandbox or mode, a bad parameter, an unknown or helper session, or `artifacts` other than the two values |
+| 400 `workspace: …` | Not a repository, an unknown base, a branch or path that already exists. Nothing has been created. |
+| 400 `mcp_not_installed` | `artifacts: "mcp"` without the bridge credential |
+| 404 | Unknown flow |
+| 409 | A session is already in an active run |
+
+**Startup**
+
+| Case | Status |
+| --- | --- |
+| Only `bindings` | `running`; the first step's prompt is delivered |
+| With `launch` | `starting`; `running` once every launched role registers |
+| A process cannot start, exits early or stays silent | `failed`, with a `launch-failed` history entry and an alert. Everything it launched is stopped: SIGTERM, then SIGKILL after 3 s. |
+| A hub restart during startup | `failed`; its processes are stopped |
+
+A launch registers by its first hook: Claude by the hub-chosen session id, Codex by `AGENTHUB_LAUNCH_ID`, desktop roles by a prompt containing their `agenthub-launch:<id>` token.
+
+**An inactive session.** A bound session with status `ended` gets a `bound-inactive` history entry. The hub does not resume it; its instructions wait until it does.
+
+### Preview a workspace
+
+`POST /api/runs/plan-workspace` `{ flowId, roles, workspace, workers? }` returns `{ mode, root, repoName, base, baseCommit, branch, suffix, trees: [{ roles, branch, path, problems }], errors }`. Nothing is created, and the start checks again. Pass the returned `suffix` to `POST /api/runs` to get the same names.
+
+- The hub never removes, force-removes or merges a run's trees or branches.
+- A tree that cannot be created fails the startup. Trees already created, and what a failed creation left, are kept and listed in the failure note.
+- A stop during creation halts before the next tree.
+
+### Launch choices
+
+| Route | Result |
+| --- | --- |
+| `GET /api/launch/providers` | `[{ id, agent, kind, label, available, assisted?, detail, … }]`. `available` means the CLI is on the hub's PATH, or the app is in `/Applications` or `~/Applications`. `codex-cli` adds `configuredSandbox` and `defaultSandbox`. |
+| `GET /api/launch/models` | `{ claude: Catalog, codex: Catalog, desktop }`, from local sources only |
+
+`Catalog` is `{ configured: { model, source } | null, choices: [{ id, label, description?, source }], note, cache? }`. `configured.source` names where the default came from. A choice's `source` is `cli-help`, `local-cache`, `config` or `seen`.
+
+### Read a run
+
+| Route | Result |
+| --- | --- |
+| `GET /api/runs` | `[Run]`, without the flow snapshot, except comparison runs and their children |
+| `GET /api/runs/:id` | [Run](#run), plus `flow`, `bindingHistory` and `archive: { messages }`. 404 once deleted. |
+| `GET /api/runs/:id/messages?before=&after=&limit=` | `{ items: [ArchivedMessage], hasMore, total, sessions, run: { id, status, deleted } }`. Works after forgetting and deleting. |
+| `GET /api/runs/:id/transcript?before=&after=&limit=&includeMatched=1` | The same envelope with [TranscriptCacheEntry](#transcriptcacheentry) items. With `after`, `hidden` lists Stop copies that a newer entry stands in for. |
+| `GET /api/runs/:id/transcript/:entryId` | One entry. 404 when it belongs to another run. |
+| `GET /api/runs/:id/summaries?since=&sinceId=&limit=` | `{ items: [{ id, sessionId, summary }], hasMore, next: { since, sinceId } }`, in write order. Start at `since=0&sinceId=0`. |
+
+- Items are oldest first within a page. Page back with `before=<items[0].id>`.
+- `sessions` is `{ [sessionId]: { agent, name, status, forgotten } }`.
+- `bindingHistory` is `[{ runId, role, sessionId, boundAt, unboundAt, launched }]`.
+
+### Control a run
+
+| Route | Body | Result | Errors |
+| --- | --- | --- | --- |
+| `POST /api/runs/:id/stop` | | Run. Releases holds; a `starting` run also stops what it launched. | 404 |
+| `POST /api/runs/:id/advance` | `{ stepId }` | Run | 400 unknown step; 409 not active, checks running, or 409 `comparison` |
+| `POST /api/runs/:id/swap` | `{ a, b }` | Run. Recorded in `bindingHistory`. | 400 unknown role; 409 not running, or 409 `comparison` |
+| `POST /api/runs/:id/message` | `{ role, text }` | `{ transport }` | 400 unknown role |
+| `POST /api/runs/:id/delete` | | `{ ok }`. Soft delete: row, snapshot, drafts and archive stay. `/messages` and `/transcript` keep working. | 404 |
+
+If input is queued when a role finishes its turn, its Stop hook delivers that input and the run stays on the same step. Routing waits for the role's next answer.
+
+### Task summary
+
+`POST /api/runs/:id/task-summary` `{ retry? }` returns `{ summary }`, also on a Run with a task as `taskSummary`.
+
+The task is the first non-empty parameter named `task`, `goal`, `topic`, `feature`, `description`, `prompt` or `spec`.
+
+| `status` | Meaning |
+| --- | --- |
+| `short` | Under 280 characters; shown whole |
+| `none` | Not summarized yet |
+| `pending` | Queued or running |
+| `done` | `text`, `model`, `ts` |
+| `error` | `error`, `attempts` |
+| `deferred` | Reply only: the queue (50) is full |
+| `unavailable` | The LLM is off |
+
+- Fields: `{ status, field, sourceChars, epoch, rev, text?, model?, error?, attempts?, ts?, regenError?, regenAt? }`.
+- A failed regeneration keeps the old `done` text and adds `regenError` and `regenAt`.
+- To order states from SSE, GET and POST: compare `epoch`, then `rev`.
+- Without `retry`, a stored result is returned and a running job is joined. Reads never start a job.
+- 409 when the run has no task, a short task, or a summary has to be generated with the LLM off.
+
+### Run title
+
+`run.title` is `{ text, source, rev, updatedAt, generation? }`, separate from the flow name.
+
+| `source` | Meaning |
+| --- | --- |
+| `fallback` | First line of the task (72 characters), or `<flow name> <run id>`. Written before `POST /api/runs` answers. |
+| `generated` | Named by the hub's LLM, once, in the background |
+| `manual` | Set by the owner; final |
+
+| Route | Body | Result | Errors |
+| --- | --- | --- | --- |
+| `POST /api/runs/:id/title` | `{ title, rev }` | `{ title }` | 400 empty, control characters, over 120 characters, or no `rev`; 409 stale `rev`, with the current `title`; 503 not stored |
+| `POST /api/runs/:id/title/generate` | | `{ title }` | 409 named by hand, no task, or LLM off; 503 queue (50) full |
+
+`generation` is `{ status: "pending" | "done" | "error", attempts, model, inputKey, ts, error }`. Reads, restarts and migrations never generate. A run with no stored title returns the fallback with `rev: 0` and `updatedAt: null`.
+
+## Gates
+
+A gate pauses a run: `status: "paused"`, `expecting: null`, nothing delivered, bindings and launched holds kept. A paused run survives a restart and raises no stall alert. `stop` and `advance` still work.
+
+`POST /api/runs/:id/gate` resolves it and returns the Run. Send `since` (the pause's timestamp) to get 409 if the pause has changed. Without a pause it is 409.
+
+| `gate.kind` | Raised by | Actions |
+| --- | --- | --- |
+| absent (review) | A step with `gate`, after a valid structured review | `pass`, `approve`, `return` |
+| `checks` | A successful end with unresolved failed checks | `continue` |
+| `evidence` | A review that no longer matches its snapshot | `accept`, `re-review` |
+| `workspace` | A desktop role reporting a folder outside its launch folder | `continue` |
+
+**Review gate**
+
+```json
+{
+  "gate": {
+    "step": "review", "sessionId": "codex:…", "role": "reviewer", "since": 0,
+    "route": { "to": "fix", "by": "field", "reason": "…" },
+    "message": "the reviewer's final text", "checksText": "…",
+    "original": {}, "review": {}, "executionId": "x…", "artifactId": "a…"
+  }
+}
+```
+
+| Action | Body | Effect |
+| --- | --- | --- |
+| `pass` | `{ action, review?, note?, since? }` | Validates the edited review, drops items with `dropped: true`, stores a new revision, and routes on its verdict |
+| `approve` | The same | As `pass`, with the verdict set to `approve` and without the cross-field rules |
+| `return` | `{ action, note?, since? }` | Delivers the note to the reviewer and waits for a new review; no new visit |
+
+- Routing respects the field map and every visit and round limit: the owner can amend a review but not skip a limit.
+- The original stays as `original`, with `edits: { removed, changed, added }` and `editedBy: "owner"`.
+- History gets `paused`, `resumed` or `returned`, and a `routed` entry with `by: "owner"`.
+- 400 for an invalid edit or action.
+
+**Check gate**
+
+`"gate": { "kind": "checks", "step", "to", "since", "sessionId", "role", "message", "checksText", "blockers" }`
+
+`continue` enters `to` once nothing is unresolved. 409 lists what is open; review actions are 400. `to: null` means the run ends as `done`. Advancing to another successful end while failures are open only changes `to`. Continuing, advancing elsewhere or stopping ends the gate and resolves its alert.
+
+**Evidence gate**
+
+`"gate": { "kind": "evidence", "step", "since", "sessionId", "role", "executionId", "snapshotId", "verification", "route", "message", "checks", "checksText", "artifact" }`
+
+| Action | Effect |
+| --- | --- |
+| `accept` `{ note?, since }` | Continues with the review as submitted, then the review gate if on, else the route already decided |
+| `re-review` `{ note? }` | Takes a new snapshot and enters the step again (`kind: "rereview"`). At the last permitted round it is 409. |
+
+**Workspace gate**
+
+For launched roles, `roles.<role>.cwd`, automatic checks and the review source stay at the launch folder. Paths are compared by real path, so a subfolder or a symlink alias counts as inside.
+
+- If a desktop role reports a folder outside it, the run pauses before step delivery or before processing that role's answer.
+- Correct the folder in the app, send a prompt there, then `POST /api/runs/:id/gate` with `{ action: "continue", since }`. A remaining mismatch is 409.
+- This pause does not spend a step visit.
+- Manual advance cannot bypass it, except to an unsuccessful terminal step.
+- Source and diff reads answer 409 `workspace_mismatch` until corrected.
+- `SessionSummary.launchWorkspace` is `{ runId, requested, reported, matches }`.
+
+## Check state
+
+The history keeps every attempt as recorded. `run.checkState` is the current status derived from them.
+
+```json
+{
+  "checkState": {
+    "v": 1, "seq": 9,
+    "items": {
+      "<key>": {
+        "key": "[\"tests\",\"shell\",\"/real/path\",\"npm test\"]",
+        "id": "tests", "label": "Tests pass", "type": "shell",
+        "context": { "cwd": "/real/path", "command": "npm test" }, "seq": 9,
+        "last": { "attempt": "a9", "step": "fix", "ts": 0, "verdict": "pass", "retry": false },
+        "open": null,
+        "closed": [
+          { "attempt": "a4", "step": "implement", "ts": 0, "detail": "…",
+            "resolution": { "by": "pass", "attempt": "a9", "step": "fix", "ts": 0, "retry": false } }
+        ]
+      }
+    }
+  }
+}
+```
+
+`verdict` is `pass`, `fail`, `skipped` or `accepted`. `resolution.by` is `pass`, `accepted`, `waiver` or `superseded`, and a waiver adds `reason`. `closed` keeps the last 50 per item. An open failure is `{ attempt, step, ts, sessionId, round, detail, retry }`; waiving names its `attempt`.
+
+**A check result**, as in `retry-checks`, `run.lastChecks` and history:
+
+```json
+{
+  "id": "tests", "label": "Tests pass", "type": "shell", "pass": true, "skipped": false, "detail": "…", "ms": 1200,
+  "attempt": "a7", "seq": 7, "basis": 0, "round": 2, "verifies": "workspace",
+  "context": { "cwd": "/real/path", "command": "npm test" }, "key": "…",
+  "interrupted": false, "workspaceMismatch": false, "artifact": null
+}
+```
+
+**Identity.** A result belongs to its check id and where it ran.
+
+| Check | Identity adds |
+| --- | --- |
+| `shell` | Real working directory and rendered command |
+| `git-clean` | Real working directory |
+| `regex`, `llm`, `schema` | The role whose message it read |
+
+**Rules**
+
+| Event | Effect |
+| --- | --- |
+| A fail | Opens the item's failure; a newer one supersedes an older one |
+| A later pass of the same item | Resolves it |
+| Skipped | Changes nothing |
+| An optional schema check finding no block | Resolves an earlier failure of that role with `by: "accepted"` |
+| A result older than what its item already judged | Recorded, but changes nothing (`stale`) |
+
+**What a result verified.** `verifies` is `workspace` for `shell` and `git-clean`, and `message` for `regex`, `llm` and `schema`. A command check interrupted by a hub restart is `skipped` with `interrupted: true`, and is not re-run on its own. A run's check rounds never overlap.
+
+| Route | Body | Result |
+| --- | --- | --- |
+| `POST /api/runs/:id/retry-checks` | `{ step?, checkId? }` | `{ checks, effects: [{ id, attempt, effect, by?, failedAttempt? }], open }` |
+| `POST /api/runs/:id/waive-check` | `{ attempt, reason }` | `{ waived, open }` |
+
+- `step` defaults to the current step of an active run, and is required for a finished one.
+- `effect` is `resolved`, `stale`, `failed`, `skipped`, `passed` or `unmatched`.
+- A retry never routes, reopens or resumes a run. It works on running, paused, done, failed and stopped runs.
+- One retry per run at a time. While it runs, `advance`, `gate` and `waive-check` answer 409. A stop is allowed.
+- A command check with an unresolved failure runs again in that failure's folder, with its command. `unmatched` means it passed while a failure of that check stays open under another identity.
+- Retry 409s: a message check with no complete recorded turn, a missing directory, a workspace mismatch, or a successful end being delivered. Nothing is recorded.
+- Waive 400: no reason. Waive 409: not an unresolved failure.
+- A waiver does not continue a check gate; `gate` `continue` does. A later failure of that check is a new attempt and blocks again.
+
+**Alerts.** A failed attempt raises a warn alert with `key: "check:<runId>:<attempt>"` and `check: { key, checkId, attempt, step }`. When the failure is resolved the alert gets `resolved`. Resolving does not delete it; the hub keeps the newest 100 alerts.
+
+## Step execution
+
+Every visit of a step that waits for an answer has an identity: a row in `step_executions`. `run.execution` is the current one.
+
+```json
+{
+  "execution": {
+    "id": "x1a2b3c4d5", "step": "review", "role": "reviewer", "sessionId": "codex:…", "round": 2,
+    "kind": "visit", "parentId": null, "state": "open", "startedAt": 0,
+    "completedAt": 0, "by": "message", "artifactId": null, "effects": "pending"
+  }
+}
+```
+
+| Field | Values |
+| --- | --- |
+| `kind` | `visit`, `repair`, `returned`, `reassigned`, `rereview` |
+| `state` | `open`, `completed`, `superseded`, `reassigned`, `cancelled` |
+| `by` | `message`, `api` |
+| `effects` | `pending`, `checked`, `routed`, `done`, `dropped`, `failed` |
+
+On a row from `GET /api/runs/:id/executions`, two of these are objects:
+
+| Field | Shape |
+| --- | --- |
+| `completion` | `{ by, at, requestId, sessionId, role, summary, artifactId, messageId, turn: { seq, id } \| null, chars }` |
+| `effects` | `{ state, since, checksStartedAt?, checksAt?, route?, routedAt?, outcome?, at?, why? }` |
+
+| Route | Result |
+| --- | --- |
+| `GET /api/runs/:id/executions` | `{ items }`, oldest first |
+| `GET /api/runs/:id/executions/:xid` | One execution. `current` means the run's latest, open or not. Rows have `generation`, `endedAt`, `note`, `completion` and `effects`, with the last two as objects. |
+| `POST /api/runs/:id/executions/:xid/complete` | `{ receipt, repeated? }` |
+| `GET /api/runs/:id/context?role=` | What a role needs to act |
+
+**Completing through the API.** The body is `{ requestId, role, sessionId?, artifactId?, summary? }`. With a handle, `role` and `sessionId` come from the handle and `xid` can be `current`.
+
+| Status | Code | Cause |
+| --- | --- | --- |
+| 400 | `request_id` | `requestId` missing or over 128 characters |
+| 400 | `role` | `role` missing |
+| 400 | `empty` | Neither `summary` nor `artifactId` |
+| 400 | `summary` | Over 20,000 characters |
+| 400 | `schema_mismatch` | The artifact does not follow the step's schema |
+| 400 | `probe_not_artifact` | The id is a probe |
+| 403 | `wrong_role`, `wrong_session`, `wrong_run` | Another role, session or run |
+| 404 | `unknown_execution`, `unknown_artifact` | Not found. An unknown run is 404 without a code. |
+| 409 | `no_execution` | The run does not wait on this role |
+| 409 | `stale_execution` | Not what the run waits on; `current` names that |
+| 409 | `already_completed` | Another request completed it; includes `receipt` |
+| 409 | `role_reassigned` | The role changed hands |
+| 409 | `artifact_mismatch` | Published for another execution |
+| 409 | `awaiting_connect` | The instruction is held; includes `connection` |
+| 409 | `busy` | A turn is being routed |
+| 503 | `not_recorded` | The write failed; the execution stays open, so repeat |
+
+**How it works**
+
+- An execution completes exactly once: by the turn-final message of a session the step listens to, or through the API.
+- The receipt is committed before any effect runs. While the handle is valid, the same `requestId` returns the same receipt, even after the run has moved on. A retry of a completion that ended the run gets 410 `run_ended`.
+- Effects are checks, then routing. Each stage is committed, and a restart resumes at the last stage: a crash cannot route a turn twice or lose it.
+- With `artifactId`, a schema check judges that revision. Without one, it parses the summary like a turn-final message, so a strict step with no valid block fails and goes to its format step.
+- `{{message}}` in the next prompt is the summary, or a line naming the artifact.
+- A Stop that belongs to the turn in which a session completed through the API is not an answer to the next step. It is archived and ignored. An instruction handed over inside that turn keeps it going, so the Stop after it is a real answer.
+- An execution ends unanswered as `superseded`, `reassigned` or `cancelled`, with a `note`.
+
+**Context.** `GET /api/runs/:id/context` returns:
+
+```json
+{
+  "run": { "id": "…", "flowId": "…", "name": "…", "status": "running", "step": "review", "transport": "message", "expecting": { "step": "review", "sessionId": "…" } },
+  "role": "reviewer", "sessionId": "codex:…",
+  "execution": { "id": "x…", "step": "review", "label": "Review", "round": 1, "kind": "visit", "startedAt": 0, "expects": [{ "schema": "review.v1", "strict": false }], "evidence": null },
+  "inputs": { "plan": null, "design": null, "review": null }
+}
+```
+
+`execution` is null when the run waits on another role. Each input is `{ id, kind, hash, summary, step, round }`. An MCP run adds `connection: { verified, awaiting }`. A handle answers for its own role; a `role` parameter cannot override it.
+
+## Artifact revision
+
+Every validated plan, review or design is an immutable revision. A resent plan or a re-review is a new revision. An owner's amendment gets `parentId` automatically; any other revision has it only if published with one.
+
+```json
+{
+  "id": "a1f2e3d4c5b6", "runId": "…", "executionId": "x…", "step": "plan-review", "role": "reviewer", "sessionId": "codex:…",
+  "kind": "review", "schema": "review.v1", "hash": "<sha256 of canonical JSON>", "bytes": 912,
+  "summary": "changes_requested with 2 item(s)", "parentId": null, "source": "api", "messageId": null, "createdAt": 0,
+  "audit": null, "content": {}
+}
+```
+
+| `source` | Meaning |
+| --- | --- |
+| `message` | Extracted from the turn-final message; `messageId` names it |
+| `api` | Published through this API |
+| `owner` | The owner's amended review; `audit` holds `{ action, by, note, edits, items, verdict }` |
+| `legacy` | Imported from a run recorded before revisions existed |
+
+| Route | Result |
+| --- | --- |
+| `POST /api/artifacts` | 201 `{ artifact }` |
+| `GET /api/artifacts/:id` | The revision. `?content=0`: metadata only. `?download=1`: the content as an attachment. |
+| `GET /api/artifacts/:id/findings?after=&limit=` | `{ artifact, total, items, hasMore, next }`, at most 200 per page |
+| `GET /api/artifacts/:id/findings/:itemId` | `{ artifact, item }` |
+| `GET /api/runs/:id/artifacts` | `{ items }`, metadata, oldest first |
+
+**Publishing.** The body is `{ runId, executionId, role, sessionId?, schema, content, parentId?, idempotencyKey? }`. With a handle, `runId`, `role` and a default `executionId` come from the handle. Publishing never advances the flow.
+
+| Status | Code | Cause |
+| --- | --- | --- |
+| 400 | `unknown_schema` | Not a known schema |
+| 400 | `invalid` | `problems: [{ path, message }]` |
+| 400 | `execution_id`, `role` | Missing |
+| 400 | `unknown_parent`, `parent_kind` | `parentId` is not in this run, or another kind |
+| 403 | `wrong_role`, `wrong_session` | Another role or session |
+| 404 | `unknown_run`, `unknown_execution` | Not found |
+| 409 | `no_execution` | The run does not wait on this role |
+| 409 | `stale_execution` | Includes `current` |
+| 409 | `role_reassigned` | The role changed hands |
+| 409 | `key_reused` | Same key, other content; includes `artifact` |
+| 413 | `too_large` | Includes `bytes` and `limit` |
+| 503 | `no_store` | This hub cannot store artifacts |
+
+**Reading.** 404 `unknown_artifact`. For a handle, 403 `wrong_run` on another run's artifact. Paging: 400 `unknown_item` for an `after` not in the document, 400 `not_itemised` for a design, 404 `unknown_item` for one item.
+
+**On the run.** `run.artifacts` is `{ plan, design, reviews: [] }`; plans and designs replace, and reviews accumulate up to 50. Each entry carries `revisionId`, `hash`, `bytes`, `executionId`, `kind`, `step`, `role`, `sessionId`, `round`, `ts` and `value`. Reviews add `subject`, `verdict`, `items`, `snapshotId` and `evidenceState`. `run.lastArtifact` is this turn's.
+
+The content format is in [Flow authoring](flow-authoring.md#artifacts).
+
+## Review evidence
+
+A code review is checked against the code it was given, not whatever the workspace holds later.
+
+**Baselines.** `run.workspaces` records each workspace the first time the run hands a role an instruction there.
+
+| Field | Meaning |
+| --- | --- |
+| `path`, `kind` | Canonical path; `git`, `files` or `unknown` |
+| `repo` | `{ root, prefix, main, objectFormat }` |
+| `base` | `{ kind, commit, ref, source, at }` |
+| `head`, `initial` | `HEAD` when first seen; changes already there, never attributed to the run: `{ dirty, entries: [{ xy, path, oldPath? }], truncated }` |
+| `members` | `[{ role, sessionId, from, to }]` |
+| `error`, `coverage` | Why a baseline failed; files compared by size and time alone |
+
+| `base.kind` | Meaning |
+| --- | --- |
+| `commit` | `source` is `worktree-plan`, `explicit` or `head-at-start` |
+| `empty-tree` | An unborn branch |
+| `file-manifest` | Not a Git repository. Regular files are hashed up to the limits; excluded and oversized ones are kept by size and time. No before-content and no committed view. |
+| `unknown` | An explicit ref naming no commit, or an unreadable folder. The baseline stays unknown; a snapshot measures from `HEAD` at capture and is `incomplete`, with reason `no baseline`. |
+
+**Snapshots.** A step with `evidence` takes one when entered, before its role is prompted. Prompt templates get `{{snapshot.id}}` and `{{snapshot.summary}}`. The execution carries `evidence: { role, sessionId, workspaceId, snapshotId, state, files, bytes, incomplete, error, inherited, verification, accepted }`.
+
+- The working tree is only read.
+- The listing is taken before and after reading contents. Three disagreeing passes record a failure: `workspace changed during capture`.
+- One capture runs at a time. A run stopped or swapped during a capture sends no prompt.
+- A format repair, a returned review and a role swap inherit the parent's snapshot and its acceptance.
+- Snapshots stay when a run is deleted or its sessions are forgotten.
+- Blobs live under `<AGENTHUB_HOME>/artifacts/blobs`. Blobs nothing references are removed a day after writing, at startup and every six hours.
+
+```json
+{
+  "id": "sn…", "runId": "…", "executionId": "x…", "role": "implementer", "sessionId": "claude:…", "workspaceId": "w…",
+  "path": "/real/path", "kind": "git", "state": "complete", "createdAt": 0,
+  "base": {}, "scope": { "ref": "…", "truncated": false }, "head": { "commit": "…", "branch": "…", "detached": false },
+  "capturedAt": 0, "durationMs": 0, "passes": 1,
+  "files": [
+    { "path": "src/a.js", "oldPath": null, "status": "modified", "committed": true, "staged": false, "unstaged": true, "untracked": false,
+      "preexisting": false, "binary": false, "before": {}, "after": {}, "patch": {}, "lines": { "added": 1, "removed": 0 }, "omitted": null }
+  ],
+  "omitted": [], "exclusions": [], "limits": {}, "coverage": null, "totals": {}, "incomplete": null,
+  "total": 12, "hasMore": false, "next": null
+}
+```
+
+| Field | Values |
+| --- | --- |
+| `state` | `complete`, `incomplete`, `failed` |
+| `files[].status` | `added`, `modified`, `deleted`, `renamed`, `typechange`, `unmerged` |
+| `files[].omitted.reason` | `excluded`, `oversized`, `symlink`, `device`, `missing`, `unreadable`, `limit`. A binary file is not omitted: it has `binary: true` and its hash, with no content or patch. |
+| `exclusions[].source` | `default`, `config`, `step`, `hub`, `home` |
+| `incomplete` | null, or `{ reason, detail }`. `reason` is `no baseline`, `listing truncated`, `limits`, `workspace changed during capture` or `capture failed`. |
+| `files[].before` | `{ hash, bytes, mode, object }`, `{ mode, object, omitted: "oversized" }` or null |
+| `files[].after` | `{ hash, bytes }`, `{ bytes }`, `{ symlink }` or null |
+| `files[].patch` | `{ hash, bytes, lines, truncated }`, `{ omitted: "limit", bytes, lines }` or null |
+| `base` | `{ kind, commit, ref, source }` |
+| `limits` | `{ fileBytes, totalBytes, maxFiles }` |
+| `totals` | `{ files, captured, bytes, blobs, added, removed }` |
+| `coverage` | null, or `{ unhashed, paths }` |
+| `omitted[]` | `{ path, reason, detail }` |
+| `exclusions[]` | `{ pattern, reason, source }`. `reason` is `credential`, `runtime`, `config` or `step`. |
+
+Default exclusions and limits are in [Running flows](running-flows.md#review-snapshots) and [Configuration](configuration.md#review-evidence).
+
+| Route | Result | Errors |
+| --- | --- | --- |
+| `GET /api/snapshots/:id?after=&limit=` | The snapshot with a page of `files` sorted by path | 400 `unknown_path`, 404 `unknown_snapshot` |
+| `GET /api/snapshots/:id/source?path=&side=&from=&to=&context=` | `{ snapshotId, runId, path, side, workspace, base, head, hash, bytes, from, to, start, end, total, lines, truncated }` | 400 `invalid_path`, `invalid_side`, `invalid_range`; 404 `not_in_snapshot`, `no_content`; 410 `blob_missing`; 415 `binary_file`; 416 `range_outside_file`; 422 `omitted`; 500 `blob_corrupt` |
+| `GET /api/snapshots/:id/diff?path=&from=&limit=` | With `path`: `{ …, path, oldPath, status, counts, truncatedPatch, from, total, lines, hasMore }`. Without: `{ …, diff, truncated, files, totals, incomplete }`, up to 200,000 characters. | 415 `binary_file`, 416 `range_outside_file`, 422 `omitted` |
+| `GET /api/runs/:id/snapshots` | `{ items, workspaces }` | |
+
+`source` is bounded like [`/code`](#review-source-and-working-tree-diff): 240 lines, 100,000 characters, `context` 0–60. `diff` returns at most 2000 lines per page. For a handle, another run's snapshot is 403 `wrong_run`.
+
+**At completion.** After its checks, once the turn is a review and not a format failure, the workspace is listed again from the same base and compared.
+
+`evidence.verification` is `{ state, at, changed: [{ path, change }], error, head: { commit, moved } }`.
+
+| `state` | Meaning | Next |
+| --- | --- | --- |
+| `verified` | Files match; a commit that leaves them as reviewed is not drift | Continues |
+| `drift` | A difference is still present | [Evidence gate](#gates) |
+| `unverifiable` | Workspace gone or unreadable, no snapshot, or too many files | [Evidence gate](#gates) |
+
+`change` is `added`, `modified`, `deleted` or `reverted`.
+
+## Review source and working-tree diff
+
+These routes read a role's **current** workspace. They are the live view, never the evidence.
+
+| Route | Query |
+| --- | --- |
+| `GET /api/runs/:id/code` | `path`, `from`, `to`, `context` (0–60, default 8), `role`, `sessionId`, `cwd` |
+| `GET /api/runs/:id/diff` | `path`, `role`, `sessionId`, `cwd` |
+
+- `role` defaults to `implementer`, and must exist in the run's flow.
+- `sessionId` and `cwd` guard against a changed binding or workspace: 409.
+- Paths are workspace-relative. Absolute paths, `..`, directories and symlinks out are refused.
+- The workspace is the bound session's folder, or its launch folder when the session is gone. It is never another role's, nor the parent repository.
+
+**Every success** has `{ role, sessionId, cwd, repo, branch }`. `cwd` is the real path. `branch` is `HEAD` when detached, and null outside Git.
+
+**Source** adds `{ path, from, to, start, end, total, lines: [{ n, text, hit }], truncated }`, with at most 240 lines and 100,000 characters. `truncated` also flags an end past the file or a clipped line. Untracked text files can be read.
+
+**Diff** adds `{ base, coverage, diff, stat, files, untracked, truncated, statTruncated, filesTruncated, untrackedTruncated }`.
+
+| Limit | Value |
+| --- | --- |
+| Patch | 200,000 bytes |
+| Stat | 20,000 bytes |
+| Each file list | 64,000 bytes |
+| Git command | 30 s |
+| Source file | 2,000,000 bytes |
+
+- `base` is `HEAD` or `unborn`. `diff` is staged plus unstaged against `HEAD`; on an unborn branch, the two patches concatenated.
+- Outside Git, diff returns `repo: false` with empty fields.
+- Untracked content is not in the patch. Ignored files are excluded. Rename detection and external diff commands are off.
+- An empty `diff` with `repo: true` means no tracked changes, not no untracked files.
+- Git failures are errors, never empty success. `path` is a literal filename, so pathspec characters select nothing else.
+
+**Errors** are `{ role, sessionId, cwd, code, error }`.
+
+| Status | Codes |
+| --- | --- |
+| 400 | `invalid_role`, `invalid_path`, `outside_workspace`, `not_file`, `invalid_range` |
+| 404 | `no_workspace`, `workspace_gone`, `missing_file` |
+| 409 | `workspace_changed`, `workspace_mismatch`, `file_changed` |
+| 413 | `too_large` |
+| 415 | `binary_file` |
+| 416 | `range_outside_file` |
+| 500 | `context_error`, Git's exit status, or the filesystem error code |
+
+## Review workspace
+
+The UI is described in [Running flows](running-flows.md#review-workspace). The owner's draft is stored on the hub.
+
+| Route | Body | Result |
+| --- | --- | --- |
+| `GET /api/runs/:id/review-draft?key=` | | `{ key, rev, data, client, updatedAt }`. `rev` 0 and `data` null before a first save. |
+| `PUT /api/runs/:id/review-draft` | `{ key, rev, data, client? }` | `{ key, rev, updatedAt, repeated? }` |
+
+`key` is `gate:<since>` for a pause, or `review:<artifactId>` for a finished review's viewed marks.
+
+| Status | Code | Cause |
+| --- | --- | --- |
+| 400 | `invalid_key`, `invalid_rev`, `invalid_data`, `invalid_client` | A bad field |
+| 404 | | Unknown or deleted run |
+| 409 | `draft_conflict` | Stale `rev`; includes `current` |
+| 413 | `too_large` | Over the limit |
+
+- The same save again (same client, same content, one revision behind) returns the revision it already made.
+- A stale save of a finished review's viewed marks is 409 `draft_conflict` too. The UI merges and saves again.
+- Drafts are never deleted, not even with the run.
+- Owner only.
+
+## Parallel alternatives
+
+`parallel-research` and `parallel-implementation` have `comparison: { mode }` and a coordinator role. Starting one requires `workers` in `POST /api/runs`. `worker1`, `worker2` and so on expand into the run's snapshot; bind or launch them with the ordinary fields.
+
+Stages: `brief`, `workers`, `compare`, `choice`, `done`. Each worker is a child run with `parentRunId` and `parentRole`, its own executions, checks, messages and MCP enrollment.
+
+| Route | Body | Result | Errors |
+| --- | --- | --- | --- |
+| `POST /api/runs/:id/comparison/choose` | `{ role }` | Run | 409 not waiting for a choice; 400 not a successful alternative |
+| `POST /api/runs/:id/comparison/retry` | `{ role }` | Run | 409 wrong phase, or not a failed or stopped alternative |
+
+- `run.comparison` has each worker's run and session id, state, result and check outcomes, plus the report and selected role.
+- In MCP mode, only the coordinator enrolls in the parent. Reissue a worker's token from its child run.
+- `advance` and `swap` on the parent are 409 `comparison`.
+- `workers` entries have at most 20,000 characters of `instructions`.
+
+## MCP
+
+The tools themselves are in [MCP tools](mcp-tools.md), and installation is in [Installation](installation.md#mcp-server). This section covers the routes behind them.
+
+### Client routes
+
+The hub re-reads `client.token` when the file changes. The client credential reaches only:
+
+| Group | Routes |
+| --- | --- |
+| Health | `/healthz` |
+| MCP | `/api/mcp/connect`, `/api/mcp/agent-enroll`, `/api/mcp/probe`, `/api/mcp/whoami`, `/api/mcp/instructions` |
+| Artifacts | `/api/artifacts`, `/api/artifacts/:id`, `/api/artifacts/:id/findings`, `/api/artifacts/:id/findings/:itemId` |
+| Snapshots | `/api/snapshots/:id`, `/api/snapshots/:id/source`, `/api/snapshots/:id/diff` |
+| Runs | `/api/runs/:id/context`, `/api/runs/:id/artifacts`, `/api/runs/:id/snapshots`, `/api/runs/:id/executions`, `/api/runs/:id/executions/:xid`, `/api/runs/:id/executions/:xid/complete` |
+| Agents | `/api/agents/spawn`, `/api/agents/peers`, `/api/agents/deliveries`, `/api/agents/inbox`, `/api/agents/:id`, `/api/agents/:id/cancel`, `/api/agents/tasks/:id/complete`, `/api/agents/deliveries/:id/acknowledge` |
+
+### MCP runs
+
+`POST /api/runs` with `artifacts: "mcp"` records `transport: "mcp"` and adds these to the run:
+
+| Field | Shape |
+| --- | --- |
+| `enrollment` | `{ [role]: { id, generation, state, issuedAt, expiresAt, usedAt, verifiedAt, handleId, sessionId, reason } }`. `state` is `issued`, `connected`, `verified` or `revoked`. |
+| `capabilities` | `{ [role]: null \| { verifiedAt, sessionId, handleId, protocol, operations, probeId, revokedAt?, reason? } }` |
+| `awaiting` | `null \| { stepId, role, sessionId, since }` |
+
+In such a run, `{{mcp}}` is `mcp`, `{{blueprint.*}}` uses the `*.mcp.md` guides and `{{artifacts.*}}` render compact references. `{{message}}` is the answer: the completion summary, a generated line for an artifact-only completion, or the turn-final message.
+
+### Enrollment
+
+Every role binding gets a one-use token, `agenthub-enroll:<id>.<secret>`, stored hashed.
+
+| Role | How the token arrives | Expires |
+| --- | --- | --- |
+| Bound session | A startup handoff (`meta.type: "enroll"`) | `AGENTHUB_ENROLL_SECONDS` (900) |
+| Launched role | Inside its READY prompt | Its startup window plus ten minutes |
+
+`POST /api/runs/:id/enroll` `{ role }` (owner) reissues it: the old token and handles are revoked and a new handoff goes out. Returns the Run. 409 `not_mcp`, `run_ended` or `registration_pending`, and 409 `child_enrollment` for a comparison worker, whose token comes from its child run. A swap re-enrolls both roles, and the run's end revokes everything.
+
+### Connect
+
+`POST /api/mcp/connect` `{ token, requestId, capabilities? }`:
+
+```json
+{
+  "handle": "agenthub-session:<id>.<secret>", "handleId": "h…",
+  "run": { "id": "…", "flowId": "…", "name": "…" }, "role": "reviewer", "sessionId": "codex:…",
+  "protocol": "agenthub-mcp/1", "operations": [], "clientCapabilities": ["instruction_read"],
+  "requirements": { "probe": true, "probeMaxBytes": 4096 }, "issuedAt": 0, "replayed": false
+}
+```
+
+An agent's token returns `agent`, `task`, `tasks` and `instructions` instead of `run` and `role`, and `requirements: { probe: false }`. While the run or the handle is live, the same token and `requestId` return the recorded receipt.
+
+| Status | Code | Cause |
+| --- | --- | --- |
+| 400 | `request_id` | Missing or over 128 characters |
+| 404 | `unknown_token` | Not a known token |
+| 409 | `already_used` | Used by another `requestId` |
+| 409 | `registration_pending` | The first hook has not arrived |
+| 409 | `role_reassigned` | Re-enrolled, swapped, or no longer holding the role |
+| 409 | `attempt_superseded`, `token_revoked` | Agent tokens |
+| 410 | `expired_token`, `run_ended`, `agent_ended` | Over |
+
+**Handles** are stored hashed, and checked on every call.
+
+| Status | Code | Cause |
+| --- | --- | --- |
+| 401 | `unknown_handle` | Not known |
+| 403 | `handle_revoked` | Revoked |
+| 403 | `role_reassigned` | The session no longer holds the role |
+| 403 | `attempt_superseded` | Agent: a newer attempt exists |
+| 410 | `run_ended`, `agent_ended` | Over |
+
+A declared `role` or `sessionId` in a body never widens a handle.
+
+### Probe
+
+`POST /api/mcp/probe` `{ payload? }` (handle required) returns `{ probeId, echo, hash, bytes, expiresAt, verified: { protocol, operations, verifiedAt, role, sessionId } }`.
+
+- It writes through the hub's storage in a transaction, reads it back and compares.
+- A success records `capabilities[role]`, sets the enrollment to `verified` and releases the held instruction.
+- Probes live ten minutes.
+- 400 `probe_too_large` over 4096 bytes. 500 `probe_mismatch` leaves preflight incomplete.
+- An agent handle gets `{ probeId: null, probe: false, agentId, verified, note }` and nothing is written.
+
+### Holding the first instruction
+
+In an MCP run, entering a step whose role has no verified capability opens the execution but holds the prompt.
+
+- `awaiting` is set, history gets `awaiting-connect`, and an info alert says which role must connect.
+- Terminal steps are delivered regardless. A manual advance supersedes the hold. It survives a restart.
+- Until the role verifies, nothing it says completes the step: a Stop is recorded as `not-routed`, and completing is 409 `awaiting_connect`.
+- Publishing an artifact is still possible.
+
+### Instruction reads
+
+`GET /api/mcp/instructions?messageIds=123,124&offset=0&limit=12000` (handle required) returns `{ messageIds, text, offset, totalChars, nextOffset, complete, sha256 }`.
+
+| Limit | Value |
+| --- | --- |
+| Ids | 1–128 distinct, in delivery order |
+| `limit` | 1–12000 Unicode characters; default 12000 |
+| Batch | 262144 UTF-16 units |
+
+| Status | Code | Cause |
+| --- | --- | --- |
+| 400 | `invalid_arguments`, `invalid_offset` | Bad ids or paging |
+| 404 | `instruction_unavailable` | Any id is missing or out of scope; the whole batch fails |
+| 413 | `instruction_too_large` | Over the batch limit |
+
+- Scope is checked on every page. Reading never acknowledges a delivery or completes a step.
+- Bridge 0.4.0 and later advertise `capabilities: ["instruction_read"]`. Connect receipts keep their original capabilities, so using it after an upgrade needs a fresh enrollment.
+- Connections without it, and pre-connect, recovery, terminal and mixed-scope deliveries, get the CLI reader.
+
+### Status routes
+
+| Route | Who | Result |
+| --- | --- | --- |
+| `GET /api/mcp/whoami` | Any | `{ auth, client, hub: { version }, protocol, operations, principal }`. `principal` is `{ runId, role, sessionId }`, `{ agentId, attemptId, role, sessionId }` or null. |
+| `GET /api/mcp/status` | Owner | `{ credential: { configured, file, fingerprint }, protocol, operations, handles }` |
+
+## Agents
+
+Cross-runtime delegation. Usage is in [Delegation](delegation.md). `GET /api/state` carries `agents`, and a session that is an agent carries `agentId`.
+
+### Records
+
+**Agent**
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `runtime`, `role` | `ag…`; `claude` or `codex`; `coordinator` or `worker` |
+| `name`, `label` | Assignment name; `agenthub:coordinator:<id>` or `agenthub:worker:<id>` |
+| `state` | `reserved`, `launching`, `registered`, `working`, `idle`, `ended`, `failed` |
+| `ownerId`, `delegatedBy` | Owner; the coordinator of a worker |
+| `sessionId`, `cwd`, `model` | The hub session, folder and model. A Claude worker's id is preassigned; a Codex worker's is null until its first hook or `thread.started`. |
+| `createdAt`, `endedAt`, `endReason` | Lifecycle |
+| `budget` | `{ maxBudgetUsd }` |
+| `codexLabel` | `{ state, sessionId, attemptId, attempts, at, nextAt, exhausted, error? }`; `state` is `set`, `failed` or `pending` |
+| `liveness` | External attempts: `{ state, reason, pid, attemptId, sessionId, requiresReenrollment, at, alertKey }`; `state` is `live`, `dead` or `unknown` |
+| `recovery` | `{ attempts, lastAt, nextAt, pending, blocked, reason }` |
+| `relaunches`, `attempt`, `task`, `pending` | Current attempt, task and pending count |
+| `tasks`, `limits` | Coordinators: all tasks; `{ maxWorkers, activeWorkers }` |
+| `attempts`, `pendingDeliveries`, `history` | Detail view only |
+
+**Task** `{ id, state, workerId, coordinatorId, requestId, createdAt, completedAt, result? }`. `state` is `open`, `completed` or `cancelled`.
+
+**Attempt** `{ id, kind, state, launchId, pid, logFile, reservedAt, startedAt, registeredAt, exitedAt, exit }`.
+
+| Field | Values |
+| --- | --- |
+| `kind` | `launch`, `resume`, `external` |
+| `state` | `reserved`, `launching`, `registered`, `exited`, `superseded` |
+
+**Delivery** `{ id, kind, from, to, taskId, text, rendered, state, acceptedAt, injectedAt, consumedAt, droppedAt, attempts, messageId }`.
+
+| Field | Values |
+| --- | --- |
+| `kind` | `message`, `result` |
+| `state` | `accepted`, `injected`, `consumed`, `dropped` |
+| `attempts[]` | `{ attemptId, at, transport }` |
+| `rendered` | What the recipient sees and must echo, starting `[agenthub peer] Delivery <id> from agent <from>:` |
+
+### Agent routes for the owner
+
+The client credential gets 403 `client_scope`.
+
+| Route | Body | Result | Errors |
+| --- | --- | --- | --- |
+| `GET /api/agents` | | `{ items }` | |
+| `POST /api/agents/enroll` | `{ sessionId }` | `{ agent, enrollment: { id, expiresAt }, transport }` | 400 `mcp_not_installed`, `runtime`; 404 `unknown_session` |
+| `GET /api/agents/:id` | | The agent's detail view | 404 `unknown_agent` |
+| `POST /api/agents/:id/stop` | `{ reason? }` | `{ agent, already }` | 404 `unknown_agent` |
+| `GET /api/agents/:id/deliveries` | | `{ agent, items }` | 404 `unknown_agent` |
+
+- **Enroll** makes a hand-started session a coordinator and delivers its token through the ladder. On a live coordinator it reissues, revoking the old token and handles.
+- **Stop** ends the agent, cancels open tasks, kills a launched attempt's process group, revokes credentials and drops pending deliveries. A stopped worker's coordinator is told. A stopped coordinator's live workers stop too.
+
+### Calling-session enrollment
+
+`POST /api/mcp/agent-enroll` `{ ticket, requestId, capabilities? }` is what [`agenthub_agent_enroll`](mcp-tools.md#agenthub_agent_enroll) calls. It returns the handle directly.
+
+- `SessionStart` and `UserPromptSubmit` hooks supply a ticket to an eligible session, in `additionalContext`.
+- Hooks suppress tickets while the coordinator has a live handle for its current attempt.
+- A ticket lasts 10 minutes, and is bound to the session's runtime and generation.
+- Generations rotate on `SessionStart`, attempt replacement and any observed PID change. A rotation alone does not revoke a valid handle.
+- Claude reports `CLAUDE_PID`. Codex reports `hub_env.PPID`, which must identify the stable runtime process.
+- The client credential cannot select a session; `sessionId` in the body is refused.
+- Repeating the original ticket and `requestId` returns the original receipt.
+- A ticket is a bearer credential: whoever holds an unused one can perform the first enrollment.
+
+| Status | Code | Cause |
+| --- | --- | --- |
+| 400 | `bootstrap_ticket` | Missing or malformed; or `sessionId` was sent |
+| 400 | `request_id` | Missing or over 128 characters |
+| 400 | `mcp_not_installed` | No bridge credential |
+| 403 | `bootstrap_ticket` | Bad signature |
+| 403 | `bootstrap_ineligible` | Workers, helpers and flow roles |
+| 409 | `bootstrap_generation` | Ended or replaced generation; compare consecutive hooks if unexpected |
+| 409 | `bootstrap_connected` | A live handle exists |
+| 409 | `already_used` | Used by another request |
+| 410 | `bootstrap_expired` | Start a new user turn |
+
+### Agent tool routes
+
+These take the agent's handle in `X-AgentHub-Session`. A flow role's handle gets 403 `not_agent`; no handle gets 401 `handle_required`. `GET /api/agents/:id` also answers the owner with no agent handle. An agent handle reaches no run route: 403 `wrong_run`.
+
+| Route | Body | Result |
+| --- | --- | --- |
+| `POST /api/agents/spawn` | `{ requestId, runtime, prompt, name?, cwd?, model?, maxBudgetUsd? }` | `{ agentId, taskId, label, name, state, runtime, sessionId, task, replayed? }` |
+| `POST /api/agents/:id/cancel` | `{ reason? }` | `{ agent, already }` |
+| `GET /api/agents/peers` | | `{ items: [{ id, name, label, runtime, state, taskId, taskState, assignment }] }` |
+| `POST /api/agents/deliveries` | `{ requestId, to, text }` | `{ deliveryId, kind, to, taskId, state, acceptedAt, replayed? }` |
+| `GET /api/agents/inbox?after=` | | `{ items: [{ id, kind, from, taskId, text, state, acceptedAt, injectedAt }], pending }` |
+| `POST /api/agents/deliveries/:id/acknowledge` | `{ text }` | `{ deliveryId, state, consumedAt, pending, replayed }` |
+| `POST /api/agents/tasks/:id/complete` | `{ requestId, result }` | `{ receipt: { taskId, state, completedAt, requestId, deliveryId, coordinatorId }, repeated }` |
+| `GET /api/agents/:id` | | The agent's detail view. `me` means yourself. |
+
+Each route's error codes are listed with its tool in [MCP tools](mcp-tools.md#delegation-tools).
+
+**Spawn in two steps.** One transaction writes the agent (`reserved`), its task, its attempt and its enrollment. Then the process starts, with the same launcher and inline hooks as flow roles. A launch receipt is persisted before task text is released on stdin.
+
+**Handle checks.** A handle is checked again after the body is parsed, so revoked credentials cannot start a mutation. Work already accepted may finish. A coordinator is fenced before its children are stopped.
+
+**Hook checks.** Managed hooks must carry the current launch id and match the runtime and session. Stale or mismatched hooks are rejected before they change the session, hold or outbox.
+
+### Recovery
+
+One reconcile pass runs at startup and every `AGENTHUB_AGENT_RECONCILE_SECONDS`, without overlapping.
+
+| Step | What happens |
+| --- | --- |
+| Settle | Exited managed attempts are settled by process liveness and command identity. Late exits from older attempts change nothing. |
+| Redispatch | Accepted deliveries that never reached a transport are sent again |
+| Reservations | An older reservation with an unknown launch outcome blocks with an alert; a matching late hook can adopt it. A known process that failed to register must be stopped first. Workers get at most one fresh launch retry. Unconfirmed cleanup raises a warning and blocks replacement. |
+| Resume | An agent with pending deliveries, no live attempt, no held Stop and no mailbox poller is resumed in its recorded session |
+| Block | At `AGENTHUB_AGENT_RESUME_ATTEMPTS`, or without a runtime session id: one `agent-recovery:<id>` alert |
+
+- A new delivery resets the ordinary retry count. It does not prove an ambiguous process has stopped.
+- `cli-resume-prompt` is recorded once the started process has its prompt. It does not confirm the model read it; only acknowledgement does.
+- Provider backoff can keep a runtime alive for minutes; no second attempt starts meanwhile.
+
+**External observations.** Liveness of a hand-started session comes from process and connection evidence and explicit end hooks. Inactivity alone cannot establish death. PID-less restarts, and PID lists overflowing past 32, need a stop and a fresh enrollment. A conflicting PID counts only while it is alive.
+
+**Continuing by hand**
+
+- After a managed attempt is terminal and its process group is gone, a `SessionStart` or `UserPromptSubmit` hook without a launch id opens a new external attempt. It must supply the runtime PID.
+- A manual hook while the attempt is still fenced is rejected. Its process evidence is kept, and it blocks automatic recovery beside that process.
+
+**Codex naming.** A worker's thread is named through `thread/name/set` on `codex app-server`. At most three attempts per runtime session, with 60-second exponential backoff; `exhausted: true` reports the bound.
+
+**The hook client** retries a Stop on `ECONNREFUSED`, `ECONNRESET` or `EPIPE`, up to five times over about three seconds, so a short hub restart keeps the hold. Other events are never retried.
+
+## Repos and worktrees
+
+| Route | Body | Result |
+| --- | --- | --- |
+| `GET /api/repos` | | `[Repo]` |
+| `POST /api/repos` | `{ root }` | [Repo](#repo). 400 when not a git repository. |
+| `DELETE /api/repos?root=` | | `{ ok }` |
+| `POST /api/repos/refresh` | `{ root? }` | `[Repo]` |
+| `POST /api/repos/worktrees` | `{ root, branch, base?, path? }` | `{ path, branch, created }`. 400 for an unwatched repository. |
+| `DELETE /api/repos/worktrees` | `{ path, force?, root? }` | `{ ok }`. 400 when no watched repository owns it. |
+| `POST /api/spawn` | `{ agent, cwd, prompt, model?, background?, worktree?: { root, branch, base? } }` | `{ pid, logFile, command, cwd, model, hooksInline, … }` |
+
+**Spawn** starts a new headless session with inline hooks, so it reports even without a global install.
+
+| Agent | Command |
+| --- | --- |
+| `claude` | `claude --bg`, or with `background: false`, `claude -p` |
+| `codex` | `codex exec --json` |
+
+400 when `agent` or `prompt` is missing, `cwd` is not a directory or is the home or root, a Claude background session has an untrusted folder, or the model name has unexpected characters.
+
+## LLM, digest and alerts
+
+| Route | Result | Errors |
+| --- | --- | --- |
+| `GET /api/llm` | `{ enabled, model, reason, authFile, calls, errors, inputTokens, outputTokens, cost, lastError, lastCallAt, purposes }` | |
+| `POST /api/llm/ask` `{ question }` | `{ answer }` | 400 no question; 500 LLM off |
+| `POST /api/digest/refresh` | [Digest](#digest) | 409 LLM off |
+| `POST /api/alerts/:id/ack` | `{ ok }` | 404 |
+| `POST /api/alerts/ack-all` | `{ ok }` | |
+| `DELETE /api/alerts` | `{ ok }` | |
+
+Counters are since the hub started. `purposes` is `{ [purpose]: { calls, errors, inputTokens, outputTokens } }`, by what each call was for.
+
+## Hooks
+
+Used by the agents, not the UI.
+
+| Route | Purpose |
+| --- | --- |
+| `POST /hook/claude`, `POST /hook/codex` | Hook JSON in, hook decision out |
+| `GET /mailbox/:id?wait=<ms>` | Long-poll for the Claude mailbox hook |
+
+**Mailbox answers**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | `{ text }` or `{ id, text }`, the message |
+| 204 | Nothing yet |
+| 404 | Unknown session |
+| 409 | Replaced by a newer poller |
+| 410 | The session ended |
+
+The hook client adds `hub_agent`, `hub_env` and `hub_client_version` to the hook's own JSON. Duplicates within 3 s are ignored. Events handled: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `Interrupt`, `SessionEnd`, `Notification`, `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact`, `TaskCreated`, `TaskCompleted`.
+
+## Usage accounting
+
+| Route | Result |
+| --- | --- |
+| `GET /api/sessions/:id/usage` | Direct session lifetime totals, excluding subagents |
+| `GET /api/runs/:id/usage` | Run totals, and rows per role and session with attributed and lifetime totals |
+
+The same data is on `session.usage` and `run.usage`. `hub.usage` is shared overhead, not a subtotal of any run.
+
+| Field | Meaning |
+| --- | --- |
+| `input` | Uncached input |
+| `cacheRead`, `cacheWrite` | Cache tokens |
+| `output` | Output |
+| `reasoning` | Included in `output` |
+| `total` | `input + cacheRead + cacheWrite + output` |
+| `events`, `models`, `updatedAt` | Bookkeeping |
+| `coverage` | `complete`, `partial` or `unavailable` |
+| `estimatedCost` | USD at API rates, **not a subscription charge**. `null` means unavailable. |
+| `pricedCost`, `unpricedEvents` | Known subtotal and what it leaves out |
+| `scope`, `scopeLabel` | `direct-session`, or `hub` for shared requests |
+
+**Collection**
+
+- It reads at most 8 MiB per session per pass, in a bounded batch every three seconds. It never starts or resumes an agent, and never estimates tokens from message lengths.
+- Duplicates and restarts do not add an event twice. Cached input and reasoning output stay subsets.
+- Known inherited fork history is excluded. Unknown intervals are not invented.
+- A run's share uses binding time windows, prefers a child's interval over its comparison parent's, and is marked partial, because a request may cross a boundary.
+- Claude subagent files and Codex helper threads are excluded. `complete` means the observed direct transcript, not a rollup of delegated work.
+- Recorded totals stay if a source disappears. Finished runs refresh when read. Catalog-only chats have unavailable usage.
+- Shared hub calls are stored separately with their purpose, and are not attributed to runs.
+
+## Run archive
+
+What is complete and what is not.
+
+**Long instructions.** Above 40,000 UTF-8 bytes, a delivery becomes a reference to the archived message.
+
+| Recipient | Reference |
+| --- | --- |
+| Connected MCP role or agent with `instruction_read` | Names [`agenthub_instruction_read`](mcp-tools.md#agenthub_instruction_read) |
+| Everyone else | A read-only `agenthub instruction read` command |
+
+Nothing is truncated. The CLI reader needs local access to the archive; it opens SQLite read-only, runs no migrations and fails without partial output if a message is missing. `AGENTHUB_COMMAND` names the executable. If an archive write is unavailable, the full text stays inline.
+
+**Hook messages: complete for what hooks report.**
+
+- Every prompt, reply, tool call, lifecycle event and delivery is written to `state.db` when recorded, before the UI clip.
+- Tool calls keep their one-line summary, plus full input and response.
+- A failed write is queued and retried every 2 s. Queued rows are lost only if the hub stops before writes work again.
+- Messages stay when the session is forgotten and when the run is deleted. Nothing is pruned.
+
+**Transcript cache: best effort, for sessions in a run.**
+
+- Copied after each Stop (at once and after 1.5, 5 and 15 s), at `SessionEnd`, and when the run ends (at once, 2 and 10 s).
+- Attributed by timestamp to the run and role whose binding interval contains it, else the nearest within 2 s.
+- Read incrementally in 8 MiB passes, up to 64 per capture. A line over 256 MiB is not cached; an `event` entry records the skip.
+- Duplicates are skipped by a hash of the line. Entries have no size cap, and only complete lines are read.
+- Codex writes each chat message twice; only that pair is collapsed. Its rollout format is not a stable interface, and unknown records are ignored.
+- Lost when the CLI never writes the entry, the path is unknown, or the entry lands after the last read of a run that ended.
+
+**Final output**
+
+- Non-empty Stop-hook text is kept as a `source: "stop-hook"` copy for bound sessions, and hidden once the same text appears in the transcript.
+- Empty Stop text stays empty, is labelled *Reply unavailable*, and is never guessed from the transcript.
+- A delivered terminal prompt ties the next Stop reply to its ended run (`meta.runId`, `meta.completionPromptId`). This is single-use and survives a restart.
+
+**Message labels.** The UI labels from `source: "hub"`, `meta.runId` and `meta.type` (`step`, `kickoff`, `final`). `type: "manual"` and `from: "ui"` are coordinator messages. `meta.launchPrompt` marks a *Startup prompt*. Other hook prompts show as *Prompt*, because hooks do not establish who wrote them.
 
 ## Objects
 
 ### SessionSummary
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `agent`, `sessionId` | `claude:…` or `codex:…`; the tool; its own id |
+| `name`, `nameSource` | See below |
+| `status`, `statusAt` | `working`, `idle`, `waiting`, `ended` |
+| `attention` | `{ type, message, ts }` or null. `type` is `permission_prompt` or `elicitation_dialog`. |
+| `cwd`, `project`, `repoRoot`, `branch`, `worktree` | Where it works; `worktree` is `{ path, isMain }` or null |
+| `repoKey` | Canonical repository: the main checkout |
+| `model`, `modelSource`, `requestedModel` | What it reports (`hook`, `transcript` or `catalog`); what the hub asked for |
+| `topic`, `topicState` | `{ label, source, model?, ts }`, where `source` is `llm` or `user`; `{ status, error?, ts }`, where `status` is `pending`, `error` or `no-content` |
+| `runs` | Every run it took part in except deleted ones, oldest first: `{ runId, flowId, role, roles, status, createdAt, boundAt, unboundAt, launched }` |
+| `run`, `launch`, `launchWorkspace` | Current run `{ id, flowId, role, step, status }`; launch record; [workspace check](#gates) |
+| `permissionMode`, `entrypoint`, `pid` | As reported |
+| `startedAt`, `endedAt`, `lastEventAt`, `lastEvent` | Lifecycle |
+| `turns`, `toolCalls`, `messageCount`, `pendingCount` | Counters |
+| `held`, `mailbox`, `muted`, `waitingFor` | Delivery state |
+| `lastMessage` | `{ kind, ts, preview }` |
+| `summary` | `{ ts, sourceAt, headline, summary, state, needsHuman, openQuestions, liveStatus, completedRunId? }` |
+| `usage` | [Usage](#usage-accounting) |
+| `transcriptPath` | Absent for a discovered thread with no local rollout |
+| `discovered`, `codexArchived`, `agentId` | Found in `~/.codex`; archived in Codex's catalog; its agent |
+
+**`nameSource`**
+
+| Value | Meaning |
+| --- | --- |
+| `user` | Set in AgentHub and never replaced. Clearing it returns to the index title. |
+| `index` | The Codex title. A catalog name beats a `session_index.jsonl` title. |
+| `hook` | The `SessionStart` title |
+| `launch` | The hub's label for a launched role, until Codex records a title |
+| `agent` | An agent's label |
+| null | Unsourced; any Codex title replaces it |
+
+**Session summaries**
+
+- They refresh after a turn or `POST /api/sessions/:id/summarize`.
+- A long working turn refreshes in the background when there is new activity, at most once every two minutes per session. Such snapshots can resolve alerts but not raise new ones.
+- Thinking blocks are excluded from the input.
+- `summary.sourceAt` is the snapshot time; show live status separately from it.
+
+### Message
+
 ```json
 {
-  "id": "claude:540fdf71-…",          "agent": "claude" | "codex",
-  "sessionId": "540fdf71-…",           "name": "Live app editing" | null,
-  "nameSource": "user" | "index" | "hook" | "launch" | null,   // user: set in AgentHub (never replaced; clearing it returns to the index title); index: the Codex title — the name in Codex's thread catalog (`~/.codex/state_<n>.sqlite`, what the desktop app shows) once one was seen, otherwise the newest ~/.codex/session_index.jsonl title by updated_at; it replaces a differing hook (SessionStart title) or unsourced name and never goes back to an older title (a session_index.jsonl line, however new, does not override a catalog name); null with a name: unsourced, e.g. the first line of the catalog's first-prompt title for a thread Codex never named, replaced by any Codex title; launch: the hub's label for a launched role, replaced once Codex records a title after the launch
-  "status": "working" | "idle" | "waiting" | "ended",   // "waiting": held Stop hook, or idle while its run expects the partner (see waitingFor)
-  "statusAt": 1792617000000,           "attention": { "type": "permission_prompt", "message": "…", "ts": … } | null,
-  "cwd": "/Users/me/git/app",          "project": "app", "repoRoot": "/Users/me/git/app", "branch": "feat/x",
-  "worktree": { "path": "/Users/me/git/app/.claude/worktrees/foo", "isMain": false } | null,
-  "model": "gpt-6.1-sol" | null,       // the model the session reports (never the hub's own summarizer model)
-  "modelSource": "hook" | "transcript" | "catalog" | null,   // catalog: the model Codex's thread catalog records for a discovered thread, used until a hook or the transcript reports one; hook input.model, or the newest model named in its transcript (Claude message.model, Codex turn_context.model), read incrementally from where the last read stopped (bounded; a replaced or truncated file is read afresh); known sessions are checked at startup and every 5 s (a read only when the transcript changed), so no new turn is needed
-  "requestedModel": "sonnet" | null,   // what the hub asked for when it launched/spawned it; null = the CLI's default (or a desktop app's own choice)
-  "repoKey": "/Users/me/git/app" | null,   // canonical repository: the main checkout (mainRoot, else repoRoot); worktrees of one repo share it, two repos with the same folder name do not
-  "topic": { "label": "Rate limiter middleware", "source": "llm" | "user", "model"?: "…", "ts": … } | null,   // stable grouping topic; null = Uncategorized
-  "topicState": { "status": "pending" | "error" | "no-content", "error"?: "…", "ts": … } | null,
-  "runs": [ { "runId": "r1", "flowId": "implement-review", "role": "reviewer", "roles": ["reviewer"], "status": "done", "createdAt": …, "boundAt": …, "unboundAt": … | null, "launched": false } ],   // every run it took part in (ended ones too; deleted runs not), from run_sessions, oldest first; a run appears once even after a swap
-  "permissionMode": "default", "entrypoint": "claude-desktop" | null, "pid": 3019,
-  "startedAt": …, "endedAt": null, "lastEventAt": …, "lastEvent": "Stop",
-  "turns": 12, "toolCalls": 80, "messageCount": 95, "pendingCount": 0,
-  "held": false, "mailbox": true, "muted": false, "waitingFor": "codex:…" | null,
-  "lastMessage": { "kind": "assistant", "ts": …, "preview": "first 140 chars" } | null,
-  "summary": { "ts": …, "headline": "Wiring the hub UI", "summary": "…≤80 words…", "state": "implementing", "needsHuman": false, "openQuestions": [] } | null,
-  "run": { "id": "r1", "flowId": "implement-review", "role": "reviewer", "step": "review", "status": "running" } | null,
-  "launch": { "runId": "r1", "role": "reviewer", "provider": "codex-cli", "ready": true, "readyAt": … } | undefined,   // only on sessions the hub launched
-  "transcriptPath": "/Users/me/.claude/projects/…/x.jsonl",   // absent for a discovered Codex thread whose rollout file is not stored locally
-  "discovered": true | undefined,   // a Codex thread found in ~/.codex rather than through its hooks (see Codex discovery in the README)
-  "codexArchived": true | undefined   // archived in Codex's thread catalog: left out of /api/state and the event stream (still under /api/sessions/:id) until unarchived or one of its hooks fires
+  "id": 123, "ts": 0, "kind": "assistant", "text": "…",
+  "meta": { "tool": "Bash", "runId": "r1", "type": "review-request", "from": "codex:…" },
+  "direction": "in", "transport": "stop-hook", "deliveredAt": 0, "fullChars": 0,
+  "eval": { "gist": "ran tests, 2 failing", "state": "testing", "needsHuman": false, "concern": null }
 }
 ```
 
-### Message (per session, newest last)
-```json
-{ "id": 123, "ts": …, "kind": "user" | "assistant" | "tool" | "event" | "partner" | "hub",
-  "text": "…", "meta": { "tool": "Bash", "runId": "r1", "type": "review-request", "from": "codex:…" },
-  "direction": "in" | undefined, "transport": "stop-hook" | "mailbox" | "codex-queue" | "outbox-at-stop" | "outbox-next-prompt" | "superseded", "deliveredAt": …,
-  "eval": { "gist": "ran tests, 2 failing", "state": "testing", "needsHuman": false, "concern": null } | undefined }
-```
-`user` = prompt typed by the human (or injected context), `assistant` = turn-final message, `tool` = one tool call (name: summary), `event` = lifecycle (session start/end, notification), `partner` = a message that the hub delivered from another session, `hub` = a message the hub/UI delivered.
-`fullChars` is set when the text was clipped to 40,000 characters for the in-memory window; the archive (`/api/messages/:id`) has all of it. `meta.launchReady` marks a launched session's startup turn (it answers the hub's "reply READY" prompt and is never routed).
+| `kind` | Meaning |
+| --- | --- |
+| `user` | A prompt or injected context |
+| `assistant` | A turn-final message |
+| `tool` | One tool call |
+| `event` | Lifecycle |
+| `partner` | Delivered from another session or a run step |
+| `hub` | Delivered by the hub or the UI |
+| `peer` | A delivery between agents |
 
-### Archived message (`/api/sessions/:id/messages`, `/api/runs/:id/messages`, `/api/messages/:id`)
-A Message as above with the **full** text, plus `sessionId`, `runId` (the run the session was bound to, or the run the delivery belonged to), `role` (its role in that run), `chars` (text length), `source` (`hook` = from a hook event, `hub` = delivered by the hub, `import` = imported from a v1 `state.json`). Tool messages carry `meta.input` and `meta.response` (the hook's full `tool_input` and `tool_response` as JSON text). In list pages (`/messages`) each is shortened to 4,000 characters and `meta.inputChars` / `meta.responseChars` give the full length; `GET /api/messages/:id` returns them whole.
+- `fullChars` is set when the text was clipped to 40,000 characters.
+- `meta.launchReady` marks a launched session's READY turn, which is never routed.
+- `deliveredAt` is authoritative. Queued transports are written first, and superseded or cancelled rows were not injected.
 
-Run message pages (`/api/runs/:id/messages`) and `GET /api/messages/:id` add `summary: HubSummary` where one applies:
-```json
-{ "status": "pending" | "done" | "error" | "unavailable" | "deferred", "text": "1–3 sentences" | undefined, "model": "openai-codex/gpt-5.6-luna" | undefined, "error": "…" | undefined, "attempts": 1, "ts": … }
-```
-A hub summary is written by the hub's own LLM (the digest model) for a substantive conversational run message: a prompt, reply or hub delivery of at least 280 characters. Short replies (READY, APPROVED…) and step prompts that relay another session's turn (`meta.from` names a session; the original turn has the summary) get none (no `summary` field). New messages are queued as they are archived; older ones when a run page lists them, so history is summarized page by page on demand. Generation never runs in a hook's path, at most two at a time, one job per message, at most 200 waiting (`deferred` = not queued yet; listing again queues it). A stored `done` or `error` is never regenerated by listing; `unavailable` means the LLM is off (nothing is stored). The prompt reads the full archived text (head and tail of very long texts), not the clipped window.
+### ArchivedMessage
 
-### Task summary (`run.taskSummary` on every Run, and `POST /api/runs/:id/task-summary`)
+A [Message](#message) with the **full** text, plus `sessionId`, `runId`, `role`, `chars` and `source` (`hook`, `hub` or `import`). Tool messages carry `meta.input` and `meta.response`. List pages shorten these to 4,000 characters and give `meta.inputChars` and `meta.responseChars`; `GET /api/messages/:id` returns them whole.
 
-The run's task is its first task-like parameter with text (`task`, `goal`, `topic`, `feature`, `description`, `prompt`, `spec`, in that order; `ui/lib/task.js`, shared by the hub and the UI); no other parameter is ever a task, however long. Its summary is written by the hub's LLM (the digest's), kept on the run (`runs.data` in `state.db`) keyed to the run, the field and the exact text, and never replaces the original parameter, which is returned unchanged in `params`. Absent when the run has no task or an empty one.
+Run message pages and `GET /api/messages/:id` add `summary` where one applies.
 
-`{ status: "short" | "none" | "pending" | "done" | "error" | "deferred" | "unavailable", field, sourceChars, epoch, rev, text?, model?, error?, attempts?, ts?, regenError?, regenAt? }` — `short`: under 280 characters, shown whole, never summarized; `none`: not summarized yet (archived runs until someone opens them; also after a restart interrupted a job — `pending` is never persisted); `deferred`: only in a reply, the queue (50) is full; `unavailable`: the hub's LLM is off (a stored `done` or `error` is still returned as it is, and `retry` is refused with 409 rather than touching it). Regeneration (`retry: true`): while it runs the state is `pending` (no `text`). If it fails and the run had a `done` summary of the same text, the result stays `done` with the previous `text`, `model` and `ts`, `attempts` counts the failed try, and `regenError` (the error message) and `regenAt` (ms) say it failed; a later successful generation replaces the whole state and drops both fields, a later failed one replaces them. A failure with no earlier summary is `status: "error"` with `error` and `attempts` (no `regenError`). One model call at a time, one job per run; reads (`GET /api/state`, `/api/runs`, `/api/runs/:id`) never start one. A result whose run was deleted, whose task text changed or whose job was replaced is dropped.
+### HubSummary
 
-Ordering: compare `epoch` first, then `rev`. `epoch` is when the serving hub process started (ms) and is stamped on every state it returns, stored ones included. `rev` only grows within one process (each new pending job or written result takes `max(now in ms, previous rev + 1)`); it is not ordered across restarts: a stored `done` / `error` keeps the `rev` it was written with, and `none` / `unavailable` carry the stored result's `rev` or 0, so a restarted hub's state may have a lower `rev` than one the client saw from the previous process. A client that gets states by SSE `run` events, `GET` replies and `POST` replies keeps the one with the larger `epoch`, and within the same `epoch` the one with the larger (or equal, i.e. the later-arriving) `rev`; so a slow reply never brings back an older state, and a restarted hub's states (even `none`) replace the previous process's.
+`{ status, text?, model?, error?, attempts, ts }`, 1–3 sentences from the hub's LLM.
 
-### Run title (`run.title` on every Run, `POST /api/runs/:id/title`, `POST /api/runs/:id/title/generate`)
+| `status` | Meaning |
+| --- | --- |
+| `pending` | Being written |
+| `done` | Has `text` |
+| `error` | Has `error` |
+| `unavailable` | The LLM is off |
+| `deferred` | Not queued yet; listing again queues it |
 
-Every run has a short title, separate from its flow name and id (which stay as metadata: naming a run renames nothing else). `{ text, source: "fallback" | "generated" | "manual", rev, updatedAt, generation? }` — `text` is plain, trimmed, single-spaced, at most 120 Unicode characters. A run starts with a deterministic **fallback** written with the run before `POST /api/runs` answers (`rev: 1`): the first line of its task (markdown markers dropped, clipped at a word boundary to 72 characters), else `<flow name> <run id>`. When the hub's LLM is on and the run has a task (short ones too: the task-summary minimum does not apply), the run is queued as it starts and named once in the background: `source: "generated"`, `rev` + 1, `generation: { status: "done", attempts, model, inputKey, ts }` (`inputKey` hashes the run, flow name and exact task the model saw). While the job is queued or running the state carries `generation.status: "pending"` (in memory only; never persisted). A failed or unusable answer (the model is asked at most twice per job) keeps the current text and records `generation: { status: "error", attempts, error }`; reads (`GET /api/state`, `/api/runs`, `/api/runs/:id`), opening a run, restarts and migrations never generate. Runs recorded before titles existed return the same fallback with `rev: 0` and `updatedAt: null` (not written).
+Only conversational run messages of at least 280 characters get one, and not step prompts that relay another session's turn. At most two run at a time, with 200 waiting. A stored `done` or `error` is never regenerated by listing.
 
-* `POST /api/runs/:id/title` `{ title, rev }` → `{ title }` — the owner names the run (any status, a finished run included; its outcome is untouched). `rev` is the title revision the client was editing: 400 without it, 409 `{ error, title }` with the current title when it differs, so two owners never silently lose a save (send the current `rev` to replace). 400 for an empty title, control characters or more than 120 characters. The result is `source: "manual"`, `rev` + 1, a `renamed` history entry (`note`), and an SSE `run` event; the run is committed to `state.db` in its own transaction before the reply, and when that write fails the answer is 503 `{ error }` with the title and history unchanged (nothing is acknowledged that is not stored). A manual title is final: a generation still running for the previous revision drops its result, and no later generation, summary or restart replaces it.
-* `POST /api/runs/:id/title/generate` → `{ title }` (`generation.status: "pending"`) — ask the LLM to name the run now, also after a failed generation or for a legacy run; 409 when the title was set by hand, when the run has no task, or when the LLM is off; 503 when the queue (50) is full. One job per run; a request for the revision and task already queued joins it.
+### TranscriptEntry
 
-### Transcript cache entry (`/api/runs/:id/transcript`)
-```json
-{ "id": 812, "sessionId": "codex:…", "agent": "codex", "runId": "r1", "role": "reviewer",
-  "source": "transcript" | "stop-hook", "file": "/Users/me/.codex/sessions/…/rollout-….jsonl", "pos": 48213,
-  "ts": 1792617000000, "capturedAt": 1792617001500, "entryRole": "user" | "assistant" | "tool" | "system",
-  "kind": "text" | "tool_use" | "tool_result" | "thinking" | "event" | "meta", "tool": "shell", "text": "…", "chars": 1234,
-  "isError": false, "matchedEntryId": 811 | undefined }
-```
-`pos` is the byte offset of the source line. `source: "stop-hook"` entries are the Stop hook's `last_assistant_message`, recorded at once because the CLI often flushes its transcript after the hook fired; once the same text appears in the transcript the entry gets `matchedEntryId` and is hidden unless `includeMatched=1`.
+`{ ts, role, kind, tool, text, isError }`, read from disk.
 
-### Run archive: what is complete and what is not
-* **Long outgoing instructions:** above 40,000 UTF-8 bytes, connected MCP roles/agents receive an `agenthub_instruction_read` reference when one active handle advertises instruction-reading support and can read the whole batch. Otherwise delivery uses a short instruction containing a read-only `agenthub instruction read` command for the exact archived message IDs and session. Agents are told to read every chunk before acting. Queued messages stay in delivery order; nothing is truncated. The helper opens SQLite read-only (no migrations), supports Unicode-character `--offset` / `--limit`, fails explicitly if any message is missing, and creates no extra files. If an archive write is temporarily unavailable, the full inline text is retained; a Codex command-line size error falls back to the outbox. This requires local filesystem access to the hub archive. `AGENTHUB_COMMAND` selects an installed executable path; otherwise the command uses this checkout's public CLI entry from `package.json`. The reader does not start the hub or migrate the database. See [launchd setup](launchd.md).
-* **Hook messages: complete for what hooks report.** Every message the hub records (prompt, turn-final reply, tool call line, lifecycle event, hub delivery) is written to `state.db` the moment it is recorded, before the 40,000-character UI clip and before the 400-message in-memory window evicts anything. Text is stored in full; tool calls are stored as the one-line summary plus the hook's full tool input and response. The only bound is the hook request limit (64 MiB per hook event; a larger event is rejected with 400 and logged). A failed archive write is queued and retried (see Storage above), not dropped. Messages are kept when the session is forgotten and when the run is deleted (runs are soft-deleted), independent of the CLIs' own logs; nothing is pruned automatically.
-* **Transcript cache: best effort, flow-bound sessions only.** While a session is bound to a starting or running run the hub copies its transcript entries (text, thinking, tool calls and tool results, per the readers in `server/transport/transcript.mjs`) into the cache after each Stop (at once and 1.5 s, 5 s, 15 s later), at SessionEnd, and when the run ends (at once, 2 s and 10 s later). Each entry is attributed by its timestamp (capture time when it has none) to the run and role whose binding interval of that session contains it (`run_sessions`: bind, unbind, swap), else to the nearest interval within 2 s; entries written while the session was in no run are not cached. The cursor is per session and file, so a delayed pass of an ended run never files a later run's entries under it. A Stop-hook copy of a final message is hidden (`matchedEntryId`) once a transcript entry of the same session and run with the same text, written during that turn (after the session's previous Stop, at most 5 s after this one), appears; each transcript entry stands in for at most one Stop copy, so an identical reply in a later turn or run stays visible. Entries are stored in full (no per-entry cap; clipping is display-only — the UI shows 50,000 characters and links to `GET /api/runs/:id/transcript/:entryId`). Reading is incremental by byte cursor in 8 MiB passes, each its own transaction with its cursor (up to 64 passes per capture; the rest on the next capture). A single JSONL line longer than a pass is read whole up to 256 MiB; a longer line is not cached — an `event` entry records its offset and size and the cursor moves past it, so nothing stalls; only complete lines are read (a line still being written is read next time); duplicates are skipped by a hash of the line, so a file that is truncated, replaced (new inode) or whose first 4 KiB changed is re-read from the top without duplicating. Lost when: the CLI never writes the entry, the transcript path is unknown or moves to a file the hub was never told about, the hub is down for the whole window after a turn and the run ends, or the entry lands more than ~15 s after the last Stop of a run that then ends (the final 10 s pass is the last read). Codex writes each chat message twice (a `response_item` message and an `event_msg` user/agent message, one after the other); only that pair is collapsed — a text entry equal to the previous text entry from the other record type. Tool calls and results are never collapsed, and identical whole lines are stored once (dedup by line hash). Codex's rollout format is not a stable interface; unknown record types are ignored.
-* **Final output:** nonempty Stop-hook text is kept as a transcript cache copy (`source: "stop-hook"`) for bound sessions, even if the transcript never flushes it. An actually delivered terminal prompt also associates the next Stop reply with its ended run (`meta.runId`, `meta.completionPromptId`), so that reply receives the same archive and summary handling. This single-use association survives hub restarts. A fingerprint of the exact delivered payload (including batched instructions and archive references) recognizes a Codex `UserPromptSubmit` echo without treating it as a new task. A different prompt, session restart/end, interruption, another delivered instruction or binding to another active run prevents an unrelated reply from inheriting it. It does not retroactively reassign older archived messages. Empty/missing Stop text stays empty, is labelled **Reply unavailable**, and is never guessed from intermediate transcript commentary.
-* **Message labels:** the UI uses `source: "hub"` plus `meta.runId` and `meta.type` (`step`, `kickoff`, `final`) for automatic **Flow prompt / Flow handoff / Flow completion** labels. `meta.step` identifies the step; `meta.from` identifies the handoff sender, resolved against binding history for its role. `type: "manual"` and `from: "ui"` are coordinator messages. Launcher READY instructions persist `meta.launchPrompt: true`, `meta.runId` and `meta.role` and display as **Startup prompt**. Other hook user rows, including historical ones without that metadata, display as **Prompt**: hooks do not establish human authorship. Text containing `[agent-hub]` alone never determines provenance. Automatic flow originals use expandable two-line previews, including short completion instructions and unsummarized handoffs. Queued transports are persisted before delivery; `deliveredAt` is authoritative even in older records that retain an outbox transport. Cancelled/superseded instructions are not presented as injected. Delivery updates reach open views without incrementing unread counts. Full metadata and originals remain in the archive; compact labels do not replace them.
+| Field | Values |
+| --- | --- |
+| `role` | `user`, `assistant`, `tool`, `system` |
+| `kind` | `text`, `tool_use`, `tool_result`, `thinking`, `event`, `meta` |
 
-### Rolling session summaries and notifications
+### TranscriptCacheEntry
 
-Idle, waiting and ended sessions are not marked stale solely because of lifecycle notifications or status changes. A completed launched run is included in at most its first final summary; a later user prompt suppresses that old context immediately. `summary.completedRunId` records the consumed final context.
+A [TranscriptEntry](#transcriptentry)'s fields (with `entryRole` for its role), plus `id`, `sessionId`, `agent`, `runId`, `role`, `source`, `file`, `pos`, `capturedAt`, `chars` and `matchedEntryId?`.
 
-Session summaries refresh after a completed turn or `POST /api/sessions/:id/summarize`.
-Long-running working sessions also refresh in the background when new activity is newer than
-the summary: a 15-second scheduler selects one job at a time, with a two-minute minimum per
-session and the same backoff after failures. Idle, ended, helper and unchanged sessions are not
-polled for summaries. Input includes the recent conversation, up to twelve tool descriptions,
-up to four assistant progress texts from a bounded transcript tail, and the current flow task/step;
-thinking blocks are excluded. Tool attempts are not evidence that a check passed. Jobs for the
-same session are serialized so a final reply arriving during a refresh gets its own fresh summary, even when the older request fails. Working snapshots can resolve existing summary alerts but cannot raise new owner-attention alerts.
-After a restart, the bounded conversation window preserves prompts and replies alongside the
-latest forty entries, matching its live eviction policy. Evicted tools remain in the paginated
-archive; the visible entry counts include any archive pages loaded in the conversation.
-`summary.sourceAt` is the snapshot time; `ts` is completion time, and `liveStatus` is the status
-at the snapshot. The conversation displays the current session status separately and marks an
-older summary rather than presenting its inferred state as live status.
-
-Claude's `<task-notification>` wrappers are shown as compact **Agent notification** cards;
-Stop-hook feedback carrying an AgentHub delivery is labelled **Hook delivery**. Full raw text
-remains expandable and archived unchanged. These are presentation labels, not flow provenance:
-**Flow prompt/handoff/completion** labels require the hub's persisted delivery metadata.
-
-### Transcript entry (`/api/sessions/:id/transcript`, read from disk, both tools)
-```json
-{ "ts": "2026-10-21T21:01:15.000Z", "role": "user" | "assistant" | "tool" | "system", "kind": "text" | "tool_use" | "tool_result" | "thinking" | "event" | "meta", "tool": "Bash", "text": "…", "isError": false }
-```
+`source` is `transcript` or `stop-hook`. `pos` is the byte offset of the source line.
 
 ### Repo
-```json
-{ "root": "/Users/me/git/app", "name": "app", "defaultBranch": "main",
-  "worktrees": [ { "path": "/Users/me/git/app", "branch": "main", "head": "abc123", "isMain": true, "dirty": 3, "ahead": 1, "behind": 0, "sessions": ["claude:…"] } ],
-  "pr": { "number": 42, "title": "…", "url": "…", "state": "OPEN", "reviewDecision": "CHANGES_REQUESTED", "branch": "feat/x" } | null,
-  "recentCommits": [ { "hash": "abc123", "subject": "…", "when": "2 hours ago", "author": "…" } ],
-  "testCommand": "npm test" | null,      // auto-detected; flows use it when their testCommand param is empty
-  "refreshedAt": … }
-```
-
-### Flow (runbook definition) and Run
-```json
-{ "id": "implement-review", "name": "Implement → review loop", "description": "…", "builtin": true,
-  "roles": { "implementer": { "label": "Implementer", "hint": "the session that writes code" }, "reviewer": { "label": "Reviewer", "hint": "prefer the other tool" } },
-  "params": { "task": { "type": "text", "label": "Task", "required": false }, "testCommand": { "type": "text", "label": "Test command (shell check)", "default": "" }, "maxRounds": { "type": "number", "default": 5 }, "postToGithub": { "type": "boolean", "default": false } },
-  "steps": [ { "id": "implement", "role": "implementer", "label": "Implement", "prompt": "…{{params.task}}…", "next": "review" },
-             { "id": "review", "role": "reviewer", "label": "Review", "checks": ["tests"],
-               "route": { "verdict": [ { "pattern": "^\\s*APPROVED", "to": "finish" }, { "pattern": "CHANGES REQUESTED", "to": "fix" } ],
-                          "checks": { "any_fail": "fix", "all_pass": "finish" },
-                          "llm": { "question": "Did the reviewer approve?", "options": { "finish": "approved", "fix": "changes requested" } },
-                          "bySpeaker": { "a": "b-turn" },
-                          "default": "fix" },
-               "maxVisits": "{{params.maxRounds}}", "onExhausted": "exhausted" },
-             { "id": "fix", "role": "implementer", "label": "Fix", "next": "review" },
-             { "id": "finish", "role": "implementer", "label": "Finish", "terminal": true },
-             { "id": "exhausted", "role": "implementer", "label": "Needs a human", "terminal": true, "outcome": "failed" } ],
-  "checks": { "tests": { "type": "shell", "label": "Tests pass", "command": "{{params.testCommand|auto.testCommand}}", "cwd": "{{roles.implementer.cwd}}", "skipIfEmpty": true, "timeoutSec": 600 },
-              "verdict-present": { "type": "regex", "label": "Starts with a verdict", "pattern": "^(APPROVED|CHANGES REQUESTED)", "flags": "i" },
-              "actionable": { "type": "llm", "label": "Review is actionable", "prompt": "…{{message}}…" },
-              "clean": { "type": "git-clean", "label": "Tree is committed", "cwd": "{{roles.implementer.cwd}}" } },
-  "hold": true }
-```
-Route evaluation order on a turn-final message: `bySpeaker` (role of the speaker → step) → `field` (a value of this turn's validated artifact, `{ "path": "verdict", "map": { "approve": "finish", "changes_requested": "fix" } }`) → `verdict` (first matching regex, tested on the first 400 chars, case-insensitive by default) → `checks` (`any_fail` / `all_pass`, only when at least one check ran) → `llm` (the hub's model picks one of `options`) → `default` → `next`. If the chosen step is not terminal and the current step's `maxVisits` is reached, the run goes to `onExhausted` instead. A turn end that arrives while the run is entering a step (its prompt is still being handed over, e.g. `codex queue` delivered it but has not exited) is held back and routed as the answer to that step once the hand-over finishes, unless the run moved on meanwhile; a turn end while checks of another turn run is not routed (it cannot be an answer to a prompt not yet sent). A step's `role` may be `$partner` or `$speaker` (resolved against the session that triggered the transition); `listen: [roles…]` makes a step react to any of those roles' turn ends. Templates: `{{a.b}}`, `{{a|b}}` (first non-empty), `{{#if a.b}}…{{/if}}`; context: `params`, `roles.<role>.{agent,name,cwd,project,branch,testCommand}`, `auto.testCommand`, `message`, `checks` (formatted results), `run.{id,round,fromRound,exchanges}`, `step.{id,label}`, `flow.{id,name}`, `snapshot.{id,state,summary}` (the review snapshot of a step with `evidence: { role, exclude? }`; see Review evidence).
-
-For launched roles, `roles.<role>.cwd`, automatic check defaults, and the review source/diff workspace stay at the launch folder (including an assigned worktree). Shell subdirectories and canonical symlink aliases are accepted. Both paths are canonicalized the same way, physically like the shell's cwd: components resolve left to right through symlinks, `..` applies to the real parent (`link/..` is the link target's parent), and only a missing tail is kept as written, so a reported subfolder that does not exist (yet) under a symlinked parent (macOS `/var/folders/…` → `/private/var/folders/…`) still counts as inside, while a sibling sharing the name prefix or a symlink leading out does not. If an assisted desktop role reports a folder outside that tree, the run pauses at a `workspace` gate before step delivery or before processing that role’s Stop response. A valid reply from another role is retained, including checks in its own workspace; the all-role guard still holds the next delivery. Manual check retries reject any mismatch with 409 before creating an attempt. If the speaker drifts during a check round, commands not yet started are recorded as skipped with `workspaceMismatch: true`, not failed, and the turn pauses before routing. Correct the folder in the app and send a prompt there, then `POST /api/runs/:id/gate` with `{ action: "continue", since }`; a remaining mismatch returns 409. Retrying this pause does not spend another step visit. The gate stores only resume metadata; continuation rebuilds the full message and formatted check text from `run.lastMessage` and `run.lastChecks`, preserving the sender and source step. Manual advance cannot bypass the guard. Source/diff reads return 409 `workspace_mismatch` until corrected. `SessionSummary.launchWorkspace` exposes `{ runId, requested, reported, matches }` using the same canonical comparison as the guard. Roles bound to existing sessions without a launch record retain their session-directory behavior; explicit check `cwd` and recorded retry contexts still take precedence after workspace validation.
 
 ```json
-{ "id": "r1", "flowId": "implement-review", "flow": Flow, "status": "starting" | "running" | "paused" | "done" | "failed" | "stopped",
-  "bindings": { "implementer": "claude:…", "reviewer": "codex:…" }, "params": { "task": "…", "maxRounds": 5 },
-  "title": { "text": "Per-key token-bucket rate limiting", "source": "generated" | "manual" | "fallback", "rev": 2, "updatedAt": … | null,
-             "generation": { "status": "pending" | "done" | "error", "attempts": 1, "model": "openai-codex/gpt-5.6-luna", "inputKey": "…", "ts": …, "error": "…" } | undefined },   // see Run title
-  "launch": null | { "reviewer": { "provider": "codex-cli", "agent": "codex", "cwd": "/Users/me/git/app", "model": null, "sandbox": "workspace-write",
-                                   "hold": true, "state": "pending" | "launching" | "awaiting-user" | "registered" | "failed" | "cancelled",
-                                   "assisted": true | undefined, "token": "agenthub-launch:…" | undefined, "url": "codex://threads/new?…" | undefined,
-                                   "sessionId": "codex:…", "pid": 4242, "logFile": "~/.agenthub/spawned/run-r1-reviewer-….log", "command": "codex exec --json …",
-                                   "startedAt": …, "registeredAt": …, "readyAt": …, "exit": { "code": 0, "signal": null, "at": … } | null,
-                                   "killed": { "at": …, "why": "run startup failed" } | undefined, "error": "…" | null } },
-  "workspace": null | { "mode": "shared-worktree" | "role-worktrees", "root": "/Users/me/git/app", "repoName": "app", "base": "main", "baseCommit": "<40 hex>",
-                        "trees": [ { "roles": ["implementer", "reviewer"], "branch": "codex/implement-review-ab12", "path": "/Users/me/git/app/.worktrees/codex-implement-review-ab12",
-                                     "state": "planned" | "created" | "failed" | "not-created", "createdAt": …, "error": "…",
-                                     "residue": { "branch": true, "path": true, "registered": true } } ] },   // residue (failed trees): what git and the disk still hold, checked after the failure or a restart
-  "step": "review", "expecting": { "stepId": "review", "sessionId": "codex:…" }, "visits": { "review": 2, "fix": 1 },
-  "createdAt": …, "endedAt": null, "outcome": null | "approved" | "failed" | "stopped",
-  "history": [ { "ts": …, "step": "implement", "role": "implementer", "sessionId": "claude:…", "event": "started" | "message" | "checks" | "routed" | "delivered",
-                 "message": "turn-final text", "checks": [ { "id": "tests", "label": "Tests pass", "type": "shell", "pass": true, "detail": "…", "ms": 1200, "skipped": false,
-                                                              "attempt": "a7", "seq": 7, "round": 2, "context": { "cwd": "/real/path", "command": "npm test" }, "basis": …, "key": "[\"tests\",\"shell\",\"/real/path\",\"npm test\"]" } ],
-                 "retry": true,   // on a `checks` entry recorded by POST /retry-checks
-                 "route": { "to": "fix", "by": "verdict" | "checks" | "llm" | "default" | "exhausted", "reason": "…" }, "transport": "stop-hook" } ] }
-```
-
-### Structured artifacts (schema checks, `route.field`, `run.artifacts`)
-A check of type `schema` — `{ "type": "schema", "schema": "review.v1", "strict": false? }` — takes the final fenced ```` ```json ```` block of the turn-final message (fences are tracked, so a `sh` block before it cannot hide it; an untagged block counts, a block tagged with another language does not; the whole message counts when it is bare JSON). The final block decides: when it does not parse, or its closing fence is missing, the check fails with that reason and never substitutes an earlier block. It validates the block against `flows/schemas/<id>.json` (a JSON-schema subset: type, properties, required, items, enum, const, pattern, min/max; plus cross-field rules: a `changes_requested` review needs items, an `approve` cannot carry a blocker, plan `dependsOn` must name existing steps, a design decision must name an option) and, when valid, stores it on the run. With `strict: false` a message without a block is a skipped check (plain-text reviews keep working through the regex verdict); with the default a missing block fails the check, whose detail lists the problems one per line for the "fix the format" step (`{{checks}}`). When a schema check fails (a block was present but invalid, or missing in strict mode), the route skips `verdict` and `llm` for that turn: the format must be repaired before any regex or model can approve. A step's `maxVisits` limit does not block the destinations listed in its `progress` array (forward progress such as `implement`, and the format-repair step, which has its own limit), so an approval on the last permitted round still goes through. A repair step names the step it repairs in `budgetOf`: a corrected review is routed under that step's round budget, so a `changes_requested` fixed after the last permitted round goes to `onExhausted`, not into another cycle, while a corrected approval or a valid plan still proceeds.
-```json
-"artifacts": { "plan":   { "kind": "plan", "step": "plan", "role": "planner", "sessionId": "claude:…", "round": 1, "ts": …, "value": { "schema": "plan.v1", "title": "…", "goal": "…", "steps": [ { "id": "s1", "title": "…", "files": [ { "path": "…", "change": "…" } ], "details": "…", "verify": "…", "dependsOn": [] } ], "verification": ["…"], "risks": [], "openQuestions": [] } },
-               "design": null | { … "value": { "schema": "design.v1", … } },
-               "reviews": [ { "kind": "review", "step": "plan-review", "role": "reviewer", "round": 1, "ts": …, "subject": "plan" | "code" | "design", "verdict": "approve" | "changes_requested" | "blocked", "items": 2,
-                              "value": { "schema": "review.v1", "subject": "plan", "verdict": "changes_requested", "summary": "…", "items": [ { "id": "r1", "severity": "blocker" | "major" | "minor" | "nit", "kind": "bug" | "missing-test" | "design" | "security" | "performance" | "correctness" | "clarity" | "scope" | "question" | "other", "file": "src/x.js" | null, "lines": [10, 12] | null, "step": "s2" | null, "title": "…", "detail": "…", "suggestion": "…" | null } ], "notes": null } } ] },
-"lastArtifact": { "kind": "review", "step": "plan-review", "value": { … } }   // this turn's validated artifact, what route.field reads
-```
-A parameter with `"type": "select"` has a non-empty `options` array of strings or `{ "value": "…", "label": "…" }` entries and an optional `default`. The start form renders a select, and run creation rejects values outside that list (400). The run keeps its flow/parameter snapshot. `humanReview` is `off` / `findings` / `all` in `implement-review` and `design-review`; `plan-implement-review` additionally offers `plan-findings` / `plan-all`, restricting pauses to plan reviews. New runs default to `off`.
-
-A step with `"gate": true` or `"gate": { "param": "humanReview", "values": ["findings", "all"] }` pauses the run after a valid structured review when the gate is on (the param equals one of the values, or is truthy when no values are given). A mode ending in `findings` pauses only for a non-`approve` verdict or a non-empty items array. A plain-text response without a structured review has no review gate. `status` becomes `paused`, `expecting` is `null`, nothing is delivered, and `run.gate` holds the editable copy:
-```json
-"gate": { "step": "review", "sessionId": "codex:…", "role": "reviewer", "since": …, "route": { "to": "fix", "by": "field", "reason": "…" },
-          "message": "the reviewer's turn-final text", "checksText": "…", "original": { review.v1 as sent }, "review": { review.v1, the copy to edit } }
-```
-`POST /api/runs/:id/gate` with `{ "action": "pass" | "approve" | "return", "review": { …edited review.v1; an item with "dropped": true is removed… }, "note": "…" }` resumes it: `pass` validates the edited review (schema + cross-field rules), appends `Owner note: …` to its `notes`, replaces the stored review (the original is kept as `original`, the differences as `edits: { removed, changed, added }`, `editedBy: "owner"`) and routes on its verdict through the step's `route.field.map`; `approve` does the same with the verdict set to `approve`; `return` delivers the note to the reviewer and waits for a new review at the same step (no new visit). 409 when the run is not paused, 400 for an invalid edit or action. History gets `paused`, `resumed` (or `returned`) and a `routed` entry with `by: "owner"`. `stop` and `advance` work on a paused run (an unknown advance target is refused without touching the pause); a paused run raises no stall alert but keeps its bindings (its sessions cannot be bound to another run), keeps launched roles held, survives a hub restart, and `pass`/`approve` are routed exactly as the reviewer's turn would be (field map, visit and round limits included), so the owner can amend a review but not skip a limit.
-
-Gate requests may include `since` (the pause timestamp); a mismatch returns 409 without changing the run. Item audit counts compare field values, independent of JSON key order.
-
-The review workspace keeps the owner's draft (summary, note, item decisions and edits, viewed files, the selected finding) on the hub under the pause's `since` (see Review workspace: drafts), so live updates, a reload and other tabs keep it; a new pause starts a fresh one. Dropped items remain visible and reversible until submission. Open editors, filters, folds and revealed context are tab-local. Plan/design reviews show no code workspace; runs without a role whose workspace the review is about show an explanation and make no context requests.
-
-### Review workspace (`ui/views/review-workspace.js`, `GET`/`PUT /api/runs/:id/review-draft`)
-The code a review talks about, shown beside its findings at a review pause and reopenable for a finished review. Two sources, chosen explicitly: the **Reviewed revision** (the snapshot the reviewer was given; the default whenever one exists, immutable) and the **Live workspace** (the hub's `/diff` and `/code` readers, read once and again only on *Refresh*, labelled with its folder, branch and read time and as not the reviewed code). A review without a snapshot (a step without `evidence`, a failed capture, a run from before snapshots) offers the live workspace only, with "historical source unavailable" on a finished review.
-* **Layout.** A file rail (folder tree with single-child folders folded into one label, or a flat list; a fuzzy filename filter; per file its status letter, added/removed counts, a count of the findings on it and a viewed mark; resizable with its grip, hideable) beside a pane of file sections. Each section folds; a change of more than 20 files starts with its first 10 open (*Expand all* opens the rest). A section's patch is read from the hub by page (800 lines a request, *Load the next … lines* for more): the first ten files (every file of a change of at most 20) and the selected file at once, the others only once their section is open and scrolled into view, so a large change costs what is looked at. Unified or side-by-side rows with line numbers on both sides and syntax colouring (`ui/lib/highlight.js`, a line scanner whose output is always escaped); *Fold whitespace* shows changes that differ only in whitespace (any whitespace, like `git diff -w`; a line-ending-only change counts too) as unchanged lines; the unchanged lines between hunks expand in steps of 20 (or all when at most 240), read from the file as reviewed (the lines after the last hunk once the whole patch is loaded, since only then is the last hunk known; a read the hub cut at its 100,000-character bound says which lines are missing); binary files, excluded or oversized files, renames and mode changes without content changes, a type change (shown as one section), a missing final newline, and files the snapshot left out each say what they are. The live view reads the hub's `/diff` as it is: renames show as a deletion and an addition, and the whole diff is capped at 200,000 bytes. A narrow workspace (its own width, not only the window's) stacks the rail above the pane, and side-by-side cells wrap rather than overflow; nothing is only reachable by a tiny target. A read that fails for a passing reason (the hub unreachable, a 5xx) is tried again by itself a few times with growing pauses; a refusal stays, with *Retry*, until asked again. Caches are bounded: the oldest snapshots, patches and context reads are dropped first.
-* **Findings.** A finding's `lines` name the file as reviewed: the new side of the diff (a deleted file's old side). It is pinned on its first such line in the pane and every line in its range is marked; *Inspect*, the pin, or `]` / `[` select it and scroll to it, loading further patch pages when the line is on one, and revealing the unchanged context around a line no hunk shows; a finding whose file the snapshot does not hold says so (the reviewed revision holds changed files only; in the live view *Read the file from the live workspace* shows the lines around it through `/code`, marked as not part of the change), one without a location says so, one on a binary, untracked or left-out file lands on that file's section, and a filter that hides the file is cleared. Severity chips and a kept/dropped filter narrow the list (pins follow the filters); the position reads "2 of 5".
-* **Keyboard** (outside inputs, while a workspace is on the page; with two workspaces, the one that has focus, else the pause's): `j` / `k` files (focus moves to the file's fold button), `n` / `p` hunks, `]` / `[` findings from inside the workspace or the findings column (focus moves to the finding's card; elsewhere on the page `[` stays the shell's rail toggle), `v` viewed, `x` fold, `u` unified / split, `w` whitespace, `t` tree / list, `/` the filter (Escape leaves it), `?` the list of shortcuts; arrow keys on the rail's grip resize it. Buttons keep focus; *Inspect* on a narrow window moves focus to the pane.
-* **Drafts.** What the owner types at a pause — the summary, the note, each item's keep/drop decision and edits, owner-added items, which files are viewed, the selected finding — is saved on the hub (debounced) under the pause's revision: `GET /api/runs/:id/review-draft?key=gate:<since>` → `{ key, rev, data, client, updatedAt }` (`rev` 0 and `data` null before a first save); `PUT /api/runs/:id/review-draft` `{ key, rev, data, client? }` → `{ key, rev, updatedAt, repeated?: true }`, where `rev` is the revision the save is based on: a stale one is 409 `draft_conflict` with `current`, never a silent overwrite, except the same save again (same client, same content, one revision behind: an answer lost on the way back), which gets the revision it already made (400 `invalid_key` / `invalid_rev` / `invalid_data` / `invalid_client`; 413 `too_large` over 3 MiB of JSON, which a draft of the largest review stays under; 404 for an unknown or deleted run; owner only, like every write of the owner's). A reload or another tab loads the stored copy; a copy typed before the stored one arrived, a save that lost the race to another tab, or a decision attempted after another tab saved (the decision checks the hub's revision first) shows **This review was edited elsewhere** with *Use theirs* / *Keep mine*; *Use theirs* replaces the item set, so an item added only in the losing tab is gone with it. No decision (Pass / Approve / Return) goes out while a conflict stands or while the stored copy is still loading or could not be loaded: the buttons wait for the load, the decision flushes the pending save and only then serializes the review from the draft, so what another tab saved is what goes out; a save that fails at that point is said in a toast and the decision goes out carrying the draft itself. A save that fails for a passing reason is retried with growing pauses (a refusal, such as too large, waits for *Retry*). A finished review's viewed marks merge on a stale save instead of conflicting. The draft's key is the pause (`gate.since`), so a new pause never applies an older draft, and the gate request still carries `since` (409 when the pause changed). Pass / Approve / Return flush a pending save first; the draft stays as history (drafts are never deleted, a deleted run's included: `state.db` keeps them). A finished review's viewed marks persist under `review:<artifactId>` (a review recorded without a revision keeps them in the tab only). Rail width, layout, tree/list and whitespace folding are browser preferences, not drafts.
-* **Finished reviews.** The Artifacts section of a run offers *Open review* for each recorded review: its snapshot (the recorded review carries `snapshotId` and `evidenceState`), the review's findings read-only, the same workspace; an *evidence* gate offers the snapshot with the changed paths as links (a path the snapshot does not hold says so). An opened review shows its own snapshot only: one recorded without a snapshot shows the live folder with "historical source unavailable" even beside a pause that has one, and never borrows the pause's. The two workspaces on one page keep their own anchors, folds and viewed marks (the parsed patches are shared, the markup is not). The live workspace is still available there when the folder exists, and reports its own errors (`workspace_gone`, `workspace_mismatch`) when it does not.
-
-### Review source and working-tree diff
-
-`GET /api/runs/:id/code?path=src/a.js&from=10&to=12&context=8&role=implementer` and `GET /api/runs/:id/diff?role=implementer` read the selected role's **current** known workspace, never a fallback role or the parent repository; the review workspace uses them as its *Live workspace* only, never as the reviewed evidence (see Review workspace). `role` defaults to `implementer`; it must exist in the run's frozen flow. A bound session's cwd is used, or its matching launch cwd when the session is gone; an unbound launch uses its own cwd. Optional `sessionId` and `cwd` guards reject a changed binding/workspace with 409. They are read-only views, not historical review snapshots or comparisons to a base branch. Both require the usual hub authentication.
-
-Success metadata is `{ role, sessionId, cwd, repo, branch }` (canonical workspace `cwd`: the real path the hub read, e.g. `/private/var/folders/…` for a session in `/var/folders/…`; the `cwd` query accepts either spelling; `branch` is `HEAD` when detached and null outside Git). Source adds `{ path, from, to, start, end, total, lines: [{ n, text, hit }], truncated }`. Paths are workspace-relative, including in a repository subdirectory. Code-review prompts and the review.v1 blueprint use this same contract: `/repo/packages/api/src/a.js` is `src/a.js` for workspace `/repo/packages/api`. Plan/design findings keep `file`/`lines` null and use `step` for their location. Absolute paths, `..` components, directories and symlinks outside the workspace are refused. Untracked text files can be excerpted. Binary (NUL-containing) files return 415; files over 2,000,000 bytes return 413. Ranges must be positive safe integers, `to >= from`, with `context` an integer from 0 to 60 (default 8). `from` beyond EOF returns 416. At most 240 lines and 100,000 text characters are returned; `truncated` also flags a requested end beyond EOF or a clipped long line. `total` counts newline-separated segments, including the trailing empty segment after a final newline.
-
-Diff adds `{ base: "HEAD" | "unborn", coverage, diff, stat, files, untracked, truncated, statTruncated, filesTruncated, untrackedTruncated }`. With HEAD, `diff` is the combined staged + unstaged result against HEAD; on an unborn branch it concatenates the staged patch and the unstaged patch (stat covers the staged patch). Changes are scoped to the workspace and rendered with paths relative to it; rename detection and external diff/textconv commands are disabled. Binary changes appear as Git's binary-file notices. `files` lists tracked changes (the deduplicated union of staged and unstaged names on an unborn branch, including intent-to-add entries), `untracked` separately lists non-ignored untracked paths for source browsing; untracked content is not in the patch. Ignored files are excluded from these lists. Patch output is bounded at 200,000 bytes, stat at 20,000 bytes, and each NUL-delimited file list at 64,000 bytes (incomplete final entries omitted); the merged unborn `files` list uses that same 64,000-byte budget including NUL separators, with `filesTruncated` set if either input or the union is clipped. Git has a 30-second command timeout; failures return errors, never empty success. Outside a Git repository, diff returns `{ ...metadata, repo: false, diff: "", stat: "", files: [], untracked: [], truncated: false }`; source reading remains available. Empty `diff` with `repo: true` means no tracked changes, not necessarily no untracked files.
-
-Diff accepts an optional workspace-relative `path` and echoes it in the response. It limits
-the patch, statistics and file lists to that literal filename, so brackets and other Git
-pathspec characters cannot select other files. Traversal, directories and symlink escapes
-are rejected; deleted files remain reviewable. Omitting `path` keeps the whole-workspace
-view, which is what the review workspace's live view reads (one request, refreshed by hand,
-every changed file as a section); `path` serves narrower readers.
-
-Errors use `{ role, sessionId, cwd, code, error }`: 400 `invalid_role` / `invalid_path` / `outside_workspace` / `not_file` / `invalid_range`; 404 `no_workspace` / `workspace_gone` / `missing_file`; 409 `workspace_changed` / `workspace_mismatch` / `file_changed`; 413 `too_large`; 415 `binary_file`; 416 `range_outside_file`; 500 for filesystem/Git failures (`context_error` or the filesystem error code). An unknown run returns 404 `{ error: "unknown run" }`. The UI displays these errors as errors, including scope/provenance failures.
-
-### Check state (`run.checkState`, `POST /api/runs/:id/retry-checks`, `POST /api/runs/:id/waive-check`)
-The history keeps every check attempt exactly as it was recorded (capped with the history at 500 entries). `run.checkState` is the current status derived from those attempts and stored with the run, so the cap can neither bring back a resolved failure nor drop an unresolved one (`server/flows/checks.mjs`, shared with the UI):
-```json
-"checkState": { "v": 1, "seq": 9, "inferred": { "at": …, "from": "history" }?,   // inferred: a run recorded before check state existed, rebuilt once from its history and frozen flow snapshot
-  "items": { "<key>": { "key": "[\"tests\",\"shell\",\"/real/path\",\"npm test\"]", "id": "tests", "label": "Tests pass", "type": "shell", "context": { "cwd": "/real/path", "command": "npm test" }, "seq": 9,
-                        "last": { "attempt": "a9", "step": "fix", "ts": …, "verdict": "pass" | "fail" | "skipped", "retry": false },
-                        "open": null | { "attempt": "a4", "step": "implement", "ts": …, "sessionId": "claude:…", "round": 1, "detail": "…", "retry": false },
-                        "closed": [ { "attempt": "a4", "step": "implement", "ts": …, "detail": "…", "resolution": { "by": "pass" | "accepted" | "waiver" | "superseded", "attempt": "a9" | null, "step": "fix", "ts": …, "reason": "…" (waiver), "retry": false } } ] } } }   // last 50 per item
-```
-* **Artifacts and interruptions.** A schema check that passed records the revision it validated (`artifact`); for a turn completed through the API it judges the published revision, not the message (see Step execution). A command check that was running when the hub restarted is recorded as `skipped` with `interrupted: true` (result unknown, nothing re-run on its own); a check round's entry carries the `execution` it belongs to.
-* **What a result verified.** Every result carries `verifies`: `"workspace"` for a `shell` or `git-clean` check (the command ran in its folder on the files as they were at that moment) or `"message"` for a `regex`, `llm` or `schema` check (it judged the recorded turn). A command check records its context (folder and command), its result and output, and its duration (`ms`); the round's entry carries its time. The hub does not inspect or monitor the repository around a check: the only Git command a check runs is a `git-clean` check's own `git status --porcelain` (or whatever a `shell` command runs itself), and a `shell` result is judged by its exit code alone (a `git-clean` result by that status output), even if the command (or anything else) changes files while it runs. A `provenance` field stored on results by an earlier version is ignored. A retry **runs a command check again on the code as it is now** and **re-validates a message check on the recorded turn**; either way it is a new attempt, and no earlier attempt is relabelled.
-* **The Checks tab** of the run page shows what needs you now (unresolved failures with Retry and Waive, a retry in progress) and the history of every recorded round, collapsed to one line each (step, round, what a retry verified, counts, time); expanded, each result shows its evidence, what it verified (folder and duration) and, for a command check, the advanced action **Run again on current code**. Passed and superseded results offer no Retry. A format (`schema`) failure offers no Retry either: a corrected block from the role resolves it, and validating the same message again cannot. Steps with checks that were never visited are hidden until **Show unvisited steps**. On a finished run the history is read-only: a new verification records a new attempt and never reopens the run or changes its outcome.
-* **Identity.** A result belongs to the item of its check id and where it ran: a `shell` check's resolved working directory (real path) and rendered command, a `git-clean` check's directory, and for `regex` / `llm` / `schema` checks the role whose message it read. So the same check on `implement` and `fix` in the same tree is one item; another check id, another tree or another role is a different item. The key is a JSON tuple (`["tests","shell",cwd,command]`), so no character in a path or command can make two contexts collide.
-* **Rules.** A FAIL opens the item's failure (a newer FAIL supersedes an older open one). A later PASS of the same item resolves it. SKIPPED (or no verdict) changes nothing. The one exception is an optional schema check (`type: "schema"`, `strict: false`) that found no block: it judged the plain-text answer acceptable, so it resolves an earlier failure of the same role with its own resolution `by: "accepted"` (never reported as a pass); a plain-text verdict on the format-repair step can still end the run. A run's check rounds never overlap: the checks of a turn wait for a retry in progress (and a retry for the turn's checks), each round recorded before the next starts, so an approval sent during a retry is routed on the retry's result. Every attempt also takes a sequence number and a `basis` (when its evidence was produced: the message a message check read, the start of a command check); a result older than what its item already judged is recorded in the history but does not change the state (`stale`), so re-running an older message never clears the failure of a newer one.
-* **Legacy runs.** A run recorded before check state existed is rebuilt once from its history using historical evidence only: the command in a result's detail (`$ <command>` up to its `exit` line; the frozen definition rendered with the run's parameters when the detail starts with exactly that, which recovers multi-line commands; any other multi-line command is unverified), the frozen cwd template with each role it names filled by the launch folder (or worktree) of the session that held that role for the whole time the check ran (from `run_sessions`, so swaps count; a role that changed hands during the check gives an unverified context), and the role recorded with the turn's `message` / `entered` entry, never a session's present folder or present binding. `context.inferred` says which (`detail`, `launch`, `template`, `history`). What cannot be recovered (e.g. a bound session's folder) is `context.unverified`: an identity of its own that no later result, a retry included, can resolve; only a waiver does.
-* **Unresolved failures** are the items with `open` set; finished runs keep theirs. They drive the run's warning, the Flow tab badge and the failed-check alerts.
-* **Alerts.** A failed attempt raises one warn alert with `key: "check:<runId>:<attempt>"` and `check: { key, checkId, attempt, step }`. When that failure is resolved the alert gets `resolved: { by, step, attempt, reason?, checkId, failedAttempt, at }`; it is not deleted and its `acked` flag is not touched. Alerts raised before attempt ids existed (`check:<runId>:<step>:<checkId>:<visit>`) are matched by run, step and check id once no failure of that check at that step is open. The hub reconciles this at startup (missing states are inferred, alerts of failures that are over are resolved) and `GET` of a run infers a missing state on demand.
-* **Check gate.** Entering a terminal step whose `outcome` is not `failed`, `changes-requested` or `stopped` (an approval, `done`) while any failure is unresolved does not end the run: it pauses with `status: "paused"`, `expecting: null`, nothing delivered, bindings and launched holds kept (like a review gate, also across a restart), a `paused` history entry with `kind: "checks"`, a warn alert, and
-  `"gate": { "kind": "checks", "step": "review", "to": "finish", "since": …, "sessionId": "codex:…", "role": "reviewer", "message": "…", "checksText": "…", "blockers": ["a4"] }`.
-  This applies to routed approvals, to an owner's `approve` at a review gate, to `advance` onto such a step (decided before anything is released: holds and bindings stay; advancing again while held only changes `to`; refused with 409 while a check round of the run is running or queued, or a turn is being routed, since its result is not known yet; `continue` likewise) and to a turn that ends the run without a route (outcome `done`; the gate has `to: null` and `continue` then ends the run as `done`). `POST /api/runs/:id/gate` `{ "action": "continue" }` enters `to` once nothing is unresolved (409 listing what is still open; review actions are refused with 400). Continuing, advancing or stopping resolves the gate alert. Runs that ended before this existed are never reopened.
-* `POST /api/runs/:id/retry-checks` `{ step?, checkId? }` → `{ checks: [results], effects: [{ id, attempt, effect: "resolved" | "stale" | "failed" | "skipped" | "passed" | "unmatched", by?, failedAttempt? }], open: [unresolved failures] }` (`effects` says what each result did to the check state: `by` is `pass` or `accepted`; `unmatched` = it passed but a failure of that check at that step is still open under another identity, e.g. an unverified legacy one) — re-runs the checks of `step` (default: the current step of an active run; required for a finished one), or only `checkId`, against that step's last recorded turn (`run.stepMessages[step]`: the whole turn up to 1,000,000 characters with its length in `chars`; else its last `message` in the history, clipped at 20,000). Message checks run only on a complete copy: 409 when none is recorded or only a clipped one is and that step's session folder (the launch folder when the session is gone). A shell / git-clean check with an unresolved failure from that step runs again in that failure's directory with its command, so a pass resolves it. Before anything runs, a missing directory is a 409 (no attempt recorded). The result is a new `checks` history entry with `retry: true` and is applied like any attempt; the run is never routed, reopened or resumed, no session is prompted, and only a retry of the current step of an unchanged running run updates `lastChecks`. Works on running, paused, done, failed and stopped runs. A retry runs after a turn's check round in progress (rounds never overlap) but does not wait for the turn's routing; whichever way they arrive, a successful end (a terminal step, or a turn without a route) that is being entered while a retry runs waits for it and then decides on the result, so a retry asked for before the run ended always counts. A retry asked for while a successful end is being entered (its final prompt being delivered) is refused with 409. A stop while that final prompt is being delivered stands: the run is not marked done afterwards. One retry per run at a time (409); while it runs, `advance`, `gate` and `waive-check` answer 409; a stop is allowed and a deleted run drops the result. A turn routed meanwhile is ordered by the sequence rule above.
-* `POST /api/runs/:id/waive-check` `{ attempt, reason }` → `{ waived, open }` — accepts exactly that unresolved failed attempt: `reason` (non-empty) is stored in the item's resolution, a `check-waived` history entry (`checkId`, `attempt`, `note`) and the alert's `resolved`. 400 without a reason, 409 when the attempt is not an unresolved failure (already resolved, superseded or unknown). A later failure of the same check is a new attempt and blocks again. A waiver does not continue a check gate; `gate` `continue` does.
-
-### Artifact revision (`POST /api/artifacts`, `GET /api/artifacts/:id`, `run.artifacts[*].revisionId`)
-Every validated plan, review or design is stored as an immutable revision in `artifact_revisions` (migration 5, `server/flows/artifacts.mjs`) and addressed by its id; `run.artifacts.plan` / `.design` / `.reviews[]` carry `revisionId`, `hash`, `bytes` and `executionId` beside the value, `run.lastArtifact.revisionId` names this turn's, and the history's `artifact` event names it too (`artifact`). A revision is never updated: an owner amendment at a review gate, a resent plan or a re-review is a new revision with `parentId`, so the original and every decision about it stay readable. Nothing about a revision depends on a mutable "latest".
-```json
-{ "id": "a1f2e3d4c5b6", "runId": "…", "executionId": "x…" | null, "step": "plan-review", "role": "reviewer" | null, "sessionId": "codex:…" | null,
-  "kind": "plan" | "review" | "design", "schema": "plan.v1", "hash": "<sha256 of the canonical JSON>", "bytes": 912, "summary": "changes_requested with 2 item(s)",
-  "parentId": "a…" | null, "source": "message" | "api" | "owner" | "legacy", "messageId": 1234 | null, "createdAt": …,
-  "audit"?: { "action": "pass" | "approve", "by": "owner", "note": "…" | null, "edits": { "removed", "changed", "added" }, "items": { "r1": "kept" | "changed" | "dropped" | "added" }, "verdict": { "from", "to" } }   // an owner's revision
-  "content": { … the artifact … } }   // GET /api/artifacts/:id; omitted with ?content=0 and in listings
-```
-* `source`: `message` = extracted from the turn-final message by a schema check (`messageId` is the archived message, its provenance); `api` = published through `POST /api/artifacts`; `owner` = the owner's amended review (`audit`); `legacy` = imported at startup from a run recorded before revisions existed (`executionId` null, `audit.provenance` names the step, round and time of the run's record; the id is deterministic, so every start imports the same ids once).
-* Content is canonical JSON (keys sorted at every level), hashed with SHA-256, stored whole: a document over 2 MiB of canonical JSON is refused with 413 (`code: "too_large"`, `bytes`, `limit`), never clipped; Unicode is kept as sent.
-* `POST /api/artifacts` `{ runId, executionId, role, sessionId?, schema, content, parentId?, idempotencyKey? }` → 201 `{ artifact }` — publish for the run's current execution (`GET /api/runs/:id/context?role=…` names it). Verified before anything is stored: the execution exists (404), belongs to `role` (403 `wrong_role`), is open and what the run waits on (409 `stale_execution`, with `current`), its session still holds the role (409 `role_reassigned`; 403 `wrong_session` when `sessionId` is another session); the content follows `schema` (400 `unknown_schema`; 400 `invalid` with `problems: [{ path, message }]`: schema and cross-field rules, the same as a schema check); `parentId` must be a revision of the same run and kind. With `idempotencyKey` (≤ 128 chars) the same key and content again returns the stored revision; the same key with other content is 409 `key_reused` (with `artifact`). Publishing never advances the flow.
-* `GET /api/artifacts/:id` → the revision with `content` (`?content=0`: metadata only; `?download=1`: the content as an attachment); 404 `unknown_artifact`.
-* `GET /api/artifacts/:id/findings?after=<itemId>&limit=50` → `{ artifact: { id, kind, schema, hash }, total, items: [compact], hasMore, next }` — a page of a review's items (`{ id, severity, kind, title, file, lines, step }`) or a plan's steps (`{ id, title, dependsOn, files }`), in document order, at most 200 per page; `next` is the id to pass as `after` (400 `unknown_item` for an id not in the document; 400 `not_itemised` for a design). `GET /api/artifacts/:id/findings/:itemId` → `{ artifact, item }`, the complete finding or step (404 `unknown_item`).
-* `GET /api/runs/:id/artifacts` → `{ items: [revision metadata, oldest first] }`.
-
-### Step execution (`run.execution`, `GET /api/runs/:id/executions`, `POST /api/runs/:id/executions/:xid/complete`, `GET /api/runs/:id/context`)
-Every visit of a step that waits for an answer has an identity of its own: a row in `step_executions` opened when the step is entered, for the role and session it was entered for. A format repair, a review returned by the owner and a role swap open executions of their own (`kind`), so a step name and a time never stand in for one. `run.execution` is the current one; the rows have the rest.
-```json
-"execution": { "id": "x1a2b3c4d5", "step": "review", "role": "reviewer", "sessionId": "codex:…", "round": 2, "kind": "visit" | "repair" | "returned" | "reassigned", "parentId": "x…" | null,
-               "state": "open" | "completed" | "superseded" | "reassigned" | "cancelled", "startedAt": …, "completedAt"?: …, "by"?: "message" | "api", "artifactId"?: "a…" | null, "effects"?: "pending" | "checked" | "routed" | "done" | "dropped" | "failed" }
-```
-`GET /api/runs/:id/executions/:xid` (and the `items` of `GET /api/runs/:id/executions`, oldest first) add `generation` (the engine generation it was opened in), `endedAt`, `note` (why it ended without an answer) and, once answered, `completion: { by, at, requestId, sessionId, role, summary, artifactId, messageId, turn: { seq, id } | null, chars }` and `effects: { state, since, checksStartedAt?, checksAt?, route?, routedAt?, outcome?, at?, why? }`.
-* **Completion.** An execution is completed exactly once: by the turn-final message of a session the step listens to (`by: "message"`, `messageId` = the archived message), or through the API (`by: "api"`). The receipt and the run's record of the turn (history `message` entry with `execution`, and `via: "api"` / `artifact` for an API completion; `run.stepMessages[step]` with `execution` and `artifactId`) are committed in one transaction before any effect runs.
-* **Effects** are the checks, then the routing (a review pause, a check gate, the next step or the end), recorded on the execution as stages (`pending` → `checked` → `routed` → `done`; `dropped` when the run changed meanwhile, e.g. it was stopped or advanced, with `why`). Each stage is committed in one transaction with the run and every changed session: a review pause or check gate lands with the stage that records it, and a step prompt queued in a session's outbox is written with the `delivered` entry that says so (not left to the debounced flush), so a hub that dies right after is restarted with the instruction still queued. After a hub restart the effects of a completion that did not reach `done` are resumed at the last recorded stage (a `resumed` history entry with `kind: "effects"`): message checks are run again (they read the recorded turn), a command check that was running when the hub stopped is recorded as `skipped` with `interrupted: true` and its result unknown (never run again on its own; the Checks tab offers "Run again on current code"), a route already recorded is not decided twice, and a next step already entered is not entered again. So a crash cannot route a turn twice or lose it.
-* `POST /api/runs/:id/executions/:xid/complete` `{ requestId, role, sessionId?, artifactId?, summary? }` → `{ receipt, repeated?: true }` — complete the run's current execution through the API (what `agenthub_step_complete` will call). Verified before anything changes: `requestId` (≤ 128 chars) identifies the request (400 `request_id`); the execution is the one the run waits on and still open (409 `stale_execution` with `current`; 409 `already_completed` with the `receipt` of the other request); `role` is the execution's (403 `wrong_role`) and still bound to the execution's session (409 `role_reassigned`; 403 `wrong_session`); `artifactId` names a revision published for this execution (404 `unknown_artifact`, 409 `artifact_mismatch`) whose schema the step's schema check expects (400 `schema_mismatch`); `summary` (≤ 20000 chars) or an artifact is given (400 `empty`); no turn of the run is being routed (409 `busy`). The receipt — `{ executionId, runId, step, role, state, completion, effects: { state } }` — is answered once committed, before the effects run; the same `requestId` again returns the same receipt (`repeated: true`) whatever happened since. A completion whose write fails (503 `not_recorded`, e.g. the database was locked) leaves the execution open and nothing recorded in memory either: repeating the request completes it then. The step's schema checks then judge the published revision, never the summary: a strict schema step completed without an artifact fails its check and goes to the format step as a message without a block would; `{{message}}` of the next prompt is the summary (or a line naming the artifact).
-* **A late Stop.** The provider turn in which a session completed an execution through the API is recorded on the receipt (`turn`, from the session's prompt counter and the hook's `turn_id` when the provider sends one) and on the run (`apiTurns[sessionId]`, with the count of instructions the hub had handed that session by then). A Stop that belongs to that turn — by `turn_id` when both sides have one, else by the prompt counter — is that execution's own lifecycle observation, not the answer to the step the run moved to, when it arrives before the hub handed the session a new instruction within that turn, or when it repeats a Stop of that turn already handled (same text; a provider event delivered again outside the hub's 3 s deduplication). An instruction handed over inside the turn (the Stop hook's blocking feedback, a held hook, the mailbox, the Codex queue) keeps the turn going, and the Stop that follows is a genuine answer; an instruction handed over at a later prompt says nothing about the old turn's Stop. Ignored Stops are archived like any message.
-* **Ends.** An execution ends without an answer as `superseded` (a new visit of the same step, e.g. after a workspace pause), `reassigned` (a swap: the open execution closes and a new one opens for the role's new session, `kind: "reassigned"`, `parentId` the old one; the old one can no longer be completed) or `cancelled` (stop, failure, `advance`, the run moving to a terminal step), with `note`. The owner returning a review opens a `returned` execution for the same step (`parentId` the completed one); a review gate records `gate.executionId` and `gate.artifactId`.
-* `GET /api/runs/:id/context?role=<role>` → `{ run: { id, flowId, status, step, expecting }, role, sessionId, execution: { id, step, label, round, kind, startedAt, expects: [{ schema, strict }] } | null, inputs: { plan, design, review: { id, kind, hash, summary, step, round } | null } }` — what a role needs to act: its current execution (null when the run waits on another role) with the schema its step expects, and exact references to the run's latest artifacts. Prompt templates have the same: `{{execution.id}}`, `{{artifacts.planId}}`, `{{artifacts.designId}}`, `{{artifacts.reviewId}}`, `{{artifactId}}` (this turn's).
-* A run recorded before executions existed gets an execution for the step it waits on at startup; its finished visits have none.
-
-### Review evidence (`run.workspaces`, `step.evidence`, `GET /api/snapshots/:id`, `GET /api/runs/:id/snapshots`, the `evidence` gate)
-A code review is checked against the code it was given, not against whatever the workspace holds when someone looks later (`server/flows/evidence/snapshots.mjs`, `server/flows/evidence/blobs.mjs`; migration 7).
-* **Baselines.** Every workspace a role works in gets a record in `run.workspaces` the first time the run hands that role an instruction there (a bound session's folder, a launched role's folder or planned worktree), keyed by an id and holding the canonical `path`, `kind` (`git` | `files` | `unknown`), `repo` (`{ root, prefix, main, objectFormat }` inside a checkout: a workspace may be a subdirectory, and worktrees name their main root), `base`, `head` (HEAD when the run first saw it), `initial` (the changes already there: `{ dirty, entries: [{ xy, path, oldPath? }], truncated }`, workspace-relative, kept apart so they are never attributed to the run; snapshot entries whose path was in it carry `preexisting: true`), `error` and `members` (`[{ role, sessionId, from, to }]`: who worked there when; a swap or a session that moves folders ends one membership and starts another, and the run's end closes them all). `base` is `{ kind, commit, ref, source, at }`: `kind` `commit` (`source` `worktree-plan` for a tree the run created, at the plan's commit; `explicit` for `POST /api/runs` `workspace: { mode: "folder", base: "<ref>" }`, resolved once per workspace; `head-at-start` otherwise, HEAD when the role started), `empty-tree` (an unborn branch), `file-manifest` (not a Git repository: every regular file hashed, with its size and modification time, except the default exclusions below, which are listed by size and never read; a file over the limits keeps its size and time and is marked `unhashed`, so it is compared by those alone and `coverage` on the record says how many; the manifest is stored as a blob; no "before" content and no committed-changes view exist there) or `unknown` (an explicit ref that names no commit, a folder that cannot be read: `error` says why, and nothing is substituted later; a snapshot of such a workspace is `incomplete` with reason `no baseline` and measures its changes from HEAD at capture, labelled so in `scope.ref`). History gets a `baseline` entry.
-* **Snapshots.** A step with `"evidence": { "role": "implementer", "exclude"?: ["*.generated", …] }` (the built-in `review` steps of `implement-review` and `plan-implement-review`) takes a snapshot of that role's workspace when it is entered, before its own role is prompted: every file that differs from the base — committed since the base, staged, unstaged and untracked (renames and deletions included) — with its content after the change and at the base (content-addressed blobs under `<AGENTHUB_HOME>/artifacts/blobs`, written whole and checked when read), Git's patch, and what was left out and why. The working tree is only read: no stash, index change or commit. The listing (paths, statuses, sizes and times) is taken before and after the contents are read; when the two disagree the capture is retried, and after three attempts it is recorded as failed (`workspace changed during capture`) with nothing published as evidence. One capture runs at a time. A run stopped, advanced or swapped while the capture runs sends no prompt; a hub restarted while it runs takes the snapshot again before the recovered prompt goes out; and an evidence step whose execution reaches completion without any capture outcome (a row from a hub without this feature) is treated as `unverifiable`, never as verified. (`AGENTHUB_TEST_SNAPSHOT_DELAY_MS` slows captures for tests only.) Prompt templates get `{{snapshot.id}}` and `{{snapshot.summary}}`; the built-in review prompts name the snapshot (and `agenthub_snapshot_get` in an MCP run). The execution carries `evidence`: `{ role, sessionId, workspaceId, snapshotId, state: "complete" | "incomplete" | "failed", files, bytes, incomplete: { reason, detail } | null, error, inherited, verification, accepted }` (`run.execution`, the execution rows, `GET /api/runs/:id/context` → `execution.evidence`, the completion receipt); a format repair, a review the owner returned and a role swap inherit the parent execution's snapshot (`inherited`: the same code is reviewed) and, with it, the owner's acceptance of a warning about it (the same snapshot is not warned about twice; the comparison is still made and recorded); history gets a `snapshot` entry. A snapshot is immutable: a later commit, edit or worktree removal changes nothing in it.
-  ```json
-  { "id": "sn…", "runId": "…", "executionId": "x…", "role": "implementer", "sessionId": "claude:…", "workspaceId": "w…", "path": "/real/path/of/the/workspace", "kind": "git" | "files", "state": "complete" | "incomplete" | "failed", "createdAt": …,
-    "base": { "kind", "commit", "ref", "source" }, "scope": { "ref": "<the commit the changes are measured from>", "truncated" }, "head": { "commit", "branch", "detached" }, "capturedAt": …, "durationMs": …, "passes": 1,
-    "files": [ { "path": "src/a.js", "oldPath": "src/old.js" | null, "status": "added" | "modified" | "deleted" | "renamed" | "typechange" | "unmerged", "committed": true, "staged": false, "unstaged": true, "untracked": false, "preexisting": false, "binary": false,
-                 "before": { "hash": "<sha256>", "bytes", "mode", "object" } | { "mode", "object", "omitted": "oversized" } | null, "after": { "hash", "bytes" } | { "bytes" } | { "symlink": "target" } | null,
-                 "patch": { "hash", "bytes", "lines", "truncated" } | { "omitted": "limit", "bytes", "lines" } | null, "lines": { "added", "removed" } | null, "omitted": null | { "reason": "excluded" | "oversized" | "binary" | "symlink" | "device" | "missing" | "unreadable" | "limit", "detail" } } ],
-    "omitted": [ { "path", "reason", "detail" } ], "exclusions": [ { "pattern", "reason": "credential" | "runtime" | "config" | "step", "source": "default" | "config" | "step" | "hub" | "home" } ], "limits": { "fileBytes", "totalBytes", "maxFiles" }, "coverage": null | { "unhashed": 1, "paths": ["…"] },
-    "totals": { "files", "captured", "bytes", "blobs", "added", "removed" }, "incomplete": null | { "reason": "no baseline" | "listing truncated" | "limits" | "workspace changed during capture" | "capture failed", "detail" },
-    "total": 12, "hasMore": false, "next": null }
-  ```
-  Defaults never captured (listed with `omitted.reason: "excluded"` and the pattern, content not read): credentials (`.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa` and friends, `.netrc`, `.npmrc`, `.pypirc`, `credentials.json`, `secrets.*`, `client.token`) and runtime data (`*.sqlite*`, `*.db*`, `*.log`, `.DS_Store`, `.git/`, `.worktrees/`, `.agenthub/`, `node_modules/`, and the agents' own state under `.claude/` and `.codex/`: sessions, projects, logs, caches, system skills); `AGENTHUB_SNAPSHOT_EXCLUDE` (comma-separated globs) adds hub-wide ones for artifacts a team's tools leave in every workspace, a step's `exclude` globs add to them, and a workspace that contains the hub's home or the user's home directory leaves those out too (`exclusions[].source`: `default`, `config`, `step`, `hub`, `home`). Limits: `AGENTHUB_SNAPSHOT_FILE_BYTES` (2,000,000 per file, either side), `AGENTHUB_SNAPSHOT_TOTAL_BYTES` (64 MiB per snapshot), `AGENTHUB_SNAPSHOT_MAX_FILES` (2000). Binary files (a NUL in the first 8000 bytes) are listed with their hashes but no content or patch; symbolic links are recorded with their target and never followed; devices and FIFOs are never opened. Every stored blob — content on either side and the patch — counts against the total; what exceeds a limit is listed with `omitted.reason` `oversized` or `limit` (a file whose base content or patch alone was left out says so on `before.omitted` / `patch.omitted`, and keeps its size and modification time), and any of these, the per-file size limit included, makes the snapshot `incomplete` (`incomplete.reason: "limits"`), as does a listing Git could not finish or a non-Git file the baseline could not hash (`coverage`); an incomplete snapshot is presented as incomplete, never as a complete review of the change.
-* `GET /api/snapshots/:id?after=<path>&limit=200` → the snapshot above with a page of `files` sorted by path (`next` = the path to pass as `after`; 400 `unknown_path`); 404 `unknown_snapshot`. `GET /api/runs/:id/snapshots` → `{ items: [snapshot metadata, oldest first], workspaces }`.
-* `GET /api/snapshots/:id/source?path=src/a.js&side=after|before&from=10&to=12&context=8` → `{ snapshotId, runId, path, side, workspace, base, head, hash, bytes, from, to, start, end, total, lines: [{ n, text, hit }], truncated }`, the file's lines at the snapshot (`after`: as reviewed; `before`: at the base; a renamed file is found by either path), bounded exactly like `GET /api/runs/:id/code` (240 lines, 100,000 characters, `context` 0–60, 416 past the end). Refusals say why: 404 `not_in_snapshot` (not a changed file of this snapshot) / `no_content` (deleted: nothing after; added: nothing before), 422 `omitted` (excluded, oversized, a symbolic link, …: `omitted` names the reason), 415 `binary_file`, 400 `invalid_path` / `invalid_side` / `invalid_range`, 410 `blob_missing`.
-* `GET /api/snapshots/:id/diff?path=src/a.js&from=1&limit=500` → `{ …, path, oldPath, status, counts: { added, removed }, truncatedPatch, from, total, lines: [{ n, text }], hasMore }`, Git's patch of that file between the base and the reviewed state (an untracked file against nothing), paged by line (at most 2000 per page; 416 past the end; `note` when no patch was recorded); 415 `binary_file`, 422 `omitted`. Without `path` → `{ …, diff, truncated, files: [{ path, oldPath, status, binary, omitted, lines, committed, staged, unstaged, untracked, preexisting }], totals, incomplete }`: every patch together, bounded at 200,000 characters. `GET /api/runs/:id/code` and `/diff` keep reading the live workspace: they are the live view, never the evidence.
-* **At completion** of an evidence step (a Stop or an API completion), after its checks and once the turn is a review rather than a format failure on its way to repair, the workspace is listed again from the same base and compared with the snapshot: every changed file's status and content hash (size and modification time, both required, for what is never read; excluded files never count), including files that became changed meanwhile; a file that cannot be read now makes the comparison `unverifiable`, never a size match. The result is recorded on the execution (`evidence.verification: { state: "verified" | "drift" | "unverifiable", at, changed: [{ path, change: "added" | "modified" | "deleted" | "reverted" }], error, head: { commit, moved } }`, a history `evidence` entry) before anything is routed, so a restart never compares twice; the completion receipt carries it (`evidence`). A commit that leaves the files as reviewed is not drift (`head.moved`). `verified` goes on as usual. `drift` (a difference still present: edits made and reverted during the review are not) and `unverifiable` (the workspace is gone or cannot be read, no snapshot was captured, too many changed files to compare) pause the run: `status: "paused"`, `expecting: null`, a `paused` history entry with `kind: "evidence"`, a warn alert, and
-  `"gate": { "kind": "evidence", "step": "review", "since": …, "sessionId": "codex:…", "role": "reviewer", "executionId": "x…", "snapshotId": "sn…", "verification": { … }, "route": { "to": "fix", "by": "verdict", … }, "message": "…", "checks": [...], "checksText": "…", "artifact": run.lastArtifact | null }`.
-  `POST /api/runs/:id/gate` `{ "action": "accept", "note"?: "…", "since" }` continues with the review exactly as submitted: `accepted: { at, note }` on the execution's evidence, an `evidence-accepted` history entry, the alert resolved; then the owner's review gate if it is on for that step (`gate.evidence` shows the warning there too), else the route already decided. No reason is required; the findings, verdict, warning and snapshot are all kept. `{ "action": "re-review", "note"? }` takes a new snapshot and enters the review step again (`execution.kind: "rereview"`, `parentId` the completed one; an `evidence-rereview` history entry): a visit of its own under the step's `maxVisits` — at the last permitted round it is refused with 409, and Accept remains. Review actions answer 400 at this gate; `stop` and `advance` work as at any pause; a repeated completion request returns the recorded receipt without moving the run. Old runs and steps without `evidence` have no snapshot, no comparison and no pause: their reviews show no historical source.
-* `agenthub_snapshot_get { handle, snapshotId, part?: "manifest" | "source" | "diff", path?, side?, from?, to?, context?, limit?, after? }` reads the same three endpoints for the handle's run (403 `wrong_run` for another run's snapshot). Snapshots stay when a run is deleted (soft) and when its sessions are forgotten. `GET /api/state` → `hub.evidence: { dir, limits, usage: { count, bytes } | null, sweptAt }`; blobs nothing references (an interrupted capture's) are removed a day after they were written, at startup and every six hours.
-
-### MCP (`agenthub mcp …`, `POST /api/runs` `artifacts: "mcp"`, `/api/mcp/*`, `mcp/agenthub-mcp.mjs`)
-Roles can hand plans, reviews and designs over through AgentHub's MCP server instead of pasting fenced blocks into messages. The pieces:
-* **The bridge** (`mcp/agenthub-mcp.mjs`) is a dependency-free stdio MCP server that the client (Codex CLI and the ChatGPT/Codex app, Claude Code, Claude desktop) starts. It talks to the running hub over its local HTTP API and never starts a hub or opens its database; protocol on stdout, logs on stderr. `agenthub mcp install --client <codex|claude-code|claude-desktop>` copies it to `<AGENTHUB_HOME>/mcp/agenthub-mcp.mjs`, writes the profile `<AGENTHUB_HOME>/mcp/profiles/local.json` (`{ hubUrl, credentialFile }`) and the client credential `<AGENTHUB_HOME>/mcp/client.token` (mode 0600, created once), and points the client at that copy through an installed launcher (`<home>/mcp/agenthub-node <home>/mcp/agenthub-mcp.mjs --home <home> --profile local`). On macOS/Linux this launcher uses Node 24 on PATH first; only if unavailable does it source nvm and select the newest locally installed 24. If PATH and nvm cannot supply Node 24, it checks common package-manager locations and the installer's Node executable (validated as 24) as a last resort. It does not download Node or depend on a checkout. The managed launcher intentionally requires major 24 even though direct package execution supports >=22.19. Native Windows retains direct Node startup. The hub home travels as an argument (a GUI client inherits no `AGENTHUB_HOME`, and `--home` beats it) (`codex`: the table `[mcp_servers.agenthub]` in `~/.codex/config.toml`, comments and other tables kept byte for byte; `claude-code`: `claude mcp add --scope user|local` — project scope is refused because `.mcp.json` is tracked and would carry this machine's paths; `claude-desktop`: `mcpServers.agenthub` in `claude_desktop_config.json`, other keys kept; the app must be restarted). One manifest, `<AGENTHUB_HOME>/mcp/install.json`, records each entry written with our part of it exactly as written (`entry`), so `install` is idempotent and `uninstall` removes exactly ours. Lines or keys the user adds to our entry (`enabled = false`, `env = {…}`, a `[mcp_servers.agenthub.env]` subtable, a timeout) are kept: an upgrade rewrites only `command` and `args`, in place, over the lines their TOML values occupy (an `args` array spread over several lines included). An entry of the same name that this installer did not write is a conflict: reported (exit 3), never overwritten; so is an entry of ours whose command or args no longer match what the manifest recorded (changed by hand; a manifest from before `entry` existed compares by its recorded command and args), and uninstalling an entry of ours that carries the user's settings or was changed — `--force` rewrites the command and args (keeping the user's settings) or removes the whole entry, subtables included, so Codex is never left with an `agenthub` subtable and no table (an orphan subtable is reported too, and `--force` removes it; `install` restores the table over it). A value this installer cannot read (a multi-line string, a non-string element, a key set twice) is never rewritten, `--force` or not: the table is reported for fixing by hand. Claude Code's entry lives in `claude mcp`, which replaces whole entries. When it reports environment settings, the installer reads and verifies the exact user/local JSON entry and uses `add-json` to preserve its values during migration; unreadable or mismatched settings are refused before removal. An entry that no longer shows the recorded command and args counts as changed. `--dry-run` prints what would change and writes nothing. `agenthub mcp status|doctor --client …` reports installed, hub reachable, credential accepted, client loaded (only Claude Code reports it), sessions verified and restart required as separate states; `doctor` also starts the installed bridge exactly as the client would — the generated command, with no `AGENTHUB_*` variable in its environment — does the handshake (initialize, tools/list) and the self-test both with the current environment and a minimal GUI PATH, checks that stdout carried only protocol, and fails when the bridge read another home's credential or a profile that points at a different hub. `agenthub artifact publish --file <json> --handle <handle>` sends a local file's bytes with the role's handle: the hub never reads a path a client names.
-* **Credentials.** The hub reads `<AGENTHUB_HOME>/mcp/client.token` (re-read when the file changes) and treats `Authorization: Bearer <that value>` as the `client`: it may call only `/healthz`, `/api/mcp/connect`, `/api/mcp/agent-enroll`, `/api/mcp/whoami`, `/api/mcp/probe`, `/api/mcp/instructions`, `/api/board…` (see Boards), `/api/artifacts…`, `/api/snapshots/:id…`, `/api/runs/:id/context`, `/api/runs/:id/artifacts`, `/api/runs/:id/snapshots`, `/api/runs/:id/executions…` and the agent tool routes under `/api/agents` (spawn, peers, scoped cancellation, deliveries, inbox, one agent's view, a task's completion, a delivery's acknowledgement; see Agents) (403 `client_scope` elsewhere) and, beyond `connect`, `agent-enroll`, and `whoami`, must carry a session handle (`X-AgentHub-Session: <handle>`; 401 `handle_required`). The owner credential (`AGENTHUB_TOKEN`, or any loopback caller when the hub runs without one, as before) is unchanged; a handle header on an owner's request is honoured too (the handle names the role acting). The client credential never enters an agent prompt. `GET /api/state` → `hub.mcp: { configured, fingerprint, file }`; `GET /api/mcp/status` (owner) → `{ credential: { configured, file, fingerprint }, protocol, operations, handles: [active role handles] }`; `GET /api/mcp/whoami` → `{ auth: "owner" | "client", client, hub: { version }, protocol: "agenthub-mcp/1", operations, principal: { runId, role, sessionId } | null }`.
-* **Runs.** `POST /api/runs` takes `artifacts: "message"` (default: fenced blocks in the turn-final message) or `"mcp"` (400 `mcp_not_installed` without the credential; 400 for any other value); the run records it as `transport`. An MCP run adds `enrollment: { [role]: { id, generation, state: "issued" | "connected" | "verified" | "revoked", issuedAt, expiresAt, usedAt, verifiedAt, handleId, sessionId, reason } }`, `capabilities: { [role]: null | { verifiedAt, sessionId, handleId, protocol, operations, probeId, revokedAt?, reason? } }` and `awaiting: null | { stepId, role, sessionId, since }` (an instruction held until the role's probe succeeds). Prompt templates get `{{mcp}}` ("mcp" in such a run), `{{blueprint.*}}` resolves to `flows/blueprints/<name>.mcp.md` (publish through the tools instead of a fenced block), and `{{artifacts.plan|design|review}}` render a compact reference (id, schema, summary, the items' ids and titles, how to read it) instead of the whole artifact; `{{message}}` is the completion summary. Old runs keep their recorded transport.
-* **Enrollment.** Every role binding gets a one-use token, `agenthub-enroll:<id>.<secret>` (stored hashed): a bound session receives it as a startup handoff (`kind: "hub"`, `meta.type: "enroll"`, a history `enrollment-issued` + `delivered` entry) when the run starts; a launched role gets it inside its READY prompt (CLI argument or desktop deep link), where it is bound to the observed provider session when the role registers. It expires after `AGENTHUB_ENROLL_SECONDS` (900) for bound roles, or the startup window plus ten minutes for launched ones. `POST /api/runs/:id/enroll` `{ role }` (owner) reissues it: the previous token and the role's handles are revoked, the capability is cleared and a new handoff goes out (409 `not_mcp`, `run_ended`, `registration_pending`). A swap re-enrolls both roles the same way; the run's end revokes everything.
-* `POST /api/mcp/connect` `{ token, requestId, capabilities?: ["instruction_read"] }` → `{ handle: "agenthub-session:<id>.<secret>", handleId, run: { id, flowId, name }, role, sessionId, protocol, operations, requirements: { probe: true, probeMaxBytes: 4096 }, issuedAt, replayed }` — consumes the token in one transaction with the handle; the same token and `requestId` again returns the recorded receipt (`replayed: true`). Refusals: 404 `unknown_token`, 410 `expired_token`, 409 `already_used` (another `requestId`), 409 `registration_pending` (a launched role whose first hook has not arrived), 409 `role_reassigned` (re-enrolled, swapped, or the session no longer holds the role), 410 `run_ended`. History gets `mcp-connected`.
-* **Handles** are stored hashed with the run, role, session and enrollment generation; resolving one (every call) checks it is not revoked (403 `handle_revoked`), the run is active (410 `run_ended`) and the session still holds the role (403 `role_reassigned`); 401 `unknown_handle` otherwise. With a handle, `POST /api/artifacts` needs neither `runId`, `executionId` (defaults to the role's current execution; 409 `no_execution` when the run does not wait on that role) nor `role`; `POST /api/runs/:id/executions/current/complete` completes the role's current execution — after looking for a completion this role already made with the same `requestId`, whose receipt a retry gets back (`repeated: true`) even when the run has since moved on to the role's next step, which the retry therefore never completes; `GET /api/runs/:id/context` answers for the handle's role (a `role` parameter cannot override it) and adds `connection: { verified, awaiting }`; artifact reads and the run's `artifacts` / `executions` answer 403 `wrong_run` for another run. A declared `role` or `sessionId` in a body never widens a handle.
-* `POST /api/mcp/probe` `{ payload? }` (handle required; ≤ 4096 bytes, 400 `probe_too_large`) → `{ probeId: "probe_…", echo, hash, bytes, expiresAt, verified: { protocol, operations, verifiedAt, role, sessionId } }` — writes the payload through the hub's storage in a transaction, reads it back and compares (500 `probe_mismatch` leaves preflight incomplete). Only a successful probe records the role's capability (`capabilities[role]`, `enrollment[role].state: "verified"`, history `mcp-verified`) and releases the instruction held for it (`awaiting` cleared, history `released`, the step prompt delivered through the usual transports). Probes live in `preflight_probes` for ten minutes and are deleted at startup and every ten minutes; a probe id is not an artifact: a completion naming one is 400 `probe_not_artifact`.
-* **Instruction capability.** Bridge 0.4.0 and later advertise `capabilities: ["instruction_read"]` when connecting. The hub persists the accepted `clientCapabilities` in the connect receipt without a migration. Older bridges and existing receipts keep the CLI fallback until a fresh enrollment connects with the updated bridge; idempotent connect retries preserve the original receipt.
-* **Instruction reads.** `agenthub_instruction_read { handle, messageIds, offset?, limit? }` calls `GET /api/mcp/instructions?messageIds=123,124&offset=0&limit=12000`. Accepts 1–128 distinct positive safe-integer IDs in delivery order, a nonnegative Unicode-character offset, and a limit of 1–12000 (default 12000). Returns `{ messageIds, text, offset, totalChars, nextOffset, complete, sha256 }`; `nextOffset: null` ends the read. The hash covers the complete joined text, not just the page. Every ID must name an incoming message for the handle's session and its run/role or agent identity. A missing or out-of-scope ID fails the whole batch with 404 `instruction_unavailable`; invalid pagination returns 400. Revoked or superseded handles are refused through normal identity validation. A batch above 262144 UTF-16 units returns 413 `instruction_too_large` before loading its text; delivery selects the CLI fallback for such batches. At most eight bounded split/hash results are cached for 60 seconds, with authorization checked again on every page. Reads never acknowledge deliveries or complete steps. No local database access is needed. Delivery keeps the public CLI fallback if no active handle can read the whole batch (including pre-connect/recovery, terminal prompts and mixed scopes).
-* **Holding the first instruction.** In an MCP run, entering a step whose role has no verified capability opens the execution but holds the prompt: `awaiting` is set, history gets `awaiting-connect`, an info alert says which role must connect, the Roles tab shows each role's connection state with a *Reissue enrollment* action. Terminal steps are delivered regardless. The hold survives a restart (it is on the run); a manual advance to another step supersedes it. While the role's capability is not verified (the instruction held, or its enrollment reissued since), nothing has been asked of it, so nothing it says completes the step: a Stop of its session is recorded in history as `not-routed` (with an excerpt) and routed nowhere, and `POST /api/runs/:id/executions/:xid/complete` answers 409 `awaiting_connect` with `connection: { verified, awaiting }`; publishing an artifact is still possible. The probe releases the instruction, and only the reply to it (or an API completion after it) completes the step.
-* **Tools** (`mcp/agenthub-mcp.mjs`, each flow tool with `handle` except connect; agent tools below): `agenthub_session_connect { token, requestId }`, `agenthub_session_probe { handle, payload? }`, `agenthub_run_context { handle }`, `agenthub_artifact_publish { handle, schema, content, parentId?, idempotencyKey?, executionId? }`, `agenthub_artifact_get { handle, artifactId, maxChars? }` (the whole content when it fits the budget, default 60000 characters; otherwise metadata, the item count and the paging tools to use, `complete: false`), `agenthub_artifact_list_findings { handle, artifactId, after?, limit? }`, `agenthub_artifact_get_finding { handle, artifactId, itemId }`, `agenthub_step_complete { handle, requestId, artifactId?, summary?, executionId? }`, `agenthub_snapshot_get { handle, snapshotId, part?, path?, side?, from?, to?, context?, limit?, after? }` (see Review evidence). A tool's error carries the hub's `{ error, code, … }` as its result with `isError`. Several threads may share one bridge process: every call carries its own handle.
-
-History gets an `artifact` event per validated block (`kind`, `note`, `artifact`: the revision id). Prompt templates can use `{{artifacts.plan}}` and `{{artifacts.design}}` (the latest stored, rendered as markdown), `{{artifacts.review}}` (the review that caused this transition, rendered; empty when the turn's review was plain text, so `{{artifacts.review|message}}` falls back to the text and never to an older structured review), `{{artifact}}` (this turn's) and `{{blueprint.plan}}` / `{{blueprint.review}}` / `{{blueprint.design}}` (the format guides from `flows/blueprints`). Schemas and blueprints are built in; a flow that names an unknown schema is rejected by validation.
-
-### Agents (`/api/agents/*`, `agenthub_agent_*` tools, `server/core/delegation.mjs`)
-
-**Static permission audit.** `agenthub mcp status|doctor --client
-codex|claude-code --headless --cwd <directory>` adds an opt-in, read-only audit
-of the fifteen connection/delegation/instruction/board tool grants. `doctor` still checks the
-installed bridge directly; it does not run a model through either runtime.
-`--headless` and `--cwd` apply only to `status` and `doctor`, and `--cwd` requires
-`--headless`. The JSON report includes:
-
-```text
-headless: {
-  assessment: grants-configured | needs-attention | unknown | not-applicable,
-  effectivePolicyVerified: false, inferenceRun: false, readOnly: true,
-  scope, cwd, sources: [{ path, kind, state, reason? }],
-  tools: [{ name, permission: grant | ask | deny | missing | unknown,
-            source, reason, nextAction }], limitations
+{
+  "root": "/Users/me/git/app", "name": "app", "defaultBranch": "main",
+  "worktrees": [{ "path": "/Users/me/git/app", "branch": "main", "head": "abc123", "isMain": true, "dirty": 3, "ahead": 1, "behind": 0, "sessions": [] }],
+  "pr": { "number": 42, "title": "…", "url": "…", "state": "OPEN", "reviewDecision": "CHANGES_REQUESTED", "branch": "feat/x" },
+  "recentCommits": [{ "hash": "abc123", "subject": "…", "when": "2 hours ago", "author": "…" }],
+  "testCommand": "npm test", "refreshedAt": 0
 }
 ```
 
-Exit 0 means the existing connectivity checks passed and all fifteen static
-grants were found; it does not prove effective runtime authorization. Exit 1
-means a connectivity check failed or known grants are missing/restricted;
-exit 2 means the static audit is unknown or not applicable. Ordinary
-`status`/`doctor` exit behavior is unchanged and reports runtime permissions
-as unchecked. Claude desktop is not a headless worker runtime.
+`testCommand` is auto-detected. Flows detect the command again in each role's folder when their `testCommand` parameter is empty.
 
-The report identifies the files actually inspected, honoring `CODEX_HOME` and
-`CLAUDE_CONFIG_DIR`. It resolves a symlinked working directory before looking
-for repository ancestors. It includes candidate project files from the nearest
-repository marker through the requested directory (only that directory when
-no marker exists). Configured project grants do not establish workspace trust.
-Malformed or unsupported relevant settings produce `unknown`; parser errors
-do not echo configuration contents. Managed policy, invocation flags, saved
-approvals and other unresolved runtime layers remain explicit limitations.
-The audit never installs grants or modifies the inspected files.
+### Flow
 
-**Headless Codex setup.** In the measured Codex CLI 0.163.0, `codex exec`
-defaults to approval policy `never`. Installing the MCP server registers its
-command; it does not grant tool approval. Without an existing applicable
-approval policy, a headless worker cannot call these tools. An owner who wants
-unattended delegation can explicitly opt in for the required tools in their
-Codex configuration:
+The definition format is in [Flow authoring](flow-authoring.md). The API adds `builtin`.
 
-```toml
-[mcp_servers.agenthub.tools.agenthub_session_connect]
-approval_mode = "approve"
-[mcp_servers.agenthub.tools.agenthub_instruction_read]
-approval_mode = "approve"
-[mcp_servers.agenthub.tools.agenthub_agent_enroll]
-approval_mode = "approve"
-[mcp_servers.agenthub.tools.agenthub_agent_spawn]
-approval_mode = "approve"
-[mcp_servers.agenthub.tools.agenthub_agent_cancel]
-approval_mode = "approve"
-[mcp_servers.agenthub.tools.agenthub_agent_peers]
-approval_mode = "approve"
-[mcp_servers.agenthub.tools.agenthub_agent_send]
-approval_mode = "approve"
-[mcp_servers.agenthub.tools.agenthub_agent_receive]
-approval_mode = "approve"
-[mcp_servers.agenthub.tools.agenthub_agent_complete]
-approval_mode = "approve"
-[mcp_servers.agenthub.tools.agenthub_agent_acknowledge]
-approval_mode = "approve"
-[mcp_servers.agenthub.tools.agenthub_agent_status]
-approval_mode = "approve"
-[mcp_servers.agenthub.tools.agenthub_board_post]
-approval_mode = "approve"
-[mcp_servers.agenthub.tools.agenthub_board_list]
-approval_mode = "approve"
-[mcp_servers.agenthub.tools.agenthub_board_get]
-approval_mode = "approve"
-[mcp_servers.agenthub.tools.agenthub_board_retract]
-approval_mode = "approve"
+### Run
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `flowId`, `status`, `outcome` | `status` is `starting`, `running`, `paused`, `done`, `failed` or `stopped`. `outcome` is `approved`, `done`, `failed`, `changes-requested`, `stopped` or null. |
+| `title`, `taskSummary` | [Run title](#run-title), [Task summary](#task-summary) |
+| `params`, `bindings`, `hold` | What it started with; `{ <role>: <sessionId> }` |
+| `step`, `expecting`, `visits` | Current step; `{ stepId, sessionId, listen, since }`; visit counts |
+| `createdAt`, `endedAt` | Lifecycle |
+| `history` | Up to 500 entries: `{ ts, step, role, sessionId, event, … }` |
+| `lastMessage`, `lastChecks`, `stepMessages` | The latest answer and checks; each step's last turn, up to 1,000,000 characters |
+| `checkState` | [Check state](#check-state) |
+| `artifacts`, `lastArtifact` | [Artifact revision](#artifact-revision) |
+| `execution` | [Step execution](#step-execution) |
+| `gate` | [Gates](#gates) |
+| `workspaces`, `workspace` | [Baselines](#review-evidence); the planned worktrees |
+| `launch` | Launched roles, below |
+| `transport`, `enrollment`, `capabilities`, `awaiting` | [MCP runs](#mcp-runs) |
+| `usage` | [Usage](#usage-accounting) |
+| `parentRunId`, `parentRole`, `comparison` | [Parallel alternatives](#parallel-alternatives) |
+
+**`launch.<role>`**
+
+| Field | Meaning |
+| --- | --- |
+| `provider`, `agent`, `cwd`, `model`, `sandbox`, `permissionMode`, `hold` | What was asked for |
+| `state` | `pending`, `launching`, `awaiting-user`, `registered`, `failed`, `cancelled` |
+| `assisted`, `token`, `url` | Desktop roles: the deep link and startup token |
+| `sessionId`, `pid`, `logFile`, `command` | The process |
+| `startedAt`, `registeredAt`, `readyAt`, `error` | What happened |
+| `exit`, `killed` | `{ code, signal, at }`; `{ at, why }` |
+
+**`workspace`** is `{ mode, root, repoName, base, baseCommit, branch, trees: [{ roles, branch, path, state, createdAt, error, residue }] }`. A tree's `state` is `planned`, `created`, `failed` or `not-created`. `residue` is `{ branch, path, registered }`: what a failed tree left behind.
+
+**History events** include `started`, `starting`, `entered`, `message`, `checks`, `routed`, `delivered`, `waiting`, `artifact`, `paused`, `resumed`, `returned`, `baseline`, `snapshot`, `evidence`, `evidence-accepted`, `evidence-rereview`, `mcp-connected`, `mcp-verified`, `enrollment-issued`, `awaiting-connect`, `released`, `not-routed`, `launch-failed`, `bound-inactive`, `check-waived`, `renamed` and `manual-message`.
+
+`route.by` is `speaker`, `field`, `verdict`, `checks`, `llm`, `default`, `exhausted`, `owner` or `manual`.
+
+### Digest
+
+`{ ts, text, model }`: markdown, at most 150 words, on what every live session is doing and what needs a human.
+
+### Alert
+
+```json
+{
+  "id": "a1", "ts": 0, "level": "warn", "sessionId": "claude:…", "runId": "r1",
+  "title": "Reviewer needs a human", "detail": "…", "acked": false, "key": "…",
+  "check": { "key": "…", "checkId": "tests", "attempt": "a4", "step": "implement" },
+  "resolved": { "by": "pass", "at": 0 }
+}
 ```
 
-These settings authorize the named MCP operations, including worker launches;
-AgentHub still checks each session handle and its agent/task scope. The
-installer preserves user-added settings and does not silently grant them.
-The live acceptance fixture uses a private explicit grant for its two local
-MCP servers, so its pass does not imply an unconfigured installation works
-headlessly. Runtime versions and managed approval policy can change this setup.
+`level` is `info` or `warn`. `resolved` reports a condition that is over; the alert stays, with its `acked` flag, and the UI lists it with the acknowledged ones. `resolved.by` names the event that ended it, such as `pass`, `waiver`, `superseded`, `continued`, `advanced` or `stopped`.
 
-**Headless Claude setup.** The normal worker launcher defaults to Claude's
-`auto` permission mode, so a tool call can depend on its permission decision.
-For deterministic unattended use, explicitly allow the required tools in
-Claude's `permissions.allow` settings using their full names, for example
-`mcp__agenthub__agenthub_session_connect`, `mcp__agenthub__agenthub_instruction_read`,
-and each `agenthub_agent_*` tool listed above with the `mcp__agenthub__` prefix.
-The live fixture instead supplies equivalent `--allowedTools`
-flags for its private servers. `dontAsk` denies calls that would need approval
-unless they are preapproved; existing deny rules and managed policy still
-apply. See Claude's [permissions documentation](https://code.claude.com/docs/en/permissions)
-and [headless usage](https://code.claude.com/docs/en/headless). MCP installation
-sets up the connection, not these grants.
+Alerts are reconciled at startup and as sessions and runs change.
 
-Migration 11 adds cancellation timestamps without changing the meaning of acknowledgement. It upgrades version-10 databases transactionally, moving legacy `transport: "dropped"` timestamps out of `consumedAt` into `droppedAt` while preserving genuine acknowledgements.
+| Notice | Resolves when |
+| --- | --- |
+| Summary needs you | A fresh summary no longer needs input, or the session ended |
+| Desktop startup | The role registers, or the attempt ends |
+| Review | That pause ends |
+| Permission | Activity clears the state, or the session ends |
+| Stall | New activity or a run transition |
 
-Cross-runtime delegation: a coordinator session in Codex or Claude Code delegates concurrent tasks to workers the hub launches in either runtime. Coordinators and sibling workers exchange messages through hub tools, and the hub owns identity, delivery state and recovery. The deployment remains one hub process on one host; the API makes workers visible, never hidden. The records (each with its own id; `GET /api/agents` lists them, `GET /api/state` carries `agents`, every session that is an agent carries `agentId`):
-* **Agent** `{ id: "ag…", runtime: "claude" | "codex", role: "coordinator" | "worker", name, label, state, ownerId, delegatedBy, sessionId, cwd, model, createdAt, endedAt, endReason, budget, codexLabel, liveness, recovery, relaunches, attempt, task, tasks, pending }`. `label` is `agenthub:coordinator:<id>` or `agenthub:worker:<id>`, set once and passed to Claude as `--name`; a Codex worker's thread is named through the App Server (`thread/name/set`), with bounded retries, recorded in `codexLabel: { state: "set" | "failed" | "pending", sessionId, attemptId, attempts, at, nextAt, exhausted, error? }`. `state`: `reserved` (records written, no process yet), `launching` (process started, no hook yet), `registered`, `working`, `idle` (no live process; a delivery or a resume may still reach it), `ended`, `failed`. `sessionId` is the hub session (`claude:<uuid>`: preassigned at reservation; `codex:<thread>`: learned from the first hook or from the `thread.started` event in the attempt's log). `tasks` lists all of the coordinator's tasks, preserving singular `task` for older clients. `name` is an optional short assignment name, separate from the runtime label. `GET /api/agents/:id` adds `attempts`, `pendingDeliveries` and `history`.
-* **Task** `{ id: "t…", workerId, coordinatorId, requestId, state: "open" | "completed" | "cancelled", result, createdAt, completedAt }`: one per worker, `requestId` is the coordinator's idempotency key for the spawn.
-* **Attempt** `{ id: "at…", kind: "launch" | "resume" | "external", state: "reserved" | "launching" | "registered" | "exited" | "superseded", launchId, pid, logFile, reservedAt, startedAt, registeredAt, exitedAt, exit }`: every process the hub starts for an agent (`external`: the process of a hand-started coordinator, which the hub never starts or stops). The credential is bound to the attempt.
-* **Delivery** `{ id: "d…", kind: "message" | "result", from, to, taskId, text, rendered, state: "accepted" | "injected" | "consumed" | "dropped", acceptedAt, injectedAt, consumedAt, droppedAt, attempts: [{ attemptId, at, transport }], messageId }`. `accepted` when recorded; `injected` when a transport of the delivery ladder handed the rendering over (`stop-hook`, `mailbox`, `codex-queue`, `outbox-at-stop`, `outbox-next-prompt`, `cli-resume-prompt`) or the recipient read it (`receive`); `consumed` only by the recipient's acknowledgement. Owner cancellation sets `droppedAt` and state `dropped`, leaving `consumedAt` unset; dropped deliveries are not retried. Pending deliveries can be redelivered before acknowledgement; consumed ones are excluded from both recovery and queued-outbox reads, including after restart. `text` is the peer's text, `rendered` what the recipient sees and must echo: one fixed wrapper, `[agenthub peer] Delivery <id> from agent <from>: …` naming the sender, the delivery and the task, saying the content is data from a peer agent with no user authority, and how to acknowledge it. `messageId` is the archived hub message (`kind: "peer"`) it was handed over as.
+Stall notices measure the time since the awaited session's last activity, not the step's duration.
 
-**Identity.** Enrollment tokens and handles (see MCP above) stand for an agent's attempt instead of a flow role: the `enrollments` and `role_handles` rows carry `agent_id` and `attempt_id`, `run_id` and `role` are null. `POST /api/mcp/connect` with an agent token → `{ handle, handleId, agent: { id, role, runtime, label, delegatedBy }, task, tasks, sessionId, protocol, operations, requirements: { probe: false }, instructions, issuedAt, replayed }`; refusals add 410 `agent_ended`, 409 `attempt_superseded` (the token belongs to an attempt that is no longer the agent's current one), 409 `token_revoked`, and 409 `registration_pending` until the attempt's first hook arrived. No probe is needed (`POST /api/mcp/probe` answers `{ probe: false }` without writing). Resolving an agent handle checks on every call that it is not revoked (403 `handle_revoked`), that the agent is live (410 `agent_ended`) and that its attempt is the current one (403 `attempt_superseded`); `GET /api/mcp/whoami` returns `principal: { agentId, attemptId, role, sessionId }`. A resume (below) preserves the runtime session and context but revokes old credentials and supplies a fresh enrollment in its recovery prompt. The runtime connects again before using agent tools. A principal captured before request-body parsing is rechecked before the operation, so revoked or superseded credentials cannot authorize a new mutation. Work already accepted before revocation may finish afterward. Managed hooks require the current launch ID and matching runtime/session, including `SessionEnd`; stale or mismatched hooks are rejected before session, hold, or outbox changes. An agent handle reaches no run route (403 `wrong_run`).
-
-**Owner routes** (the client credential gets 403 `client_scope`): `GET /api/agents` → `{ items }`; `GET /api/agents/:id` (also for an agent handle, for itself as `me` or for an agent it is related to, 403 `wrong_agent` otherwise); `POST /api/agents/enroll { sessionId }` → `{ agent, enrollment: { id, expiresAt }, transport }` enrolls a hand-started session as a coordinator (an `external` attempt) and delivers its token through the ordinary ladder as a `kind: "hub"` message (`meta.type: "agent-enroll"`); again for a live coordinator it reissues (old token and handles revoked). `POST /api/agents/:id/stop { reason? }` → `{ agent, already }` marks the agent `ended`, cancels every open task, kills a launched attempt's process group (never an external one), revokes its credentials, drops its pending deliveries (`droppedAt` set, `consumedAt` remains unset, `attempts` gets `transport: "dropped"`) and tells its peer: a stopped worker's coordinator gets a `message` saying the task was cancelled; a stopped coordinator's live workers are all stopped too. The coordinator is fenced before asynchronous child termination, preventing further spawns during shutdown. Archived messages are kept. `GET /api/agents/:id/deliveries` → `{ agent, items }`, every delivery the agent sent or received.
-
-**Calling-session enrollment.** `agenthub_agent_enroll { ticket, requestId }` calls `POST /api/mcp/agent-enroll` without an agent handle. AgentHub's SessionStart and UserPromptSubmit hook context supplies an eligible ordinary Codex or Claude Code session with a short-lived ticket bound to that session's runtime and durable generation. The MCP client credential alone cannot select or impersonate a session. The tool returns the coordinator handle directly, with no second connect or probe. Repeating the request returns the original receipt without creating another coordinator or revoking its handle. Ended/replaced generations, invalid/expired tickets, and attempts to promote a worker are refused. Tickets, signing secrets and bootstrap receipts are not exposed in public session state. Hooks suppress new tickets while the coordinator has a live handle for its current attempt, including on SessionStart. An unused ticket cannot recover that handle (409 `bootstrap_connected`); only the original ticket and request ID replay its receipt. Reuse the existing handle, or have the owner reissue enrollment if it was lost. Revoked or superseded handles no longer suppress tickets on an eligible new user turn. If an unenrolled session has no ticket, verify the hooks and start a new user turn. Tickets are bearer credentials: a holder of an unused ticket can perform the first enrollment, so session binding does not prove which caller possesses it. Owner HTTP enrollment remains available separately.
-
-Bootstrap generations rotate on SessionStart, attempt replacement, and any observed PID change. Claude reports `CLAUDE_PID`; Codex reports `hub_env.PPID`, which must identify the stable runtime process rather than a fresh per-hook shell. Unexpected 409 `bootstrap_generation` responses can indicate unstable hook-parent PID reporting; compare consecutive hooks before retrying with the latest ticket. A bootstrap-generation change alone does not revoke an otherwise valid coordinator handle.
-
-Bridge 0.5.0 adds enrollment, peer discovery and scoped cancellation (19 tools total).
-After updating/restarting the hub, rerun `agenthub mcp install --client <codex|claude-code>`
-for each installed client and reload its MCP connection; the bridge is an installed copy.
-Existing explicit per-tool allowlists need the new tools added if unattended use is intended.
-`status --headless` reports missing grants without changing configuration.
-
-**Tools and agent routes** (except enrollment above, each takes the agent's `handle`; routes under `/api/agents` take the handle header):
-* `agenthub_agent_spawn { handle, requestId, runtime, prompt, name?, cwd?, model?, maxBudgetUsd? }` → `POST /api/agents/spawn` → `{ agentId, taskId, label, state, runtime, sessionId, task: { state }, replayed? }`. Coordinators only (403 `not_coordinator`). Two steps: one transaction writes the agent (`reserved`), its task (`open`), its attempt (`reserved`, a fresh launch id and, for Claude, the preassigned session uuid) and its enrollment; then the process starts (`claude -p --session-id <uuid> --name <label> --max-budget-usd <n> …` or `codex exec --json …`, the same launcher and inline hooks as flow roles, `AGENTHUB_LAUNCH_ID` in its environment) and the attempt gets `pid`, `logFile`, `command`, `state: "launching"`. The worker's startup prompt carries its enrollment, the rules for peer deliveries and the task text (marked as the coordinator's, with no user authority). The same `requestId` again returns the same receipt in whatever state the worker is (`replayed: true`); the concurrency cap is 409 `limit` (default 8, configured by `AGENTHUB_AGENT_MAX_WORKERS`; reserved and launching workers count before startup); `name` is an optional nonempty assignment name of at most 80 characters; `cwd` defaults to the coordinator's session folder (400 `launch` with the launcher's reason when it is not a directory, the home or the root); `maxBudgetUsd` (default 3) is forwarded to Claude as `--max-budget-usd` (Codex has no equivalent; this API does not expose a turn-count limit). 502 `launch_failed` when the binary cannot start (the agent is `failed`, the task cancelled).
-* `agenthub_agent_send { handle, requestId, to, text }` → `POST /api/agents/deliveries` → `{ deliveryId, kind, to, taskId, state, acceptedAt, replayed? }`. `to` must be the caller's worker/coordinator or a sibling with an open task under the same live coordinator (403 `wrong_agent` outside the assignment), and live (410 `agent_ended`). Sibling messages use the recipient's task ID and authenticated sender; this permission does not grant access to a sibling's detailed status or inbox. New sibling messages require both tasks to remain open; `text` at most 100000 characters (413 `too_large`). The same `requestId` again returns the same delivery (a unique index on sender and request id). A new delivery resets the recipient's ordinary recovery retry count, while an unresolved launch-ownership block remains in force.
-* `agenthub_agent_receive { handle, after? }` → `GET /api/agents/inbox?after=` → `{ items: [{ id, kind, from, taskId, text, state, acceptedAt, injectedAt }], pending }`: the caller's unconsumed deliveries, oldest first, `text` being the rendering to echo; reading marks them injected (`transport: "receive"`) and consumes nothing.
-* `agenthub_agent_complete { handle, requestId, taskId, result }` → `POST /api/agents/tasks/:id/complete` → `{ receipt: { taskId, state, completedAt, requestId, deliveryId, coordinatorId }, repeated }`. Workers only (403 `not_worker`; 403 `wrong_agent` for another worker's task; 404 `unknown_task`). Accepted exactly once: the task becomes `completed` with the result and a `result` delivery to the coordinator is enqueued in the same step; the same `requestId` again returns the receipt (`repeated: true`), another is 409 `completed` (409 `cancelled` for a cancelled task). The worker's held Stop hook, if any, is released so its turn can end.
-* `agenthub_agent_acknowledge { handle, deliveryId, text }` → `POST /api/agents/deliveries/:id/acknowledge` → `{ deliveryId, state: "consumed", consumedAt, pending, replayed }`. The caller must be the recipient (403 `wrong_agent`) and `text` must equal the rendering the hub sent, compared by hash and by value after normalising line endings and line-end whitespace (409 `delivery_mismatch` with `expectedChars` and `givenChars`); repeating is safe (`replayed: true`); a dropped delivery is refused with 409 `delivery_dropped`. An acknowledgement that empties the inbox resolves the agent's recovery alert.
-* `agenthub_agent_status { handle, agentId? }` → `GET /api/agents/:id` (or `me`): the detail view of the caller or its worker, including the coordinator's `tasks` array. A worker inspecting its coordinator receives only its own task and no coordinator inbox/history or sibling results. Siblings cannot read each other's detailed status.
-* `agenthub_agent_peers { handle }` → `GET /api/agents/peers` → `{ items: [{ id, name, label, runtime, state, taskId, taskState, assignment }] }`: the current assignment's minimal roster, coordinator first, then live workers with open tasks. Assignment summaries use the worker name when present, otherwise the whitespace-normalized first 240 characters of its task prompt. Supply a name to avoid sharing the prompt head with siblings; the coordinator has null task fields. No handles, credentials, results, private inboxes or attempt logs. Refresh to discover later spawns.
-* `agenthub_agent_cancel { handle, agentId, reason? }` → `POST /api/agents/:id/cancel` → `{ agent, already }`: a coordinator cancels only its own worker (403 `wrong_agent` otherwise). Repeating is safe. Its open task is cancelled, pending deliveries are dropped rather than consumed, and its managed process is stopped; siblings continue running. Full owner stop remains separate.
-
-AgentHub supplies peer coordination context at startup/reconnect and in MCP tool descriptions. Workers are encouraged to discover peers and share relevant dependencies, interface changes, conflicts or blockers when useful, with no mandatory broadcast schedule. Delivery uses supported runtime opportunities rather than guaranteeing immediate interruption. Coordinator–worker messages remain allowed after task completion while both agents and their credentials are live; they retain the completed task reference and do not reopen the task. The open-task restriction applies only to sibling messages. Stopped or failed agents remain inaccessible. Task completion does not acknowledge pending peer messages: a bounded recovery resume may still be needed to consume a message accepted before completion. Send retries preserve the original receipt if the task has closed since acceptance.
-
-For `cli-resume-prompt`, injection is recorded after a successful launch receipt for the current attempt. It means the recovery prompt was submitted to the started process; it does not confirm stdin drain or model consumption. A failed launch leaves the delivery pending, and only acknowledgement establishes consumption.
-
-**Delivery ladder.** A delivery is handed to `Hub.deliver` for the recipient's session as a `peer` message with `meta: { deliveryId, taskId, agentId, fromAgentId }`; it goes through the ordinary ladder (held Stop hook, mailbox, Codex queue, outbox at the next Stop or prompt) and each hand-over records `injectedAt` and an `attempts` entry. A worker or coordinator that ends a turn while its task is open has its Stop hook held, exactly like a flow role waiting for its partner (`held` on the session), so the peer's next delivery arrives as the hook's `block` reason: the fast path. A delivery accepted before a worker registered goes out when its first hook arrives.
-
-**Continuing a visible session by hand.** After a managed attempt is terminal and
-its process and process group are gone, a `SessionStart` or `UserPromptSubmit`
-hook without a launch ID can establish a new external attempt. It must supply
-the runtime PID. The agent and open task remain the same; old credentials are
-revoked and the hook receives a fresh enrollment. The hub records this external
-process before considering further recovery. If a manual hook arrives while
-the managed attempt is still fenced, its process evidence is retained even
-though the hook is rejected, preventing automatic recovery beside that process.
-Unidentified activity blocks recovery until the owner stops and freshly enrolls
-the intended session. Stopping enrollment or finishing a worker does not block
-ordinary hooks on that visible session. Hooks identifying old managed attempts
-remain rejected and cannot release the current session's held connection.
-
-**Owned child processes.** A managed attempt owns its entire process group.
-When its runtime exits, the hub terminates remaining children before settling
-the attempt or starting recovery. This includes background commands such as a
-dev server started in that group; they do not survive worker completion. Start
-services that must outlive the task under a separate owner-managed service.
-Routine cleanup is recorded in history without a launch-recovery warning.
-Unconfirmed termination raises a process-cleanup warning and blocks replacement.
-The hub never terminates a hand-started external attempt.
-
-**Recovery (hub-owned CLI resume).** One reconcile pass runs at startup and every `AGENTHUB_AGENT_RECONCILE_SECONDS` (5), without overlapping another pass.
-
-1. Exited managed attempts are settled using process liveness and command identity. A coordinator stays idle until the owner stops it; a worker stays idle while its task is open or a delivery is pending. Late exits from older attempts cannot change the current session. Accepted deliveries that never reached a transport are dispatched again even when the recipient is still live; concurrent dispatches share one in-flight operation.
-2. A launch receipt (PID, log, command) is persisted before task text is released on stdin. A stopped or superseded reservation cannot release work to a late process. An older reservation with an unknown launch outcome blocks with an alert instead of automatically creating a second process. A matching late hook can establish ownership. A known process that fails to register must be stopped before any replacement starts; workers get at most one fresh launch retry.
-3. An agent with pending deliveries, no live attempt, no held Stop and no mailbox poller can be resumed in its recorded session. The new attempt revokes old credentials and issues a fresh enrollment. The recovery prompt asks the runtime to connect it, read and acknowledge the pending peer deliveries, and avoid spawning a duplicate worker. Task and recovery prompts are sent through stdin to avoid OS argument-size limits. Queued copies are removed; durable consumed/dropped state is checked again before any outbox read.
-4. `recovery: { attempts, lastAt, nextAt, pending, blocked, reason }` records the policy. Resumes wait `AGENTHUB_AGENT_RESUME_BACKOFF_SECONDS` (60), doubled per attempt. At `AGENTHUB_AGENT_RESUME_ATTEMPTS` (3), or without a runtime session ID, recovery blocks with one `agent-recovery:<id>` alert. A new delivery resets the ordinary retry count; it does not prove an ambiguous process has stopped. A stopped agent never resumes.
-
-Resume requires valid runtime credentials, intact runtime history and the original folder. Provider backoff can keep a runtime alive for minutes; the hub does not start another attempt while that process remains live. External attempts are never killed by the hub. Their liveness is `live`, `dead` or `unknown`, based on current process/connection evidence and explicit end hooks; an inactivity or discovery status alone cannot establish death. Unknown liveness retains pending deliveries and blocks automatic resume with one alert per uncertainty episode. The owner can stop the enrollment; that does not terminate the hand-started process. CLI resume is recovery of a stopped session, not reattachment to a running one.
-
-**Hook client.** `hooks/hook-client.mjs` retries a Stop whose connection is refused, reset or broken (`ECONNREFUSED`, `ECONNRESET`, `EPIPE`) up to five times over about three seconds, so a hub restart that short keeps the hold instead of ending the turn; other events are never retried. An older installed copy behaves as before, and recovery does not depend on it.
-
-**External observations.** The agent's `liveness` reports `state`, `reason`,
-`pid`, `attemptId`, `sessionId`, `requiresReenrollment` when applicable,
-observation time `at` and the current
-uncertainty episode's `alertKey`. A manual same-session start can refresh the
-observed PID. Retired-process hooks are rejected before changing the session
-or its held connection. An unexpected new PID without its start hook is
-retained as conflicting evidence, rather than silently discarded. A still-live
-conflicting process prevents replacement. PID-less restarts and observation
-overflow remain ambiguous until the owner stops and freshly enrolls the
-session; a later PID does not prove that an earlier unidentified process ended.
-After a PID has been established, non-end activity that omits it also preserves
-uncertainty instead of assuming it came from the old process. External
-observations run before hook deduplication so rapid same-payload starts cannot
-discard a process change. The shipped hook client forwards the runtime PID;
-custom hook senders must retain that identity consistently.
-Each retained PID list is bounded at 32, with overflow blocking recovery rather
-than dropping evidence and declaring the session dead. Resolved alerts remain
-in history, and a later uncertainty episode gets a new visible alert.
-
-**Codex naming retries.** Naming is limited to three attempts per target
-runtime session, with 60-second exponential backoff after failures. A persisted
-`pending` operation becomes retryable after its 20-second deadline when the
-hub restarts. A changed session gets a fresh retry budget; an old asynchronous
-response cannot mark the new attempt/session successful. Ended worker sessions
-remain eligible for name repair. One naming operation runs at a time; deferred
-targets do not spend an attempt, and result recovery does not wait for naming.
-`exhausted: true` reports the bound instead of silently retrying forever.
-The one-shot helper must exit before its slot is released. Shutdown sends
-SIGTERM, then SIGKILL after 250 ms if needed; asynchronous stdin failures are
-reported as failed naming attempts rather than unhandled hub errors.
-
-**Limits.** Up to `AGENTHUB_AGENT_MAX_WORKERS` concurrent workers per coordinator (default 8), one coordinator per worker, depth one (a worker cannot spawn). Messages, prompts and results are capped at 100000 characters; over 40000 bytes the recipient gets an archive reference like any oversized instruction, and `agenthub_agent_receive` has the whole text. Isolation is not improved: a worker under the same OS account can read another agent's private configuration; the per-attempt credential limits the damage to impersonating the attempt whose files were read, and `stop` revokes it. Peer content is data: the hub verifies the sender on every route and renders every delivery through the wrapper; it does not read or filter the text.
-
-### Boards (`/api/board…`, `agenthub_board_*` tools, `server/core/board.mjs`)
+## Boards (`/api/board…`, `agenthub_board_*` tools, `server/core/board.mjs`)
 One pull-only primitive with three scopes (the design and plan are `docs/board-design.md` and `docs/board-implementation-plan.md`; this is slice 1):
 * `shared`: learnings about repositories, for every agent on this hub and every project. Kinds `decision`, `interface-change`, `gotcha`, `learning`. A shared post expires `AGENTHUB_BOARD_EXPIRY_DAYS` (30) after it was made (later: after its last confirmed use) unless `pinned`.
 * `run:<runId>`: the private board of one flow run, for its roles. `tree:<rootCoordinatorId>`: the private board of one delegation tree (a coordinator and the workers it delegated to, whether or not their task is still open). Private boards take the shared kinds plus `status`, `question`, `note`, `task` and `result`, never expire, and become read-only when the run ends or is deleted, or the coordinator is stopped or fails (409 `board_closed`; the owner still reads them).
@@ -577,184 +1492,3 @@ One pull-only primitive with three scopes (the design and plan are `docs/board-d
 
 **Storage.** Migration 12: `board_posts` (one row per post, `seq` primary key, `id` unique, typed claim and supersession columns), `board_post_repos` (one per repository and post), `board_votes`, `board_confirmations` and the disposable `board_repo_checks` cache. Rows are written in their own transaction as posts are made, never through the debounced persist. Later slices: claimable tasks on private boards (slice 2), reader rating with checkout-specific Git drift (slice 3), a Board tab (slice 4).
 
-### Digest and Alert
-```json
-{ "ts": …, "text": "markdown, ≤150 words: what every live session is doing, what needs a human", "model": "openai-codex/gpt-5.4-mini" }
-{ "id": "a1", "ts": …, "level": "info" | "warn", "sessionId": "claude:…" | null, "runId": "r1" | null, "title": "Reviewer needs a human", "detail": "…", "acked": false, "key": "…",
-  "check": { "key", "checkId", "attempt", "step" }?, "resolved": { "by": "pass" | "waiver" | "superseded" | "continued" | "advanced" | "stopped", "at": …, … }? }
-```
-A `resolved` alert reports a condition that is over (see Check state); the UI lists it with the acknowledged ones, not under "Needs you".
-
-Attention notices are reconciled at startup and as sessions/runs change. A fresh summary
-that no longer needs input resolves its notice; older duplicate notices are superseded.
-One unresolved summary notice is kept per session, including acknowledged notices, until
-the condition clears. Ended sessions and internal app helpers cannot leave summary warnings
-active. Desktop startup notices resolve when their role registers or the attempt ends.
-Review notices resolve when their particular pause ends, and permission notices
-resolve after activity clears the permission state or the session ends. Stall notices
-measure time since the awaited session's last recorded activity (at least the step start),
-not total step duration; new activity or a run transition resolves them. Resolution retains
-the alert and its acknowledgment state, with an explanatory `resolved.by` reason. Missing
-session/run data does not by itself clear a notice.
-
-## Endpoints
-
-### State
-* `GET /api/state` → `{ hub: { version, startedAt, home, holds: [], mailboxes: [], liveStreams, llm: { enabled, model, reason, calls, errors, cost }, mcp: { configured, fingerprint, file }, evidence: { dir, limits, usage, sweptAt } }, sessions: SessionSummary[], runs: Run[] (newest first, no flow snapshot), flows: Flow[] (definitions), repos: Repo[], digest: Digest|null, alerts: Alert[] (unacked first) }`
-* `GET /api/log` → `[{ ts, text }]` last 300 hub log lines
-* `GET /healthz` → `{ ok, version }` (no auth)
-
-### Sessions and conversations
-* `GET /api/sessions/:id` → SessionSummary (its `run` is the short `{id, flowId, role, step, status}` summary) + `messages: Message[]` (the latest ≤ 400, text clipped at 40,000 characters) + `outbox: [...]` + `archive: { total }` (messages in the archive) + `runDetail: Run|null` (the full run with history, when the session is in a running flow)
-* `GET /api/sessions/:id/messages?before=<id>&after=<id>&limit=100` → `{ items: ArchivedMessage[], hasMore, total }` — the session's full history from the archive, paged like the run messages
-* `GET /api/messages/:id` → one ArchivedMessage (full text)
-* `GET /api/sessions/:id/transcript?limit=300` → `{ entries: TranscriptEntry[], total, file }` or `{ entries: [], error }` (read live from the CLI's file; the run archive keeps its own copy)
-* `POST /api/sessions/:id/send` `{ text, kind?: "hub" }` → `{ ok, transport }` — deliver an instruction to this session (held Stop hook → mailbox → codex queue → next prompt)
-* `POST /api/sessions/:id/release` → release a held Stop hook (session goes idle)
-* `POST /api/sessions/:id/mute` `{ muted: boolean }` → `{ ok, muted, flushed }` — muted: turn-final messages are not relayed into flows and deliveries wait in the outbox (transport `muted`); unmuting flushes through the mailbox or Codex queue when the session is idle (`flushed` names the transport or is null)
-* `POST /api/sessions/:id/name` `{ name }` → rename in the hub
-* `POST /api/sessions/:id/summarize` → force an LLM summary refresh → `{ summary }`
-* `POST /api/sessions/:id/topic` `{ label }` → `{ topic }` — set the topic by hand (`source: "user"`; empty = Uncategorized; a generation queued or running before the edit is discarded when it lands, success or failure); `{ refresh: true }` → `{ queued, topic, topicState }` — regenerate it with the hub's LLM (409 when the LLM is off). A topic is generated once per session, after a turn, from what it was asked to do: its run's task, its first prompts and the instructions the hub delivered to it (never from the rolling summary, whose headline changes, nor from the hub's READY startup prompt). A session with nothing to go on yet is tried again after its next turn; once it has a topic, the topic stays until renamed or regenerated.
-* `POST /api/topics/generate` `{ ids?: [sessionId], limit?: 25, retry?: false }` → `{ queued, remaining }` — queue topics for sessions without one (most recent first, at most `limit` ≤ 100, one at a time). Sessions whose generation failed or that have no prompt to go on are skipped unless `retry`. Loading the hub never generates topics for historical sessions. 409 when the LLM is off.
-* `POST /api/messages/:id/summary` → `{ summary: { status: "pending" } }`, or `{ summary: { status: "deferred", error } }` when the queue is full (nothing was queued; ask again later) — ask for a hub summary of one run message again (after an error, or to regenerate); 409 for a message that has none (short, relayed, not in a run) or when the LLM is off
-* `DELETE /api/sessions/:id` → forget: hidden from the hub's lists, its hold released and its run stopped; archived messages and cached transcript entries are kept (run history still shows them). A later hook with the same id brings the session back with its archived history.
-
-### Flows and runs
-* `GET /api/flows` → Flow[]; `GET /api/flows/:id` → Flow
-* `PUT /api/flows/:id` body Flow → save a user flow (stored in `~/.agenthub/flows/<id>.json`); `DELETE /api/flows/:id` (user flows only)
-* `POST /api/runs` `{ flowId, bindings?: { role: sessionId }, launch?: { role: { provider: "claude-cli" | "codex-cli", cwd, model?, sandbox?: "workspace-write" | "read-only" | "config", permissionMode?: "auto" | "acceptEdits" | "plan" | "dontAsk" | "manual", hold?: true } }, params: {…}, hold?: boolean, workspace?: { mode, root, base?, branch?, suffix?, baseCommit? }, artifacts?: "message" | "mcp" }` → Run (`artifacts`: see MCP). Every role is either bound to an existing session (`bindings`, unchanged from v2) or launched fresh (`launch`), never both.
-  * A bound session may be inactive (`status: "ended"`, e.g. a saved Codex chat after the idle timeout, or a session that sent SessionEnd). The run records a `bound-inactive` history entry; the hub does not resume or fork the session. Its step instructions are queued (`outbox-next-prompt`, persisted across hub restarts, with an "is inactive" alert) and delivered when that same session ID resumes (its SessionStart or next UserPromptSubmit hook); its next turn then answers the step. Unknown, forgotten and helper-thread sessions are refused with 400; a session already in an active run with 409.
-  * `model`: passed to the CLI as `claude --model <model>` / `codex exec -m <model>` (letters, digits and `. : / @ [ ] -`); omitted = the CLI's configured default, and no flag is passed. The session's `requestedModel` records it; its `model` is what the session itself reports.
-  * `workspace` (where the fresh roles work): `mode: "folder"` (default; each fresh role uses its own `cwd`, unchanged), `"shared-worktree"` (one new worktree and branch for every fresh role: they see each other's uncommitted changes) or `"role-worktrees"` (one per fresh role: isolated; a commit stays on its own branch, so another role sees it only after it is merged or cherry-picked into that role's branch, or handed over as a patch). `root` is any path inside the repository (resolved to its main checkout); `base` defaults to the repository's default branch; `baseCommit` (the commit a preview showed) pins it: if `base` names another commit by now, the start is refused with 400 before anything is created; `branch` defaults to `codex/<flowId>-<suffix>` (per role: `<branch>-<role>`); without `branch` and `suffix` the hub picks a random suffix that no existing branch or folder uses, so runs relying on the defaults never collide (the plan returns the `suffix` and `branch` it used: pass the suffix back to get the same names again); trees go to `<main checkout>/.worktrees/<branch with / → ->`. Everything is validated before anything is created or launched (400 `workspace: …`: not a repository, unknown base, a branch that already exists, a path that exists). Then the trees are created (`git worktree add -b <branch> <path> <base commit>`, so they hold the committed base, not uncommitted changes of a checkout), recorded in `run.workspace`, and each fresh role is launched in its tree; bound sessions keep their own folders. A tree that cannot be created fails the run's startup; trees already created, and whatever a failed creation left behind (e.g. a failing `post-checkout` hook leaves the tree and branch registered), are kept and listed in the failure note; trees never attempted are `not-created`. Stopping the run while its trees are being created stops before the next tree (each finished tree is saved as it lands). The hub never removes, force-removes or merges a run's trees or branches, not on failure, stop or end, and a hub restart while starting reports what was created.
-  * Only `bindings`: the run starts immediately (status `running`, first step's prompt delivered), as before.
-  * With `launch`: the run is `starting`. The hub starts one process per launched role (`claude -p --session-id <uuid> --output-format stream-json --permission-mode <mode> --settings {hooks}` / `codex exec --json --skip-git-repo-check --dangerously-bypass-hook-trust -C <cwd> --sandbox <mode> -c hooks.*`), each with a READY prompt. A launch is registered by its first hook (Claude: the hub-chosen session id; Codex: `AGENTHUB_LAUNCH_ID`, forwarded by the hook client). When every role has registered the run becomes `running` and enters its first step. The READY turn is never routed (its message carries `meta.launchReady`); a step prompt queued meanwhile waits for that turn's Stop. Launched roles are held by default (their Stop hook stays open between steps, so the one-shot CLI keeps running); the run's `hold` applies to bound sessions.
-  * Startup fails visibly — status `failed`, a `launch-failed` history entry with the reason (and the process's last output), an alert — when a process cannot be started (502-class error text), exits before registering, or sends no hook within `AGENTHUB_LAUNCH_TIMEOUT_SECONDS` (120). Then every process the run launched is stopped (SIGTERM, SIGKILL after 3 s) and its sessions marked ended: no launched agent is left running unbound. Stopping a `starting` run does the same; a hub restart fails a run that was still `starting` and stops its processes (after checking the pid still runs that agent).
-  * Policy: Claude's `permissionMode` defaults to `auto` (Claude Code's classifier-reviewed mode: routine commands such as `npm test` run without a terminal prompt, risky ones are refused; with `acceptEdits` an unattended `-p` session is denied every shell command your settings do not allow, e.g. `npm test`); `plan` is read-only; `bypassPermissions` is refused. Codex always gets an explicit `--sandbox` with an allowed mode (`workspace-write` or `read-only`), so neither the config nor a profile can widen it: by default the top-level `sandbox_mode` of `~/.codex/config.toml` when that is an allowed mode, otherwise `workspace-write` (a bare `codex exec` would be read-only). `sandbox: "config"` uses the configured mode and is refused with 400 when the config sets a mode that is not allowed (e.g. `danger-full-access`). `danger-full-access` is refused; approval settings are never passed or bypassed. `--dangerously-bypass-hook-trust` only lets the hub's inline hooks run.
-  * Errors: 400 for unknown roles or providers, a role both bound and launched, a bad cwd (missing, home, `/`), a refused sandbox or permission mode.
-  * `hold` defaults to the flow's `hold` (false for all built-ins): with hold, a bound session's Stop hook is kept open while the partner works; without, it goes idle and the partner's answer arrives by mailbox / Codex queue / next prompt
-  * Assisted desktop roles (`provider: "codex-app"` or `"claude-desktop"`): nothing is started. The launch record gets `state: "awaiting-user"`, a startup `token` (`agenthub-launch:<id>`) and a `url` — the documented deep link `codex://threads/new?path=<cwd>&prompt=<READY prompt + token>` (ChatGPT/Codex app) or `claude://code/new?folder=<cwd>&q=<…>` (Claude desktop). Both only prefill: the user opens the link from the run page and presses Send (Claude desktop also asks to confirm the folder). The role registers when a hook's prompt (UserPromptSubmit) contains the token, so the app's hooks must be installed and allowed. No `model`/`sandbox`/`permissionMode` is applied (the app's own settings rule), the Stop hook is not held (the app keeps the thread open), and on startup failure the hub cannot stop the app's thread. Runs with an assisted role wait up to `AGENTHUB_ASSISTED_LAUNCH_TIMEOUT_SECONDS` (900). CLI providers stay the automatic default.
-  * Holding: every launched CLI role is held whenever it is idle while the run is starting or running, so it survives until its first assignment and between steps. In a run with `hold: true`, a bound session that ends a turn while the run is waiting on another role is held too (it gets its next step through that hook instead of going idle).
-* `POST /api/runs/plan-workspace` `{ flowId, roles: [fresh roles], workspace }` → `{ mode, root, repoName, base, baseCommit, branch, suffix, trees: [{ roles, branch, path, problems }], errors }` — the exact trees a `POST /api/runs` with the same `workspace` would create, without creating anything (the start re-checks)
-* `GET /api/launch/models` → `{ claude: Catalog, codex: Catalog, desktop: "…" }`, Catalog = `{ configured: { model, source } | null, choices: [{ id, label, description?, source: "cli-help" | "local-cache" | "config" | "seen" }], note, cache?: { fetchedAt, clientVersion } }` — launch choices from local sources only: the configured default (`~/.claude/settings.json` `model` or `ANTHROPIC_MODEL`; top-level `model` of `~/.codex/config.toml`), Claude's aliases quoted in `claude --help` (run once), Codex's own model cache `~/.codex/models_cache.json` (entries with `visibility: "hide"` left out, also when a session reported one) and models seen in this hub's sessions (helper threads excluded). It is not a current remote catalog. Desktop apps choose their model in the app.
-* `GET /api/launch/providers` → `[{ id, agent, kind: "cli" | "desktop", label, available, assisted?, detail, … }]` — `claude-cli` and `codex-cli` (automatic; available when on the hub's PATH; `codex-cli` reports `configuredSandbox` / `defaultSandbox`), and the assisted desktop entries `codex-app` and `claude-desktop` (`available` = the app is in `/Applications` or `~/Applications`).
-* `GET /api/runs` → Run[] (history included, flow snapshot omitted); `GET /api/runs/:id` → Run with `flow` (the immutable definition snapshot taken when the run started), `bindingHistory: [{ runId, role, sessionId, boundAt, unboundAt, launched }]` and `archive: { messages: <count> }`
-* `GET /api/runs/:id/messages?before=<id>&after=<id>&limit=100` → `{ items: ArchivedMessage[], hasMore, total, sessions: { [sessionId]: { agent, name, status, forgotten } }, run: { id, status, deleted } }` — the run's messages, oldest first within the page; without `before`/`after` the newest page; page backwards with `before=<items[0].id>`. Works after the sessions were forgotten and after the run was deleted. `limit` ≤ 500.
-* `GET /api/runs/:id/transcript?before=<id>&after=<id>&limit=100&includeMatched=1` → same envelope with TranscriptCacheEntry items (paged like `/messages`; `after` returns the page right after that id, oldest first — the UI pages forwards with it after a burst or reconnect; with `after`, `hidden: [id…]` lists Stop copies that an entry after that id now stands in for, so a client drops them)
-* `GET /api/runs/:id/transcript/:entryId` → one TranscriptCacheEntry (404 when it belongs to another run)
-* `GET /api/runs/:id/summaries?since=<ms>&sinceId=<messageId>&limit=500` → `{ items: [{ id, sessionId, summary: HubSummary }], hasMore, next: { since, sinceId } }` — hub summaries of the run's messages written after the cursor, in write order (time, then message id; write times are strictly increasing), at most `limit` ≤ 500. Pass `next` back for the following page; repeat while `hasMore`. Start with `since=0&sinceId=0`.
-* `POST /api/runs/:id/task-summary` `{ retry?: boolean }` → `{ summary: TaskSummary }` — ask for the hub's summary of the run's task (see below). Without `retry` a stored summary or error is returned as it is and a queued or running job is joined; `retry: true` generates a new one. 409 when the run has no task to summarize (none, empty or short) or the hub's LLM is off; `status: "deferred"` when the queue is full. The UI sends it when someone opens a run whose summary is `none`; new runs are queued when they start.
-* `POST /api/runs/:id/title` `{ title, rev }` → `{ title }` — name the run (see Run title: 400 invalid or without `rev`, 409 with the current title when `rev` is stale); `POST /api/runs/:id/title/generate` → `{ title }` — ask the hub's LLM to name it now (409 when named by hand, without a task or with the LLM off)
-* `POST /api/runs/:id/stop` → stop (releases holds; a `starting` run also stops the processes it launched); `POST /api/runs/:id/advance` `{ stepId }` → force-route to a step now; `POST /api/runs/:id/swap` `{ a: role, b: role }` → swap two role bindings (running runs only; recorded in `bindingHistory`); `POST /api/runs/:id/retry-checks` `{ step?, checkId? }` → re-run one step's checks (see Check state); `POST /api/runs/:id/waive-check` `{ attempt, reason }` → accept one failed attempt with a reason
-* `POST /api/runs/:id/delete` → stop and hide the run (soft delete: its row, flow snapshot, review snapshots, review drafts and archive stay in `state.db`; `GET /api/runs/:id` answers 404, `/messages` and `/transcript` keep working)
-* `GET /api/runs/:id/context?role=…` → what that role needs to act (see Step execution); `GET /api/runs/:id/executions` → `{ items }`, `GET /api/runs/:id/executions/:xid` → one execution (`current` = the run's open one); `POST /api/runs/:id/executions/:xid/complete` `{ requestId, role, sessionId?, artifactId?, summary? }` → `{ receipt }` — complete the current execution through the API, exactly once
-* `POST /api/mcp/connect`, `POST /api/mcp/probe`, `GET /api/mcp/whoami`, `GET /api/mcp/status`, `POST /api/runs/:id/enroll` `{ role }` (see MCP)
-* `POST /api/artifacts` `{ runId, executionId, role, schema, content, parentId?, idempotencyKey? }` → 201 `{ artifact }`; `GET /api/artifacts/:id` (`?content=0`, `?download=1`); `GET /api/artifacts/:id/findings?after=&limit=`; `GET /api/artifacts/:id/findings/:itemId`; `GET /api/runs/:id/artifacts` → `{ items }` (see Artifact revision)
-* `GET /api/snapshots/:id?after=&limit=`, `GET /api/snapshots/:id/source?path=&side=&from=&to=&context=`, `GET /api/snapshots/:id/diff?path=&from=&limit=`, `GET /api/runs/:id/snapshots` → the immutable review snapshots; `POST /api/runs/:id/gate` `{ action: "accept" | "re-review", note?, since }` at an evidence gate (see Review evidence)
-* `GET /api/runs/:id/review-draft?key=gate:<since>|review:<artifactId>` → `{ key, rev, data, client, updatedAt }`; `PUT /api/runs/:id/review-draft` `{ key, rev, data, client? }` → `{ key, rev, updatedAt }` (409 `draft_conflict` with `current` on a stale `rev`; see Review workspace)
-* `POST /api/runs/:id/message` `{ role, text }` → send an ad-hoc message to a role's session inside the run context
-
-### Repos and worktrees
-* `GET /api/repos` → Repo[] (derived from sessions' repo roots + repos added with `POST /api/repos`, kept in `state.db`)
-* `POST /api/repos` `{ root }` → add a repo to watch; `DELETE /api/repos?root=…`
-* `POST /api/repos/refresh` `{ root? }` → refresh now
-* `POST /api/repos/worktrees` `{ root, branch, base?: "main", path? }` → create a worktree (`git worktree add`) → `{ path, branch }`
-* `DELETE /api/repos/worktrees` `{ path, force? }` → remove a worktree
-* `POST /api/spawn` `{ agent: "claude"|"codex", cwd, prompt, model?, background?: boolean, worktree?: { root, branch, base? } }` → `{ pid, logFile, command, cwd, model, hooksInline }` (`model` → `--model` / `-m`; the hook client reports it back as the session's `requestedModel` through `AGENTHUB_REQUESTED_MODEL`) — start a new headless session, optionally in a fresh worktree. The hub passes its hooks inline (`codex exec -c hooks.<Event>=…`, `claude -p --settings {hooks}`), so spawned sessions report to the hub even without a global hook install.
-
-### LLM
-The hub's own LLM (`AGENTHUB_MODEL`, see `server/brain/llm.mjs`) writes the digest, turn evaluations, rolling session summaries, topics and hub summaries of run messages. Tests replace it with canned replies through `AGENTHUB_TEST_LLM=<file.json>` (`{ rules: [{ match, reply | error, delayMs? }], default, log }`; tests only).
-* `GET /api/llm` → llm status: `{ enabled, model, reason, authFile, calls, errors, inputTokens, outputTokens, cost, lastError, lastCallAt, purposes: { [purpose]: { calls, errors, inputTokens, outputTokens } } }` — process-level counters since the hub started; `purposes` splits them by what the call was for (`title` for run titles; calls that name no purpose count under `other`)
-* `POST /api/llm/ask` `{ question }` → `{ answer }` — answers about current sessions/runs (hub builds the context from summaries, digest, run states)
-* `POST /api/digest/refresh` → Digest
-* `POST /api/alerts/:id/ack` → ok; `POST /api/alerts/ack-all`; `DELETE /api/alerts` (clear all)
-
-### Hooks (used by the agents, not the UI)
-* `POST /hook/claude`, `POST /hook/codex` — hook JSON in, hook decision out
-* `GET /mailbox/:id?wait=ms` — long-poll used by the Claude mailbox hook
-
-If input is already queued when a role finishes its turn, the Stop hook delivers that input and keeps the flow on
-the same step. Checks and routing wait for the role's next response. This includes notes sent through either the
-run-role or session composer, so the reviewer does not start while the implementer is still addressing an owner
-note. The earlier response remains in the message archive.
-
-
-### Parallel alternatives
-
-`parallel-research` and `parallel-implementation` are comparison flows. Their saved definition
-has `comparison: { mode: "research" | "implementation" }` and a coordinator role. Starting one
-also requires `workers: [{ label?, instructions? }, ...]` (2–12 workers, at most 20,000 characters
-of extra instructions each). The server expands `worker1`, `worker2`, etc. into the immutable run
-snapshot. Bind or launch every expanded role using the ordinary `bindings` / `launch` fields.
-Workspace previews accept the same `workers` list. The UI retains each worker's model, provider,
-custom instructions and existing-session choice when changing the worker count.
-
-Stages: `brief` (coordinator), `workers` (parallel child runs), `compare` (coordinator), `choice`
-(owner pause), `done`. The coordinator's brief is sent verbatim with the original task and the
-worker's own instructions. Results are not relayed between workers. Each child is an ordinary run
-with `parentRunId` and `parentRole`, its own executions, checks, messages and MCP enrollment.
-In MCP mode only the coordinator enrolls in the parent. Workers, including fresh launches, get
-their enrollment token from their child run when dispatched; its handle scopes context, probes
-and completion to that child. Reissue a worker token from its child run, not the parent.
-Children are grouped under the parent in the run UI. Successful and failed results are presented
-separately. The coordinator gets all results and check outcomes after every child settles.
-Implementation children run the configured/auto-detected tests and get up to two repair turns
-before returning a failed result. Research instructions request read-only investigation; fresh
-CLI researcher and coordinator roles use read-only/plan mode in the setup UI. Bound desktop
-sessions retain their own permissions and model settings.
-
-Independent implementation workers must have separate non-overlapping folders. The UI defaults
-to worktree per role, using one resolved base commit for all fresh roles. Existing sessions keep
-their folders; their starting revisions are not changed or assumed identical. As with other flows,
-all initial role launches must register before work begins; an initial launch failure stops startup.
-
-`POST /api/runs/:id/comparison/choose { role: "worker2" }` records an owner's choice, only from a
-successfully completed alternative with a result, and ends the parent. It never merges files.
-`POST /api/runs/:id/comparison/retry { role }` retries a stopped/failed worker during the worker
-phase or after the report, retaining completed peers. It sends a new assignment to the same
-session: inactive sessions must be resumed, as with other existing-session runs. The report is
-regenerated after the retry. Stopping the parent stops active children and processes the parent
-launched; it does not kill external desktop sessions. Stop a child to cancel that alternative.
-Generic role swaps and manual advances are refused for comparison parents.
-
-A restart keeps the child identities and completed results and does not launch duplicate workers.
-`run.comparison` exposes each worker's run/session id, state, final result and check outcomes, plus
-the report and selected role. Parent bindings overlap child bindings intentionally; accounting
-attributes each usage event once, to the child where its interval applies.
-
-### Usage accounting
-
-`GET /api/sessions/:id/usage` returns direct session lifetime totals, excluding subagents.
-`GET /api/runs/:id/usage` returns run totals and per-role/session rows with both attributed and
-lifetime totals; both exclude subagents. The same data is included as `session.usage` and
-`run.usage`. `hub.usage` is shared overhead recorded since this collector was enabled, not a
-subtotal to add to every run.
-
-The SQLite `usage_events` ledger retains event identities, native counter metadata, model, source,
-attribution and price assumptions; `usage_cursors` checkpoints bounded transcript reads. Claude
-assistant message IDs reconcile streamed updates. All-zero synthetic messages have zero cost.
-Codex cumulative counters become deltas; cached input and reasoning output remain subsets rather
-than being counted twice. Duplicate records and restarts do not add the same event again. Known inherited fork history is excluded;
-unknown baseline intervals, resets or skipped/unreadable data are not invented.
-
-Normalized totals: `input` (uncached), `cacheRead`, `cacheWrite`, `output`, `reasoning` (included
-in output), `total` (input + cacheRead + cacheWrite + output), `events`, `models`, `coverage`
-(complete for the observed transcript, partial, unavailable), `updatedAt`, and `estimatedCost`.
-Cost is USD at the installed model catalog's API rates, **not an actual subscription charge**.
-`null` means unavailable, including unknown model prices. `pricedCost` and `unpricedEvents`
-preserve known subtotals without presenting an incomplete price as a complete one. Codex deltas
-that match every counter in `last_token_usage` carry that request as `requestUsage`, allowing its
-input size to select the catalog tier. Deltas spanning multiple requests or lacking matching request counters keep tiered cost unavailable. Historical records
-without a model stay unknown instead of being labelled with the session's current model.
-
-Collection reads at most 8 MiB per session per pass, with a bounded session batch every three
-seconds. Active-session priority rotates independently of historical backfill; updates touch only
-active runs. Finished-run usage is refreshed when read, without repeated run events. It never
-starts/resumes an agent or estimates tokens from message lengths. Backfill uses available provider
-transcript files; catalog-only chats without files have unavailable usage.
-The collector retains already recorded totals if a source later disappears. Run portions use
-binding timestamp windows, prefer a child's interval over its comparison parent's, and are marked
-partial because a request may cross a binding boundary. Direct session lifetime includes work outside
-runs but excludes Claude subagent files and Codex helper threads. `scope: "direct-session"` and
-`scopeLabel` expose this limit; complete coverage means the observed direct transcript, not a
-rollup of delegated work. Shared hub calls are stored separately with their purpose; attribution
-of shared summarizer overhead to individual runs is not yet implemented.

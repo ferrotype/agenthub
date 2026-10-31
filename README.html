@@ -1,0 +1,160 @@
+<!doctype html>
+<!-- Generated from README.md by docs/tools/build-readme-html.mjs. Edit README.md, then run that script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>AgentHub</title>
+<style>
+:root { color-scheme: light dark;
+  --bg:#fff; --surface:#f6f8fa; --line:#d0d7de; --text:#1f2328; --muted:#59636e; --link:#0969da; --code:#eff2f5; --accent:#0969da; --quote:#ddf4ff; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg:#0d1117; --surface:#161b22; --line:#3d444d; --text:#e6edf3; --muted:#9198a1; --link:#58a6ff; --code:#1f252d; --accent:#58a6ff; --quote:#121d2f; } }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark;
+  --bg:#0d1117; --surface:#161b22; --line:#3d444d; --text:#e6edf3; --muted:#9198a1; --link:#58a6ff; --code:#1f252d; --accent:#58a6ff; --quote:#121d2f; }
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 16px; -webkit-text-size-adjust: 100%; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+a { color: var(--link); text-decoration: none; } a:hover { text-decoration: underline; }
+.page { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 48px; max-width: 1160px; margin: 0 auto; padding: 0 32px; }
+.rail { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow: auto; padding: 32px 0; font-size: 14px; }
+.rail strong { display: block; margin-bottom: 12px; font-size: 16px; }
+.rail ul { list-style: none; margin: 0; padding: 0; }
+.rail li a { display: block; padding: 5px 10px; margin-left: -10px; border-radius: 6px; color: var(--muted); }
+.rail li a:hover { background: var(--surface); color: var(--text); text-decoration: none; }
+.rail li a.on { background: var(--surface); color: var(--text); font-weight: 600; }
+.theme { margin-top: 16px; width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; cursor: pointer; }
+main { padding: 32px 0 80px; min-width: 0; }
+h1 { margin: 0 0 8px; font-size: 40px; line-height: 1.15; letter-spacing: -.02em; }
+h2 { margin: 48px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--line); font-size: 26px; line-height: 1.25; }
+h3 { margin: 28px 0 10px; font-size: 18px; }
+p { margin: 12px 0; } ul, ol { margin: 12px 0; padding-left: 24px; } li { margin: 4px 0; }
+main > p:first-of-type { font-size: 18px; color: var(--muted); }
+figure { margin: 18px 0; } img { display: block; max-width: 100%; height: auto; }
+code { padding: .15em .35em; border-radius: 5px; background: var(--code); font: .88em ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+pre { position: relative; margin: 14px 0; padding: 14px 16px; overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); line-height: 1.45; }
+pre code { padding: 0; background: none; font-size: 14px; overflow-wrap: normal; }
+blockquote { margin: 14px 0; padding: 12px 16px; border-left: 4px solid var(--accent); border-radius: 0 8px 8px 0; background: var(--quote); }
+.table { margin: 14px 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+th, td { padding: 9px 14px; text-align: left; vertical-align: top; border-top: 1px solid var(--line); }
+thead th { border-top: 0; background: var(--surface); font-size: 13px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+td code { overflow-wrap: break-word; }
+td:first-child code { white-space: nowrap; }
+.jump { display: none; }
+@media (max-width: 860px) {
+  .page { display: block; padding: 0 16px; }
+  .rail { display: none; }
+  .jump { display: block; margin: 16px 0; font-size: 14px; color: var(--muted); }
+  main { padding-top: 24px; } h1 { font-size: 32px; }
+  td:first-child code { white-space: normal; }
+  th, td { padding: 8px 10px; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+<aside class="rail">
+<strong>AgentHub</strong>
+<ul>
+<li><a href="#what-it-does">What it does</a></li>
+<li><a href="#quick-start">Quick start</a></li>
+<li><a href="#web-ui">Web UI</a></li>
+<li><a href="#message-a-session">Message a session</a></li>
+<li><a href="#run-a-flow">Run a flow</a></li>
+<li><a href="#review-work">Review work</a></li>
+<li><a href="#delegate-to-workers">Delegate to workers</a></li>
+<li><a href="#configure">Configure</a></li>
+<li><a href="#troubleshoot">Troubleshoot</a></li>
+<li><a href="#documentation">Documentation</a></li>
+</ul>
+<button class="theme" id="theme" type="button">Theme</button>
+</aside>
+<main>
+<h1>AgentHub</h1>
+<p>A local hub for <strong>Claude Code</strong> and <strong>Codex</strong> sessions. See what every session is doing, pass messages between them, run review loops and delegate work across the two tools.</p>
+<figure><img src="docs/assets/overview.svg" alt="Claude Code and Codex sessions report to a local hub, which delivers instructions back and serves a web UI"></figure>
+<nav class="jump"><a href="#quick-start">Quick start</a> · <a href="#web-ui">Web UI</a> · <a href="#message-a-session">Message a session</a> · <a href="#run-a-flow">Run a flow</a> · <a href="#review-work">Review work</a> · <a href="#delegate-to-workers">Delegate</a> · <a href="#configure">Configure</a> · <a href="#troubleshoot">Troubleshoot</a> · <a href="#documentation">All docs</a></nav>
+<h2 id="what-it-does">What it does</h2>
+<div class="table"><table><thead><tr><th>Feature</th><th>What you get</th></tr></thead><tbody><tr><td><strong>See every session</strong></td><td>Status, project, branch, model and token usage in one list</td></tr><tr><td><strong>Message any session</strong></td><td>Send text to a session; the hub finds a way to deliver it</td></tr><tr><td><strong>Run flows</strong></td><td>Implementer and reviewer loops with checks, routing and round limits</td></tr><tr><td><strong>Review with evidence</strong></td><td>Reviews are tied to a snapshot of the code; you can pause and edit findings</td></tr><tr><td><strong>Compare alternatives</strong></td><td>Independent workers on one task; you pick the result</td></tr><tr><td><strong>Delegate across tools</strong></td><td>A session starts Claude Code or Codex workers and collects their results</td></tr><tr><td><strong>Summarize</strong> (optional)</td><td>Digest, session summaries, topics and run titles from a cheap model</td></tr></tbody></table></div>
+<h2 id="quick-start">Quick start</h2>
+<p>You need Node 22.19 or later, and Claude Code or Codex.</p>
+<p><strong>1. Start the hub.</strong></p>
+<pre data-lang="bash"><code>npm install
+npm start</code></pre>
+<p>Open <a href="http://127.0.0.1:4777">http://127.0.0.1:4777</a>.</p>
+<p><strong>2. Install the hooks.</strong> This writes to <code>~/.claude/settings.json</code> and <code>~/.codex/hooks.json</code>, with backups.</p>
+<pre data-lang="bash"><code>node install.mjs</code></pre>
+<div class="table"><table><thead><tr><th>Tool</th><th>What happens next</th></tr></thead><tbody><tr><td>Claude Code</td><td>New sessions report right away. Restart running ones to get hooks.</td></tr><tr><td>Codex CLI</td><td>The next start shows <em>Hooks need review</em>. Choose <em>Trust all and continue</em>.</td></tr><tr><td>ChatGPT desktop app</td><td>A <em>Review hooks</em> dialog appears. Choose <em>Allow all</em>.</td></tr></tbody></table></div>
+<p><strong>3. Start a session.</strong> Run <code>claude</code> or <code>codex</code> in any project. It appears under <strong>Sessions</strong>.</p>
+<p><strong>4. Optional: install the MCP server.</strong> Delegation and artifact handoffs by id need it.</p>
+<pre data-lang="bash"><code>node cli/agenthub.mjs mcp install --client claude-code
+node cli/agenthub.mjs mcp doctor --client claude-code</code></pre>
+<p>Use <code>--client codex</code> for Codex and the ChatGPT app, <code>--client claude-desktop</code> for Claude desktop. See <a href="docs/installation.md">Installation</a>.</p>
+<h2 id="web-ui">Web UI</h2>
+<div class="table"><table><thead><tr><th>View</th><th>Key</th><th>Use it to</th></tr></thead><tbody><tr><td><strong>Overview</strong></td><td><code>1</code></td><td>Read the digest, see what needs you, watch live sessions</td></tr><tr><td><strong>Sessions</strong></td><td><code>2</code></td><td>Filter and group every session by project, repository, folder, topic, flow run, agent, model or status</td></tr><tr><td><strong>Conversations</strong></td><td><code>3</code></td><td>Read a session's timeline and send it messages</td></tr><tr><td><strong>Runs</strong></td><td><code>4</code></td><td>Follow a flow run: messages, roles, usage, task, checks, parameters, history</td></tr><tr><td><strong>Flows</strong></td><td><code>5</code></td><td>Browse flow definitions and write your own</td></tr><tr><td><strong>Repos</strong></td><td><code>6</code></td><td>See worktrees, pull requests and recent commits</td></tr><tr><td><strong>Activity</strong></td><td><code>7</code></td><td>Read the hub log, check the LLM, ask the hub a question</td></tr></tbody></table></div>
+<p>Press <code>Cmd/Ctrl-K</code> to jump anywhere or start an action, <code>[</code> to collapse the sidebar and <code>/</code> to focus a view's search box.</p>
+<p><strong>Session states</strong></p>
+<div class="table"><table><thead><tr><th>State</th><th>Meaning</th></tr></thead><tbody><tr><td>Working</td><td>Between a prompt and the end of the turn</td></tr><tr><td>Waiting for partner</td><td>Its run expects the other session, or its Stop hook is held</td></tr><tr><td>Idle</td><td>Turn finished, nothing pending</td></tr><tr><td>Needs you</td><td>The tool is asking you something, such as a permission prompt</td></tr><tr><td>Ended</td><td>The session ended, or looks inactive</td></tr></tbody></table></div>
+<h2 id="message-a-session">Message a session</h2>
+<p>Open it in <strong>Conversations</strong>, or press <code>Cmd/Ctrl-K</code> and choose <em>Send to a session…</em>. The hub tries these paths in order:</p>
+<figure><img src="docs/assets/delivery-ladder.svg" alt="The hub tries four delivery paths in order: held Stop hook, mailbox, Codex queue, outbox"></figure>
+<ul><li><strong>Mute</strong> a session to keep its messages out of flows. Deliveries wait until you unmute.</li><li><strong>Forget</strong> a session to hide it and stop its run. Its archive stays. It returns at its next hook, and a live Claude session returns within seconds.</li></ul>
+<h2 id="run-a-flow">Run a flow</h2>
+<p>A flow is a runbook: steps bound to roles, with checks after each step and routing between steps.</p>
+<ol><li>Press <code>Cmd/Ctrl-K</code> and choose <em>Start a run…</em>, or use <strong>Start a run</strong> on the Overview.</li><li>Pick a flow.</li><li>Choose where fresh sessions work, and who plays each role.</li><li>Fill in the parameters and start the run.</li><li>Follow it under <strong>Runs</strong>.</li></ol>
+<p><strong>Built-in flows</strong></p>
+<div class="table"><table><thead><tr><th>Flow</th><th>Roles</th><th>Use it to</th></tr></thead><tbody><tr><td><code>implement-review</code></td><td>implementer, reviewer</td><td>Loop on real code until the reviewer approves</td></tr><tr><td><code>plan-implement-review</code></td><td>planner, implementer, reviewer</td><td>Agree a plan first, then implement and review</td></tr><tr><td><code>design-review</code></td><td>architect, reviewer</td><td>Challenge a solution design before any plan</td></tr><tr><td><code>review-only</code></td><td>reviewer</td><td>Review a branch or pull request once</td></tr><tr><td><code>ping-pong</code></td><td>a, b</td><td>Alternate turns on a shared task</td></tr><tr><td><code>relay</code></td><td>a, b</td><td>Forward final messages as context, with no waiting</td></tr><tr><td><code>parallel-research</code></td><td>coordinator, 2–12 workers</td><td>Compare independent research</td></tr><tr><td><code>parallel-implementation</code></td><td>coordinator, 2–12 workers</td><td>Compare independent implementations</td></tr></tbody></table></div>
+<figure><img src="docs/assets/flow-implement-review.svg" alt="The implement-review flow: implement, review, then approve, fix or hand to a human"></figure>
+<p><strong>Who plays a role</strong></p>
+<div class="table"><table><thead><tr><th>Choice</th><th>What the hub does</th></tr></thead><tbody><tr><td>Fresh session, CLI (default)</td><td>Starts <code>claude -p</code> or <code>codex exec</code> and keeps it alive between steps</td></tr><tr><td>Fresh session, desktop app</td><td>Gives you a link that opens the app with the prompt filled in; you press Send</td></tr><tr><td>Existing session</td><td>Binds a session you already have; an inactive one waits until it resumes</td></tr></tbody></table></div>
+<p><strong>Where fresh sessions work</strong></p>
+<div class="table"><table><thead><tr><th>Mode</th><th>Roles see each other's changes?</th><th>Good for</th></tr></thead><tbody><tr><td>Existing folder</td><td>Yes</td><td>Quick work in a checkout</td></tr><tr><td>New shared worktree</td><td>Yes</td><td>Implement and review</td></tr><tr><td>Worktree per role</td><td>Only after a merge or cherry-pick</td><td>Isolated alternatives</td></tr></tbody></table></div>
+<p>The hub never merges or removes a run's worktrees. See <a href="docs/running-flows.md">Running flows</a>, or write your own with <a href="docs/flow-authoring.md">Flow authoring</a>.</p>
+<h2 id="review-work">Review work</h2>
+<div class="table"><table><thead><tr><th>Feature</th><th>What it gives you</th></tr></thead><tbody><tr><td><strong>Snapshots</strong></td><td>A code review is taken against an immutable snapshot of the changed files</td></tr><tr><td><strong>Drift check</strong></td><td>Files that changed during the review pause the run: accept or re-review</td></tr><tr><td><strong>Pause for your review</strong></td><td>Set <code>humanReview</code> to keep, drop or edit findings before they go on</td></tr><tr><td><strong>Review workspace</strong></td><td>Findings beside the diff, with viewed marks and keyboard navigation</td></tr><tr><td><strong>Check history</strong></td><td>Failed checks stay open until they pass or you waive them with a reason</td></tr></tbody></table></div>
+<p>See <a href="docs/running-flows.md#review-a-run">Running flows</a>.</p>
+<h2 id="delegate-to-workers">Delegate to workers</h2>
+<p>Any ordinary Claude Code or Codex session can start workers in either tool, once the hooks and the MCP server are installed. Just ask:</p>
+<blockquote>Use AgentHub to delegate the implementation and tests to separate Opus workers.</blockquote>
+<figure><img src="docs/assets/delegation.svg" alt="A coordinator session spawns workers through the hub, and each result comes back as a delivery"></figure>
+<ul><li>Workers are visible sessions, labelled <code>agenthub:worker:&lt;id&gt;</code>.</li><li>Up to 8 run at once by default.</li><li>A worker with an unacknowledged delivery and no live process is resumed in its own session.</li></ul>
+<p>See <a href="docs/delegation.md">Delegation</a> and the <a href="docs/mcp-tools.md">MCP tools</a>.</p>
+<h2 id="configure">Configure</h2>
+<p>Set environment variables, or put them in <code>.env</code> next to <code>package.json</code>. <code>npm start</code> loads that file.</p>
+<div class="table"><table><thead><tr><th>Variable</th><th>Default</th><th>Purpose</th></tr></thead><tbody><tr><td><code>AGENTHUB_PORT</code></td><td><code>4777</code></td><td>HTTP port</td></tr><tr><td><code>AGENTHUB_HOME</code></td><td><code>~/.agenthub</code></td><td>Database, hook scripts, logs, user flows</td></tr><tr><td><code>AGENTHUB_TOKEN</code></td><td>none</td><td>Require a bearer token on the API</td></tr><tr><td><code>AGENTHUB_MODEL</code></td><td>see below</td><td>The hub's own LLM; features stay off without one</td></tr></tbody></table></div>
+<p>The default model list starts with <code>openai-codex/gpt-5.6-luna</code>. See <a href="docs/configuration.md">Configuration</a> for every variable and LLM setup.</p>
+<h2 id="troubleshoot">Troubleshoot</h2>
+<div class="table"><table><thead><tr><th>Symptom</th><th>What to check</th></tr></thead><tbody><tr><td>A session does not appear</td><td>Run <code>touch ~/.agenthub/hooks.debug</code>, start a turn, read <code>~/.agenthub/hooks.log</code></td></tr><tr><td>Nothing reaches the hub</td><td>Open <a href="http://127.0.0.1:4777/healthz">http://127.0.0.1:4777/healthz</a>. Hooks exit silently when the hub is down.</td></tr><tr><td>A Codex session stays silent</td><td>Accept its hook trust prompt. Threads running in the cloud never run local hooks.</td></tr><tr><td><code>agenthub_*</code> tools are missing</td><td>Run <code>node cli/agenthub.mjs mcp doctor --client &lt;client&gt;</code>, then start a new session</td></tr><tr><td>No enrollment ticket in the session</td><td>Check the hooks and the MCP server, then start a new turn. An enrolled coordinator keeps its handle and gets no new ticket.</td></tr><tr><td>A run waits on a session</td><td>The session is inactive or unreachable. Its step arrives at its next prompt.</td></tr><tr><td>Summaries and topics are missing</td><td>Open <strong>Activity</strong> to see why the LLM is off, or run <code>npm run llm:smoke</code></td></tr></tbody></table></div>
+<h2 id="documentation">Documentation</h2>
+<div class="table"><table><thead><tr><th>Document</th><th>Covers</th></tr></thead><tbody><tr><td><a href="docs/installation.md">Installation</a></td><td>Hooks, the MCP server, the <code>agenthub</code> command, uninstalling</td></tr><tr><td><a href="docs/configuration.md">Configuration</a></td><td>Environment variables, files on disk, LLM setup</td></tr><tr><td><a href="docs/running-flows.md">Running flows</a></td><td>Roles, workspaces, checks, gates, the review workspace</td></tr><tr><td><a href="docs/flow-authoring.md">Flow authoring</a></td><td>Flow file format, routing, templates, artifact schemas</td></tr><tr><td><a href="docs/delegation.md">Delegation</a></td><td>Coordinators, workers, recovery, headless permissions</td></tr><tr><td><a href="docs/mcp-tools.md">MCP tools</a></td><td>The 19 tools: parameters, results, errors</td></tr><tr><td><a href="docs/api.md">HTTP API</a></td><td>Every endpoint, object and event</td></tr><tr><td><a href="docs/developer-guide.md">Developer guide</a></td><td>Architecture, repository layout, tests, conventions</td></tr></tbody></table></div>
+<p>An HTML version of this page, with a contents rail and light and dark themes, is in <a href="README.html">README.html</a>. Open it from a checkout.</p>
+</main>
+</div>
+<script>
+(function () {
+  var root = document.documentElement, btn = document.getElementById('theme');
+  var read = function () { try { return localStorage.getItem('agenthub.docs.theme'); } catch (e) { return null; } };
+  var dark = function () { var t = root.dataset.theme; return t ? t === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches; };
+  var paint = function () { btn.textContent = dark() ? 'Light theme' : 'Dark theme'; };
+  var saved = read(); if (saved === 'light' || saved === 'dark') root.dataset.theme = saved;
+  paint();
+  btn.addEventListener('click', function () {
+    var next = dark() ? 'light' : 'dark'; root.dataset.theme = next;
+    try { localStorage.setItem('agenthub.docs.theme', next); } catch (e) { /* storage unavailable */ }
+    paint();
+  });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', paint);
+  var links = [].slice.call(document.querySelectorAll('.rail li a'));
+  var mark = function (id) { links.forEach(function (a) { a.classList.toggle('on', a.getAttribute('href') === '#' + id); }); };
+  if ('IntersectionObserver' in window) {
+    var io = new IntersectionObserver(function (es) { es.forEach(function (e) { if (e.isIntersecting) mark(e.target.id); }); }, { rootMargin: '0px 0px -80% 0px' });
+    document.querySelectorAll('main h2[id]').forEach(function (h) { io.observe(h); });
+  }
+})();
+</script>
+</body>
+</html>

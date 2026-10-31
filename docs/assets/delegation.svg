@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-labelledby="title desc">
+<title id="title">Delegating from a session to workers</title>
+<desc id="desc">A coordinator session enrolls with the hub and spawns workers in Claude Code or Codex. The hub launches and labels the workers, carries messages between them, and delivers each result to the coordinator.</desc>
+<style>
+:root{--bg:#fff;--surface:#f6f8fa;--line:#d0d7de;--text:#1f2328;--muted:#59636e;--arrow:#59636e;--blue:#0969da;--blue-bg:#ddf4ff;--green:#1a7f37;--green-bg:#dafbe1;--amber:#9a6700;--amber-bg:#fff8c5;--purple:#8250df;--purple-bg:#fbefff;--red:#cf222e;--red-bg:#ffebe9}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--surface:#161b22;--line:#3d444d;--text:#e6edf3;--muted:#9198a1;--arrow:#9198a1;--blue:#58a6ff;--blue-bg:#121d2f;--green:#3fb950;--green-bg:#12261e;--amber:#d29922;--amber-bg:#272115;--purple:#ab7df8;--purple-bg:#1f1a33;--red:#f85149;--red-bg:#25171c}}
+text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif;fill:var(--text)}
+.panel{fill:var(--bg);stroke:var(--line)}
+.group{fill:none;stroke:var(--line);stroke-dasharray:5 4}
+.box{fill:var(--surface);stroke:var(--line);stroke-width:1.2}
+.blue{fill:var(--blue-bg);stroke:var(--blue)}.green{fill:var(--green-bg);stroke:var(--green)}.amber{fill:var(--amber-bg);stroke:var(--amber)}.purple{fill:var(--purple-bg);stroke:var(--purple)}.red{fill:var(--red-bg);stroke:var(--red)}
+.h{font-size:15.5px;font-weight:600}.t{font-size:13.5px}.s{font-size:12.5px;fill:var(--muted)}.m{font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace;font-size:12px;fill:var(--muted)}.cap{font-size:12px;font-weight:600;fill:var(--muted);letter-spacing:.04em}
+.tg{fill:var(--green)}.tr{fill:var(--red)}.tb{fill:var(--blue)}.ta{fill:var(--amber)}
+.a{fill:none;stroke:var(--arrow);stroke-width:1.5}.ag{stroke:var(--green)}.ar{stroke:var(--red)}.ab{stroke:var(--blue)}.dash{stroke-dasharray:5 4}
+.ah{fill:var(--arrow)}.ahg{fill:var(--green)}.ahr{fill:var(--red)}.ahb{fill:var(--blue)}
+.dot{fill:var(--bg);stroke:var(--arrow);stroke-width:1.5}
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ah" d="M0 0L10 5L0 10z"/></marker><marker id="arrow-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ahg" d="M0 0L10 5L0 10z"/></marker><marker id="arrow-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ahr" d="M0 0L10 5L0 10z"/></marker><marker id="arrow-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ahb" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="panel" x="0.5" y="0.5" width="959" height="399" rx="12"/>
+<rect class="box green" x="24" y="120" width="220" height="150" rx="10"/>
+<text class="h" x="134" y="182.5" text-anchor="middle">Coordinator</text>
+<text class="s" x="134" y="200.5" text-anchor="middle">your Claude Code or</text>
+<text class="s" x="134" y="218.5" text-anchor="middle">Codex session</text>
+<path class="a" d="M244 160H372" marker-end="url(#arrow)"/>
+<text class="t" x="308" y="132" text-anchor="middle">enroll, spawn,</text>
+<text class="t" x="308" y="150" text-anchor="middle">send, cancel</text>
+<path class="a" d="M372 232H246" marker-end="url(#arrow)"/>
+<text class="t" x="308" y="222" text-anchor="middle">results</text>
+<text class="s" x="308" y="256" text-anchor="middle">acknowledge each</text>
+<rect class="box" x="374" y="30" width="240" height="340" rx="14"/>
+<text class="h" x="494" y="62" text-anchor="middle">AgentHub</text>
+<rect class="box panel" x="394" y="82" width="200" height="72" rx="10"/>
+<text class="t" x="494" y="114.5" text-anchor="middle">Agents and tasks</text>
+<text class="s" x="494" y="132.5" text-anchor="middle">one task per worker</text>
+<rect class="box panel" x="394" y="164" width="200" height="84" rx="10"/>
+<text class="t" x="494" y="193.5" text-anchor="middle">Deliveries</text>
+<text class="s" x="494" y="211.5" text-anchor="middle">accepted, injected,</text>
+<text class="s" x="494" y="229.5" text-anchor="middle">consumed</text>
+<rect class="box panel" x="394" y="258" width="200" height="92" rx="10"/>
+<text class="t" x="494" y="291.5" text-anchor="middle">Recovery</text>
+<text class="s" x="494" y="309.5" text-anchor="middle">resumes a stopped session</text>
+<text class="s" x="494" y="327.5" text-anchor="middle">with pending deliveries</text>
+<path class="a" d="M614 112H728" marker-end="url(#arrow)"/>
+<text class="t" x="671" y="84" text-anchor="middle">launches</text>
+<text class="t" x="671" y="102" text-anchor="middle">and labels</text>
+<path class="a" d="M728 280H616" marker-end="url(#arrow)"/>
+<text class="t" x="671" y="252" text-anchor="middle">complete,</text>
+<text class="t" x="671" y="270" text-anchor="middle">send, receive</text>
+<rect class="box blue" x="730" y="40" width="206" height="92" rx="10"/>
+<text class="h" x="833" y="73.5" text-anchor="middle">Worker</text>
+<text class="m" x="833" y="91.5" text-anchor="middle">claude -p</text>
+<text class="m" x="833" y="109.5" text-anchor="middle">agenthub:worker:&lt;id&gt;</text>
+<rect class="box purple" x="730" y="150" width="206" height="92" rx="10"/>
+<text class="h" x="833" y="183.5" text-anchor="middle">Worker</text>
+<text class="m" x="833" y="201.5" text-anchor="middle">codex exec</text>
+<text class="m" x="833" y="219.5" text-anchor="middle">agenthub:worker:&lt;id&gt;</text>
+<rect class="box" x="730" y="260" width="206" height="72" rx="10"/>
+<text class="h" x="833" y="292.5" text-anchor="middle">More workers</text>
+<text class="s" x="833" y="310.5" text-anchor="middle">up to 8 by default</text>
+<text class="s" x="833" y="358" text-anchor="middle">peers talk through the hub</text>
+</svg>

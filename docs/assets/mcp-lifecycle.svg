@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 312" width="960" height="312" role="img" aria-labelledby="title desc">
+<title id="title">Tool call order for each kind of MCP caller</title>
+<desc id="desc">A flow role connects with its token, probes, publishes and completes its step. A coordinator enrolls with its hook ticket, spawns workers, receives and acknowledges results. A worker connects with its token, finds peers, sends messages and completes its task.</desc>
+<style>
+:root{--bg:#fff;--surface:#f6f8fa;--line:#d0d7de;--text:#1f2328;--muted:#59636e;--arrow:#59636e;--blue:#0969da;--blue-bg:#ddf4ff;--green:#1a7f37;--green-bg:#dafbe1;--amber:#9a6700;--amber-bg:#fff8c5;--purple:#8250df;--purple-bg:#fbefff;--red:#cf222e;--red-bg:#ffebe9}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--surface:#161b22;--line:#3d444d;--text:#e6edf3;--muted:#9198a1;--arrow:#9198a1;--blue:#58a6ff;--blue-bg:#121d2f;--green:#3fb950;--green-bg:#12261e;--amber:#d29922;--amber-bg:#272115;--purple:#ab7df8;--purple-bg:#1f1a33;--red:#f85149;--red-bg:#25171c}}
+text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif;fill:var(--text)}
+.panel{fill:var(--bg);stroke:var(--line)}
+.group{fill:none;stroke:var(--line);stroke-dasharray:5 4}
+.box{fill:var(--surface);stroke:var(--line);stroke-width:1.2}
+.blue{fill:var(--blue-bg);stroke:var(--blue)}.green{fill:var(--green-bg);stroke:var(--green)}.amber{fill:var(--amber-bg);stroke:var(--amber)}.purple{fill:var(--purple-bg);stroke:var(--purple)}.red{fill:var(--red-bg);stroke:var(--red)}
+.h{font-size:15.5px;font-weight:600}.t{font-size:13.5px}.s{font-size:12.5px;fill:var(--muted)}.m{font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace;font-size:12px;fill:var(--muted)}.cap{font-size:12px;font-weight:600;fill:var(--muted);letter-spacing:.04em}
+.tg{fill:var(--green)}.tr{fill:var(--red)}.tb{fill:var(--blue)}.ta{fill:var(--amber)}
+.a{fill:none;stroke:var(--arrow);stroke-width:1.5}.ag{stroke:var(--green)}.ar{stroke:var(--red)}.ab{stroke:var(--blue)}.dash{stroke-dasharray:5 4}
+.ah{fill:var(--arrow)}.ahg{fill:var(--green)}.ahr{fill:var(--red)}.ahb{fill:var(--blue)}
+.dot{fill:var(--bg);stroke:var(--arrow);stroke-width:1.5}
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ah" d="M0 0L10 5L0 10z"/></marker><marker id="arrow-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ahg" d="M0 0L10 5L0 10z"/></marker><marker id="arrow-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ahr" d="M0 0L10 5L0 10z"/></marker><marker id="arrow-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ahb" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="panel" x="0.5" y="0.5" width="959" height="311" rx="12"/>
+<text class="h" x="24" y="62">Flow role</text>
+<rect class="box" x="118" y="20" width="154" height="72" rx="10"/>
+<text class="t" x="195" y="51" text-anchor="middle">Startup prompt</text>
+<text class="s" x="195" y="70" text-anchor="middle">has a token</text>
+<path class="a" d="M272 56H283" marker-end="url(#arrow)"/>
+<rect class="box blue" x="284" y="20" width="154" height="72" rx="10"/>
+<text class="m" x="361" y="51" text-anchor="middle" style="font-size:13px;fill:var(--text)">session_connect</text>
+<text class="s" x="361" y="70" text-anchor="middle">returns a handle</text>
+<path class="a" d="M438 56H449" marker-end="url(#arrow)"/>
+<rect class="box blue" x="450" y="20" width="154" height="72" rx="10"/>
+<text class="m" x="527" y="51" text-anchor="middle" style="font-size:13px;fill:var(--text)">session_probe</text>
+<text class="s" x="527" y="70" text-anchor="middle">releases the instruction</text>
+<path class="a" d="M604 56H615" marker-end="url(#arrow)"/>
+<rect class="box blue" x="616" y="20" width="154" height="72" rx="10"/>
+<text class="m" x="693" y="51" text-anchor="middle" style="font-size:13px;fill:var(--text)">artifact_publish</text>
+<text class="s" x="693" y="70" text-anchor="middle">stores a revision</text>
+<path class="a" d="M770 56H781" marker-end="url(#arrow)"/>
+<rect class="box blue" x="782" y="20" width="154" height="72" rx="10"/>
+<text class="m" x="859" y="51" text-anchor="middle" style="font-size:13px;fill:var(--text)">step_complete</text>
+<text class="s" x="859" y="70" text-anchor="middle">hub checks and routes</text>
+<text class="h" x="24" y="154">Coordinator</text>
+<rect class="box" x="118" y="112" width="154" height="72" rx="10"/>
+<text class="t" x="195" y="143" text-anchor="middle">Hook context</text>
+<text class="s" x="195" y="162" text-anchor="middle">has a ticket</text>
+<path class="a" d="M272 148H283" marker-end="url(#arrow)"/>
+<rect class="box green" x="284" y="112" width="154" height="72" rx="10"/>
+<text class="m" x="361" y="143" text-anchor="middle" style="font-size:13px;fill:var(--text)">agent_enroll</text>
+<text class="s" x="361" y="162" text-anchor="middle">returns a handle</text>
+<path class="a" d="M438 148H449" marker-end="url(#arrow)"/>
+<rect class="box green" x="450" y="112" width="154" height="72" rx="10"/>
+<text class="m" x="527" y="143" text-anchor="middle" style="font-size:13px;fill:var(--text)">agent_spawn</text>
+<text class="s" x="527" y="162" text-anchor="middle">starts a worker</text>
+<path class="a" d="M604 148H615" marker-end="url(#arrow)"/>
+<rect class="box green" x="616" y="112" width="154" height="72" rx="10"/>
+<text class="m" x="693" y="143" text-anchor="middle" style="font-size:13px;fill:var(--text)">agent_receive</text>
+<text class="s" x="693" y="162" text-anchor="middle">reads results</text>
+<path class="a" d="M770 148H781" marker-end="url(#arrow)"/>
+<rect class="box green" x="782" y="112" width="154" height="72" rx="10"/>
+<text class="m" x="859" y="143" text-anchor="middle" style="font-size:13px;fill:var(--text)">agent_acknowledge</text>
+<text class="s" x="859" y="162" text-anchor="middle">ends redelivery</text>
+<text class="h" x="24" y="246">Worker</text>
+<rect class="box" x="118" y="204" width="154" height="72" rx="10"/>
+<text class="t" x="195" y="235" text-anchor="middle">Startup prompt</text>
+<text class="s" x="195" y="254" text-anchor="middle">has a token</text>
+<path class="a" d="M272 240H283" marker-end="url(#arrow)"/>
+<rect class="box purple" x="284" y="204" width="154" height="72" rx="10"/>
+<text class="m" x="361" y="235" text-anchor="middle" style="font-size:13px;fill:var(--text)">session_connect</text>
+<text class="s" x="361" y="254" text-anchor="middle">returns a handle</text>
+<path class="a" d="M438 240H449" marker-end="url(#arrow)"/>
+<rect class="box purple" x="450" y="204" width="154" height="72" rx="10"/>
+<text class="m" x="527" y="235" text-anchor="middle" style="font-size:13px;fill:var(--text)">agent_peers</text>
+<text class="s" x="527" y="254" text-anchor="middle">finds teammates</text>
+<path class="a" d="M604 240H615" marker-end="url(#arrow)"/>
+<rect class="box purple" x="616" y="204" width="154" height="72" rx="10"/>
+<text class="m" x="693" y="235" text-anchor="middle" style="font-size:13px;fill:var(--text)">agent_send</text>
+<text class="s" x="693" y="254" text-anchor="middle">shares findings</text>
+<path class="a" d="M770 240H781" marker-end="url(#arrow)"/>
+<rect class="box purple" x="782" y="204" width="154" height="72" rx="10"/>
+<text class="m" x="859" y="235" text-anchor="middle" style="font-size:13px;fill:var(--text)">agent_complete</text>
+<text class="s" x="859" y="254" text-anchor="middle">delivers the result</text>
+<text class="s" x="480" y="298" text-anchor="middle">Tool names are shown without their agenthub_ prefix.</text>
+</svg>

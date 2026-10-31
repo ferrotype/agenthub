@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" width="960" height="300" role="img" aria-labelledby="title desc">
+<title id="title">The plan-implement-review flow</title>
+<desc id="desc">A planner writes a plan; the reviewer reviews it until it approves. The implementer executes it; the reviewer reviews each increment until it approves. A malformed plan or review goes to a format-repair step first.</desc>
+<style>
+:root{--bg:#fff;--surface:#f6f8fa;--line:#d0d7de;--text:#1f2328;--muted:#59636e;--arrow:#59636e;--blue:#0969da;--blue-bg:#ddf4ff;--green:#1a7f37;--green-bg:#dafbe1;--amber:#9a6700;--amber-bg:#fff8c5;--purple:#8250df;--purple-bg:#fbefff;--red:#cf222e;--red-bg:#ffebe9}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--surface:#161b22;--line:#3d444d;--text:#e6edf3;--muted:#9198a1;--arrow:#9198a1;--blue:#58a6ff;--blue-bg:#121d2f;--green:#3fb950;--green-bg:#12261e;--amber:#d29922;--amber-bg:#272115;--purple:#ab7df8;--purple-bg:#1f1a33;--red:#f85149;--red-bg:#25171c}}
+text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif;fill:var(--text)}
+.panel{fill:var(--bg);stroke:var(--line)}
+.group{fill:none;stroke:var(--line);stroke-dasharray:5 4}
+.box{fill:var(--surface);stroke:var(--line);stroke-width:1.2}
+.blue{fill:var(--blue-bg);stroke:var(--blue)}.green{fill:var(--green-bg);stroke:var(--green)}.amber{fill:var(--amber-bg);stroke:var(--amber)}.purple{fill:var(--purple-bg);stroke:var(--purple)}.red{fill:var(--red-bg);stroke:var(--red)}
+.h{font-size:15.5px;font-weight:600}.t{font-size:13.5px}.s{font-size:12.5px;fill:var(--muted)}.m{font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace;font-size:12px;fill:var(--muted)}.cap{font-size:12px;font-weight:600;fill:var(--muted);letter-spacing:.04em}
+.tg{fill:var(--green)}.tr{fill:var(--red)}.tb{fill:var(--blue)}.ta{fill:var(--amber)}
+.a{fill:none;stroke:var(--arrow);stroke-width:1.5}.ag{stroke:var(--green)}.ar{stroke:var(--red)}.ab{stroke:var(--blue)}.dash{stroke-dasharray:5 4}
+.ah{fill:var(--arrow)}.ahg{fill:var(--green)}.ahr{fill:var(--red)}.ahb{fill:var(--blue)}
+.dot{fill:var(--bg);stroke:var(--arrow);stroke-width:1.5}
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ah" d="M0 0L10 5L0 10z"/></marker><marker id="arrow-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ahg" d="M0 0L10 5L0 10z"/></marker><marker id="arrow-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ahr" d="M0 0L10 5L0 10z"/></marker><marker id="arrow-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ahb" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="panel" x="0.5" y="0.5" width="959" height="299" rx="12"/>
+<rect class="box" x="24" y="50" width="140" height="76" rx="10"/>
+<text class="h" x="94" y="84.5" text-anchor="middle">Plan</text>
+<text class="s" x="94" y="102.5" text-anchor="middle">planner</text>
+<path class="a" d="M164 88H204" marker-end="url(#arrow)"/>
+<rect class="box blue" x="206" y="50" width="150" height="76" rx="10"/>
+<text class="h" x="281" y="84.5" text-anchor="middle">Review plan</text>
+<text class="s" x="281" y="102.5" text-anchor="middle">reviewer</text>
+<path class="a ag" d="M356 88H414" marker-end="url(#arrow-g)"/>
+<text class="s tg" x="385" y="78" text-anchor="middle">approve</text>
+<rect class="box" x="416" y="50" width="140" height="76" rx="10"/>
+<text class="h" x="486" y="84.5" text-anchor="middle">Implement</text>
+<text class="s" x="486" y="102.5" text-anchor="middle">implementer</text>
+<path class="a" d="M556 88H588" marker-end="url(#arrow)"/>
+<rect class="box blue" x="590" y="50" width="150" height="76" rx="10"/>
+<text class="h" x="665" y="84.5" text-anchor="middle">Review code</text>
+<text class="s" x="665" y="102.5" text-anchor="middle">reviewer</text>
+<path class="a ag" d="M740 88H798" marker-end="url(#arrow-g)"/>
+<text class="s tg" x="769" y="78" text-anchor="middle">approve</text>
+<rect class="box green" x="800" y="50" width="136" height="76" rx="10"/>
+<text class="h" x="868" y="84.5" text-anchor="middle">Approved</text>
+<text class="s" x="868" y="102.5" text-anchor="middle">run ends</text>
+<path class="a" d="M246 126V188" marker-end="url(#arrow)"/>
+<path class="a" d="M316 190V128" marker-end="url(#arrow)"/>
+<text class="s" x="238" y="160" text-anchor="end">changes requested</text>
+<rect class="box" x="206" y="190" width="150" height="70" rx="10"/>
+<text class="h" x="281" y="221.5" text-anchor="middle">Revise plan</text>
+<text class="s" x="281" y="239.5" text-anchor="middle">planner</text>
+<path class="a" d="M630 126V188" marker-end="url(#arrow)"/>
+<path class="a" d="M700 190V128" marker-end="url(#arrow)"/>
+<text class="s" x="622" y="160" text-anchor="end">changes requested</text>
+<rect class="box" x="590" y="190" width="150" height="70" rx="10"/>
+<text class="h" x="665" y="221.5" text-anchor="middle">Fix</text>
+<text class="s" x="665" y="239.5" text-anchor="middle">implementer</text>
+<text class="s" x="480" y="282" text-anchor="middle">A malformed plan or review goes to a format-repair step first. Blocked verdicts and round limits end the run as failed.</text>
+</svg>

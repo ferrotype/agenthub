@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 404" width="960" height="404" role="img" aria-labelledby="title desc">
+<title id="title">How AgentHub connects your sessions</title>
+<desc id="desc">Claude Code and Codex sessions report hook events to the hub, which delivers next instructions back to them and offers MCP tools. You use the hub through its web UI; it reads git and gh for repositories.</desc>
+<style>
+:root{--bg:#fff;--surface:#f6f8fa;--line:#d0d7de;--text:#1f2328;--muted:#59636e;--arrow:#59636e;--blue:#0969da;--blue-bg:#ddf4ff;--green:#1a7f37;--green-bg:#dafbe1;--amber:#9a6700;--amber-bg:#fff8c5;--purple:#8250df;--purple-bg:#fbefff;--red:#cf222e;--red-bg:#ffebe9}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--surface:#161b22;--line:#3d444d;--text:#e6edf3;--muted:#9198a1;--arrow:#9198a1;--blue:#58a6ff;--blue-bg:#121d2f;--green:#3fb950;--green-bg:#12261e;--amber:#d29922;--amber-bg:#272115;--purple:#ab7df8;--purple-bg:#1f1a33;--red:#f85149;--red-bg:#25171c}}
+text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif;fill:var(--text)}
+.panel{fill:var(--bg);stroke:var(--line)}
+.group{fill:none;stroke:var(--line);stroke-dasharray:5 4}
+.box{fill:var(--surface);stroke:var(--line);stroke-width:1.2}
+.blue{fill:var(--blue-bg);stroke:var(--blue)}.green{fill:var(--green-bg);stroke:var(--green)}.amber{fill:var(--amber-bg);stroke:var(--amber)}.purple{fill:var(--purple-bg);stroke:var(--purple)}.red{fill:var(--red-bg);stroke:var(--red)}
+.h{font-size:15.5px;font-weight:600}.t{font-size:13.5px}.s{font-size:12.5px;fill:var(--muted)}.m{font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace;font-size:12px;fill:var(--muted)}.cap{font-size:12px;font-weight:600;fill:var(--muted);letter-spacing:.04em}
+.tg{fill:var(--green)}.tr{fill:var(--red)}.tb{fill:var(--blue)}.ta{fill:var(--amber)}
+.a{fill:none;stroke:var(--arrow);stroke-width:1.5}.ag{stroke:var(--green)}.ar{stroke:var(--red)}.ab{stroke:var(--blue)}.dash{stroke-dasharray:5 4}
+.ah{fill:var(--arrow)}.ahg{fill:var(--green)}.ahr{fill:var(--red)}.ahb{fill:var(--blue)}
+.dot{fill:var(--bg);stroke:var(--arrow);stroke-width:1.5}
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ah" d="M0 0L10 5L0 10z"/></marker><marker id="arrow-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ahg" d="M0 0L10 5L0 10z"/></marker><marker id="arrow-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ahr" d="M0 0L10 5L0 10z"/></marker><marker id="arrow-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ahb" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="panel" x="0.5" y="0.5" width="959" height="403" rx="12"/>
+<rect class="group" x="20" y="20" width="250" height="364" rx="12"/>
+<text class="cap" x="145" y="46" text-anchor="middle">YOUR AGENT SESSIONS</text>
+<rect class="box blue" x="40" y="62" width="210" height="148" rx="10"/>
+<text class="h" x="145" y="114.5" text-anchor="middle">Claude Code</text>
+<text class="s" x="145" y="132.5" text-anchor="middle">desktop app</text>
+<text class="s" x="145" y="150.5" text-anchor="middle">terminal</text>
+<text class="m" x="145" y="168.5" text-anchor="middle">claude -p</text>
+<rect class="box purple" x="40" y="222" width="210" height="148" rx="10"/>
+<text class="h" x="145" y="274.5" text-anchor="middle">Codex</text>
+<text class="s" x="145" y="292.5" text-anchor="middle">ChatGPT app threads</text>
+<text class="s" x="145" y="310.5" text-anchor="middle">TUI</text>
+<text class="m" x="145" y="328.5" text-anchor="middle">codex exec</text>
+<path class="a" d="M270 112H398" marker-end="url(#arrow)"/>
+<text class="t" x="334" y="102" text-anchor="middle">hook events</text>
+<path class="a" d="M398 202H272" marker-end="url(#arrow)"/>
+<text class="t" x="334" y="192" text-anchor="middle">next instruction</text>
+<path class="a dash" d="M272 292H398" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+<text class="t" x="334" y="282" text-anchor="middle">MCP tools</text>
+<text class="s" x="334" y="310" text-anchor="middle">optional</text>
+<rect class="box" x="400" y="20" width="290" height="364" rx="14"/>
+<text class="h" x="545" y="52" text-anchor="middle">AgentHub</text>
+<text class="m" x="545" y="71" text-anchor="middle">127.0.0.1:4777</text>
+<rect class="box panel" x="420" y="86" width="250" height="46" rx="10"/>
+<text class="t" x="545" y="114.5" text-anchor="middle">Sessions and archive</text>
+<rect class="box panel" x="420" y="140" width="250" height="46" rx="10"/>
+<text class="t" x="545" y="168.5" text-anchor="middle">Delivery into sessions</text>
+<rect class="box panel" x="420" y="194" width="250" height="46" rx="10"/>
+<text class="t" x="545" y="222.5" text-anchor="middle">Flows: steps, checks, routing</text>
+<rect class="box panel" x="420" y="248" width="250" height="46" rx="10"/>
+<text class="t" x="545" y="276.5" text-anchor="middle">Delegation across runtimes</text>
+<rect class="box panel" x="420" y="302" width="250" height="46" rx="10"/>
+<text class="t" x="545" y="330.5" text-anchor="middle">Brain: summaries (optional)</text>
+<text class="m" x="545" y="370" text-anchor="middle">~/.agenthub/state.db</text>
+<path class="a" d="M692 132H810" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+<text class="t" x="751" y="122" text-anchor="middle">HTTP, SSE</text>
+<rect class="box green" x="812" y="82" width="128" height="100" rx="10"/>
+<text class="h" x="876" y="119.5" text-anchor="middle">Web UI</text>
+<text class="s" x="876" y="137.5" text-anchor="middle">you, in a</text>
+<text class="s" x="876" y="155.5" text-anchor="middle">browser</text>
+<path class="a" d="M692 272H810" marker-end="url(#arrow)"/>
+<text class="t" x="751" y="262" text-anchor="middle">reads, creates</text>
+<rect class="box" x="812" y="222" width="128" height="100" rx="10"/>
+<text class="h" x="876" y="259.5" text-anchor="middle">Git, gh</text>
+<text class="s" x="876" y="277.5" text-anchor="middle">repos, worktrees,</text>
+<text class="s" x="876" y="295.5" text-anchor="middle">pull requests</text>
+</svg>

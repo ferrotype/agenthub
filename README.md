@@ -385,22 +385,28 @@ Session ids are `claude:<session_id>` and `codex:<thread_id>` — the ids the to
 ## Layout
 
 ```
-server/hub.mjs        HTTP server, hook handling, delivery, holds, SSE, registry sync, repos, alerts
-server/flows.mjs      runbook engine: steps, checks, routing, holds, launched-role startup
-server/brain.mjs      LLM evaluation, summaries, digest, llm checks/routing, ask
-server/llm.mjs        pi-ai model registry (OAuth plan providers + API keys)
-server/summaries.mjs  hub summaries of run messages (bounded queue, stored beside the originals)
-server/task-summaries.mjs  hub summaries of a run's task (on start or when opened; kept with the run)
-server/run-titles.mjs run titles: a fallback from the start, named once by the hub's LLM, editable by the owner (kept with the run)
-server/models.mjs     session models from transcripts; local launch model choices
-server/git.mjs        worktrees, status, PRs, create/remove worktree
-server/adapters.mjs   git info per cwd, Claude registry, Codex names, codex queue, spawn
-server/transcript.mjs on-disk transcript readers (Claude jsonl, Codex rollout) and the run transcript cache
-server/db.mjs         SQLite state + archive (node:sqlite), migrations, one-time state.json import
-server/launch.mjs     fresh sessions for flow roles: providers, command lines, sandbox policy, process cleanup
-server/artifacts.mjs  immutable plan / review / design revisions: validation, storage, paged reads, legacy import
-server/mcp.mjs        MCP identity: client credential, enrollment tokens, handles for flow roles and for agents' attempts, preflight probes
-server/agents.mjs     cross-runtime delegation: agents, tasks, attempts, deliveries; spawn, messages, acknowledgement, hub-owned resume
+server/core/          the hub without flows or a browser (docs/refactor-plan-module-boundaries.md has the module rules)
+  hub.mjs             HTTP server, hook handling, delivery ladder, holds, SSE, registry sync, repos, alerts; wires every module
+  db.mjs              SQLite state + archive (node:sqlite), migrations, one-time state.json import
+  identity.mjs        MCP identity: client credential, enrollment tokens, handles for flow roles and for agents' attempts, probes
+  delegation.mjs      cross-runtime delegation: agents, tasks, attempts, deliveries; spawn, messages, acknowledgement, hub-owned resume
+  delivery.mjs        oversized payloads become an archive reference (read-instruction.mjs reads them back)
+  usage.mjs           durable provider usage per session and run; attention.mjs: which alerts a state change resolves
+server/transport/     what the hub knows about each agent runtime (Claude Code, Codex)
+  launch.mjs          fresh or resumed CLI sessions: providers, command lines, sandbox policy, process cleanup
+  adapters.mjs        Claude registry, Codex catalog and names, codex queue, Codex App Server naming, inline hook config, spawn
+  transcript.mjs      on-disk transcript readers (Claude jsonl, Codex rollout) and the run transcript cache
+  models.mjs          session models from transcripts; local launch model choices
+server/flows/         runbooks
+  engine.mjs          steps, checks, routing, holds, launched roles, step executions, gates
+  schema.mjs, artifacts.mjs, checks.mjs, comparisons.mjs   structured artifacts, check state, parallel alternatives
+  evidence/           review evidence: workspace snapshots, blobs, review context, the owner's review drafts
+server/brain/         LLM-assisted features, all off without a model
+  brain.mjs           turn evaluation, session summaries, digest, llm checks/routing, ask, topics
+  llm.mjs             pi-ai model registry (OAuth plan providers + API keys)
+  summaries.mjs, task-summaries.mjs, run-titles.mjs   hub summaries of messages and tasks; run titles
+server/integrations/  other programs' files and commands
+  git.mjs             repos, worktrees, status, PRs, create/remove worktree
 mcp/agenthub-mcp.mjs  the stdio MCP bridge the clients start (dependency-free; installed under ~/.agenthub/mcp)
 cli/agenthub.mjs      the agenthub command: start, mcp install/status/doctor/uninstall/serve, artifact publish
 cli/mcp-install.mjs   client adapters (codex TOML, claude mcp, claude desktop JSON), manifest, status, doctor
@@ -410,9 +416,9 @@ hooks/hook-client.mjs the command hook both tools run (stdin → hub → stdout)
 hooks/mailbox.mjs     Claude asyncRewake poller (wakes an idle session)
 ui/index.html         the web UI
 install.mjs           hook installer / uninstaller
-test/sim-run.mjs      simulated two-session implement→review run against a running hub
-test/sim-main-vs-codex.mjs  simulated implementer paired with a REAL Codex reviewer (see docs/findings.md)
-test/llm-smoke.mjs    one LLM call through pi-ai; test/llm-probe-models.mjs lists which plan models answer
+test/sim/sim-run.mjs  simulated two-session implement→review run against a running hub
+test/sim/sim-main-vs-codex.mjs  simulated implementer paired with a REAL Codex reviewer (see docs/findings.md)
+test/brain/llm-smoke.mjs  one LLM call through pi-ai; test/brain/llm-probe-models.mjs lists which plan models answer
 docs/findings.md      what was researched, what works, what does not
 docs/todo.md          open items, most useful first (re-checked 2026-10-24)
 docs/implementation-plan-artifacts-review-usage.md  proposed MCP, review, usage, check-history and run-title changes
@@ -434,8 +440,8 @@ npm test                                   # backend + UI: isolated hubs exercis
                                            # hub-owned resume across crashes) and Chromium-driven UI checks on the mock
 npm run test:backend                       # without the browser
 npm run test:ui                            # browser only (needs playwright-core's cached Chromium; skipped otherwise)
-node server/hub.mjs &                      # then, against a running hub:
-SIM_CWD=/path/to/a/git/repo node test/sim-run.mjs      # simulated implement→review run (real shell check)
-SIM_CWD=/path/to/a/git/repo node test/sim-smart.mjs    # LLM check + LLM routing (needs the LLM enabled)
-SIM_CWD=/path/to/a/git/repo node test/sim-pingpong.mjs # ping-pong flow
+node server/core/hub.mjs &                      # then, against a running hub:
+SIM_CWD=/path/to/a/git/repo node test/sim/sim-run.mjs      # simulated implement→review run (real shell check)
+SIM_CWD=/path/to/a/git/repo node test/sim/sim-smart.mjs    # LLM check + LLM routing (needs the LLM enabled)
+SIM_CWD=/path/to/a/git/repo node test/sim/sim-pingpong.mjs # ping-pong flow
 ```

@@ -21,7 +21,7 @@ export async function startHub({ env = {}, home, noHomeEnv = false, port: fixedP
   fs.mkdirSync(path.join(fakeHome, '.claude', 'sessions'), { recursive: true });
   fs.mkdirSync(path.join(fakeHome, '.codex'), { recursive: true });
   const childEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('AGENT_HUB_') && !k.startsWith('AGENTHUB_')));
-  const child = spawn(process.execPath, [path.join(ROOT, 'server', 'hub.mjs'), `test${port}`], {
+  const child = spawn(process.execPath, [path.join(ROOT, 'server', 'core', 'hub.mjs'), `test${port}`], {
     env: { ...childEnv, HOME: fakeHome, AGENTHUB_PORT: String(port), ...(noHomeEnv ? {} : { AGENTHUB_HOME: path.join(tmp, 'hub') }), AGENTHUB_MODEL: 'faux/none', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

@@ -107,7 +107,7 @@ if (!only || only === 'codex') apply(CODEX_FILE, 'codex', CODEX_EVENTS);
 if (!uninstall && !dry) {
   console.log(`
 Next steps
-  1. Start the hub:            node ${path.join(ROOT, 'server', 'hub.mjs')}      (UI: http://127.0.0.1:4777)
+  1. Start the hub:            node ${path.join(ROOT, 'server', 'core', 'hub.mjs')}      (UI: http://127.0.0.1:4777)
   2. Claude Code:              new sessions report automatically (already-running sessions appear from the live registry; restart them to get hooks).
   3. Codex:                    start \`codex\`; it shows "Hooks need review" once → choose "Trust all and continue".
                                Non-interactive: \`codex exec --dangerously-bypass-hook-trust …\`.

@@ -189,7 +189,7 @@ export function filteredRuns() {
 }
 
 // ------------------------------------------------------------------ detail parts
-// The hub's current check state (run.checkState; server/checks.mjs): history keeps every attempt, this says which failures are still open.
+// The hub's current check state (run.checkState; server/flows/checks.mjs): history keeps every attempt, this says which failures are still open.
 const checkItems = (run) => Object.values(F.obj(run?.checkState?.items)).filter((it) => it && typeof it === 'object');
 /** Unresolved failed checks, oldest first. */
 export function openChecks(run) {

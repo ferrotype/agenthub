@@ -8,12 +8,12 @@
     "agenthub": "./cli/agenthub.mjs"
   },
   "scripts": {
-    "start": "node --env-file-if-exists=.env server/hub.mjs",
+    "start": "node --env-file-if-exists=.env server/core/hub.mjs",
     "install-hooks": "node install.mjs",
-    "test": "node --test test/*.test.mjs",
-    "test:ui": "node --test test/ui.test.mjs test/run-layout.test.mjs",
-    "test:backend": "node --test test/hub.test.mjs test/hub-restart.test.mjs test/scripts.test.mjs test/persistence.test.mjs test/launch.test.mjs test/launch-stdin.test.mjs test/launch-process-group.test.mjs test/review-fixes.test.mjs test/discovery.test.mjs test/task-summary.test.mjs test/mcp.test.mjs test/agents.test.mjs test/agent-delivery.test.mjs test/agent-identity-recovery.test.mjs test/agent-hook-recovery.test.mjs test/headless-grants.test.mjs test/agent-recovery-readiness.test.mjs test/adapter-label-lifecycle.test.mjs test/headless-grants-adversarial.test.mjs test/agent-recovery-stress.test.mjs test/agent-lifecycle-stress.test.mjs",
-    "llm:smoke": "node --env-file-if-exists=.env test/llm-smoke.mjs",
+    "test": "node --test \"test/**/*.test.mjs\"",
+    "test:ui": "node --test \"test/ui/*.test.mjs\"",
+    "test:backend": "node --test test/boundaries.test.mjs \"test/core/*.test.mjs\" \"test/transport/*.test.mjs\" \"test/flows/*.test.mjs\" \"test/brain/*.test.mjs\" \"test/cli/*.test.mjs\"",
+    "llm:smoke": "node --env-file-if-exists=.env test/brain/llm-smoke.mjs",
     "mcp:install": "node cli/agenthub.mjs mcp install"
   },
   "engines": {

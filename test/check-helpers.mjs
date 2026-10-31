@@ -1,6 +1,6 @@
 // Shared by the check-resolution tests: a small implementer / reviewer flow driven through hooks on an isolated hub.
 import assert from 'node:assert/strict';
-import { openFailures } from '../server/checks.mjs';
+import { openFailures } from '../server/flows/checks.mjs';
 
 export const runOf = (st, id) => st.runs.find((x) => x.id === id);
 export const pending = (st, sid) => (st.sessions.find((x) => x.id === sid)?.pendingCount || 0) >= 1;

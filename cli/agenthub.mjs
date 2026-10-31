@@ -2,14 +2,14 @@
 /**
  * The `agenthub` command.
  *
- *   agenthub                                   start the hub (same as node server/hub.mjs)
+ *   agenthub                                   start the hub (same as node server/core/hub.mjs)
  *   agenthub mcp install --client <codex|claude-code|claude-desktop> [--scope user|local] [--project <dir>] [--dry-run]
  *   agenthub mcp status|doctor --client <…>    installed, hub reachable, credential accepted, client loaded, sessions verified
  *   agenthub mcp uninstall --client <…> [--scope …] [--project <dir>]
  *   agenthub mcp serve [--profile local]       run the MCP bridge on stdio (what the clients start)
  *   agenthub artifact publish --file <json> --handle <handle> [--execution <id>] [--schema <id>]
  *
- * The command is parsed before any server code loads: only the start command imports server/hub.mjs, which
+ * The command is parsed before any server code loads: only the start command imports server/core/hub.mjs, which
  * constructs the hub and listens at module top level. Nothing else binds the port or opens the state database.
  */
 import path from 'node:path';
@@ -44,7 +44,7 @@ check failed; 2 = unknown/unsupported audit. Without --headless, exit status cov
 function fail(msg, code = 2) { process.stderr.write(`agenthub: ${msg}\n`); process.exit(code); }
 
 async function main() {
-  if (cmd === undefined || cmd === 'start') { await import(path.join(ROOT, 'server', 'hub.mjs')); return; }
+  if (cmd === undefined || cmd === 'start') { await import(path.join(ROOT, 'server', 'core', 'hub.mjs')); return; }
   if (cmd === 'help' || cmd === '--help' || cmd === '-h') { process.stdout.write(HELP); return; }
   if (cmd === 'version' || cmd === '--version' || cmd === '-v') { const { BRIDGE_VERSION } = await import(path.join(ROOT, 'mcp', 'agenthub-mcp.mjs')); process.stdout.write(`agenthub ${BRIDGE_VERSION}\n`); return; }
   if (cmd === 'mcp') {

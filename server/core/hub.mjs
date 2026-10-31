@@ -1,0 +1,1602 @@
+#!/usr/bin/env node
+import { Usage } from './usage.mjs';
+import { expandComparison } from '../flows/comparisons.mjs';
+/**
+ * agenthub — local coordination server for Claude Code and Codex CLI sessions (v2).
+ *
+ *   node server/core/hub.mjs            # http://127.0.0.1:4777   (docs/api.md is the contract)
+ *
+ * Inputs:  hook events from both tools (hooks/hook-client.mjs), Claude Code's live-session
+ *          registry (~/.claude/sessions), Codex thread names, git (worktrees, status, PRs).
+ * Outputs: messages delivered into sessions (held Stop hook → mailbox → codex queue → outbox),
+ *          flow runs (server/flows/engine.mjs), LLM summaries/digest/alerts (server/brain/brain.mjs), SSE + UI.
+ */
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { Db } from './db.mjs';
+import { attentionResolutions, stallActivity } from './attention.mjs';
+import { deliveryText } from './delivery.mjs';
+import { FlowEngine, SCHEMAS } from '../flows/engine.mjs';
+import { Artifacts } from '../flows/artifacts.mjs';
+import { RoleIdentity, PROTOCOL as MCP_PROTOCOL, OPERATIONS as MCP_OPERATIONS, fail as apiFail } from './identity.mjs';
+import { Agents } from './delegation.mjs';
+import { Snapshots } from '../flows/evidence/snapshots.mjs';
+import { ReviewDrafts } from '../flows/evidence/review-drafts.mjs';
+import { Brain } from '../brain/brain.mjs';
+import { LLM } from '../brain/llm.mjs';
+import { MessageSummaries } from '../brain/summaries.mjs';
+import { TaskSummaries } from '../brain/task-summaries.mjs';
+import { RunTitles } from '../brain/run-titles.mjs';
+import { observedModel, modelCatalog } from '../transport/models.mjs';
+import { readTranscript, ingestTranscript, recordStopEntry } from '../transport/transcript.mjs';
+import { providers as launchProviders, which } from '../transport/launch.mjs';
+import { gitInfo, readClaudeRegistry, readCodexIndex, codexQueue, spawnSession, claudeTrusts, readCodexThreads, readRolloutMeta } from '../transport/adapters.mjs';
+import { reviewContext } from '../flows/evidence/review-context.mjs';
+import { repoInfo, createWorktree, removeWorktree, repoRootOf, mainRootOf } from '../integrations/git.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..', '..');
+// Settings: AGENTHUB_<NAME> (the old AGENT_HUB_<NAME> spelling is still honoured).
+const env = (name, fallback) => process.env[`AGENTHUB_${name}`] ?? process.env[`AGENT_HUB_${name}`] ?? fallback;
+const HOST = env('HOST', '127.0.0.1');
+const PORT = Number(env('PORT', 4777));
+const HOME = env('HOME', '') || path.join(os.homedir(), '.agenthub');
+const LEGACY_HOME = path.join(os.homedir(), '.agent-hub');
+const TOKEN = env('TOKEN', '');
+const HOLD_MAX_MS = Number(env('HOLD_SECONDS', 3300)) * 1000;
+const MAILBOX_MAX_MS = Number(env('MAILBOX_SECONDS', 1500)) * 1000;
+const REPO_REFRESH_MS = Number(env('REPO_REFRESH_SECONDS', 30)) * 1000;
+const STALE_MS = Number(env('STALE_MINUTES', 180)) * 60_000;
+const CODEX_DISCOVER_DAYS = Number(env('CODEX_DISCOVER_DAYS', 3)); // Codex discovery: every unarchived catalog thread + rollouts modified this many days back (0 = off)
+const HOLD_ALERT_MS = Number(env('HOLD_ALERT_MINUTES', 20)) * 60_000;
+const LAUNCH_TIMEOUT_MS = Number(env('LAUNCH_TIMEOUT_SECONDS', 120)) * 1000; // a launched role must send its first hook within this
+const AGENT_RECONCILE_MS = Number(env('AGENT_RECONCILE_SECONDS', 5)) * 1000; // agents (docs/api.md: Agents): exited attempts, stale reservations, resumes
+const AGENT_RESUME_ATTEMPTS = Number(env('AGENT_RESUME_ATTEMPTS', 3)); // resumes per pending set before the owner is asked
+const AGENT_RESUME_BACKOFF_MS = Number(env('AGENT_RESUME_BACKOFF_SECONDS', 60)) * 1000; // between resumes, doubled per attempt
+const ASSISTED_LAUNCH_TIMEOUT_MS = Number(env('ASSISTED_LAUNCH_TIMEOUT_SECONDS', 900)) * 1000; // a desktop role: a person opens the link and presses Send
+const DEDUP_MS = 3000;
+const CAPTURE_DELAYS_MS = [0, 1500, 5000, 15000]; // transcript passes after a Stop: the file is often flushed after the hook fires
+
+/** First run after the rename: move ~/.agent-hub to ~/.agenthub and leave a symlink so older hook configs keep working. */
+function migrateHome() {
+  if (process.env.AGENTHUB_HOME || process.env.AGENT_HUB_HOME) return null;
+  let legacy; try { legacy = fs.lstatSync(LEGACY_HOME); } catch { return null; }
+  if (legacy.isSymbolicLink()) return null; // already migrated
+  try {
+    if (!fs.existsSync(HOME)) {
+      fs.renameSync(LEGACY_HOME, HOME);
+    } else {
+      // Both exist (e.g. the installer created ~/.agenthub/hooks first): move what the new home lacks.
+      for (const name of fs.readdirSync(LEGACY_HOME)) {
+        const from = path.join(LEGACY_HOME, name); const to = path.join(HOME, name);
+        if (!fs.existsSync(to)) fs.renameSync(from, to);
+      }
+      fs.rmSync(LEGACY_HOME, { recursive: true, force: true });
+    }
+    try { fs.symlinkSync(HOME, LEGACY_HOME); } catch { /* best effort */ }
+    return `migrated ${LEGACY_HOME} → ${HOME} (symlink left behind)`;
+  } catch (err) { return `could not migrate ${LEGACY_HOME} → ${HOME}: ${err.message}`; }
+}
+const MIGRATION_NOTE = migrateHome();
+const MAX_MESSAGES = 400;
+const MAX_TEXT = 40_000;
+const VERSION = '0.2.0';
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.map': 'application/json' };
+
+const now = () => Date.now();
+const asText = (v) => (typeof v === 'string' ? v : v == null ? '' : (() => { try { return JSON.stringify(v); } catch { return String(v); } })());
+const clip = (s, n = MAX_TEXT) => { const t = asText(s); return t.length > n ? `${t.slice(0, n)}… [truncated ${t.length - n} chars]` : t; };
+const preview = (s, n = 140) => asText(s).replace(/\s+/g, ' ').trim().slice(0, n);
+const HELPER_PROMPT = /^\s*This is an app-generated request/i; // ChatGPT app helper forks (suggested next message etc.)
+const promptHash = (text) => crypto.createHash('sha256').update(text).digest('hex');
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
+const safeId = (v) => typeof v === 'string' && ID_RE.test(v) && !/(^|:)(__proto__|constructor|prototype)$/.test(v);
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+const hostOf = (h) => String(h || '').replace(/:\d+$/, '').toLowerCase();
+const exposed = () => !LOOPBACK.has(HOST.toLowerCase()); // bound to a LAN address on purpose: other hostnames are expected
+function hostAllowed(hostHeader) {
+  if (exposed()) return !!hostHeader;
+  const h = hostOf(hostHeader);
+  return LOOPBACK.has(h) || h === HOST.toLowerCase();
+}
+
+function summarizeToolInput(name, input) {
+  if (!input || typeof input !== 'object') return '';
+  const i = input;
+  if (i.command) return String(i.command).slice(0, 200);
+  if (i.file_path) return String(i.file_path);
+  if (i.path) return String(i.path);
+  if (i.pattern) return String(i.pattern);
+  if (i.url) return String(i.url);
+  if (i.description) return String(i.description).slice(0, 200);
+  const s = JSON.stringify(i); return s.length > 200 ? `${s.slice(0, 200)}…` : s;
+}
+
+class Hub {
+  constructor() {
+    this.repos = {};           // mainRoot -> Repo (in-memory cache)
+    this.holds = new Map();    // sessionId -> { resolve, timer }
+    this.mailboxes = new Map();
+    this.recent = new Map();   // sessionId -> { key, at } for the duplicate-hook guard
+    this.stopping = new Set(); // sessions whose Stop hook is being answered right now (a mailbox poll must not drain them)
+    this.sse = new Set();
+    this.logs = [];
+    this.saveTimer = null;
+    this.messageUpdates = new Map(); // message id -> { transport, deliveredAt, eval } not yet written to the archive
+    this.archiveQueue = [];          // archive rows not written yet (a write failed): retried in order, never capped or dropped
+    this.captureErrors = new Map();  // sessionId -> last transcript capture error (logged once)
+    // SQLite is the primary store; a v1 state.json is imported once and kept as a backup (server/core/db.mjs).
+    this.db = new Db(path.join(HOME, 'state.db'));
+    const imported = this.db.importStateJson(path.join(HOME, 'state.json'));
+    const d = this.db.load({ messageWindow: MAX_MESSAGES, clipText: (t) => clip(t) });
+    this.sessions = d.sessions;
+    this.runs = d.runs;
+    this.alerts = d.alerts;
+    this.extraRepos = d.repos;
+    this.digest = d.digest;
+    this.msgSeq = d.msgSeq;
+    // Sessions recorded before helper detection existed: mark them from their first prompt or their rollout header.
+    // `appHelper` records the prompt even on a session already hidden for another reason, so lifting that other mark keeps it hidden.
+    for (const x of Object.values(this.sessions)) if (!x.appHelper && (x.messages || []).some((m) => m.kind === 'user' && HELPER_PROMPT.test(m.text || ''))) { x.appHelper = true; if (!x.helper) { x.helper = true; x.helperKind = 'app helper'; if (!x.name) x.name = 'app helper (suggested next message)'; } }
+    for (const x of Object.values(this.sessions)) if (x.agent === 'codex' && x.transcriptPath) { try { this.applyRolloutMeta(x); } catch { /* header unreadable */ } }
+    this.startedAt = now();
+    this.llm = new LLM({ log: (t) => this.log(t) });
+    this.usage = new Usage(this, { rates: (agent, model) => {
+      const m = model && this.llm.models?.getModel(agent === 'claude' ? 'anthropic' : 'openai', model);
+      const cost = m?.cost;
+      return cost && typeof cost.input === 'number' ? { ...cost, source: '@earendil-works/pi-ai installed model catalog' } : null;
+    } });
+    this.llm.recordUsage = event => this.usage.hubCall(event);
+    this.brain = new Brain(this, this.llm);
+    this.summaries = new MessageSummaries(this, this.llm);
+    this.taskSummaries = new TaskSummaries(this, this.llm);
+    this.runTitles = new RunTitles(this, this.llm);
+    this.artifacts = new Artifacts(this, SCHEMAS); // immutable plan / review / design revisions (server/flows/artifacts.mjs)
+    this.mcp = new RoleIdentity(this, { home: HOME, enrollTtlMs: Number(env('ENROLL_SECONDS', 900)) * 1000 }); // MCP role identity: credential, enrollment, handles, probes (server/core/identity.mjs)
+    this.snapshots = new Snapshots(this, { home: HOME }); // review evidence: workspace baselines, immutable snapshots and their blobs (server/flows/evidence/snapshots.mjs)
+    this.reviewDrafts = new ReviewDrafts(this); // the owner's working copy at a review pause, kept across reloads and tabs (server/flows/evidence/review-drafts.mjs)
+    this.flows = new FlowEngine(this, this.brain, {
+      userDir: path.join(HOME, 'flows'),
+      // Launched sessions use this checkout's hook client: it forwards AGENTHUB_LAUNCH_ID, an older installed copy may not.
+      launch: { hookClient: path.join(ROOT, 'hooks', 'hook-client.mjs'), hubUrl: `http://${HOST}:${PORT}`, logDir: path.join(HOME, 'spawned'), timeoutMs: LAUNCH_TIMEOUT_MS, assistedTimeoutMs: ASSISTED_LAUNCH_TIMEOUT_MS, home: os.homedir() },
+    });
+    // Cross-runtime delegation (server/core/delegation.mjs): agents, tasks, attempts, deliveries; the same launcher and hook client as flow roles.
+    this.agents = new Agents(this, { launch: { hookClient: path.join(ROOT, 'hooks', 'hook-client.mjs'), hubUrl: `http://${HOST}:${PORT}`, logDir: path.join(HOME, 'spawned'), home: os.homedir() }, launchTimeoutMs: LAUNCH_TIMEOUT_MS, resumeAttempts: AGENT_RESUME_ATTEMPTS, resumeBackoffMs: AGENT_RESUME_BACKOFF_MS });
+    let repairedEnds = 0;
+    for (const s of Object.values(this.sessions)) {
+      if (s.status === 'waiting') s.status = 'idle';
+      s.outbox ||= []; s.messages ||= []; s.muted = !!s.muted;
+      delete s.pairId;
+      if (s.topicState?.status === 'pending') s.topicState = null; // its job died with the previous process
+      // Before hook events were matched case-insensitively a camelCase `sessionEnd` left the session idle: end it as of that event.
+      if (s.status !== 'ended' && typeof s.lastEvent === 'string' && s.lastEvent !== 'SessionEnd' && s.lastEvent.toLowerCase() === 'sessionend') {
+        s.status = 'ended'; s.statusAt = s.lastEventAt; s.endedAt = s.lastEventAt; s.endReason ||= 'other';
+        repairedEnds += 1;
+      }
+    }
+    this.flows.recoverAfterRestart(); // runs that were still starting cannot continue
+    this.flows.reconcileChecks(); // current check state of runs recorded before it existed; resolve alerts of failures that are over
+    for (const s of Object.values(this.sessions)) {
+      const r = s.runId ? this.runs[s.runId] : null;
+      if (s.runId && (!r || (r.status !== 'running' && r.status !== 'paused'))) s.runId = null;
+    }
+    for (const r of Object.values(this.runs)) if (r.status === 'running' && !r.expecting) { r.status = 'stopped'; r.outcome = 'stopped'; }
+    this.flows.reconcileExecutions(); // executions and artifact revisions of runs recorded before they existed; rows an interrupted transition left open
+    this.reconcileAttentionAlerts();
+    this.startupNotes = [];
+    if (imported.note) this.startupNotes.push({ level: imported.status === 'imported' && !imported.rejected ? 'info' : imported.status === 'already-imported' ? null : 'warn', text: imported.note, key: `import:${imported.status}` });
+    for (const p of d.problems) this.startupNotes.push({ level: 'warn', text: p, key: `load:${p}` });
+    if (repairedEnds) { this.startupNotes.push({ level: null, text: `marked ${repairedEnds} session(s) ended whose last hook was a non-canonical SessionEnd spelling` }); this.save(); }
+  }
+
+  /** Log what loading the state found; called once the hub is listening (alerts need the logger). */
+  reportStartup() {
+    for (const n of this.startupNotes) {
+      this.log(n.text);
+      if (n.level) this.alert({ level: n.level, title: n.level === 'warn' ? 'Hub state needs attention' : 'Hub state migrated to SQLite', detail: n.text, key: n.key });
+    }
+    this.startupNotes = [];
+  }
+
+  // ------------------------------------------------------------------ infra
+  save(delay = 250) {
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => { this.saveTimer = null; this.flush(); }, delay);
+  }
+
+  /** One transaction with every changed session/run/alert and pending message updates. */
+  flush() {
+    clearTimeout(this.saveTimer); this.saveTimer = null;
+    try {
+      this.persistNow();
+      if (this.writeFailing) { this.writeFailing = false; this.log('state writes work again'); }
+    } catch (err) {
+      if (!this.writeFailing) { this.writeFailing = true; this.log(`state write failed (retrying every 2 s): ${err.message}`); }
+      this.save(2000);
+    }
+  }
+
+  /**
+   * Write every changed session, run and alert and the pending message updates now. Inside a caller's
+   * transaction it joins it (the flow engine commits a queued instruction together with the step that
+   * queued it); a failure throws to the caller.
+   */
+  persistNow() {
+    // Session/run state is written even while archive writes fail; updates of still-queued messages are already in their queued rows.
+    const archived = this.drainArchive();
+    const queued = archived ? null : new Set(this.archiveQueue.map((x) => x.id));
+    const updates = queued ? [...this.messageUpdates].filter(([id]) => !queued.has(id)) : [...this.messageUpdates];
+    this.db.persist({ sessions: this.sessions, runs: this.runs, alerts: this.alerts, repos: this.extraRepos, digest: this.digest, msgSeq: this.msgSeq, messageUpdates: updates });
+    this.db.onCommit(() => { for (const [id, u] of updates) if (this.messageUpdates.get(id) === u) this.messageUpdates.delete(id); });
+  }
+
+  /** A recorded message changed after it was archived (delivered, superseded, evaluated): update both copies. */
+  noteMessage(id, fields, s = null) {
+    const m = s?.messages?.find((x) => x.id === id);
+    if (m) Object.assign(m, fields);
+    const queued = this.archiveQueue.find((x) => x.id === id);
+    if (queued) Object.assign(queued, fields);
+    this.messageUpdates.set(id, { ...(this.messageUpdates.get(id) || {}), ...fields });
+    if (s) this.emit('message', { sessionId: s.id, message: m || { id, ...fields }, update: true });
+  }
+
+  /**
+   * Write queued archive rows, oldest first. A failure keeps the row and everything after it queued
+   * (in memory, uncapped), raises an alert and retries with the next flush; nothing is dropped.
+   * Returns true when the queue is empty.
+   */
+  drainArchive() {
+    while (this.archiveQueue.length) {
+      try { this.db.insertMessage(this.archiveQueue[0]); }
+      catch (err) {
+        this.archiveError = err.message;
+        if (!this.archiveFailing) {
+          this.archiveFailing = true;
+          this.log(`message archive write failed (${err.message}); ${this.archiveQueue.length} message(s) kept in memory, retrying every 2 s`);
+          this.alert({ level: 'warn', title: 'Message archive writes are failing', detail: `${err.message}. New messages are kept in memory and written once the database accepts them again; they would be lost if the hub stopped before then.`, key: `archive-fail:${now()}` });
+        }
+        this.save(2000);
+        return false;
+      }
+      this.archiveQueue.shift();
+    }
+    if (this.archiveFailing) { this.archiveFailing = false; this.archiveError = null; this.log('message archive writes work again; the queued messages were written'); }
+    return true;
+  }
+
+  /** A session the hub launched whose first (READY) turn has not ended yet: nothing may be injected into that turn. */
+  awaitingReady(s) {
+    if (!s?.launch || s.launch.ready) return false;
+    const r = this.runs[s.launch.runId];
+    return !!(r && (r.status === 'starting' || r.status === 'running' || r.status === 'paused'));
+  }
+
+  log(text) {
+    const entry = { ts: now(), text };
+    this.logs.push(entry); if (this.logs.length > 300) this.logs.shift();
+    process.stdout.write(`${new Date(entry.ts).toISOString()} ${text}\n`);
+    this.emit('log', entry);
+  }
+
+  emit(type, payload) {
+    if (type === 'session' || type === 'run') this.reconcileAttentionAlerts();
+    // App helper threads (see helperPrompt) never reach the UI: not as sessions, not as messages.
+    // Codex threads archived in Codex (codexArchived) are hidden the same way.
+    if (type === 'session' && (payload?.helper || payload?.codexArchived)) return;
+    if (type === 'message') { const sid = payload?.sessionId ?? payload?.session?.id ?? payload?.id; if (sid && (this.sessions[sid]?.helper || this.sessions[sid]?.codexArchived)) return; }
+    const body = type === 'session' ? this.publicSession(payload) : payload;
+    const data = `event: ${type}\ndata: ${JSON.stringify(body)}\n\n`;
+    for (const res of this.sse) { try { res.write(data); } catch { this.sse.delete(res); } }
+  }
+
+  alert({ level = 'info', sessionId = null, runId = null, title, detail = '', key = null, check = null }) {
+    if (sessionId && this.sessions[sessionId]?.helper) return null;
+    if (key && this.alerts.some((a) => a.key === key)) return null;
+    const a = { id: crypto.randomBytes(3).toString('hex'), ts: now(), level, sessionId, runId, title, detail: String(detail).slice(0, 1000), acked: false, key, ...(check ? { check } : {}) };
+    this.alerts.unshift(a);
+    if (this.alerts.length > 100) this.alerts.length = 100;
+    this.save(); this.emit('alert', a);
+    return a;
+  }
+
+  /** The condition an alert reported is over (e.g. its failed check passed or was waived): keep it, marked resolved; `acked` is untouched. */
+  resolveAlerts(match, resolution) {
+    let n = 0;
+    for (const a of this.alerts) {
+      if (a.resolved || !match(a)) continue;
+      a.resolved = { ...resolution, at: now() };
+      n += 1; this.emit('alert', a);
+    }
+    if (n) this.save();
+    return n;
+  }
+
+  reconcileAttentionAlerts() {
+    const resolutions = attentionResolutions(this.alerts, this.sessions, this.runs);
+    for (const by of new Set(resolutions.values())) this.resolveAlerts((a) => resolutions.get(a.id) === by, { by });
+  }
+
+  publicSession(s) {
+    const { messages, outbox, ...rest } = s;
+    const last = messages?.[messages.length - 1];
+    const run = s.runId ? this.runs[s.runId] : null;
+    // Not holding by default: a session whose run is waiting on its partner is "waiting" while idle.
+    let status = s.status; let waitingFor = null;
+    if (run && run.status === 'running' && run.expecting && !run.expecting.listen.includes(s.id) && (s.status === 'idle' || s.status === 'waiting')) {
+      waitingFor = run.expecting.sessionId;
+      if (s.status === 'idle') status = 'waiting';
+    }
+    // Every run this session took part in (ended ones too), from run_sessions; live status from memory.
+    const runs = (this.db.sessionRunsMap().get(s.id) || []).map((x) => ({ ...x, status: this.runs[x.runId]?.status || x.status }));
+    return {
+      ...rest, usage: this.usage.session(s.id),
+      launchWorkspace: this.flows.workspaceStatus(this.runs[s.runId || s.launch?.runId] || { launch: {} }, s.id),
+      status, waitingFor,
+      repoKey: s.mainRoot || s.repoRoot || null, // canonical repository identity (the main checkout), never a basename
+      runs,
+      messageCount: messages?.length || 0,
+      pendingCount: outbox?.length || 0,
+      held: this.holds.has(s.id),
+      mailbox: this.mailboxes.has(s.id),
+      lastMessage: last ? { kind: last.kind, ts: last.ts, preview: preview(last.text) } : null,
+      run: run ? { id: run.id, flowId: run.flowId, role: this.flows.roleOf(run, s.id), step: run.step, status: run.status } : null,
+    };
+  }
+
+  // ------------------------------------------------------------------ sessions
+  upsert(agent, input, { fromRegistry = false, quiet = false } = {}) {
+    const id = `${agent}:${input.session_id}`;
+    let s = this.sessions[id];
+    if (!s) {
+      s = {
+        id, agent, sessionId: input.session_id, cwd: typeof input.cwd === 'string' ? input.cwd : null,
+        createdAt: now(), startedAt: now(), endedAt: null, lastEventAt: now(),
+        status: 'idle', statusSource: fromRegistry ? 'registry' : 'hook', hookSeen: !fromRegistry,
+        name: null, project: null, branch: null, repoRoot: null, mainRoot: null, worktree: null,
+        messages: [], outbox: [], turns: 0, toolCalls: 0, runId: null, attention: null, summary: null, muted: false,
+      };
+      this.sessions[id] = s;
+      if (!quiet) this.log(`new ${agent} session ${input.session_id}${input.cwd ? ` in ${input.cwd}` : ''}`);
+      this.enrich(s);
+    }
+    if (typeof input.cwd === 'string' && input.cwd && input.cwd !== s.cwd) { s.cwd = input.cwd; this.enrich(s); }
+    if (input.transcript_path) s.transcriptPath = input.transcript_path;
+    if (agent === 'codex' && s.transcriptPath && (!s.originator || !s.helper)) this.applyRolloutMeta(s);
+    if (typeof input.model === 'string' && input.model && (input.model !== s.model || s.modelSource === 'catalog')) { s.model = input.model; s.modelSource = 'hook'; s.modelObservedAt = now(); }
+    if (!fromRegistry && s.codexArchived) delete s.codexArchived; // its hooks fire: live again, whatever the catalog says
+    if (input.permission_mode) s.permissionMode = input.permission_mode;
+    if (input.hub_env) {
+      const e = input.hub_env;
+      if (e.CLAUDE_CODE_ENTRYPOINT) s.entrypoint = e.CLAUDE_CODE_ENTRYPOINT;
+      if (e.CLAUDE_CODE_HOST_SESSION_ID) s.hostSessionId = e.CLAUDE_CODE_HOST_SESSION_ID;
+      if (e.CLAUDE_PID) s.pid = Number(e.CLAUDE_PID);
+      if (e.CLAUDE_CODE_MESSAGING_SOCKET) s.sock = e.CLAUDE_CODE_MESSAGING_SOCKET;
+      if (e.PPID && agent === 'codex') s.pid = Number(e.PPID);
+      if (e.AGENTHUB_REQUESTED_MODEL && !s.requestedModel) s.requestedModel = String(e.AGENTHUB_REQUESTED_MODEL).slice(0, 120);
+    }
+    return s;
+  }
+
+  async enrich(s) {
+    if (!s.cwd || typeof s.cwd !== 'string') return;
+    try {
+      const g = await gitInfo(s.cwd);
+      Object.assign(s, g);
+      this.save(); this.emit('session', s);
+      if (g.mainRoot) this.scheduleRepoRefresh(g.mainRoot);
+    } catch (err) { this.log(`enrich ${s.id}: ${err.message}`); }
+  }
+
+  /**
+   * The model the session actually runs, from its transcript (bounded read, cached by file size):
+   * hooks only carry a model at some events, and a session can switch models mid-way.
+   */
+  observeModel(s) {
+    if (!s?.transcriptPath) return false;
+    const prev = s.modelScan?.file === s.transcriptPath ? s.modelScan : null;
+    const r = observedModel(s.transcriptPath, s.agent === 'claude' ? 'claude' : 'codex', prev);
+    if (!r) return false;
+    const moved = !prev || prev.size !== r.size || prev.ino !== r.ino;
+    s.modelScan = { file: s.transcriptPath, size: r.size, ino: r.ino, model: r.model };
+    // More appended than one read covers: keep reading soon, from where this one stopped.
+    this.modelScans ||= new Set(); // sessions with a follow-up read scheduled (in memory only)
+    if (r.more && !this.modelScans.has(s.id)) { this.modelScans.add(s.id); setTimeout(() => { this.modelScans.delete(s.id); try { this.observeModel(s); } catch { /* unreadable */ } }, 250).unref(); }
+    const m = r.model;
+    if (!m || (m === s.model && s.modelSource === 'transcript')) { if (moved) this.save(); return false; }
+    s.model = m; s.modelSource = 'transcript'; s.modelObservedAt = now();
+    this.save(); this.emit('session', s);
+    return true;
+  }
+
+  /**
+   * Bring known sessions' models up to date without waiting for their next turn (a session recorded
+   * before models were observed, or one that worked while the hub was down): a stat per session,
+   * and a read only when its transcript changed since the last one. At most `limit` reads per call,
+   * rotating through the sessions so every one gets its turn.
+   */
+  observeModels({ limit = 20 } = {}) {
+    const list = Object.values(this.sessions).filter((s) => !s.helper && s.transcriptPath);
+    if (!list.length) return 0;
+    this.modelCursor = (this.modelCursor || 0) % list.length;
+    let reads = 0;
+    for (let i = 0; i < list.length && reads < limit; i += 1) {
+      const s = list[(this.modelCursor + i) % list.length];
+      if (s.modelScan?.file === s.transcriptPath) {
+        let size; try { size = fs.statSync(s.transcriptPath).size; } catch { continue; }
+        if (size === s.modelScan.size) continue;
+      } else if (!fs.existsSync(s.transcriptPath)) continue;
+      reads += 1;
+      try { this.observeModel(s); } catch { /* unreadable */ }
+      if (reads >= limit) { this.modelCursor = (this.modelCursor + i + 1) % list.length; return reads; }
+    }
+    this.modelCursor = 0;
+    return reads;
+  }
+
+  /**
+   * Record a message: the full text goes to the archive first (it survives clipping, window
+   * eviction and forgetting the session), then the clipped copy joins the in-memory window.
+   * `archiveMeta` is extra metadata kept only in the archive (a tool call's full input).
+   */
+  addMessage(s, m, { archiveMeta = null } = {}) {
+    const full = asText(m.text ?? '');
+    const msg = { id: ++this.msgSeq, ts: now(), ...m, text: clip(full) };
+    if (full.length > MAX_TEXT) msg.fullChars = full.length;
+    const bound = s.runId && this.runs[s.runId] && ['running', 'starting', 'paused'].includes(this.runs[s.runId].status) ? s.runId : null;
+    const runId = (typeof m.meta?.runId === 'string' && m.meta.runId) || bound;
+    const run = runId ? this.runs[runId] : null;
+    this.archiveQueue.push({ ...msg, text: full, meta: archiveMeta ? { ...(msg.meta || {}), ...archiveMeta } : msg.meta, sessionId: s.id, runId, runRole: run ? this.flows.roleOf(run, s.id) : null, source: msg.direction === 'in' ? 'hub' : 'hook' });
+    this.drainArchive();
+    if (runId) this.summaries.onArchived({ id: msg.id, run_id: runId, kind: msg.kind, text: full, meta: msg.meta }); // queued only; never waits for the model
+    s.messages.push(msg);
+    while (s.messages.length > MAX_MESSAGES) {
+      // Evict tool/event chatter first so the conversation (prompts, answers, relayed instructions) survives longer.
+      const i = s.messages.findIndex((x, k) => (x.kind === 'tool' || x.kind === 'event') && k < s.messages.length - 40);
+      if (i >= 0) s.messages.splice(i, 1); else s.messages.shift();
+    }
+    this.emit('message', { sessionId: s.id, message: msg });
+    this.save();
+    return msg;
+  }
+
+  setStatus(s, status) {
+    if (s.status !== status) { s.status = status; s.statusAt = now(); }
+    this.emit('session', s);
+  }
+
+  pruneSettledOutbox(s, items = s.outbox) {
+    // The acknowledgement transaction may have committed before the debounced
+    // session save. Never replay a stale queued copy after a restart (or stop).
+    const settled = items.filter((it) => it.deliveryId && !this.agents.deliveryPending(it.deliveryId));
+    if (settled.length) {
+      const settledIds = new Set(settled.map((it) => it.id));
+      s.outbox = s.outbox.filter((it) => !settledIds.has(it.id));
+      items = items.filter((it) => !settledIds.has(it.id));
+      this.save();
+    }
+    return items;
+  }
+
+  takeOutbox(s, transport = null, items = s.outbox, deliveredText = null) {
+    if (!items?.length || (s.muted && !transport)) return null; // muted: nothing is injected until unmuted
+    const before = items.length;
+    items = this.pruneSettledOutbox(s, items);
+    if (!items.length) return null;
+    if (items.length !== before) deliveredText = null; // an earlier rendering may include settled copies
+    const text = deliveredText ?? this.deliveryText(s, items);
+    const ids = new Set(items.map((it) => it.id));
+    s.outbox = s.outbox.filter((it) => !ids.has(it.id));
+    const t = now();
+    for (const it of items) {
+      this.noteMessage(it.id, { deliveredAt: t, transport: transport || it.transport || 'outbox' }, s);
+      this.expectCompletionReply(s, it, text);
+      if (it.deliveryId) this.agents.injected(it.deliveryId, transport || it.transport || 'outbox'); // a peer delivery handed over at a prompt or a Stop (docs/api.md: Agents)
+    }
+    this.noteHandoff(s);
+    this.save();
+    return text;
+  }
+
+  /**
+   * The hub handed this session an instruction (through its Stop hook as blocking feedback, a held hook, the
+   * mailbox, the Codex queue or at its next prompt): counted with the provider turn it happened in, so the flow
+   * engine can tell a reply to that instruction from the lingering Stop of a turn completed through the API.
+   */
+  noteHandoff(s) { s.handoff = { n: (s.handoff?.n || 0) + 1, at: now(), turnSeq: s.turns || 0, turnId: s.turnId || null }; }
+
+  deliveryText(s, items) {
+    return deliveryText(items, { db: this.db, dbPath: path.resolve(HOME, 'state.db'), sessionId: s.id });
+  }
+
+  /** Only an actually delivered terminal prompt owns the next Stop, even after unbinding. */
+  expectCompletionReply(s, item, deliveredText) {
+    delete s.completionReply;
+    // Fingerprint the exact transport payload, including batching and archive references, without
+    // duplicating up to 40k of prompt text in every public session/state update.
+    if (item.type === 'final' && this.runs[item.runId]) s.completionReply = { runId: item.runId, messageId: item.id, promptHash: promptHash(deliveredText) };
+  }
+
+  /**
+   * The Codex title to apply, the same on both sync paths: the name Codex's thread catalog holds
+   * once one was seen (the name the desktop app shows; session_index.jsonl can lag behind it, so the
+   * index is not consulted for that thread any more), else the newest index line. → [title, at]
+   */
+  codexTitle(s, indexEntry) {
+    if (s.catalogName) return [s.catalogName, Math.max(s.catalogNameAt || 0, s.indexNameAt || 0)];
+    return indexEntry ? [indexEntry.name, indexEntry.updatedAt] : [null, 0];
+  }
+
+  /**
+   * The latest Codex title of a thread (see codexTitle): the authority for a Codex thread's name.
+   * Both discovery paths call this with the same title, and a title older than the one already
+   * applied (by its timestamp) is ignored, so a name never flips back. It replaces an
+   * index-sourced, hook (SessionStart title) or legacy unsourced name whenever they differ, and a
+   * launch label once Codex records a title after the label was set. A name set in AgentHub (user)
+   * and a helper's label are kept.
+   */
+  applyCodexIndexName(s, title, updatedAt = 0) {
+    if (s.agent !== 'codex') return false;
+    // An index line older than the title already applied: keep enforcing the newer title.
+    if (updatedAt < (s.indexNameAt || 0)) { title = s.indexName; updatedAt = s.indexNameAt; }
+    if (!title || typeof title !== 'string') return false;
+    const changed = title !== s.indexName || updatedAt !== s.indexNameAt;
+    s.indexName = title; s.indexNameAt = updatedAt;
+    if (s.name === title) { if (s.nameSource) return changed; s.nameSource = 'index'; return true; }
+    if (s.name && (s.nameSource === 'user' || s.helper)) return changed;
+    if (s.name && s.nameSource === 'launch' && !(updatedAt > (s.nameSetAt || 0))) return changed;
+    if (s.name) this.log(`${s.id} renamed from the Codex index: ${JSON.stringify(s.name)} → ${JSON.stringify(title)}`);
+    s.name = title; s.nameSource = 'index';
+    this.emit('session', s);
+    return true;
+  }
+
+  /** Hide a session that is not a conversation of its own: an app helper fork or a sub-agent thread (Guardian review, spawned sub-thread, compaction). */
+  markHelper(s, kind, { name = null, parent = null } = {}) {
+    if (s.helper) return false;
+    s.helper = true; s.helperKind = kind; if (parent) s.parentThreadId = parent;
+    if (!s.name && name) s.name = name;
+    this.log(`${s.id} is a ${kind} thread; hidden from the session lists`);
+    return true;
+  }
+
+  /** Codex rollout header → origin, and sub-agent threads become helpers (unless Codex's catalog calls it a user thread: see syncCodexThreads). */
+  applyRolloutMeta(s) {
+    if (s.agent !== 'codex' || !s.transcriptPath) return false;
+    const meta = readRolloutMeta(s.transcriptPath); if (!meta) return false;
+    let changed = false;
+    if (meta.originator && !s.originator) { s.originator = meta.originator; s.cliVersion = meta.cliVersion; changed = true; }
+    if (meta.subagent && !s.catalogUser && this.markHelper(s, meta.subagentKind ? `${meta.subagentKind} sub-agent` : 'sub-agent', { parent: meta.parentThreadId })) changed = true;
+    return changed;
+  }
+
+  /** A run ended: its queued step prompts must not be injected later (a terminal note may stay). */
+  dropRunMessages(runId) {
+    let n = 0;
+    for (const s of Object.values(this.sessions)) {
+      if (!s.outbox?.length) continue;
+      const keep = [];
+      for (const it of s.outbox) {
+        if (it.runId === runId && it.type !== 'final') { this.noteMessage(it.id, { transport: 'cancelled' }, s); n += 1; } else keep.push(it);
+      }
+      if (keep.length !== s.outbox.length) { s.outbox = keep; this.emit('session', s); }
+    }
+    if (n) { this.save(); this.log(`run ${runId}: dropped ${n} queued message(s)`); }
+    return n;
+  }
+
+  // ------------------------------------------------------------------ run archive: transcript cache
+  /**
+   * A bound session ended a turn: keep its final message as a cache entry now (the transcript file
+   * is often flushed after the Stop hook fires), then read the transcript a few times as it settles.
+   */
+  captureStop(s, msg, text) {
+    const run = (msg.meta?.completionPromptId && this.runs[msg.meta.runId]) || this.flows.runOf(s.id);
+    if (!run) return;
+    try { recordStopEntry(this.db, s, { messageId: msg.id, text, runId: run.id, role: this.flows.roleOf(run, s.id) }); }
+    catch (err) { this.log(`run ${run.id}: could not cache the final message of ${s.id}: ${err.message}`); }
+    this.scheduleCapture(s.id, run.id, CAPTURE_DELAYS_MS);
+  }
+
+  scheduleCapture(sessionId, runId, delays) {
+    for (const ms of delays) {
+      if (!ms) { this.captureTranscript(sessionId, runId); continue; }
+      setTimeout(() => this.captureTranscript(sessionId, runId), ms).unref();
+    }
+  }
+
+  /**
+   * Copy new transcript entries of one session into the run archive (idempotent; see ingestTranscript).
+   * `runId` only says which run asked (for the log): entries go to the run whose binding interval
+   * contains them, so a delayed pass of an ended run never takes a later run's entries.
+   */
+  captureTranscript(sessionId, runId) {
+    const s = this.sessions[sessionId];
+    if (!s) return null;
+    try {
+      const r = ingestTranscript(this.db, s);
+      if (r.error) { if (this.captureErrors.get(sessionId) !== r.error) { this.captureErrors.set(sessionId, r.error); this.log(`run ${runId}: transcript of ${sessionId} not cached yet (${r.error})`); } }
+      else this.captureErrors.delete(sessionId);
+      if (r.rotated) this.log(`transcript of ${sessionId} was replaced or truncated; re-read from the top (duplicates skipped)`);
+      for (const [rid, added] of Object.entries(r.byRun || {})) this.emit('archive', { runId: rid, sessionId, added });
+      return r;
+    } catch (err) { this.log(`run ${runId}: transcript capture for ${sessionId} failed: ${err.message}`); return null; }
+  }
+
+  /** Every bound session now; with `final`, a couple of delayed passes for late flushes. */
+  captureRunTranscripts(run, { final = false } = {}) {
+    for (const sid of new Set(Object.values(run.bindings || {}))) {
+      if (!sid) continue;
+      this.captureTranscript(sid, run.id);
+      if (final) this.scheduleCapture(sid, run.id, [2000, 10000]);
+    }
+  }
+
+  /** After an unmute (or when a push path appears): push what is queued to an idle session now. */
+  async flushOutbox(s) {
+    if (!s.outbox?.length || s.status !== 'idle' || s.muted) return null;
+    if (!this.pruneSettledOutbox(s).length) return null;
+    const mb = this.mailboxes.get(s.id);
+    if (mb) { const text = this.takeOutbox(s, 'mailbox'); if (!text) return null; mb.resolve({ id: 0, text }); this.setStatus(s, 'working'); this.log(`→ ${s.id} flushed ${text.length} chars via mailbox`); return 'mailbox'; }
+    if (s.agent === 'codex' && s.status !== 'ended') {
+      const items = [...s.outbox];
+      const text = this.deliveryText(s, items);
+      const r = await codexQueue(s.sessionId, text);
+      if (r.ok) { this.takeOutbox(s, 'codex-queue', items, text); this.log(`→ ${s.id} flushed via codex queue`); return 'codex-queue'; }
+    }
+    return null;
+  }
+
+  // ------------------------------------------------------------------ delivery
+  async deliver(sessionId, { kind = 'partner', text, meta = {} }) {
+    const s = this.sessions[sessionId];
+    if (!s) throw new Error(`unknown session ${sessionId}`);
+    const stepLike = (t) => t === 'step' || t === 'final' || t === 'kickoff';
+    if (meta.runId && stepLike(meta.type) && s.outbox.length) {
+      // A newer step instruction from the run supersedes an older queued one (never a manual note).
+      const dropped = s.outbox.filter((it) => it.runId === meta.runId && stepLike(it.type));
+      s.outbox = s.outbox.filter((it) => !(it.runId === meta.runId && stepLike(it.type)));
+      for (const it of dropped) this.noteMessage(it.id, { transport: 'superseded' }, s);
+      if (dropped.length) this.log(`${sessionId}: dropped ${dropped.length} superseded run message(s)`);
+    }
+    const m = this.addMessage(s, { kind, text, meta, direction: 'in' });
+    if (meta.deliveryId) this.agents.noteDeliveryMessage(meta.deliveryId, m.id); // a peer delivery: the archived message is its text's single source
+    const deliveredText = this.deliveryText(s, [{ id: m.id, text: asText(text) }]);
+    const done = (transport) => { const f = { transport, deliveredAt: now() }; this.noteMessage(m.id, f, s); this.expectCompletionReply(s, { id: m.id, ...meta }, deliveredText); this.noteHandoff(s); if (meta.deliveryId) this.agents.injected(meta.deliveryId, transport); this.save(); this.emit('session', s); this.log(`→ ${sessionId} via ${transport}: ${preview(text, 80)}`); return transport; };
+    const queued = (transport) => { this.noteMessage(m.id, { transport }, s); return transport; };
+    const notYet = this.awaitingReady(s); // a launched session's READY turn: queue for its Stop, never wake or push
+
+    const item = { id: m.id, text, runId: meta.runId, type: meta.type || kind, ...(meta.deliveryId ? { deliveryId: meta.deliveryId } : {}) };
+    if (s.muted) {
+      s.outbox.push({ ...item, transport: 'outbox-muted' });
+      this.save(); this.emit('session', s);
+      this.log(`→ ${sessionId} queued (muted); delivered when unmuted`);
+      return queued('muted');
+    }
+
+    const hold = this.holds.get(sessionId);
+    if (hold) {
+      if (hold.dead()) { this.log(`${sessionId}: its held Stop hook is gone (client left); not using it`); hold.resolve(undefined); }
+      else { hold.resolve({ decision: 'block', reason: deliveredText }); return done('stop-hook'); }
+    }
+
+    if (!meta.passive && !notYet) {
+      const mb = this.mailboxes.get(sessionId);
+      if (mb && s.status === 'idle' && !this.stopping.has(sessionId)) { mb.resolve({ id: m.id, text: deliveredText }); this.setStatus(s, 'working'); return done('mailbox'); }
+    }
+
+    if (s.status === 'working' || s.status === 'waiting' || this.stopping.has(sessionId) || notYet) {
+      s.outbox.push({ ...item, transport: 'outbox-at-stop' });
+      this.save(); this.emit('session', s);
+      this.log(`→ ${sessionId} queued (session is ${s.status}); injected when its turn ends`);
+      return queued('outbox-at-stop');
+    }
+
+    if (!meta.passive && s.status !== 'ended' && s.agent === 'codex') {
+      const r = await codexQueue(s.sessionId, deliveredText);
+      if (r.ok) return done('codex-queue');
+      this.log(`codex queue failed for ${sessionId}: ${r.error}`);
+    }
+
+    // A native push already submitted before acknowledgement cannot be recalled.
+    // If it fails after the delivery was settled, do not create a new queued copy.
+    if (meta.deliveryId && !this.agents.deliveryPending(meta.deliveryId)) return queued('settled-before-outbox');
+    s.outbox.push({ ...item, transport: 'outbox-next-prompt' });
+    this.save(); this.emit('session', s);
+    this.log(`→ ${sessionId} queued; injected at its next prompt${meta.passive ? '' : ' (or picked up by a mailbox poll)'}`);
+    if (meta.runId && !meta.passive) {
+      const inactive = s.status === 'ended';
+      this.alert({ level: 'warn', sessionId, runId: meta.runId, title: `${s.agent} "${s.name || s.project || s.sessionId.slice(0, 8)}" ${inactive ? 'is inactive' : 'cannot be reached'} — run ${meta.runId} waits for its next prompt`, detail: inactive ? 'Resume this session with the same session ID to receive the queued message.' : s.agent === 'codex' ? `No Codex process has this thread loaded (codex queue found nothing). Open it in the ChatGPT app or with \`codex resume ${s.sessionId}\` and the message is injected at its next prompt.` : 'No mailbox poller answered. Type anything in that session, or install the hooks user-level so idle sessions can be woken.', key: `unreachable:${sessionId}:${m.id}` });
+    }
+    return queued('outbox-next-prompt');
+  }
+
+  waitForHold(sessionId, req, res) {
+    return new Promise((resolve) => {
+      const entry = {
+        resolve: (v) => { clearTimeout(entry.timer); if (this.holds.get(sessionId) === entry) this.holds.delete(sessionId); resolve(v); },
+        dead: () => !!(res.destroyed || res.writableEnded || req.socket?.destroyed),
+      };
+      entry.timer = setTimeout(() => entry.resolve(null), HOLD_MAX_MS);
+      entry.since = now();
+      // Once the body is consumed `req` never emits 'close' again; the response (socket) tells us the client left.
+      res.on('close', () => { if (this.holds.get(sessionId) === entry && !res.writableEnded) entry.resolve(undefined); });
+      const previous = this.holds.get(sessionId); if (previous) previous.resolve(undefined);
+      this.holds.set(sessionId, entry);
+      if (entry.dead()) entry.resolve(undefined);
+    });
+  }
+
+  releaseHold(sessionId, decision = null, { gone = false } = {}) {
+    const h = this.holds.get(sessionId); if (h) h.resolve(decision);
+    const mb = this.mailboxes.get(sessionId); if (mb) mb.resolve(gone ? { gone: true } : null);
+  }
+
+  // ------------------------------------------------------------------ hooks
+  async handleHook(agent, input, req, res) {
+    const ev = input.hook_event_name;
+    if (!safeId(input.session_id) || typeof ev !== 'string' || ev.length > 64) return { error: 'invalid hook input' };
+    const key = ev.toLowerCase(); // some hook senders spell events in camelCase (sessionEnd): dispatch on any casing, keep `ev` as sent
+    const rejected = this.agents.checkHook(agent, input);
+    if (rejected) return rejected; // includes SessionEnd: no stale attempt may alter the current session or release its hold
+    for (const k of ['prompt', 'last_assistant_message', 'message']) if (input[k] != null && typeof input[k] !== 'string') input[k] = asText(input[k]);
+    const s = this.upsert(agent, input);
+    const externalObserved = this.agents.observeExternalSession(s, input);
+    // A new prompt, a (re)start, an interrupt or the session's end proves that an older held Stop hook is gone.
+    if (this.holds.has(s.id) && ['userpromptsubmit', 'sessionstart', 'interrupt', 'sessionend'].includes(key)) { this.log(`${s.id}: ${ev} arrived while a Stop hook was held; releasing the stale hold`); this.releaseHold(s.id, null); }
+    // Hooks installed both user- and project-level fire twice for the same event: keep the first.
+    const dedupKey = `${key}|${input.turn_id || ''}|${input.prompt_id || ''}|${input.tool_use_id || ''}|${input.stop_hook_active ? 1 : 0}|${String(input.prompt ?? input.last_assistant_message ?? '').slice(0, 2000)}`;
+    const prev = this.recent.get(s.id);
+    if (prev && prev.key === dedupKey && now() - prev.at < DEDUP_MS && key !== 'notification') {
+      s.duplicates = (s.duplicates || 0) + 1;
+      if (!prev.warnedAt || now() - prev.warnedAt > 60_000) { prev.warnedAt = now(); this.log(`${s.id}: duplicate ${ev} ignored (${s.duplicates} so far — hooks installed twice? user-level and project-level both fire)`); }
+      return {};
+    }
+    this.recent.set(s.id, { key: dedupKey, at: now(), warnedAt: prev?.warnedAt || 0 });
+    // A new human turn, interruption or session restart must not inherit an old completion.
+    // Codex queue may report the delivered instruction itself as UserPromptSubmit.
+    if (s.completionReply && (['sessionstart', 'interrupt', 'sessionend'].includes(key)
+      || (key === 'userpromptsubmit' && (s.completionReply.promptHash
+        ? promptHash(input.prompt || '') !== s.completionReply.promptHash
+        : input.prompt !== this.db.message(s.completionReply.messageId)?.text)))) delete s.completionReply;
+    s.lastEventAt = now(); s.lastEvent = ev; s.hookSeen = true; s.statusSource = 'hook';
+    if (s.status === 'ended' && key !== 'sessionend') { s.endedAt = null; s.endReason = null; } // any later event revives it
+    // The first hook of a session the hub launched for a flow role binds it (and starts the run once every role is in).
+    if (!s.launch && key !== 'sessionend') {
+      try { await this.flows.claimLaunch(s, input); } catch (err) { this.log(`launch claim for ${s.id}: ${err.message}`); }
+    }
+    // The first hook of an attempt the hub started for an agent registers it (docs/api.md: Agents); one of a superseded attempt is ignored.
+    if (!externalObserved) { try { this.agents.onHook(s, input); } catch (err) { this.log(`agent registration for ${s.id}: ${err.message}`); } }
+
+    switch (key) {
+      case 'sessionstart': {
+        s.endedAt = null; s.endReason = null; s.source = input.source;
+        if (input.session_title && s.nameSource !== 'user') { s.name = input.session_title; s.nameSource = 'hook'; }
+        this.setStatus(s, 'idle');
+        this.addMessage(s, { kind: 'event', text: `session start (${input.source || 'startup'})` });
+        const ctx = [];
+        const run = this.flows.runOf(s.id);
+        if (run) ctx.push(`[agenthub] This session takes part in flow run ${run.id} ("${run.flow.name}") as ${String(this.flows.roleOf(run, s.id) || 'a role').toUpperCase()}. Instructions from the hub arrive prefixed with [agent-hub]; your final message of each turn is relayed according to the flow.`);
+        const pending = this.awaitingReady(s) ? null : this.takeOutbox(s);
+        if (pending) ctx.push(pending);
+        this.save();
+        return ctx.length ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: ctx.join('\n\n') } } : {};
+      }
+      case 'userpromptsubmit': {
+        s.turns += 1; s.turnId = input.turn_id || null; s.attention = null;
+        this.setStatus(s, 'working');
+        const meta = this.awaitingReady(s) ? { launchPrompt: true, runId: s.launch.runId, role: s.launch.role } : null;
+        this.addMessage(s, { kind: 'user', text: input.prompt || '', ...(meta ? { meta } : {}) });
+        if (HELPER_PROMPT.test(input.prompt || '')) {
+          // The ChatGPT app forks a short helper thread per turn ("suggest a next message"); it is not a conversation.
+          s.appHelper = true; // recorded even when already a helper (e.g. from its rollout header): a catalog promotion never lifts it
+          if (this.markHelper(s, 'app helper', { name: 'app helper (suggested next message)' })) this.emit('state', {}); // the UI already saw its SessionStart: make it reload the filtered list
+        }
+        const pending = this.awaitingReady(s) ? null : this.takeOutbox(s);
+        return pending ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: pending } } : {};
+      }
+      case 'pretooluse':
+      case 'posttooluse': {
+        s.attention = null;
+        if (key === 'posttooluse') {
+          s.toolCalls += 1;
+          // The window shows a one-line summary; the archive keeps the hook's full tool input and response.
+          const archiveMeta = {};
+          if (input.tool_input != null) archiveMeta.input = asText(input.tool_input);
+          if (input.tool_response != null) archiveMeta.response = asText(input.tool_response);
+          this.addMessage(s, { kind: 'tool', text: `${input.tool_name}: ${summarizeToolInput(input.tool_name, input.tool_input)}`, meta: { tool: input.tool_name, id: input.tool_use_id } }, { archiveMeta: Object.keys(archiveMeta).length ? archiveMeta : null });
+        }
+        this.setStatus(s, 'working');
+        return {};
+      }
+      case 'stop': {
+        const text = input.last_assistant_message || '';
+        const completion = s.completionReply;
+        delete s.completionReply; // one delivered instruction, at most one final reply
+        const completionMeta = completion && !this.flows.runOf(s.id) && this.runs[completion.runId]?.status === 'done'
+          ? { runId: completion.runId, completionPromptId: completion.messageId } : {};
+        s.attention = null;
+        // A launched session's first turn only answers the READY prompt: it never advances the flow.
+        const readyTurn = this.awaitingReady(s);
+        if (s.launch && !s.launch.ready) { s.launch.ready = true; s.launch.readyAt = now(); const lr = this.runs[s.launch.runId]; const L = lr?.launch?.[s.launch.role]; if (L) L.readyAt = s.launch.readyAt; }
+        const msg = this.addMessage(s, { kind: 'assistant', text, meta: { stopHookActive: !!input.stop_hook_active, turnId: input.turn_id, ...completionMeta, ...(readyTurn ? { launchReady: true } : {}) } });
+        this.setStatus(s, 'idle');
+        this.brain.onTurn(s);
+        for (const ms of [0, 2000]) setTimeout(() => { try { this.observeModel(s); } catch { /* unreadable transcript */ } }, ms).unref();
+        if (s.mainRoot) this.scheduleRepoRefresh(s.mainRoot);
+        this.captureStop(s, msg, text);
+        this.stopping.add(s.id);
+        // What the flow needs to know about this turn: its archived message and the provider turn it ends (a completion through the API names the same turn).
+        const stopMeta = { messageId: msg.id, turn: { seq: s.turns || 0, id: input.turn_id || s.turnId || null } };
+        try {
+          let decision = null;
+          let relay = null;
+          const run = this.flows.runOf(s.id);
+          const held = run ? this.flows.holdsFor(run, s.id) : false;
+          if (s.muted) this.log(`${s.id} is muted; its turn is not relayed`);
+          else if (readyTurn) { this.log(`${s.id} finished its READY turn${run?.status === 'starting' ? ' (run still starting)' : ''}; not routed`); if (run) this.flows.touch(run); }
+          else if (run?.status === 'running' && !held) {
+            // No hold: answer the hook now; checks and routing go on in the background so the agent is not frozen.
+            const routed = this.flows.onStop(s, text, stopMeta).catch((err) => { this.log(`flow error on ${s.id}: ${err.message}`); return null; });
+            await Promise.race([routed, new Promise((r) => setTimeout(r, 50))]); // the synchronous part (busy-target guard) has run by then
+          } else if (run?.status === 'running') {
+            try { relay = await this.flows.onStop(s, text, stopMeta); } catch (err) { this.log(`flow error on ${s.id}: ${err.message}`); }
+          }
+          const pending = this.takeOutbox(s);
+          if (pending) decision = { decision: 'block', reason: pending };
+          else if (!s.muted && (relay?.hold || this.flows.idleHold(this.flows.runOf(s.id), s.id) || this.agents.idleHold(s))) {
+            // Held: the partner's answer (or, for a launched one-shot CLI, its next step; for an agent with an open task, its peer's delivery) arrives through this hook.
+            this.setStatus(s, 'waiting');
+            this.log(`holding ${s.id} until its partner answers`);
+            const got = await this.waitForHold(s.id, req, res);
+            if (got === undefined) { this.log(`${s.id} dropped its held Stop hook (Esc, hook timeout or a new turn)`); if (s.status === 'waiting') this.setStatus(s, 'idle'); return null; }
+            if (got) decision = got; else { this.log(`hold on ${s.id} expired without a message`); if (s.status === 'waiting') this.setStatus(s, 'idle'); }
+          }
+          if (decision && s.status !== 'ended') this.setStatus(s, 'working');
+          this.save();
+          return decision || {};
+        } finally { this.stopping.delete(s.id); }
+      }
+      case 'interrupt': {
+        this.addMessage(s, { kind: 'event', text: 'turn interrupted' });
+        this.setStatus(s, 'idle');
+        this.flushOutbox(s).catch((err) => this.log(`flush ${s.id}: ${err.message}`));
+        return {};
+      }
+      case 'sessionend': {
+        s.endedAt = now(); s.endReason = input.reason || 'other';
+        this.addMessage(s, { kind: 'event', text: `session end (${s.endReason})` });
+        this.setStatus(s, 'ended');
+        this.releaseHold(s.id, null, { gone: true });
+        const run = this.flows.runOf(s.id);
+        if (run) this.scheduleCapture(s.id, run.id, [0, 2000]);
+        if (run && s.endReason !== 'clear' && s.endReason !== 'resume') this.alert({ level: 'warn', sessionId: s.id, runId: run.id, title: `${s.agent} session in run ${run.id} ended`, detail: `role ${this.flows.roleOf(run, s.id)}; the run cannot continue until it is resumed or rebound`, key: `ended:${s.id}:${run.id}` });
+        this.save();
+        return {};
+      }
+      case 'notification': {
+        const t = input.notification_type || 'notification';
+        this.addMessage(s, { kind: 'event', text: `${t}: ${input.message || ''}` });
+        if (['permission_prompt', 'elicitation_dialog'].includes(t)) { // idle_prompt only means "idle for a minute": not an alert
+          s.attention = { type: t, message: input.message || '', ts: now() };
+          this.emit('session', s);
+          if (t === 'permission_prompt') this.alert({ level: 'warn', sessionId: s.id, title: `${s.agent} "${s.name || s.project || s.sessionId.slice(0, 8)}" needs a permission`, detail: input.message || '', key: `perm:${s.id}:${s.toolCalls}` });
+        }
+        return {};
+      }
+      case 'subagentstart': case 'subagentstop': case 'precompact': case 'postcompact': case 'taskcreated': case 'taskcompleted': {
+        this.addMessage(s, { kind: 'event', text: `${ev}${input.agent_type ? ` (${input.agent_type})` : ''}${input.task_subject ? `: ${input.task_subject}` : ''}` });
+        return {};
+      }
+      default:
+        this.addMessage(s, { kind: 'event', text: ev });
+        return {};
+    }
+  }
+
+  /** A run that has waited a long time for one session probably means that session is stuck or needs a human. */
+  checkStalls() {
+    this.reconcileAttentionAlerts();
+    for (const run of Object.values(this.runs)) {
+      const progress = stallActivity(run, this.sessions);
+      if (run.status !== 'running' || !run.expecting?.since || now() - progress < HOLD_ALERT_MS) continue;
+      const sid = run.expecting.sessionId; const s = this.sessions[sid];
+      this.alert({ level: 'warn', sessionId: sid, runId: run.id, title: `Run ${run.id} has no recorded activity for ${Math.round((now() - progress) / 60000)} min from ${s?.agent || ''} "${s?.name || s?.project || sid}" at step "${run.step}"`, detail: `that session is ${s?.status || 'unknown'}${s?.muted ? ' and muted' : ''}; the partner is ${this.holds.has(Object.values(run.bindings).find((x) => x !== sid)) ? 'held' : 'idle'}`, key: `stall:${run.id}:${run.expecting.since}:${progress}` });
+    }
+  }
+
+  // ------------------------------------------------------------------ registry sync (Claude live sessions)
+  /**
+   * Codex keeps no live registry, so its threads are discovered from ~/.codex: every unarchived user
+   * thread in its thread catalog (any age, with or without a local rollout) and recently modified
+   * rollouts. They appear like Claude's registry sessions (idle while recently active, ended when
+   * not) and become live the moment one of their hooks fires. A forgotten session is not brought
+   * back by discovery (only by its own hooks). Pushing into one works whenever a Codex process still
+   * has the thread loaded (ChatGPT app, TUI); otherwise the message waits for its next prompt.
+   */
+  syncCodexThreads() {
+    if (!(CODEX_DISCOVER_DAYS > 0)) return;
+    let changed = false; let found = 0;
+    let threads = [];
+    try { threads = readCodexThreads({ days: CODEX_DISCOVER_DAYS }); } catch (err) { this.log(`codex discovery: ${err.message}`); return; }
+    let forgotten = new Set(); try { forgotten = this.db.forgottenSessionIds(); } catch { /* keep discovering */ }
+    for (const t of threads) {
+      const id = `codex:${t.id}`;
+      let s = this.sessions[id];
+      if (!s) {
+        if (forgotten.has(id) || !t.create) continue;
+        s = this.upsert('codex', { session_id: t.id, cwd: t.cwd }, { fromRegistry: true, quiet: true }); // the transcript path is set below, after the catalog's classification
+        s.discovered = true; s.createdAt = t.startedAt || t.lastActivityAt; s.startedAt = s.createdAt; s.lastEventAt = t.lastActivityAt;
+        if (now() - t.lastActivityAt > STALE_MS) { s.status = 'ended'; s.endedAt = t.lastActivityAt; s.endReason = 'inactive'; }
+        this.addMessage(s, { kind: 'event', text: `discovered in ~/.codex (${t.originator || 'unknown origin'}); ${t.file ? 'transcript available' : 'no local transcript'}, no hook event yet` });
+        found += 1; changed = true;
+      }
+      if (t.originator && !s.originator) { s.originator = t.originator; s.cliVersion = t.cliVersion; changed = true; }
+      if (!s.transcriptPath && t.file) { s.transcriptPath = t.file; changed = true; }
+      if (!s.cwd && t.cwd) { s.cwd = t.cwd; this.enrich(s); changed = true; }
+      // Codex's catalog calls it a user thread: that outranks its rollout header (a fork names its parent; a chat promoted from a
+      // spawned thread keeps its thread_spawn header), now and at later header reads, and lifts a sub-agent mark recorded from
+      // that header earlier. An app helper (recognised by its prompt) stays one.
+      // Follows the catalog's explicit classification; a row that does not say (no thread_source) leaves the last one standing.
+      if (t.catalogClass === 'user' && !s.catalogUser) { s.catalogUser = true; changed = true; }
+      if (t.catalogClass === 'helper' && s.catalogUser) { delete s.catalogUser; changed = true; }
+      if (s.catalogUser && s.helper && !s.appHelper && /sub-agent$/.test(s.helperKind || '')) {
+        delete s.helper; delete s.helperKind;
+        this.log(`${s.id} is a user thread in the Codex catalog; listed again`);
+        changed = true;
+      }
+      // The last catalog classification stands while no catalog row says otherwise (an unreadable catalog leaves only the header).
+      if (t.subagent && !s.catalogUser && this.markHelper(s, t.subagentKind ? `${t.subagentKind} sub-agent` : 'sub-agent', { parent: t.parentThreadId })) changed = true;
+      // Archived in Codex: hidden from the lists (record and history kept) unless it is live through its hooks or holds a role;
+      // shown again only when a readable catalog says it is not archived (no catalog data: unchanged).
+      const hide = t.archived === true ? !(s.hookSeen && s.status !== 'ended') && !this.flows.runOf(s.id) : t.archived === false ? false : !!s.codexArchived;
+      if (hide !== !!s.codexArchived) {
+        if (hide) s.codexArchived = true; else delete s.codexArchived;
+        this.log(`${s.id} ${hide ? 'archived in Codex; hidden from the session lists' : 'no longer archived in Codex'}`);
+        changed = true;
+      }
+      if (t.archived) continue;
+      if (t.catalogName && (t.catalogName !== s.catalogName || t.catalogNameAt > (s.catalogNameAt || 0))) { s.catalogName = t.catalogName; s.catalogNameAt = t.catalogNameAt; changed = true; }
+      if (this.applyCodexIndexName(s, ...this.codexTitle(s, t.indexName ? { name: t.indexName, updatedAt: t.indexNameAt } : null))) changed = true;
+      if (!s.name && t.title && !s.helper) { s.name = t.title; changed = true; } // unsourced: any Codex title replaces it
+      // The catalog's model fills in until a hook or the transcript reports one.
+      if (t.model && (!s.model || s.modelSource === 'catalog') && t.model !== s.model) { s.model = t.model; s.modelSource = 'catalog'; s.modelObservedAt = now(); changed = true; }
+      if (!s.helper && s.transcriptPath && (!s.model || s.modelSeenAt !== t.lastActivityAt)) { s.modelSeenAt = t.lastActivityAt; try { if (this.observeModel(s)) changed = true; } catch { /* unreadable */ } }
+      // Activity without hooks (hooks not trusted yet, or an older thread resumed): keep it from going stale.
+      if (!s.hookSeen && t.lastActivityAt > (s.lastEventAt || 0)) {
+        s.lastEventAt = t.lastActivityAt;
+        if (s.status === 'ended' && (s.endReason === 'inactive' || /^stale/.test(s.endReason || '')) && now() - t.lastActivityAt <= STALE_MS) { s.status = 'idle'; s.endedAt = null; s.endReason = null; }
+        changed = true;
+      }
+    }
+    if (found) this.log(`discovered ${found} codex thread(s) from ~/.codex (thread catalog, rollouts of the last ${CODEX_DISCOVER_DAYS} days)`);
+    if (changed) { this.save(); this.emit('state', {}); }
+  }
+
+  syncRegistry() {
+    let changed = false;
+    const seen = new Set();
+    for (const r of readClaudeRegistry()) {
+      const id = `claude:${r.sessionId}`; seen.add(id);
+      let s = this.sessions[id];
+      if (!s) { s = this.upsert('claude', { session_id: r.sessionId, cwd: r.cwd }, { fromRegistry: true }); changed = true; }
+      const before = JSON.stringify([s.status, s.name, s.pid, s.registryStatus]);
+      s.pid = r.pid; s.sock = r.sock; s.entrypoint = r.entrypoint || s.entrypoint; s.hostSessionId = r.hostSessionId || s.hostSessionId;
+      s.registryStatus = r.status; s.alive = true;
+      if (r.name && s.nameSource !== 'user') s.name = r.name;
+      if (s.status === 'ended') { s.status = 'idle'; s.endedAt = null; s.endReason = null; }
+      // Hooks are authoritative once seen: every turn start fires UserPromptSubmit. The registry only
+      // (a) drives sessions without hooks and (b) rescues a session stuck in "working" (e.g. Esc, no Stop).
+      // The registry reports "busy" while async hooks (the mailbox poller) run, so it must never flip idle→working.
+      if (!s.hookSeen) s.status = r.status === 'busy' ? 'working' : 'idle';
+      else if (s.status === 'working' && r.status === 'idle' && now() - s.lastEventAt > 15000 && !this.holds.has(id) && !this.stopping.has(id)) { s.status = 'idle'; this.flushOutbox(s).catch(() => {}); }
+      if (before !== JSON.stringify([s.status, s.name, s.pid, s.registryStatus])) changed = true;
+    }
+    for (const s of Object.values(this.sessions)) {
+      if (s.agent === 'claude' && s.alive && !seen.has(s.id)) {
+        s.alive = false;
+        if (s.status !== 'ended') { s.status = 'ended'; s.endedAt = now(); s.endReason = 'process gone'; this.releaseHold(s.id, null); changed = true; }
+      }
+    }
+    const index = readCodexIndex();
+    for (const s of Object.values(this.sessions)) {
+      if (s.agent === 'codex' && this.applyCodexIndexName(s, ...this.codexTitle(s, index.get(s.sessionId)))) changed = true;
+      // Sessions we cannot see a process for (Codex, simulations) go stale after STALE_MS without any hook event.
+      if (s.status !== 'ended' && s.agent !== 'claude' && !this.holds.has(s.id) && !this.flows.runOf(s.id) && now() - (s.lastEventAt || 0) > STALE_MS) {
+        s.status = 'ended'; s.endedAt = now(); s.endReason = 'stale (no events for a long time)'; this.releaseHold(s.id, null); changed = true;
+        if (!s.helper) this.log(`${s.id} marked ended: no events for ${Math.round(STALE_MS / 60000)} min`);
+      }
+    }
+    if (changed) { this.save(); this.emit('state', { reason: 'registry' }); }
+  }
+
+  // ------------------------------------------------------------------ repos
+  repoRoots() {
+    const roots = new Set(this.extraRepos);
+    for (const s of Object.values(this.sessions)) if (s.status !== 'ended' && s.mainRoot) roots.add(s.mainRoot);
+    return [...roots];
+  }
+
+  scheduleRepoRefresh(root) {
+    this.repoTimers ||= new Map();
+    if (this.repoTimers.has(root)) return;
+    this.repoTimers.set(root, setTimeout(() => { this.repoTimers.delete(root); this.refreshRepo(root).catch((e) => this.log(`repo ${root}: ${e.message}`)); }, 2000));
+  }
+
+  async refreshRepo(root) {
+    const info = await repoInfo(root, Object.values(this.sessions));
+    this.repos[root] = info;
+    this.emit('repo', info);
+    return info;
+  }
+
+  async refreshRepos() {
+    const roots = this.repoRoots();
+    for (const r of Object.keys(this.repos)) if (!roots.includes(r)) delete this.repos[r];
+    await Promise.all(roots.map((r) => this.refreshRepo(r).catch((e) => this.log(`repo ${r}: ${e.message}`))));
+  }
+
+  // ------------------------------------------------------------------ views
+  stateView() {
+    const sessions = Object.values(this.sessions).filter((s) => !s.helper && !s.codexArchived).map((s) => this.publicSession(s)).sort((a, b) => (b.lastEventAt || 0) - (a.lastEventAt || 0));
+    return {
+      hub: { usage: this.usage.session('hub'), version: VERSION, startedAt: this.startedAt, home: HOME, archivePending: this.archiveQueue.length, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], liveStreams: this.sse.size, hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status(), mcp: { configured: this.mcp.configured(), fingerprint: this.mcp.credential.fingerprint(), file: this.mcp.credential.file }, evidence: this.snapshots.status() },
+      sessions,
+      runs: Object.values(this.runs).map((r) => this.flows.publicRun(r)).sort((a, b) => b.createdAt - a.createdAt),
+      agents: this.agents.list().map((a) => this.agents.publicAgent(a)).sort((a, b) => b.createdAt - a.createdAt),
+      flows: this.flows.list(),
+      repos: Object.values(this.repos).sort((a, b) => a.name.localeCompare(b.name)),
+      digest: this.digest,
+      alerts: [...this.alerts].sort((a, b) => Number(a.acked) - Number(b.acked) || b.ts - a.ts),
+    };
+  }
+}
+
+// ---------------------------------------------------------------------- HTTP
+const hub = new Hub();
+
+function send(res, status, body, headers = {}) {
+  const data = typeof body === 'string' ? body : JSON.stringify(body);
+  res.writeHead(status, { 'content-type': typeof body === 'string' ? 'text/plain; charset=utf-8' : 'application/json', 'cache-control': 'no-store', ...headers });
+  res.end(data);
+}
+
+function readBody(req, limit = 8 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on('data', (c) => { size += c.length; if (size > limit) { reject(new Error('body too large')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+const json = async (req, limit) => JSON.parse((await readBody(req, limit)) || '{}');
+const HOOK_BODY_LIMIT = 64 * 1024 * 1024; // a hook carries the full tool input/response, which the archive keeps
+
+/**
+ * Who is asking: `owner` (the hub token, or any loopback caller when the hub runs without one, as before) or
+ * `client` (the MCP bridge's credential, docs/api.md: MCP), which reaches only the role-scoped API and acts for a
+ * role through a session handle. The client credential is checked first: a bridge is never an owner by location.
+ */
+function authKind(req, url) {
+  const h = req.headers.authorization || '';
+  const bearer = /^Bearer\s+(.+)$/i.test(h) ? h.replace(/^Bearer\s+/i, '').trim() : (url.searchParams.get('token') || '');
+  if (bearer && hub.mcp.credential.matches(bearer)) return 'client';
+  if (!TOKEN) return 'owner';
+  return bearer === TOKEN ? 'owner' : null;
+}
+const CLIENT_PATHS = /^\/(healthz|api\/mcp\/(connect|probe|whoami)|api\/artifacts(\/[\w-]+(\/findings(\/[^/]+)?)?)?|api\/snapshots\/[\w-]+(\/(source|diff))?|api\/runs\/[\w-]+\/(context|artifacts|snapshots|executions(\/[\w-]+(\/complete)?)?)|api\/agents\/(spawn|deliveries|inbox|me|ag[\w-]*|tasks\/[\w-]+\/complete|deliveries\/[\w-]+\/acknowledge))$/; // agents: the tool routes and one agent's view; listing, enrolling and stopping stay the owner's
+
+function serveStatic(res, rel) {
+  const file = path.normalize(path.join(ROOT, 'ui', rel));
+  const uiRoot = path.join(ROOT, 'ui');
+  if (!file.startsWith(uiRoot) || file.startsWith(path.join(uiRoot, 'mock')) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { send(res, 404, 'not found'); return; }
+  res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store', 'content-security-policy': "frame-ancestors 'none'" });
+  const stream = fs.createReadStream(file);
+  stream.on('error', (err) => { hub.log(`static ${rel}: ${err.message}`); res.destroy(); });
+  stream.pipe(res);
+}
+
+/** A browser request must come from this hub's own page (or another loopback page); other local tools send no Origin. */
+function crossSite(req) {
+  const origin = req.headers.origin;
+  if (origin === 'null') return 'opaque origin';
+  if (origin) {
+    let o; try { o = new URL(origin); } catch { return `origin ${origin}`; }
+    const same = o.host.toLowerCase() === String(req.headers.host || '').toLowerCase();
+    if (!same && !(LOOPBACK.has(hostOf(o.host)) && hostAllowed(req.headers.host))) return `origin ${origin}`;
+  }
+  if (req.headers['sec-fetch-site'] === 'cross-site') return 'sec-fetch-site cross-site';
+  return null;
+}
+
+const sessionById = (res, id) => { const sid = decodeURIComponent(id); const s = safeId(sid) ? hub.sessions[sid] : null; if (!s) send(res, 404, { error: 'unknown session' }); return s; };
+
+const server = http.createServer(async (req, res) => {
+  let p = '';
+  let m;
+  try {
+    const url = new URL(req.url, 'http://localhost'); // the base only serves relative parsing; a bad request line is a 400, not a crash
+    p = url.pathname;
+    if (!hostAllowed(req.headers.host)) return send(res, 400, { error: 'unexpected Host header' }); // DNS-rebinding guard
+    const xs = crossSite(req);
+    if (xs) return send(res, 403, { error: `cross-site request refused (${xs})` });
+    if (p === '/' || p === '/index.html') return serveStatic(res, 'index.html');
+    if (p.startsWith('/ui/')) return serveStatic(res, p.slice(4));
+    if (p === '/healthz') return send(res, 200, { ok: true, version: VERSION });
+    const auth = authKind(req, url);
+    if (!auth) return send(res, 401, { error: 'unauthorized' });
+    if (auth === 'client' && !CLIENT_PATHS.test(p)) return send(res, 403, { error: 'this credential reaches only the role-scoped MCP API', code: 'client_scope' });
+    // A session handle names the role acting: required of a client beyond connect/whoami, honoured from an owner too.
+    const handleHeader = req.headers['x-agenthub-session'];
+    const principal = handleHeader ? hub.mcp.resolve(String(handleHeader)) : null;
+    if (auth === 'client' && !principal && !/^\/(healthz|api\/mcp\/(connect|whoami))$/.test(p)) return send(res, 401, { error: 'a session handle is required (X-AgentHub-Session header): connect first', code: 'handle_required' });
+    const ownRun = (runId) => { if (principal && principal.runId !== runId) throw Object.assign(new Error(`this session handle belongs to run ${principal.runId}`), { status: 403, body: { code: 'wrong_run' } }); };
+    const hasBody = Number(req.headers['content-length'] || 0) > 0 || !!req.headers['transfer-encoding'];
+    if (req.method !== 'GET' && hasBody && !/^application\/json\b/i.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'send JSON with Content-Type: application/json' });
+
+    // ---- hooks
+    if ((m = p.match(/^\/hook\/(claude|codex)$/)) && req.method === 'POST') {
+      const input = await json(req, HOOK_BODY_LIMIT);
+      if (!input || typeof input !== 'object' || Array.isArray(input)) return send(res, 400, { error: 'hook input must be a JSON object' });
+      const out = await hub.handleHook(m[1], input, req, res);
+      if (out === null) return;
+      if (out?.error) { hub.log(`rejected ${m[1]} hook (${input.hook_event_name || 'no event'} from ${String(input.session_id || '?').slice(0, 8)}): ${out.error}`); return send(res, 400, out); }
+      return send(res, 200, out);
+    }
+
+    // ---- mailbox long-poll
+    if ((m = p.match(/^\/mailbox\/([^/]+)$/)) && req.method === 'GET') {
+      const sid = decodeURIComponent(m[1]); const s = safeId(sid) ? hub.sessions[sid] : null;
+      if (!s) return send(res, 404, { error: 'unknown session' });
+      if (s.status === 'ended') return send(res, 410, { error: 'session ended' });
+      // Only an idle session that is not mid-Stop may be woken by a poll; otherwise the outbox waits for its turn end.
+      const pending = s.status === 'idle' && !hub.stopping.has(sid) && !s.muted ? hub.takeOutbox(s, 'mailbox') : null;
+      if (pending) { hub.setStatus(s, 'working'); hub.log(`→ ${sid} via mailbox (a poll picked up the outbox)`); return send(res, 200, { text: pending }); }
+      const wait = Math.min(Number(url.searchParams.get('wait') || 25000), MAILBOX_MAX_MS);
+      const got = await new Promise((resolve) => {
+        const entry = { resolve: (v) => { clearTimeout(entry.timer); if (hub.mailboxes.get(sid) === entry) hub.mailboxes.delete(sid); resolve(v); } };
+        entry.timer = setTimeout(() => entry.resolve(null), wait);
+        req.on('close', () => entry.resolve(undefined));
+        const stale = hub.mailboxes.get(sid); if (stale) stale.resolve({ replaced: true });
+        hub.mailboxes.set(sid, entry); hub.emit('session', s);
+      });
+      hub.emit('session', s);
+      if (got === undefined) return;
+      if (got?.replaced) return send(res, 409, { error: 'replaced by a newer poller' }); // the old poller exits
+      if (got?.gone) return send(res, 410, { error: 'session ended' });
+      if (!got) { res.writeHead(204); return res.end(); }
+      return send(res, 200, got);
+    }
+
+    // ---- SSE
+    if (p === '/events') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+      res.write(': connected\n\n');
+      hub.sse.add(res);
+      const ka = setInterval(() => { try { res.write(': ping\n\n'); } catch { /* */ } }, 15000);
+      req.on('close', () => { clearInterval(ka); hub.sse.delete(res); });
+      return;
+    }
+
+    // ---- state / log
+    if (p === '/api/state' && req.method === 'GET') return send(res, 200, hub.stateView());
+    if (p === '/api/log' && req.method === 'GET') return send(res, 200, hub.logs);
+
+    // ---- sessions
+    if ((m = p.match(/^\/api\/sessions\/([^/]+)$/))) {
+      const s = sessionById(res, m[1]); if (!s) return;
+      if (req.method === 'GET') return send(res, 200, { ...hub.publicSession(s), messages: s.messages, outbox: s.outbox, archive: { total: hub.db.sessionMessageCount(s.id) }, runDetail: s.runId && hub.runs[s.runId] ? hub.flows.publicRun(hub.runs[s.runId]) : null });
+      if (req.method === 'DELETE') {
+        // Forget hides the session; its archived messages and cached transcript stay (run history keeps working).
+        const run = hub.flows.runOf(s.id); if (run) hub.flows.stop(run.id, 'session forgotten');
+        hub.releaseHold(s.id); hub.flush(); hub.db.forgetSession(s.id); delete hub.sessions[s.id];
+        hub.log(`${s.id} forgotten (archive kept)`); hub.emit('state', {});
+        return send(res, 200, { ok: true });
+      }
+    }
+    if ((m = p.match(/^\/api\/sessions\/([^/]+)\/messages$/)) && req.method === 'GET') {
+      const s = sessionById(res, m[1]); if (!s) return;
+      return send(res, 200, hub.db.messages({ sessionId: s.id, before: url.searchParams.get('before'), after: url.searchParams.get('after'), limit: url.searchParams.get('limit') }));
+    }
+    if ((m = p.match(/^\/api\/messages\/(\d+)$/)) && req.method === 'GET') {
+      const msg = hub.db.message(m[1]);
+      if (msg) { const sum = hub.db.summary('message', msg.id); if (sum) msg.summary = sum; }
+      return msg ? send(res, 200, msg) : send(res, 404, { error: 'unknown message' });
+    }
+    if ((m = p.match(/^\/api\/messages\/(\d+)\/summary$/)) && req.method === 'POST') {
+      const r = hub.summaries.request(Number(m[1]));
+      return r.error ? send(res, r.status, { error: r.error }) : send(res, 200, r);
+    }
+    if ((m = p.match(/^\/api\/sessions\/([^/]+)\/transcript$/)) && req.method === 'GET') {
+      const s = sessionById(res, m[1]); if (!s) return;
+      return send(res, 200, readTranscript(s, { limit: Number(url.searchParams.get('limit') || 300) }));
+    }
+    if ((m = p.match(/^\/api\/sessions\/([^/]+)\/send$/)) && req.method === 'POST') {
+      const s = sessionById(res, m[1]); if (!s) return;
+      const body = await json(req);
+      if (!body.text?.trim()) return send(res, 400, { error: 'text required' });
+      const transport = await hub.deliver(s.id, { kind: body.kind || 'hub', text: body.text, meta: { from: 'ui' } });
+      return send(res, 200, { ok: true, transport });
+    }
+    if ((m = p.match(/^\/api\/sessions\/([^/]+)\/release$/)) && req.method === 'POST') {
+      const s = sessionById(res, m[1]); if (!s) return;
+      hub.releaseHold(s.id, null); hub.log(`hold on ${s.id} released by user`);
+      return send(res, 200, { ok: true });
+    }
+    if ((m = p.match(/^\/api\/sessions\/([^/]+)\/name$/)) && req.method === 'POST') {
+      const s = sessionById(res, m[1]); if (!s) return;
+      const body = await json(req);
+      s.name = body.name || null; s.nameSource = body.name ? 'user' : null; hub.save(); hub.emit('session', s);
+      return send(res, 200, { ok: true });
+    }
+    if ((m = p.match(/^\/api\/sessions\/([^/]+)\/mute$/)) && req.method === 'POST') {
+      const s = sessionById(res, m[1]); if (!s) return;
+      const body = await json(req);
+      s.muted = body.muted !== false;
+      hub.log(`${s.id} ${s.muted ? 'muted' : 'unmuted'}`);
+      let flushed = null;
+      if (!s.muted) flushed = await hub.flushOutbox(s);
+      hub.save(); hub.emit('session', s);
+      return send(res, 200, { ok: true, muted: s.muted, flushed });
+    }
+    if ((m = p.match(/^\/api\/sessions\/([^/]+)\/topic$/)) && req.method === 'POST') {
+      const s = sessionById(res, m[1]); if (!s) return;
+      const body = await json(req);
+      if (body.refresh) {
+        if (!hub.llm.enabled) return send(res, 409, { error: `llm disabled: ${hub.llm.reason}` });
+        s.topicState = null;
+        const queued = hub.brain.queueTopic(s, { force: true });
+        return send(res, 200, { queued, topic: s.topic || null, topicState: s.topicState || null });
+      }
+      const label = typeof body.label === 'string' ? body.label.replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+      // A new revision: a generation queued or running before this edit is discarded when it lands.
+      s.topicRev = (s.topicRev || 0) + 1;
+      s.topic = label ? { label, source: 'user', ts: now() } : null; s.topicState = null;
+      hub.save(); hub.emit('session', s);
+      return send(res, 200, { topic: s.topic });
+    }
+    if ((m = p.match(/^\/api\/sessions\/([^/]+)\/summarize$/)) && req.method === 'POST') {
+      const s = sessionById(res, m[1]); if (!s) return;
+      if (!hub.llm.enabled) return send(res, 409, { error: `llm disabled: ${hub.llm.reason}` });
+      const summary = await hub.brain.summarize(s, { force: true });
+      return send(res, 200, { summary });
+    }
+
+    if ((m = p.match(/^\/api\/sessions\/([^/]+)\/usage$/)) && req.method === 'GET') {
+      const sid = decodeURIComponent(m[1]); const s = hub.sessions[sid];
+      if (!s && !hub.usage.rows(sid).length) return send(res, 404, { error: 'unknown session' });
+      if (s) hub.usage.collect(s);
+      return send(res, 200, hub.usage.session(sid));
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/usage$/)) && req.method === 'GET') {
+      const run = hub.flows.run(m[1]); if (!run) return send(res, 404, { error: 'unknown run' });
+      for (const sid of Object.values(run.bindings)) if (hub.sessions[sid]) hub.usage.collect(hub.sessions[sid]);
+      return send(res, 200, hub.usage.run(run));
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/comparison\/(choose|retry)$/)) && req.method === 'POST') {
+      const run = hub.flows.run(m[1]); if (!run) return send(res, 404, { error: 'unknown run' });
+      await hub.flows.comparisons[m[2]](run, await json(req));
+      return send(res, 200, hub.flows.publicRun(run));
+    }
+    // ---- flows / runs
+    if (p === '/api/flows' && req.method === 'GET') return send(res, 200, hub.flows.list());
+    if ((m = p.match(/^\/api\/flows\/([\w-]+)$/))) {
+      if (req.method === 'GET') { const f = hub.flows.get(m[1]); return f ? send(res, 200, f) : send(res, 404, { error: 'unknown flow' }); }
+      if (req.method === 'PUT') { const body = await json(req); body.id = m[1]; return send(res, 200, hub.flows.save(body)); }
+      if (req.method === 'DELETE') { hub.flows.remove(m[1]); return send(res, 200, { ok: true }); }
+    }
+    if (p === '/api/runs' && req.method === 'GET') return send(res, 200, Object.values(hub.runs).map((r) => hub.flows.publicRun(r)).sort((a, b) => b.createdAt - a.createdAt));
+    if (p === '/api/runs' && req.method === 'POST') { const run = await hub.flows.start(await json(req)); hub.taskSummaries.onStarted(run); hub.runTitles.onStarted(run); return send(res, 200, hub.flows.publicRun(run)); }
+    if (p === '/api/launch/providers' && req.method === 'GET') return send(res, 200, launchProviders({ home: os.homedir() }));
+    if (p === '/api/launch/models' && req.method === 'GET') {
+      const seen = { claude: [], codex: [] };
+      for (const s of Object.values(hub.sessions)) if (!s.helper && s.model && s.modelSource && seen[s.agent] && !seen[s.agent].includes(s.model)) seen[s.agent].push(s.model);
+      return send(res, 200, await modelCatalog({ home: os.homedir(), claudeBin: which('claude'), seen }));
+    }
+    if (p === '/api/runs/plan-workspace' && req.method === 'POST') {
+      const body = await json(req);
+      let flow = hub.flows.get(body.flowId);
+      if (flow?.comparison) flow = expandComparison(flow, body.workers);
+      if (!flow) return send(res, 404, { error: 'unknown flow' });
+      const roles = Array.isArray(body.roles) ? body.roles.filter((r) => typeof r === 'string' && Object.hasOwn(flow.roles, r)) : Object.keys(flow.roles);
+      return send(res, 200, (await hub.flows.planWorkspace(flow, body.workspace, roles)) || { mode: 'folder', errors: [], trees: [] });
+    }
+    if (p === '/api/topics/generate' && req.method === 'POST') {
+      if (!hub.llm.enabled) return send(res, 409, { error: `llm disabled: ${hub.llm.reason}` });
+      const body = await json(req);
+      const limit = Math.max(1, Math.min(100, Number(body.limit) || 25));
+      const ids = Array.isArray(body.ids) ? new Set(body.ids) : null;
+      const open = Object.values(hub.sessions).filter((s) => !s.helper && !s.topic?.label && (!ids || ids.has(s.id)) && (body.retry || s.topicState?.status !== 'error'))
+        .sort((a, b) => (b.lastEventAt || 0) - (a.lastEventAt || 0));
+      let queued = 0;
+      for (const s of open) {
+        if (queued >= limit) break;
+        if (body.retry && s.topicState?.status !== 'pending') s.topicState = null;
+        if (hub.brain.queueTopic(s)) queued += 1;
+      }
+      return send(res, 200, { queued, remaining: Math.max(0, open.filter((s) => s.topicState?.status !== 'pending').length) });
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)$/)) && req.method === 'GET') { const r = hub.flows.run(m[1]); return r ? send(res, 200, { ...hub.flows.publicRun(r), flow: r.flow, bindingHistory: hub.db.runSessions(r.id), archive: { messages: hub.db.messages({ runId: r.id, limit: 1 }).total } }) : send(res, 404, { error: 'unknown run' }); }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/task-summary$/)) && req.method === 'POST') {
+      const body = await json(req);
+      const r = hub.taskSummaries.request(m[1], { retry: !!body.retry });
+      return r.error ? send(res, r.status || 400, { error: r.error }) : send(res, 200, r);
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/title$/)) && req.method === 'POST') {
+      const body = await json(req);
+      const r = hub.runTitles.rename(m[1], { title: body.title, rev: body.rev });
+      return r.error ? send(res, r.status || 400, { error: r.error, ...(r.title ? { title: r.title } : {}) }) : send(res, 200, r);
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/title\/generate$/)) && req.method === 'POST') {
+      const r = hub.runTitles.generate(m[1]);
+      return r.error ? send(res, r.status || 400, { error: r.error }) : send(res, 200, r);
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/summaries$/)) && req.method === 'GET') {
+      if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });
+      return send(res, 200, hub.db.summariesSince(m[1], { since: url.searchParams.get('since'), sinceId: url.searchParams.get('sinceId'), limit: url.searchParams.get('limit') }));
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/transcript\/(\d+)$/)) && req.method === 'GET') {
+      const e = hub.db.transcriptEntry(m[2]);
+      return e && e.runId === m[1] ? send(res, 200, e) : send(res, 404, { error: 'unknown transcript entry' });
+    }
+    // ---- the code a review talks about: an excerpt of a file in a role's working tree, and the tree's diff (both stay inside that tree)
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/(code|diff)$/)) && req.method === 'GET') {
+      const run = hub.flows.run(m[1]); if (!run) return send(res, 404, { error: 'unknown run' });
+      const result = await reviewContext(hub, run, m[2], url.searchParams);
+      return send(res, result.status, result.body);
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/(messages|transcript)$/)) && req.method === 'GET') {
+      // The run archive survives forgetting its sessions and deleting the run from the list (soft delete).
+      const id = m[1]; const row = hub.db.runRow(id);
+      if (!row) return send(res, 404, { error: 'unknown run' });
+      const q = (k) => url.searchParams.get(k);
+      const page = m[2] === 'messages'
+        ? hub.db.messages({ runId: id, before: q('before'), after: q('after'), limit: q('limit'), decorate: (rows) => hub.summaries.decorator(rows) })
+        : hub.db.transcript({ runId: id, before: q('before'), after: q('after'), limit: q('limit'), includeMatched: q('includeMatched') === '1' });
+      const sessions = {};
+      for (const it of page.items) if (!sessions[it.sessionId]) { const s = hub.sessions[it.sessionId]; sessions[it.sessionId] = s ? { agent: s.agent, name: s.name, status: s.status, forgotten: false } : { agent: it.sessionId.split(':')[0], name: null, status: null, forgotten: true }; }
+      return send(res, 200, { ...page, sessions, run: { id, status: row.status, deleted: !!row.deleted_at } });
+    }
+    // ---- MCP role identity (docs/api.md: MCP)
+    if (p === '/api/mcp/whoami' && req.method === 'GET') return send(res, 200, { auth, client: auth === 'client', hub: { version: VERSION }, protocol: MCP_PROTOCOL, operations: MCP_OPERATIONS, principal: !principal ? null : principal.agentId ? { agentId: principal.agentId, attemptId: principal.attemptId, role: principal.agent.role, sessionId: principal.sessionId } : { runId: principal.runId, role: principal.role, sessionId: principal.sessionId } });
+    if (p === '/api/mcp/connect' && req.method === 'POST') { const body = await json(req); const r = hub.mcp.connect({ token: body.token, requestId: body.requestId }); return send(res, 200, { ...r.receipt, replayed: r.replayed }); }
+    if (p === '/api/mcp/probe' && req.method === 'POST') {
+      const body = await json(req);
+      const who = principal || (typeof body.handle === 'string' ? hub.mcp.resolve(body.handle) : null);
+      if (!who) return send(res, 401, { error: 'a session handle is required (X-AgentHub-Session header, or handle in the body)', code: 'handle_required' });
+      return send(res, 200, await hub.mcp.probe(who, body.payload));
+    }
+    if (p === '/api/mcp/status' && req.method === 'GET') return send(res, 200, hub.mcp.status());
+    // ---- agents: cross-runtime delegation (docs/api.md: Agents). Owner routes refuse the client credential; the tool routes act for an agent handle.
+    if (p.startsWith('/api/agents')) {
+      const ownerOnly = () => { if (auth === 'client') throw apiFail(403, 'client_scope', 'this credential acts for an agent through its handle; enrolling, listing and stopping agents is the owner\'s'); };
+      const agentPrincipal = () => {
+        if (!principal) throw apiFail(401, 'handle_required', 'an agent handle is required (X-AgentHub-Session header): connect with your enrollment token first');
+        if (!principal.agentId) throw apiFail(403, 'not_agent', 'this handle stands for a flow role, not an agent');
+        return principal;
+      };
+      if (p === '/api/agents' && req.method === 'GET') { ownerOnly(); return send(res, 200, { items: hub.agents.list().map((a) => hub.agents.publicAgent(a)).sort((a, b) => b.createdAt - a.createdAt) }); }
+      if (p === '/api/agents/enroll' && req.method === 'POST') { ownerOnly(); const body = await json(req); return send(res, 200, await hub.agents.enroll({ sessionId: body.sessionId })); }
+      if (p === '/api/agents/spawn' && req.method === 'POST') { const who = agentPrincipal(); const body = await json(req); return send(res, 200, await hub.agents.spawn(who, body)); }
+      if (p === '/api/agents/deliveries' && req.method === 'POST') { const who = agentPrincipal(); const body = await json(req); return send(res, 200, await hub.agents.send(who, body)); }
+      if (p === '/api/agents/inbox' && req.method === 'GET') { const who = agentPrincipal(); return send(res, 200, hub.agents.receive(who, { after: url.searchParams.get('after') })); }
+      if ((m = p.match(/^\/api\/agents\/tasks\/([\w-]+)\/complete$/)) && req.method === 'POST') { const who = agentPrincipal(); const body = await json(req); return send(res, 200, await hub.agents.complete(who, m[1], body)); }
+      if ((m = p.match(/^\/api\/agents\/deliveries\/([\w-]+)\/acknowledge$/)) && req.method === 'POST') { const who = agentPrincipal(); const body = await json(req); return send(res, 200, hub.agents.acknowledge(who, m[1], body)); }
+      if ((m = p.match(/^\/api\/agents\/([\w-]+)\/stop$/)) && req.method === 'POST') { ownerOnly(); const body = await json(req); return send(res, 200, await hub.agents.stop(m[1], typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 200) : 'stopped by the owner')); }
+      if ((m = p.match(/^\/api\/agents\/([\w-]+)\/deliveries$/)) && req.method === 'GET') { ownerOnly(); return send(res, 200, hub.agents.deliveries(m[1])); }
+      if ((m = p.match(/^\/api\/agents\/([\w-]+)$/)) && req.method === 'GET') { const who = principal?.agentId ? principal : auth === 'client' ? agentPrincipal() : null; return send(res, 200, hub.agents.status(who, m[1])); }
+    }
+    // ---- review evidence: immutable workspace snapshots (docs/api.md: Review evidence); a role handle reads its own run's only
+    if ((m = p.match(/^\/api\/snapshots\/([\w-]+)$/)) && req.method === 'GET') {
+      const meta = hub.snapshots.meta(m[1]);
+      if (!meta) return send(res, 404, { error: 'unknown snapshot', code: 'unknown_snapshot' });
+      ownRun(meta.runId);
+      return send(res, 200, hub.snapshots.get(m[1], { after: url.searchParams.get('after'), limit: url.searchParams.get('limit') }));
+    }
+    if ((m = p.match(/^\/api\/snapshots\/([\w-]+)\/(source|diff)$/)) && req.method === 'GET') {
+      const meta = hub.snapshots.meta(m[1]);
+      if (!meta) return send(res, 404, { error: 'unknown snapshot', code: 'unknown_snapshot' });
+      ownRun(meta.runId);
+      const r = hub.snapshots[m[2]](m[1], url.searchParams);
+      return send(res, r.status, r.body);
+    }
+    // ---- the owner's review draft (docs/api.md: Review workspace): read by key, saved with the revision it was based on
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/review-draft$/)) && (req.method === 'GET' || req.method === 'PUT')) {
+      const row = hub.db.runRow(m[1]);
+      if (!row || row.deleted_at) return send(res, 404, { error: 'unknown run' }); // a deleted run takes no more drafts (its stored ones stay in state.db)
+      if (req.method === 'GET') return send(res, 200, hub.reviewDrafts.get(m[1], url.searchParams.get('key')));
+      const DRAFT_BODY_MAX = 4 * 1024 * 1024;
+      // A body the header already says is too large is refused with a 413 the client can read: the request is drained, not cut (a cut socket reads as a network error, not an answer).
+      if (Number(req.headers['content-length'] || 0) > DRAFT_BODY_MAX) { req.resume(); return send(res, 413, { error: `the draft is larger than the hub accepts (${DRAFT_BODY_MAX} bytes of JSON)`, code: 'too_large', limit: DRAFT_BODY_MAX }); }
+      let body;
+      try { body = await json(req, DRAFT_BODY_MAX); } catch (err) { if (/body too large/.test(err.message)) return send(res, 413, { error: `the draft is larger than the hub accepts (${DRAFT_BODY_MAX} bytes of JSON)`, code: 'too_large', limit: DRAFT_BODY_MAX }); throw err; }
+      return send(res, 200, hub.reviewDrafts.save(m[1], body));
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/snapshots$/)) && req.method === 'GET') {
+      if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });
+      ownRun(m[1]);
+      return send(res, 200, { items: hub.snapshots.list(m[1]), workspaces: hub.runs[m[1]]?.workspaces || null });
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/enroll$/)) && req.method === 'POST') { const body = await json(req); return send(res, 200, hub.flows.publicRun(await hub.flows.reissueEnrollment(m[1], body.role))); }
+    // ---- artifact revisions and step executions (docs/api.md: Artifact revision, Step execution)
+    if (p === '/api/artifacts' && req.method === 'POST') { const rev = hub.flows.publishArtifact(await json(req), principal); return send(res, 201, { artifact: rev }); }
+    if ((m = p.match(/^\/api\/artifacts\/([\w-]+)$/)) && req.method === 'GET') {
+      const rev = hub.artifacts.get(m[1], { content: url.searchParams.get('content') !== '0' });
+      if (!rev) return send(res, 404, { error: 'unknown artifact', code: 'unknown_artifact' });
+      ownRun(rev.runId);
+      if (url.searchParams.get('download') === '1') return send(res, 200, JSON.stringify(rev.content, null, 2), { 'content-type': 'application/json', 'content-disposition': `attachment; filename="${rev.kind}-${rev.id}.json"` });
+      return send(res, 200, rev);
+    }
+    if ((m = p.match(/^\/api\/artifacts\/([\w-]+)\/findings$/)) && req.method === 'GET') {
+      const meta = hub.artifacts.get(m[1]);
+      if (!meta) return send(res, 404, { error: 'unknown artifact', code: 'unknown_artifact' });
+      ownRun(meta.runId);
+      return send(res, 200, hub.artifacts.findings(m[1], { after: url.searchParams.get('after'), limit: url.searchParams.get('limit') }));
+    }
+    if ((m = p.match(/^\/api\/artifacts\/([\w-]+)\/findings\/([^/]+)$/)) && req.method === 'GET') {
+      const meta = hub.artifacts.get(m[1]);
+      if (!meta) return send(res, 404, { error: 'unknown artifact', code: 'unknown_artifact' });
+      ownRun(meta.runId);
+      const f = hub.artifacts.finding(m[1], decodeURIComponent(m[2]));
+      return f ? send(res, 200, f) : send(res, 404, { error: `no item ${decodeURIComponent(m[2])} in ${m[1]}`, code: 'unknown_item' });
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/artifacts$/)) && req.method === 'GET') {
+      if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });
+      ownRun(m[1]);
+      return send(res, 200, { items: hub.artifacts.list(m[1]) });
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/executions$/)) && req.method === 'GET') {
+      if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });
+      ownRun(m[1]);
+      return send(res, 200, { items: hub.db.executions(m[1]) });
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/executions\/([\w-]+)$/)) && req.method === 'GET') {
+      if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });
+      ownRun(m[1]);
+      const xid = m[2] === 'current' ? (hub.runs[m[1]]?.execution?.id || m[2]) : m[2];
+      return send(res, 200, hub.flows.execution(m[1], xid));
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/executions\/([\w-]+)\/complete$/)) && req.method === 'POST') {
+      if (!hub.runs[m[1]]) return send(res, 404, { error: 'unknown run' });
+      return send(res, 200, await hub.flows.completeByApi(m[1], m[2], await json(req), principal));
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/context$/)) && req.method === 'GET') {
+      if (!hub.runs[m[1]]) return send(res, 404, { error: 'unknown run' });
+      return send(res, 200, hub.flows.runContext(m[1], url.searchParams.get('role'), principal));
+    }
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/(stop|advance|swap|retry-checks|waive-check|message|gate|delete)$/)) && req.method === 'POST') {
+      const [, id, action] = m; const body = await json(req);
+      if (!hub.runs[id]) return send(res, 404, { error: 'unknown run' });
+      if (action === 'stop') return send(res, 200, hub.flows.publicRun(hub.flows.stop(id)));
+      if (action === 'advance') return send(res, 200, hub.flows.publicRun(await hub.flows.advance(id, body.stepId)));
+      if (action === 'swap') return send(res, 200, hub.flows.publicRun(hub.flows.swap(id, body.a, body.b)));
+      if (action === 'retry-checks') return send(res, 200, await hub.flows.retryChecks(id, { step: body.step ?? body.stepId ?? null, checkId: body.checkId ?? null }));
+      if (action === 'waive-check') return send(res, 200, hub.flows.waiveCheck(id, { attempt: body.attempt, reason: body.reason }));
+      if (action === 'message') return send(res, 200, await hub.flows.message(id, body.role, body.text));
+      if (action === 'gate') return send(res, 200, hub.flows.publicRun(await hub.flows.resolveGate(id, body)));
+      hub.flows.stop(id, 'deleted'); hub.flush(); hub.db.deleteRun(id); delete hub.runs[id]; hub.emit('state', {}); return send(res, 200, { ok: true });
+    }
+
+    // ---- repos / worktrees / spawn
+    const knownRoot = async (root) => { if (!root) return null; if (hub.repos[root]) return root; const real = await repoRootOf(path.resolve(root)); return real && hub.repos[real] ? real : null; };
+    if (p === '/api/repos' && req.method === 'GET') return send(res, 200, Object.values(hub.repos));
+    if (p === '/api/repos' && req.method === 'POST') {
+      const body = await json(req); const root = await repoRootOf(path.resolve(body.root || ''));
+      if (!root) return send(res, 400, { error: 'not a git repository' });
+      if (!hub.extraRepos.includes(root)) { hub.extraRepos.push(root); hub.save(); }
+      return send(res, 200, await hub.refreshRepo(root));
+    }
+    if (p === '/api/repos' && req.method === 'DELETE') {
+      const given = url.searchParams.get('root') || '';
+      const root = (await knownRoot(given)) || given;
+      const i = hub.extraRepos.indexOf(root);
+      if (i >= 0) hub.extraRepos.splice(i, 1); delete hub.repos[root]; hub.save(); hub.emit('state', {});
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/repos/refresh' && req.method === 'POST') { const body = await json(req); if (body.root) { const root = (await knownRoot(body.root)) || body.root; await hub.refreshRepo(root); } else await hub.refreshRepos(); return send(res, 200, Object.values(hub.repos)); }
+    if (p === '/api/repos/worktrees' && req.method === 'POST') {
+      const body = await json(req);
+      const root = await knownRoot(body.root);
+      if (!root) return send(res, 400, { error: 'unknown repo root (add it first)' });
+      const r = await createWorktree(root, { branch: body.branch, base: body.base, path: body.path });
+      hub.log(`worktree ${r.created ? 'created' : 'added'}: ${r.path} (${r.branch})`);
+      await hub.refreshRepo(root);
+      return send(res, 200, r);
+    }
+    if (p === '/api/repos/worktrees' && req.method === 'DELETE') {
+      const body = await json(req);
+      if (!body.path || typeof body.path !== 'string') return send(res, 400, { error: 'path required' });
+      const wanted = path.resolve(body.path);
+      const owner = Object.entries(hub.repos || {}).find(([, r]) => (r?.worktrees || []).some((w) => path.resolve(w?.path || '') === wanted));
+      const viaGit = async () => { try { const mr = await mainRootOf(wanted); return mr ? knownRoot(mr) : null; } catch { return null; } };
+      const root = (await knownRoot(body.root)) || (owner ? await knownRoot(owner[1].root || owner[0]) : null) || (await viaGit());
+      if (!root) return send(res, 400, { error: 'no watched repo owns that worktree path (pass root)' });
+      await removeWorktree(root, body.path, !!body.force);
+      hub.log(`worktree removed: ${body.path}`);
+      await hub.refreshRepo(root);
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/spawn' && req.method === 'POST') {
+      const body = await json(req);
+      if (!body.agent || !body.prompt) return send(res, 400, { error: 'agent and prompt are required' });
+      let cwd = typeof body.cwd === 'string' ? body.cwd.replace(/^~(?=\/|$)/, os.homedir()) : '';
+      if (body.worktree?.root) {
+        const root = await knownRoot(body.worktree.root);
+        if (!root) return send(res, 400, { error: 'worktree.root must be a repo the hub already watches' });
+        const r = await createWorktree(root, { branch: body.worktree.branch, base: body.worktree.base }); cwd = r.path; hub.log(`worktree ${r.created ? 'created' : 'added'} for spawn: ${r.path}`); hub.refreshRepo(root).catch(() => {});
+      }
+      if (!cwd || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) return send(res, 400, { error: `cwd is not a directory: ${cwd}` });
+      if (path.resolve(cwd) === os.homedir() || path.resolve(cwd) === '/') return send(res, 400, { error: 'refusing to start an agent in the home or root directory' });
+      // This checkout's hook client first (like launched roles): it forwards AGENTHUB_REQUESTED_MODEL; an older installed copy may not.
+      const hookClient = [path.join(ROOT, 'hooks', 'hook-client.mjs'), path.join(HOME, 'hooks', 'hook-client.mjs')].find((f) => fs.existsSync(f)) || null;
+      const mailboxScript = hookClient ? path.join(path.dirname(hookClient), 'mailbox.mjs') : null;
+      if (body.agent === 'claude' && body.background !== false && !claudeTrusts(cwd)) return send(res, 400, { error: `Claude Code will not start a background session in ${cwd}: that folder's trust prompt was never accepted. Run claude there once and accept it, or pass background:false for a one-shot session.` });
+      let info = null;
+      const onExit = ({ code, signal, ms, logFile }) => {
+        if (code === 0 && (info?.oneShot || ms > 20_000)) return; // a one-shot that finished, or a long-lived session that ended normally
+        let tail = ''; try { tail = fs.readFileSync(logFile, 'utf8').trim().split('\n').slice(-3).join('\n').slice(0, 600); } catch { /* no log */ }
+        hub.log(`spawned ${body.agent} (pid ${info?.pid}) exited with ${code ?? signal} after ${(ms / 1000).toFixed(1)} s: ${tail.split('\n')[0] || 'no output'}`);
+        hub.alert({ level: 'warn', title: `Spawned ${body.agent} session exited after ${(ms / 1000).toFixed(0)} s (${code ?? signal})`, detail: tail || `no output; see ${logFile}`, key: `spawn-exit:${info?.pid}` });
+      };
+      const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : null;
+      if (model && !/^[\w.:/@[\]-]{1,120}$/.test(model)) return send(res, 400, { error: 'model name has unexpected characters' });
+      info = await spawnSession({ agent: body.agent, cwd, prompt: String(body.prompt), model, background: body.background, logDir: path.join(HOME, 'spawned'), hookClient, mailboxScript: mailboxScript && fs.existsSync(mailboxScript) ? mailboxScript : null, hubUrl: `http://${HOST}:${PORT}`, onExit });
+      const r = info;
+      hub.log(`spawn uses inline hooks: ${r.hooksInline}`);
+      hub.log(`spawned ${body.agent} (pid ${r.pid}) in ${cwd}: ${r.command.slice(0, 160)}`);
+      return send(res, 200, { ...r, cwd, model });
+    }
+
+    // ---- llm / digest / alerts
+    if (p === '/api/llm' && req.method === 'GET') return send(res, 200, hub.llm.status());
+    if (p === '/api/llm/ask' && req.method === 'POST') { const body = await json(req); if (!body.question?.trim()) return send(res, 400, { error: 'question required' }); return send(res, 200, { answer: await hub.brain.answer(body.question) }); }
+    if (p === '/api/digest/refresh' && req.method === 'POST') { if (!hub.llm.enabled) return send(res, 409, { error: `llm disabled: ${hub.llm.reason}` }); return send(res, 200, await hub.brain.digest()); }
+    if (p === '/api/alerts/ack-all' && req.method === 'POST') { for (const a of hub.alerts) a.acked = true; hub.save(); hub.emit('state', {}); return send(res, 200, { ok: true }); }
+    if (p === '/api/alerts' && req.method === 'DELETE') { hub.alerts.length = 0; hub.save(); hub.emit('state', {}); return send(res, 200, { ok: true }); }
+    if ((m = p.match(/^\/api\/alerts\/([\w-]+)\/ack$/)) && req.method === 'POST') { const a = hub.alerts.find((x) => x.id === m[1]); if (!a) return send(res, 404, { error: 'unknown alert' }); a.acked = true; hub.save(); hub.emit('state', {}); return send(res, 200, { ok: true }); }
+
+    send(res, 404, { error: 'not found' });
+  } catch (err) {
+    const status = err.status || (err instanceof SyntaxError || err.code === 'ERR_INVALID_URL' ? 400 : 500);
+    hub.log(`error ${req.method} ${p || req.url}: ${err.message}`);
+    if (!res.headersSent) send(res, status, { error: status === 400 ? `bad request: ${err.message}` : err.message, ...(err.body && typeof err.body === 'object' ? err.body : {}), ...(err.problems ? { problems: err.problems } : {}), ...(err.code && !err.body ? { code: err.code } : {}) });
+    else res.destroy();
+  }
+});
+
+// A bad request or a lost child process must never take the hub down with every session's state in flight.
+process.on('unhandledRejection', (err) => { hub.log(`unhandled rejection: ${err?.stack || err}`); try { hub.flush(); } catch { /* best effort */ } });
+process.on('uncaughtException', (err) => { hub.log(`uncaught exception: ${err?.stack || err}`); try { hub.flush(); } catch { /* best effort */ } });
+
+server.listen(PORT, HOST, async () => {
+  hub.log(`agenthub ${VERSION} listening on http://${HOST}:${PORT} (state in ${path.join(HOME, 'state.db')})`);
+  hub.reportStartup();
+  setInterval(() => { hub.usage.tick(); for (const r of Object.values(hub.runs)) if (r.flow.comparison) hub.flows.comparisons.reconcile(r); }, 3000).unref();
+  hub.syncCodexThreads(); // first: it records catalog names, which the registry pass then keeps
+  setInterval(() => hub.syncCodexThreads(), 30_000).unref();
+  hub.syncRegistry();
+  setInterval(() => hub.syncRegistry(), 5000).unref();
+  hub.observeModels({ limit: 200 }); // sessions known before this start: their models without a new turn
+  setInterval(() => hub.observeModels({ limit: 20 }), 5000).unref();
+  setInterval(() => hub.checkStalls(), 60_000).unref();
+  setInterval(() => hub.brain.refreshActive().catch((err) => hub.log(`brain: refresh failed: ${err.message}`)), 15_000).unref();
+  if (MIGRATION_NOTE) hub.log(MIGRATION_NOTE);
+  hub.llm.init().then(() => { hub.emit('state', { reason: 'llm' }); if (hub.llm.enabled) hub.brain.markDirty(); });
+  hub.flows.resumeExecutions().catch((err) => hub.log(`resuming step executions failed: ${err.message}`)); // turns accepted before a restart whose effects did not finish
+  hub.mcp.sweep(); setInterval(() => hub.mcp.sweep(), 10 * 60_000).unref(); // expired preflight probes are deleted; nothing else is kept of them
+  // Agents (docs/api.md: Agents): attempts that died with the hub, stale reservations, and agents whose pending deliveries have nobody alive to receive them.
+  hub.agents.reconcile('startup').catch((err) => hub.log(`agents: startup reconcile failed: ${err.message}`));
+  setInterval(() => hub.agents.reconcile('interval').catch((err) => hub.log(`agents: reconcile failed: ${err.message}`)), AGENT_RECONCILE_MS).unref();
+  hub.snapshots.sweep(); setInterval(() => hub.snapshots.sweep(), 6 * 3600_000).unref(); // evidence blobs nothing references any more (after a day) and leftovers of interrupted captures
+  hub.refreshRepos().catch(() => {});
+  setInterval(() => hub.refreshRepos().catch(() => {}), REPO_REFRESH_MS).unref();
+});
+
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {
+  hub.flush();
+  if (hub.archiveQueue.length) hub.log(`stopping with ${hub.archiveQueue.length} message(s) that could not be written to the archive: ${hub.archiveError}`);
+  hub.db.close(); process.exit(0);
+});

@@ -18,7 +18,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { selectTask, fallbackTitle, normalizeTitle } from '../lib/task.js';
-import { emptyCheckState, applyChecks, checkKey, waiveCheck, openFailures } from '../../server/checks.mjs';
+import { emptyCheckState, applyChecks, checkKey, waiveCheck, openFailures } from '../../server/flows/checks.mjs';
 
 // ------------------------------------------------------------------ options
 const argv = process.argv.slice(2);
@@ -343,11 +343,11 @@ function seedRuns() {
         { kind: 'review', step: 'review', role: 'reviewer', round: 1, ts: Date.now() - 50 * 60000, subject: 'code', verdict: 'changes_requested', items: 2, revisionId: 'a0f1e2d3c4b5', hash: '9c2b7a1e0d4f6b8a3c5e7d9f1b3a5c7e9d1f3b5a7c9e1d3f5b7a9c1e3d5f7b9a', bytes: 912, executionId: 'x1a2b3c4d5',
           value: { schema: 'review.v1', subject: 'code', verdict: 'changes_requested', summary: 'The limiter works but one path bypasses it and bursts are untested.',
             items: [
-              { id: 'r1', severity: 'major', kind: 'bug', file: 'server/hub.mjs', lines: [412, 418], step: null, title: 'Mailbox posts skip the bucket', detail: 'handleMailbox calls addMessage directly, so a runaway poller is not limited.', suggestion: 'Route it through the bucket check.' },
+              { id: 'r1', severity: 'major', kind: 'bug', file: 'server/core/hub.mjs', lines: [412, 418], step: null, title: 'Mailbox posts skip the bucket', detail: 'handleMailbox calls addMessage directly, so a runaway poller is not limited.', suggestion: 'Route it through the bucket check.' },
               { id: 'r2', severity: 'minor', kind: 'missing-test', file: 'test/hub.test.mjs', lines: null, step: null, title: 'No burst test', detail: 'Nothing exercises the 429 path.', suggestion: 'Post 100 events and assert the tail gets 429.' } ], notes: null } },
         { kind: 'review', step: 'review', role: 'reviewer', round: 2, ts: Date.now() - 20 * 60000, subject: 'code', verdict: 'approve', items: 1, revisionId: 'a6e5d4c3b2a1', hash: '1d3f5b7a9c1e3d5f7b9a1c3e5d7f9b1a3c5e7d9f1b3a5c7e9d1f3b5a7c9e1d3f', bytes: 540, executionId: 'x6f7e8d9c0',
           value: { schema: 'review.v1', subject: 'code', verdict: 'approve', summary: 'Both items addressed; the burst test covers the limit.',
-            items: [ { id: 'r3', severity: 'nit', kind: 'clarity', file: 'server/hub.mjs', lines: [401], step: null, title: 'Name the constant', detail: 'BUCKET_SIZE reads better than 60.', suggestion: null } ], notes: null } } ] },
+            items: [ { id: 'r3', severity: 'nit', kind: 'clarity', file: 'server/core/hub.mjs', lines: [401], step: null, title: 'Name the constant', detail: 'BUCKET_SIZE reads better than 60.', suggestion: null } ], notes: null } } ] },
     history: [
       { ts: ago(190), step: 'implement', role: 'implementer', sessionId: S4, event: 'started' },
       { ts: ago(190), step: 'implement', role: 'implementer', sessionId: S4, event: 'delivered', message: TASK_R2, transport: 'codex-queue' },
@@ -400,11 +400,11 @@ function seedEdgeRuns() {
     artifacts: { plan: null, design: null, reviews: [ { kind: 'review', step: 'review', role: 'reviewer', round: 1, ts: ago(2), subject: 'code', verdict: 'changes_requested', items: 2,
       value: { schema: 'review.v1', subject: 'code', verdict: 'changes_requested', summary: 'The limiter works but one path bypasses it and bursts are untested.',
         items: [
-          { id: 'r1', severity: 'major', kind: 'bug', file: 'server/hub.mjs', lines: [412, 418], step: null, title: 'Mailbox posts skip the bucket', detail: 'handleMailbox calls addMessage directly, so a runaway poller is not limited.', suggestion: 'Route it through the bucket check.' },
+          { id: 'r1', severity: 'major', kind: 'bug', file: 'server/core/hub.mjs', lines: [412, 418], step: null, title: 'Mailbox posts skip the bucket', detail: 'handleMailbox calls addMessage directly, so a runaway poller is not limited.', suggestion: 'Route it through the bucket check.' },
           { id: 'r2', severity: 'minor', kind: 'missing-test', file: 'test/hub.test.mjs', lines: null, step: null, title: 'No burst test', detail: 'Nothing exercises the 429 path.', suggestion: 'Post 100 events and assert the tail gets 429.' } ], notes: null } } ] },
     gate: { step: 'review', sessionId: 'codex:019a0000-dead-7000-8000-00000000beef', role: 'reviewer', since: ago(2), route: { to: 'fix', by: 'field', reason: 'verdict = "changes_requested"' }, message: 'Review follows.', checksText: '',
-      original: { schema: 'review.v1', subject: 'code', verdict: 'changes_requested', summary: 'The limiter works but one path bypasses it and bursts are untested.', items: [ { id: 'r1', severity: 'major', kind: 'bug', file: 'server/hub.mjs', lines: [412, 418], step: null, title: 'Mailbox posts skip the bucket', detail: 'handleMailbox calls addMessage directly, so a runaway poller is not limited.', suggestion: 'Route it through the bucket check.' }, { id: 'r2', severity: 'minor', kind: 'missing-test', file: 'test/hub.test.mjs', lines: null, step: null, title: 'No burst test', detail: 'Nothing exercises the 429 path.', suggestion: 'Post 100 events and assert the tail gets 429.' } ], notes: null },
-      review: { schema: 'review.v1', subject: 'code', verdict: 'changes_requested', summary: 'The limiter works but one path bypasses it and bursts are untested.', items: [ { id: 'r1', severity: 'major', kind: 'bug', file: 'server/hub.mjs', lines: [412, 418], step: null, title: 'Mailbox posts skip the bucket', detail: 'handleMailbox calls addMessage directly, so a runaway poller is not limited.', suggestion: 'Route it through the bucket check.' }, { id: 'r2', severity: 'minor', kind: 'missing-test', file: 'test/hub.test.mjs', lines: null, step: null, title: 'No burst test', detail: 'Nothing exercises the 429 path.', suggestion: 'Post 100 events and assert the tail gets 429.' } ], notes: null } },
+      original: { schema: 'review.v1', subject: 'code', verdict: 'changes_requested', summary: 'The limiter works but one path bypasses it and bursts are untested.', items: [ { id: 'r1', severity: 'major', kind: 'bug', file: 'server/core/hub.mjs', lines: [412, 418], step: null, title: 'Mailbox posts skip the bucket', detail: 'handleMailbox calls addMessage directly, so a runaway poller is not limited.', suggestion: 'Route it through the bucket check.' }, { id: 'r2', severity: 'minor', kind: 'missing-test', file: 'test/hub.test.mjs', lines: null, step: null, title: 'No burst test', detail: 'Nothing exercises the 429 path.', suggestion: 'Post 100 events and assert the tail gets 429.' } ], notes: null },
+      review: { schema: 'review.v1', subject: 'code', verdict: 'changes_requested', summary: 'The limiter works but one path bypasses it and bursts are untested.', items: [ { id: 'r1', severity: 'major', kind: 'bug', file: 'server/core/hub.mjs', lines: [412, 418], step: null, title: 'Mailbox posts skip the bucket', detail: 'handleMailbox calls addMessage directly, so a runaway poller is not limited.', suggestion: 'Route it through the bucket check.' }, { id: 'r2', severity: 'minor', kind: 'missing-test', file: 'test/hub.test.mjs', lines: null, step: null, title: 'No burst test', detail: 'Nothing exercises the 429 path.', suggestion: 'Post 100 events and assert the tail gets 429.' } ], notes: null } },
     history: [
       { ts: ago(12), step: 'implement', role: 'implementer', sessionId: S3, event: 'started' },
       { ts: ago(3), step: 'review', role: 'reviewer', event: 'artifact', kind: 'review', note: 'changes_requested with 2 item(s)' },
@@ -554,7 +554,7 @@ function sessionView(s) {
   };
 }
 const MOCK_EPOCH = Date.now();
-/** Mock of the hub's task summary state (server/task-summaries.mjs): short tasks are shown whole; others wait to be asked. */
+/** Mock of the hub's task summary state (server/brain/task-summaries.mjs): short tasks are shown whole; others wait to be asked. */
 function taskSummaryOf(r) {
   const t = selectTask(r.params);
   if (!t || t.empty) return null;
@@ -576,7 +576,7 @@ function requestTaskSummary(r, retry) {
   }, 500);
   return { summary: taskSummaryOf(r) };
 }
-/** Mock of the hub's run title (server/run-titles.mjs): a stored one, else the fallback a hub computes for runs recorded before titles existed (rev 0). */
+/** Mock of the hub's run title (server/brain/run-titles.mjs): a stored one, else the fallback a hub computes for runs recorded before titles existed (rev 0). */
 function titleOf(r) {
   if (r.title) return r.titleJob ? { ...r.title, generation: { status: 'pending', attempts: r.title.generation?.attempts || 0 } } : r.title;
   return { text: fallbackTitle({ task: selectTask(r.params)?.text, flowName: (r.flow || flows.get(r.flowId))?.name || r.flowId, id: r.id }), source: 'fallback', rev: 0, updatedAt: null };
@@ -697,7 +697,7 @@ function renderTemplate(tpl, run, message = '') {
 }
 
 function pushHistory(run, entry) { const h = { ts: now(), ...entry }; run.history.push(h); if (h.event === 'checks') trackChecks(run, h); }
-/** The hub's current check state (server/checks.mjs); every mock check of one id runs in the same place. */
+/** The hub's current check state (server/flows/checks.mjs); every mock check of one id runs in the same place. */
 function trackChecks(run, h) {
   const state = run.checkState || (run.checkState = emptyCheckState());
   h.checks = (h.checks || []).map((c) => { if (c.attempt) return c; const seq = ++state.seq; return { ...c, attempt: `a${seq}`, seq, key: checkKey(c.id, c.type || 'shell', { cwd: 'mock', command: c.id }) }; });
@@ -1179,7 +1179,7 @@ async function route(req, res, url) {
     const run = getRun(m[1]), role = url.searchParams.get('role') || 'implementer';
     const sessionId = run.bindings[role], cwd = sessions.get(sessionId)?.cwd || '/mock/workspace';
     const meta = { role, sessionId, cwd, repo: true, branch: 'mock-review' };
-    if (m[2] === 'diff') return send(res, 200, { ...meta, base: 'HEAD', diff: 'diff --git a/server/hub.mjs b/server/hub.mjs\n--- a/server/hub.mjs\n+++ b/server/hub.mjs\n@@ -1 +1 @@\n-mailbox.post(event);\n+bucket.check(event);\n', stat: '', files: ['server/hub.mjs'], untracked: [], truncated: false });
+    if (m[2] === 'diff') return send(res, 200, { ...meta, base: 'HEAD', diff: 'diff --git a/server/core/hub.mjs b/server/core/hub.mjs\n--- a/server/core/hub.mjs\n+++ b/server/core/hub.mjs\n@@ -1 +1 @@\n-mailbox.post(event);\n+bucket.check(event);\n', stat: '', files: ['server/core/hub.mjs'], untracked: [], truncated: false });
     const from = Number(url.searchParams.get('from')) || 1, to = Number(url.searchParams.get('to')) || from;
     const start = Math.max(1, from - 2), end = to + 2;
     return send(res, 200, { ...meta, path: url.searchParams.get('path'), from, to, start, end, total: end + 10, truncated: false,

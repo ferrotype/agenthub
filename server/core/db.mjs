@@ -972,7 +972,10 @@ export class Db {
     if (state) { where.push('p.state = ?'); args.push(state); }
     if (author) { where.push('(p.author_key = ? OR p.label = ?)'); args.push(author, author); }
     if (text) { const pat = `%${like(text)}%`; where.push("(p.title LIKE ? ESCAPE '\\' OR p.body LIKE ? ESCAPE '\\' OR coalesce(p.tags, '') LIKE ? ESCAPE '\\')"); args.push(pat, pat, pat); }
-    if (!includeFaded) { where.push('p.retracted_at IS NULL AND p.faded_at IS NULL AND (p.expires_at IS NULL OR p.expires_at > ?)'); args.push(now); }
+    // Visibility: retracted, faded and expired rows hide unless `includeFaded`; superseded rows hide unless `includeSuperseded`,
+    // and when history is asked for it comes whole: a predecessor's later expiry or retraction does not drop it from the chain.
+    const visible = 'p.retracted_at IS NULL AND p.faded_at IS NULL AND (p.expires_at IS NULL OR p.expires_at > ?)';
+    if (!includeFaded) { where.push(includeSuperseded ? `(p.superseded_by IS NOT NULL OR (${visible}))` : visible); args.push(now); }
     if (!includeSuperseded) where.push('p.superseded_by IS NULL');
     const num = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
     const asc = num(after);

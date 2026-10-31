@@ -337,7 +337,7 @@ export class Board {
       while (read.size > 500) read.delete(read.values().next().value);
       while (this.reads.size > 512) this.reads.delete(this.reads.keys().next().value);
     }
-    return { ...this.full(p, ctx), ...(!who ? { removalPreview: this.removalCounts(id) } : {}) };
+    return { ...this.full(p, ctx), closed: this.closedReason(p), ...(!who ? { removalPreview: this.removalCounts(id) } : {}) };
   }
 
   /**

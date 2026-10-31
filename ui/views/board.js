@@ -133,8 +133,8 @@ function detail() {
   if (b.detailError) return html`<aside class="board-detail panel"><p class="err-text" role="alert">${b.detailError}</p><button type="button" class="btn" data-act="board-reload-post">Try again</button></aside>`;
   if (!p) return '';
   const linked = p.supersedes || p.supersededBy;
-  // A post carries no board state; the listing of its own board says whether that board is read-only.
-  const closed = scopeOf(p) === b.applied?.scope ? b.closed : null, rateKey = `board-rate:${p.id}`;
+  // The post says whether its board is read-only; a listing of that same board is the fallback for older hubs.
+  const closed = p.closed ?? (scopeOf(p) === b.applied?.scope ? b.closed : null), rateKey = `board-rate:${p.id}`;
   return html`<aside class="board-detail panel" aria-label="Board post" data-post-id="${p.id}">
     <div class="board-card-meta"><span class="chip">${p.kind}</span>${badge(p)}${p.pinned ? html`<span class="chip">Pinned</span>` : ''}<a class="board-close" href="#/board" aria-label="Close post">${icon('x')}</a></div>
     <h2 id="board-post-title" tabindex="-1">${p.title}</h2>

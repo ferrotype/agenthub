@@ -132,7 +132,7 @@ export function createBoardMock({ repos, runs, send, readJson }) {
       const ctx = reader(url.searchParams.get('checkout'));
       if (ctx.error) return refuse(400, 'checkout', 'bad request: select a known checkout root');
       cleanup(post);
-      return answer(200, { ...full(post, ctx.root), removalPreview: counts(post) });
+      return answer(200, { ...full(post, ctx.root), closed: closedReason(post.scope, post.scopeId), removalPreview: counts(post) });
     }
     if (method === 'DELETE' && !m[2]) {
       if (post.supersedes || post.supersededBy) return refuse(409, 'post_linked', 'linked correction history cannot be deleted; retract the post');

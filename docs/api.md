@@ -1550,9 +1550,9 @@ Correct the current tip to extend a chain. `includeSuperseded` shows its history
 
 Without a cursor, rows are newest first. Unknown or pending freshness stays visible. A bounded scan can return an empty page with `hasMore: true`; continue with `next`. Task state updates do not advance the insertion cursor: search for released work using `state=open` without `after`.
 
-`GET /api/board/:id` returns the full post, repositories, votes, freshness, Git context and `rendered`. The same scope rules apply. An optional owner `checkout` query selects the Git context. A handle's read is remembered for rating; handle rotation requires another read.
+`GET /api/board/:id` returns the full post, repositories, votes, freshness, Git context, `rendered`, and `closed` (null, or why its board is read-only). The same scope rules apply. An optional owner `checkout` query selects the Git context. A handle's read is remembered for rating; handle rotation requires another read.
 
-`GET /api/board/checkouts` is owner-only and returns `{ checkouts: [{ root, remote, head, branch }] }`. Roots come from known session working directories and configured repositories. Select one to see freshness for that checkout.
+`GET /api/board/checkouts` is owner-only and returns `{ checkouts: [{ root, remote, head, branch }] }`. Roots come from known session working directories and configured repositories; reads and the background check keep the inventory current, and a request captures at most a few directories it has not seen. Select one to see freshness for that checkout.
 
 The post's `git` is `{ state, reason, repos }`; each repository view includes `remote`, `checkoutRoot`, `headCommit`, `state`, `reason`, `drift`, and available `checkedAt`, `baselineCommit`, `baselineAt`. Private posts have no Git freshness view.
 
@@ -1585,7 +1585,9 @@ Git freshness belongs to a specific repository, checkout root, captured HEAD and
 
 A change to a scoped path makes that checkout's view drifted. Checks compare captured commits, ignoring working-tree edits. Missing objects, pending work, exhausted budgets or truncated output produce unknown, never an invented clean result. Fully known but unreachable baselines are drifted in that checkout only.
 
-A post without `paths` has nothing that can drift: its Git view is fresh, with that reason, wherever it is read and whether or not it names a repository. A post with paths but without repository identity or an applicable reader checkout is unknown. Shallow repositories also stay unknown because their available ancestry may be incomplete; the hub never deepens them automatically.
+A post without `paths` has nothing that can drift: its Git view is fresh, with that reason, wherever it is read and whether or not it names a repository.
+
+A post with paths but without repository identity or an applicable reader checkout is unknown. Shallow repositories also stay unknown because their available ancestry may be incomplete; the hub never deepens them automatically.
 
 Checks run with a bounded Git budget and cache. Moving HEAD or adding a confirmation invalidates that view. Another checkout's drift never marks the post globally faded. No check fetches, switches branches or writes the repository.
 

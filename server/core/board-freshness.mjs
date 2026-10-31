@@ -17,6 +17,7 @@ const MAX_INVENTORY = 256;    // checkouts remembered for the owner's picker
 const UNKNOWN_RETRY_MS = 30_000; // an unknown result is tried again after this long
 const DISCOVERY_PAGE = 16;    // shared posts of one checkout queued per tick
 const CAPTURE_CALLS = 6;      // Git subprocesses one capture() costs: identity, main root, origin, HEAD (two), shallow flag
+const PICKER_CAPTURES = 8;    // directories the owner's checkout picker captures per request beyond what the inventory holds
 const unknown = (reason) => ({ state: 'unknown', reason, drift: [] });
 const fresh = (reason = null) => ({ state: 'fresh', reason, drift: [] });
 const NO_PATHS = 'no paths to check: nothing in this post can drift';
@@ -76,10 +77,14 @@ export class BoardFreshness {
     return ctx;
   }
 
-  /** The owner's picker: a bounded first page of known checkouts; the background pass rotates through the rest. */
+  /**
+   * The owner's picker. Reads and the background pass keep the inventory current; a request captures only a few known
+   * directories the inventory has not seen yet, so opening the picker costs a bounded amount of Git, not one pass per folder.
+   */
   async checkouts() {
-    for (const cwd of this.paths().slice(0, 32)) await this.capture(cwd);
     const known = this.paths().map(canonicalPath);
+    const seen = [...this.inventory.values()].map((c) => c.root);
+    for (const cwd of known.filter((p) => !seen.some((root) => contains(root, p))).slice(0, PICKER_CAPTURES)) await this.capture(cwd);
     return { checkouts: [...this.inventory.values()].filter((c) => known.some((p) => contains(c.root, p))) };
   }
 

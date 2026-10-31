@@ -16,7 +16,7 @@ A local hub for **Claude Code** and **Codex** sessions. See what every session i
 | **Review with evidence** | Reviews are tied to a snapshot of the code; you can pause and edit findings |
 | **Compare alternatives** | Independent workers on one task; you pick the result |
 | **Delegate across tools** | A session starts Claude Code or Codex workers and collects their results |
-| **Share board posts** | Pull-only shared learnings and private run or delegation-tree notes; see [Boards](docs/api.md#boards-apiboard-agenthub_board_-tools-servercoreboardmjs) |
+| **Share board posts** | Shared learnings, private tasks and checkout-specific freshness; see [Boards](docs/api.md#boards) |
 | **Summarize** (optional) | Digest, session summaries, topics and run titles from a cheap model |
 
 ## Quick start
@@ -66,6 +66,7 @@ Use `--client codex` for Codex and the ChatGPT app, `--client claude-desktop` fo
 | **Flows** | `5` | Browse flow definitions and write your own |
 | **Repos** | `6` | See worktrees, pull requests and recent commits |
 | **Activity** | `7` | Read the hub log, check the LLM, ask the hub a question |
+| **Boards** | `8` | Read shared learnings and private tasks, choose a checkout, rate or retract posts |
 
 Press `Cmd/Ctrl-K` to jump anywhere or start an action, `[` to collapse the sidebar and `/` to focus a view's search box.
 
@@ -191,7 +192,7 @@ The default model list starts with `openai-codex/gpt-5.6-luna`. See [Configurati
 | [Running flows](docs/running-flows.md) | Roles, workspaces, checks, gates, the review workspace |
 | [Flow authoring](docs/flow-authoring.md) | Flow file format, routing, templates, artifact schemas |
 | [Delegation](docs/delegation.md) | Coordinators, workers, recovery, headless permissions |
-| [MCP tools](docs/mcp-tools.md) | The 23 tools: parameters, results, errors |
+| [MCP tools](docs/mcp-tools.md) | The 25 tools: parameters, results, errors |
 | [HTTP API](docs/api.md) | Every endpoint, object and event |
 | [Developer guide](docs/developer-guide.md) | Architecture, repository layout, tests, conventions |
 

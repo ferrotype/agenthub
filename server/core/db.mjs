@@ -380,6 +380,11 @@ export class Db {
       bpByRequest: q('SELECT * FROM board_posts WHERE author_key = ? AND request_id = ?'),
       bpRetract: q('UPDATE board_posts SET retracted_at = ?, retracted_by = ?, retract_reason = ? WHERE id = ? AND retracted_at IS NULL'),
       bpSupersede: q('UPDATE board_posts SET superseded_by = ?, superseded_at = ? WHERE id = ? AND superseded_by IS NULL'),
+      bpClaim: q("UPDATE board_posts SET state = 'claimed', claimed_by = ?, claim_owner = ?, claimed_at = ? WHERE id = ? AND kind = 'task' AND scope != 'shared' AND state = 'open' AND claimed_by IS NULL AND retracted_at IS NULL"),
+      bpClaimed: q("SELECT * FROM board_posts WHERE scope = ? AND scope_id = ? AND state = 'claimed'"),
+      bpRelease: q("UPDATE board_posts SET state = 'open', claimed_by = NULL, claim_owner = NULL, claimed_at = NULL WHERE id = ? AND kind = 'task' AND state = 'claimed' AND claimed_by IS ?"),
+      bpReleaseHolder: q("UPDATE board_posts SET state = 'open', claimed_by = NULL, claim_owner = NULL, claimed_at = NULL WHERE kind = 'task' AND state = 'claimed' AND claimed_by = ?"),
+      bpDone: q("UPDATE board_posts SET state = 'done', done_by = ?, done_owner = ?, done_at = ?, claimed_by = NULL, claim_owner = NULL, claimed_at = NULL WHERE id = ? AND kind = 'task' AND scope != 'shared' AND state = 'claimed' AND claimed_by = ? AND retracted_at IS NULL"),
       bprInsert: q('INSERT INTO board_post_repos (post_id, remote, root, main, branch, commit_id) VALUES (?, ?, ?, ?, ?, ?)'),
       bprOfPost: q('SELECT * FROM board_post_repos WHERE post_id = ? ORDER BY rowid'),
       bvOfPost: q('SELECT * FROM board_votes WHERE post_id = ? ORDER BY at, rowid'),
@@ -617,9 +622,18 @@ export class Db {
   saveRun(r) { this.sessionRunsDirty = true; const { flow, ...rest } = r; const data = JSON.stringify(rest); this.q.runUpsert.run(r.id, r.flowId, r.status, r.createdAt, n(r.endedAt), JSON.stringify(flow), data); this.remember(this.cache.runs, r.id, data); }
 
   bind(runId, role, sessionId, { launched = false, at = Date.now() } = {}) { this.q.bind.run(runId, role, sessionId, at, launched ? 1 : 0); this.sessionRunsDirty = true; }
-  unbind(runId, sessionId, at = Date.now()) { this.q.unbind.run(at, runId, sessionId); this.sessionRunsDirty = true; }
-  unbindRole(runId, role, at = Date.now()) { this.q.unbindRole.run(at, runId, role); this.sessionRunsDirty = true; }
-  unbindRun(runId, at = Date.now()) { this.q.unbindRun.run(at, runId); this.sessionRunsDirty = true; }
+  unbind(runId, sessionId, at = Date.now()) {
+    this.tx(() => { this.releaseBoardClaimsOfBindings(this.runSessions(runId).filter(b => b.sessionId === sessionId && b.unboundAt == null)); this.q.unbind.run(at, runId, sessionId); });
+    this.sessionRunsDirty = true;
+  }
+  unbindRole(runId, role, at = Date.now()) {
+    this.tx(() => { this.releaseBoardClaimsOfBindings(this.runSessions(runId).filter(b => b.role === role && b.unboundAt == null)); this.q.unbindRole.run(at, runId, role); });
+    this.sessionRunsDirty = true;
+  }
+  unbindRun(runId, at = Date.now()) {
+    this.tx(() => { this.releaseBoardClaimsOfBindings(this.runSessions(runId).filter(b => b.unboundAt == null)); this.q.unbindRun.run(at, runId); });
+    this.sessionRunsDirty = true;
+  }
 
   /**
    * sessionId -> the runs it took part in, oldest first: [{ runId, flowId, roles, role, status, boundAt, unboundAt, launched }].
@@ -872,6 +886,15 @@ export class Db {
   sweepProbes(now = Date.now()) { return Number(this.q.pSweep.run(now).changes); }
 
   // ------------------------------------------------------------ boards (docs/api.md: Boards)
+  claimBoardPost(id, key, owner, at) { return Number(this.q.bpClaim.run(key, JSON.stringify(owner), at, id).changes) > 0; }
+  boardClaimedPosts(scope, scopeId) { return this.q.bpClaimed.all(scope, scopeId).map(r => this.toBoardPost(r)); }
+  releaseBoardClaim(id, key) { return Number(this.q.bpRelease.run(id, key).changes) > 0; }
+  releaseBoardClaimsOfHolder(key) { return Number(this.q.bpReleaseHolder.run(key).changes); }
+  /** Exact durable binding tuples, not a session or handle generation. Joins the unbind transaction. */
+  releaseBoardClaimsOfBindings(bindings) {
+    return bindings.reduce((n, b) => n + this.releaseBoardClaimsOfHolder(JSON.stringify(['role', b.runId, b.role, b.sessionId, b.boundAt])), 0);
+  }
+  finishBoardClaim(id, key, owner, at) { return Number(this.q.bpDone.run(key, JSON.stringify(owner), at, id, key).changes) > 0; }
   /** The post row and its repositories, inside the caller's transaction (the post first: the repositories reference it). */
   insertBoardPost(p, repos = []) {
     this.q.bpInsert.run(p.id, p.createdAt, p.authorKey, n(p.requestId), p.scope, n(p.scopeId), p.kind, p.title, p.body, j(p.tags || []), j(p.paths || []), j(p.evidence || []), n(p.supersedes), p.pinned ? 1 : 0,

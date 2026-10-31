@@ -107,6 +107,36 @@ test('normalizeRemote maps scp-like, ssh, https and bare forms to host/owner/nam
   for (const bad of ['', '   ', 'nonsense', 'o', null, 42, 'has space/o/n']) assert.equal(normalizeRemote(bad), null, String(bad));
 });
 
+test('concurrent retries of one correction replay before rechecking the superseded tip', async (t) => {
+  const db = new Db(':memory:'); t.after(() => db.close());
+  const board = new Board({ db });
+  const seed = await board.post(null, { requestId: 'seed', kind: 'learning', title: 'Seed', body: 'Original.' });
+  const correction = { requestId: 'correction', kind: 'learning', title: 'Correction', body: 'Corrected.', supersedes: seed.post.id };
+  let release; const gate = new Promise((resolve) => { release = resolve; });
+  const placeOf = board.placeOf.bind(board);
+  board.placeOf = async (...args) => { await gate; return placeOf(...args); };
+  const pending = [board.post(null, correction), board.post(null, correction), board.post(null, correction)];
+  release();
+  const results = await Promise.all(pending);
+  assert.equal(new Set(results.map((r) => r.post.id)).size, 1);
+  assert.equal(results.filter((r) => r.replayed).length, 2);
+  assert.equal(db.boardPost(seed.post.id).supersededBy, results[0].post.id);
+  assert.equal(db.db.prepare('SELECT count(*) AS n FROM board_posts').get().n, 2);
+});
+
+test('replay authorizes the stored private scope when the same session joins another run', async (t) => {
+  const db = new Db(':memory:'); t.after(() => db.close());
+  const board = new Board({ db, identity: { revalidate: (who) => who }, run: (id) => ({ id, status: 'running' }) });
+  const role = (runId) => ({ handleId: `h-${runId}`, runId, role: 'implementer', sessionId: 'claude:same-session' });
+  const body = { requestId: 'one', kind: 'note', title: 'Private', body: 'Run A only.' };
+  const original = await board.post(role('run-a'), body);
+  await assert.rejects(board.post(role('run-b'), body), { status: 403, code: 'wrong_run' });
+  await assert.rejects(board.post(role('run-b'), { ...body, scope: 'shared', kind: 'learning' }), { status: 403, code: 'wrong_run' });
+  const retry = await board.post(role('run-a'), body);
+  assert.equal(retry.replayed, true); assert.equal(retry.post.id, original.post.id);
+  assert.equal(db.db.prepare('SELECT count(*) AS n FROM board_posts').get().n, 1);
+});
+
 test('boards over HTTP: stamping from a role, a self-enrolled coordinator and its worker; scope defaults and refusals; repositories; supersession; retraction; closed boards; nothing emitted', async () => {
   const { H, client, owner, as, done } = await hubWithCredential();
   const work = tmpdir();
@@ -282,7 +312,7 @@ test('the expiry backstop: an unpinned shared post leaves default listings after
     await sleep(60);
     let page = await listed(owner,'scope=shared'); assert.deepEqual(ids(page), [pinned.id]);
     page = await listed(owner,'scope=shared&includeFaded=1'); assert.deepEqual(ids(page).sort(), [short.id, pinned.id].sort());
-    assert.equal(page.items.find((p) => p.id === short.id).freshness, 'expired'); assert.equal(page.items.find((p) => p.id === pinned.id).freshness, 'fresh');
+    assert.equal(page.items.find((p) => p.id === short.id).freshness, 'expired'); assert.equal(page.items.find((p) => p.id === pinned.id).freshness, 'unknown');
     assert.equal((await H.api(`/api/board/${short.id}`)).body.freshness, 'expired');
   } finally { await done(); }
 });
@@ -294,10 +324,10 @@ test('the bridge lists the four board tools after the agent tools, advertises th
   try {
     mcp = new Client({ name: 'board-test', version: '1' });
     await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'mcp', 'agenthub-mcp.mjs'), '--home', hubHome], env: { ...process.env, AGENTHUB_URL: H.base }, stderr: 'pipe' }));
-    assert.equal(mcp.getServerVersion().version, BRIDGE_VERSION); assert.equal(BRIDGE_VERSION, '0.6.0');
+    assert.equal(mcp.getServerVersion().version, BRIDGE_VERSION); assert.equal(BRIDGE_VERSION, '0.9.0');
     assert.equal(mentions(mcp.getInstructions(), 'agenthub_board_post'), 1);
     const names = (await mcp.listTools()).tools.map((t) => t.name);
-    assert.equal(names.length, 23); assert.deepEqual(names.slice(-4), ['agenthub_board_post', 'agenthub_board_list', 'agenthub_board_get', 'agenthub_board_retract']); assert.equal(names.indexOf('agenthub_agent_status'), 18);
+    assert.equal(names.length, 25); assert.deepEqual(names.slice(-6), ['agenthub_board_post', 'agenthub_board_list', 'agenthub_board_get', 'agenthub_board_retract', 'agenthub_board_claim', 'agenthub_board_rate']); assert.equal(names.indexOf('agenthub_agent_status'), 18);
     const call = async (name, args) => { const r = await mcp.callTool({ name, arguments: args }); return { error: !!r.isError, body: r.structuredContent ?? JSON.parse(r.content[0].text) }; };
     C = await enrollTicket(H, client, { sid: 'bridge-coord', cwd: repo });
     const posted = await call('agenthub_board_post', { handle: C.handle, requestId: 'b1', kind: 'gotcha', title: 'Through the bridge', body: 'It works.', tags: ['bridge'] });
@@ -307,6 +337,18 @@ test('the bridge lists the four board tools after the agent tools, advertises th
     const got = await call('agenthub_board_get', { handle: C.handle, id: posted.body.post.id }); assert.equal(got.error, false); assert.ok(got.body.rendered.startsWith(BOARD_PREFIX));
     const bad = await call('agenthub_board_post', { handle: C.handle, requestId: 'b2', kind: 'task', title: 't', body: 'b' }); assert.equal(bad.error, true); assert.equal(bad.body.code, 'kind');
     const missing = await call('agenthub_board_retract', { handle: C.handle, id: posted.body.post.id }); assert.equal(missing.error, true); assert.equal(missing.body.code, 'invalid_arguments');
+    const rated = await call('agenthub_board_rate', { handle: C.handle, id: posted.body.post.id, verdict: 'helpful' });
+    assert.equal(rated.error, false, JSON.stringify(rated.body)); assert.equal(rated.body.post.helpful, 1);
+    const task = await call('agenthub_board_post', { handle: C.handle, requestId: 'task1', scope: `tree:${C.agent.id}`, kind: 'task', title: 'Check invariant', body: 'Task body' });
+    assert.equal(task.error, false, JSON.stringify(task.body));
+    const claimed = await call('agenthub_board_claim', { handle: C.handle, id: task.body.post.id });
+    assert.equal(claimed.error, false, JSON.stringify(claimed.body)); assert.equal(claimed.body.post.state, 'claimed');
+    const finished = await call('agenthub_board_claim', { handle: C.handle, id: task.body.post.id, done: true });
+    assert.equal(finished.error, false); assert.equal(finished.body.post.state, 'done');
+    const deniedDelete = await client(`/api/board/${posted.body.post.id}`, null, 'DELETE', C.handle);
+    assert.equal(deniedDelete.status, 403); assert.equal(deniedDelete.body.code, 'client_scope');
+    const deniedCheckouts = await client('/api/board/checkouts', null, 'GET', C.handle);
+    assert.equal(deniedCheckouts.status, 403);
     const retracted = await call('agenthub_board_retract', { handle: C.handle, id: posted.body.post.id, reason: 'done with it' }); assert.equal(retracted.error, false); assert.equal(retracted.body.post.freshness, 'retracted');
   } finally { await mcp?.close(); if (C) await H.api(`/api/agents/${C.agent.id}/stop`, {}).catch(() => {}); await done(); fs.rmSync(work, { recursive: true, force: true }); }
 });

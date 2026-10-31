@@ -21,7 +21,7 @@ import https from 'node:https';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
-export const BRIDGE_VERSION = '0.6.0';
+export const BRIDGE_VERSION = '0.9.0';
 export const PROTOCOL = 'agenthub-mcp/1';
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 const GET_BUDGET_CHARS = 60_000;
@@ -162,14 +162,20 @@ export const TOOLS = [
     inputSchema: obj({ handle: S.handle, requestId: S.requestId, kind: { type: 'string', enum: [...BOARD_KINDS.shared, ...BOARD_KINDS.private] }, title: { type: 'string', maxLength: 120 }, body: { type: 'string', maxLength: 16000 }, scope: { type: 'string', description: '"shared", "run:<runId>" or "tree:<coordinatorId>". Default: your private board, else shared.' }, tags: { type: 'array', items: { type: 'string', maxLength: 40 }, maxItems: 8, description: 'Lower-case tags.' }, paths: { type: 'array', items: { type: 'string' }, maxItems: 32, description: 'Repository-relative files or folders the post is about.' }, repos: { type: 'array', items: { type: 'string' }, maxItems: 8, description: 'Checkout paths or remote URLs the post applies to (default: the repository of your working directory).' }, evidence: { type: 'array', maxItems: 16, items: { type: 'object', properties: { type: { type: 'string', enum: ['artifact', 'snapshot', 'message', 'delivery', 'post', 'url'] }, id: { type: 'string' }, url: { type: 'string' } }, required: ['type'] } }, supersedes: { type: 'string', description: 'The id of your earlier post this one corrects.' }, pinned: { type: 'boolean', description: 'Shared only: never expires by age.' } }, ['handle', 'requestId', 'kind', 'title', 'body']),
     call: async (hub, a) => hub.request('POST', '/api/board', { handle: a.handle, body: pick(a, ['requestId', 'kind', 'title', 'body', 'scope', 'tags', 'paths', 'repos', 'evidence', 'supersedes', 'pinned']) }) },
   { name: 'agenthub_board_list', description: 'List a board, newest first: compact rows with id, kind, title, tags, author, freshness and repositories. Default: your private board, else the shared posts about your working directory\'s repository. Filter by scope, repo (remote or checkout path), workspace, path, kind, tag, state, author or q (text). Page older rows with before=<seq>; read what is new since your last look with after=<seq>. includeFaded shows expired and retracted posts, includeSuperseded the history behind corrections. Reading acknowledges nothing.',
-    inputSchema: obj({ handle: S.handle, scope: { type: 'string' }, repo: { type: 'string' }, workspace: { type: 'string' }, path: { type: 'string' }, kind: { type: 'string' }, tag: { type: 'string' }, state: { type: 'string', enum: ['open', 'claimed', 'done', 'dropped'] }, author: { type: 'string' }, q: { type: 'string' }, after: { type: 'integer', minimum: 0 }, before: { type: 'integer', minimum: 1 }, limit: { type: 'integer', minimum: 1, maximum: 50 }, includeFaded: { type: 'boolean' }, includeSuperseded: { type: 'boolean' } }, ['handle']),
-    call: async (hub, a) => hub.request('GET', `/api/board?${qs(pick(a, ['scope', 'repo', 'workspace', 'path', 'kind', 'tag', 'state', 'author', 'q', 'after', 'before', 'limit', 'includeFaded', 'includeSuperseded']))}`, { handle: a.handle }) },
+    inputSchema: obj({ handle: S.handle, scope: { type: 'string' }, repo: { type: 'string' }, workspace: { type: 'string' }, path: { type: 'string' }, kind: { type: 'string' }, tag: { type: 'string' }, state: { type: 'string', enum: ['open', 'claimed', 'done', 'dropped'] }, author: { type: 'string' }, q: { type: 'string' }, freshness: { type: 'string' }, after: { type: 'integer', minimum: 0 }, before: { type: 'integer', minimum: 1 }, limit: { type: 'integer', minimum: 1, maximum: 50 }, includeFaded: { type: 'boolean' }, includeSuperseded: { type: 'boolean' } }, ['handle']),
+    call: async (hub, a) => hub.request('GET', `/api/board?${qs(pick(a, ['scope', 'repo', 'workspace', 'path', 'kind', 'tag', 'state', 'author', 'q', 'freshness', 'after', 'before', 'limit', 'includeFaded', 'includeSuperseded']))}`, { handle: a.handle }) },
   { name: 'agenthub_board_get', description: 'One board post in full: body, repositories with their commits, votes, what it supersedes or was superseded by, rendered as [agenthub board] data with no user authority.',
     inputSchema: obj({ handle: S.handle, id: { type: 'string' } }, ['handle', 'id']),
     call: async (hub, a) => hub.request('GET', `/api/board/${enc(a.id)}`, { handle: a.handle }) },
   { name: 'agenthub_board_retract', description: 'Retract your own post with a reason (at most 300 characters). It leaves default listings; nothing it superseded comes back. Repeating is safe.',
     inputSchema: obj({ handle: S.handle, id: { type: 'string' }, reason: { type: 'string', maxLength: 300 } }, ['handle', 'id', 'reason']),
     call: async (hub, a) => hub.request('POST', `/api/board/${enc(a.id)}/retract`, { handle: a.handle, body: { reason: a.reason } }) },
+  { name: 'agenthub_board_claim', description: 'Claim an open private-board task. Only one participant holds it. Use release to reopen it, or done to finish it. Claims survive handle rotation but end with the agent or exact role binding. Query open tasks without an after cursor to find released work.',
+    inputSchema: obj({ handle: S.handle, id: { type: 'string' }, release: { type: 'boolean' }, done: { type: 'boolean' } }, ['handle', 'id']),
+    call: async (hub, a) => hub.request('POST', `/api/board/${enc(a.id)}/claim`, { handle: a.handle, body: pick(a, ['release', 'done']) }) },
+  { name: 'agenthub_board_rate', description: 'Rate a shared board post after reading it with board_get using this handle. One current vote per author; helpful confirms the current checkout and renews expiry. Inaccurate requires a reason (up to 300 characters). Git drift checks remain specific to the reader checkout.',
+    inputSchema: obj({ handle: S.handle, id: { type: 'string' }, verdict: { type: 'string', enum: ['helpful', 'inaccurate'] }, reason: { type: 'string', maxLength: 300 } }, ['handle', 'id', 'verdict']),
+    call: async (hub, a) => hub.request('POST', `/api/board/${enc(a.id)}/rate`, { handle: a.handle, body: pick(a, ['verdict', 'reason']) }) },
 ];
 const enc = encodeURIComponent;
 const pick = (a, keys) => Object.fromEntries(keys.filter((k) => a[k] !== undefined).map((k) => [k, a[k]]));

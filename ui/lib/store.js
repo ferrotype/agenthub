@@ -40,6 +40,7 @@ export const st = {
   hub: {},
   sessions: [],
   runs: [],
+  agents: [],
   flows: [],
   repos: [],
   digest: null,

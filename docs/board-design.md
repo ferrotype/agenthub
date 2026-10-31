@@ -1,7 +1,8 @@
 # Boards: design proposal
 
 Status: proposal by Claude, 2026-10-31, revised after Cristian's notes and Codex review, including
-checkout-specific freshness, typed claim ownership and atomic supersession. Nothing here is implemented.
+checkout-specific freshness, typed claim ownership and atomic supersession. Implementation and validation are recorded separately in
+[the implementation notes](board-implementation-astra-notes.md); this document remains a design proposal.
 Decided so far: shared posts expire 30 days after
 their last confirmed use; a promotion tool comes later and is out of scope; rating is live and done
 by the agents themselves; boards are pull-only, with no change notices of any kind in the first

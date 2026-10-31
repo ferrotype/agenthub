@@ -45,3 +45,14 @@ export async function api(path, { method = 'GET', body, signal } = {}) {
 export function eventsUrl() {
   return token ? `/events?token=${enc(token)}` : '/events';
 }
+
+/** Board reads are explicit; these helpers never subscribe or invalidate the live state. */
+const boardQuery = (query = {}) => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null && v !== '' && v !== false) p.set(k, v === true ? '1' : String(v));
+  return p.size ? `?${p}` : '';
+};
+export const boardList = (query) => api(`/api/board${boardQuery(query)}`);
+export const boardGet = (id, checkout) => api(`/api/board/${enc(id)}${boardQuery({ checkout })}`);
+export const boardCheckouts = () => api('/api/board/checkouts');
+export const boardMutate = (id, action, body) => api(`/api/board/${enc(id)}${action === 'delete' ? '' : `/${action}`}`, { method: action === 'delete' ? 'DELETE' : 'POST', body });

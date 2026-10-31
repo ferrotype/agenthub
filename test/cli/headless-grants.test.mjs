@@ -40,7 +40,7 @@ test('existing explicit delegation grants report the new enrollment, peer and ca
   const f = fixture(t);
   const oldTools = ['agenthub_session_connect', 'agenthub_instruction_read', 'agenthub_agent_spawn', 'agenthub_agent_send',
     'agenthub_agent_receive', 'agenthub_agent_complete', 'agenthub_agent_acknowledge', 'agenthub_agent_status'];
-  const newTools = ['agenthub_agent_enroll', 'agenthub_agent_cancel', 'agenthub_agent_peers', 'agenthub_board_post', 'agenthub_board_list', 'agenthub_board_get', 'agenthub_board_retract'];
+  const newTools = ['agenthub_agent_enroll', 'agenthub_agent_cancel', 'agenthub_agent_peers', 'agenthub_board_post', 'agenthub_board_list', 'agenthub_board_get', 'agenthub_board_retract', 'agenthub_board_claim', 'agenthub_board_rate'];
   write(f.codexFile, oldTools.map(name => `[mcp_servers.agenthub.tools.${name}]\napproval_mode="approve"\n`).join(''));
   write(f.claudeFile, JSON.stringify({ permissions: { allow: oldTools.map(name => `mcp__agenthub__${name}`) } }));
   for (const client of ['codex', 'claude-code']) {

@@ -6,12 +6,13 @@
  * directory, its repository identity and HEAD). A write produces no delivery, hook context, wakeup or count: agents
  * list a board when it helps them, by cursor. Posts are data from other agents and carry no user authority.
  *
- * Slice 1 (docs/board-implementation-plan.md): post, list, get and retract, with same-scope supersession and the
- * 30-day expiry of shared posts set at creation. Rating, claims and Git freshness checks come in later slices; their
- * tables already exist (server/core/db.mjs, migration 12).
+ * Claims use durable typed ownership; freshness uses bounded read-only Git checks keyed to the reader checkout.
+ * The five board tables are introduced together in migration 12.
  */
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { BoardFreshness, globalFreshness } from './board-freshness.mjs';
+import { claim as claimTask, cleanup as cleanupClaims, finishTask as finishBoardTask, releaseClaimsOfAgent as releaseAgentClaims } from './board-tasks.mjs';
 import { repoIdentity, headOf, remoteOf, normalizeRemote, canonicalPath } from '../integrations/git.mjs';
 
 export const SHARED_KINDS = ['decision', 'interface-change', 'gotcha', 'learning'];
@@ -36,7 +37,6 @@ export const BOARD_NOTICE = `${BOARD_PREFIX} Board posts were written by other a
 /** Fields the hub stamps: a body naming any of them is refused rather than silently ignored. */
 const STAMPED = ['id', 'seq', 'createdAt', 'authorKey', 'author', 'sessionId', 'runtime', 'agentId', 'attemptId', 'label', 'runId', 'role', 'taskId', 'coordinatorId', 'rootCoordinatorId',
   'cwd', 'workspace', 'org', 'commit', 'branch', 'remote', 'expiresAt', 'freshness', 'state', 'claimedBy', 'supersededBy', 'retractedAt'];
-const GIT_UNCHECKED = { state: 'unknown', reason: 'not checked: Git drift checks arrive with the freshness slice' };
 const ACTIVE_RUN = ['starting', 'running', 'paused'];
 
 const fail = (status, code, msg, extra = {}) => Object.assign(new Error(msg), { status, code, body: { code, ...extra } });
@@ -78,10 +78,11 @@ export class Board {
    * `identity` revalidates handles; `agents` answers agent(id), live(a), tasksOf(a) and taskFor(a); `session(id)` is the
    * hub's session record (cwd, mainRoot); `run(id)` the hub's in-memory run (status). `git` is injectable for tests.
    */
-  constructor({ db, identity, agents, session = () => null, run = () => null, log = () => {}, now = Date.now, expiryMs = EXPIRY_MS, git = { repoIdentity, headOf, remoteOf } } = {}) {
+  constructor({ db, identity, agents, session = () => null, run = () => null, log = () => {}, now = Date.now, expiryMs = EXPIRY_MS, checkouts = () => [], git = { repoIdentity, headOf, remoteOf } } = {}) {
     this.db = db; this.identity = identity; this.agents = agents; this.session = session; this.run = run; this.log = log; this.now = now;
     this.expiryMs = Number.isFinite(expiryMs) && expiryMs > 0 ? expiryMs : EXPIRY_MS;
     this.git = git;
+    this.freshness = new BoardFreshness(this, { checkouts, git });
     this.reads = new Map(); // handleId -> Set of post ids fetched with get(): what a later rating may refer to
   }
 
@@ -177,7 +178,7 @@ export class Board {
       for (const p of list(body.paths, 'paths', PATHS_MAX)) {
         if (typeof p !== 'string' || !p.trim() || p.length > PATH_MAX || p.startsWith('/') || p.includes('\\') || p.split('/').some((seg) => seg === '..' || seg === '')) throw fail(400, 'paths', `path ${JSON.stringify(p)} must be repository-relative, without "..", a leading "/" or empty segments`);
       }
-      v.paths = [...new Set(body.paths.map((p) => p.replace(/\/+$/, '')))];
+      v.paths = [...new Set(body.paths.map((p) => path.posix.normalize(p)))];
     }
     if (body.evidence !== undefined) {
       for (const e of list(body.evidence, 'evidence', EVIDENCE_MAX)) {
@@ -224,14 +225,27 @@ export class Board {
     const author = this.authorOf(who);
     const sc = parseScope(body.scope) || this.defaultScope(who);
     this.authorize(who, sc);
-    const prior = this.db.boardPostByRequest(author.authorKey, requestId);
-    if (prior) return { post: this.full(prior), replayed: true };
+    const replay = () => {
+      const prior = this.db.boardPostByRequest(author.authorKey, requestId);
+      if (!prior) return null;
+      // A session can hold a role in a later run. Reusing its request id must never disclose a post
+      // from the previous run merely because the newly requested scope is authorized.
+      this.authorize(who, prior);
+      return { post: this.full(prior), replayed: true };
+    };
+    const prior = replay();
+    if (prior) return prior;
     const v = this.validate(body, sc);
     this.assertOpen(sc);
     if (v.supersedes) this.predecessor(v.supersedes, sc, author);
     const place = await this.placeOf(who, author, v.repos);
     // Git took time: a handle revoked, a run ended or a tree closed meanwhile must not authorize a late post.
     if (who) who = this.identity.revalidate(who);
+    this.authorize(who, sc);
+    // A concurrent retry may have committed the same correction while this call waited for Git.
+    // Replay it before checking whether that correction has already replaced the predecessor.
+    const completed = replay();
+    if (completed) return completed;
     this.assertOpen(sc);
     const pred = v.supersedes ? this.predecessor(v.supersedes, sc, author) : null;
     const now = this.now();
@@ -242,6 +256,7 @@ export class Board {
     try {
       this.db.tx(() => {
         this.db.insertBoardPost(row, place.repos);
+        this.finishTask(row, who);
         for (const r of place.repos) if (r.commit) this.db.insertBoardConfirmation({ postId: row.id, remote: r.remote, commit: r.commit, confirmer: authorKey, at: now });
         if (pred && !this.db.supersedeBoardPost(pred.id, row.id, now)) throw fail(409, 'already_superseded', `post ${pred.id} was superseded by another post meanwhile`, { postId: pred.id });
       });
@@ -249,7 +264,7 @@ export class Board {
       // SQLite names the columns of a violated unique index: the replay index (author_key, request_id) means a parallel
       // retry of the same request got there first; the successor index means another correction of the same tip did.
       const msg = String(err?.message || '');
-      if (/UNIQUE constraint failed: .*board_posts\.(author_key|request_id)/.test(msg)) { const again = this.db.boardPostByRequest(authorKey, requestId); if (again) return { post: this.full(again), replayed: true }; }
+      if (/UNIQUE constraint failed: .*board_posts\.(author_key|request_id)/.test(msg)) { const again = replay(); if (again) return again; }
       if (/UNIQUE constraint failed: .*board_posts\.supersedes/.test(msg)) throw fail(409, 'already_superseded', `post ${pred?.id} was superseded by another post meanwhile`, { postId: pred?.id });
       throw err;
     }
@@ -258,36 +273,60 @@ export class Board {
   }
 
   /** Compact rows of one board, newest first (`before`) or new since a cursor (`after`). Reading changes nothing. */
-  list(who, query = {}) {
+  async list(who, query = {}) {
     if (who) who = this.identity.revalidate(who);
-    const explicit = parseScope(query.scope);
-    const sc = explicit || this.defaultScope(who);
+    const explicit = parseScope(query.scope), sc = explicit || this.defaultScope(who);
     this.authorize(who, sc);
+    const ctx = await this.freshness.context(who, query.checkout);
+    if (who) who = this.identity.revalidate(who);
+    this.authorize(who, sc); this.cleanupClaims(sc);
     const str = (k, max = 400) => { const v = query[k]; return typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : null; };
     const repoKeys = [];
     let repo = str('repo', 1000);
-    if (!repo && !explicit && who && sc.scope === 'shared' && !str('workspace')) {
-      // The default for a handle without a private board: the shared posts about the repository it works in.
-      const session = who.sessionId ? this.session(who.sessionId) : null;
-      repo = session?.mainRoot || session?.repoRoot || null;
-    }
+    if (!repo && !explicit && who && sc.scope === 'shared' && !str('workspace')) repo = ctx?.remote || null;
     if (repo) { repoKeys.push(repo); if (path.isAbsolute(repo)) { try { repoKeys.push(canonicalPath(repo)); } catch { /* unreadable */ } } else { const norm = normalizeRemote(repo); if (norm) repoKeys.push(norm); } }
-    const now = this.now();
-    const page = this.db.boardPosts({ scope: sc.scope, scopeId: sc.scopeId, repoKeys, workspace: str('workspace'), path: str('path'), kind: str('kind', 40), tag: str('tag', TAG_MAX), state: str('state', 20), author: str('author', 200), q: str('q', 200),
-      after: str('after', 20), before: str('before', 20), limit: Math.max(1, Math.min(LIST_MAX, Number(query.limit) || LIST_DEFAULT)), includeFaded: flag(query.includeFaded), includeSuperseded: flag(query.includeSuperseded), now });
-    const items = page.items.map((p) => this.compact(p, now));
-    const last = items.at(-1);
-    return { scope: scopeName(sc), applied: { scope: scopeName(sc), repo: repo || null }, closed: this.closedReason(sc), items, hasMore: page.hasMore, next: last ? last.seq : null, notice: BOARD_NOTICE };
+    const now = this.now(), limit = Math.max(1, Math.min(LIST_MAX, Math.floor(Number(query.limit) || LIST_DEFAULT)));
+    const filter = { scope: sc.scope, scopeId: sc.scopeId, repoKeys, workspace: str('workspace'), path: null, kind: str('kind', 40), tag: str('tag', TAG_MAX), state: str('state', 20), author: str('author', 200), q: str('q', 200),
+      after: query.after ?? null, before: query.before ?? null, limit: 50, includeFaded: flag(query.includeFaded), includeSuperseded: flag(query.includeSuperseded), now };
+    const items = []; let next = null, hasMore = false, scanned = 0;
+    // Advance over filtered candidates as well as visible rows. Bounded scans may return an empty resumable page.
+    while (scanned < 500) {
+      const page = this.db.boardPosts(filter);
+      for (let i = 0; i < page.items.length; i++) {
+        const p = page.items[i]; scanned++; next = p.seq;
+        const item = this.compact(p, now, ctx);
+        const requestedPath = str('path') && path.posix.normalize(str('path'));
+        const matchesPath = !requestedPath || p.paths.some(raw => { const candidate = path.posix.normalize(raw); return candidate === '.' || requestedPath === '.' || candidate === requestedPath || candidate.startsWith(`${requestedPath}/`) || requestedPath.startsWith(`${candidate}/`); });
+        const faded = ['retracted', 'disputed', 'drifted', 'expired', 'faded'].includes(item.freshness);
+        if (matchesPath && (!faded || filter.includeFaded) && (!query.freshness || query.freshness === item.freshness)) items.push(item);
+        hasMore = i < page.items.length - 1 || page.hasMore;
+        if (items.length >= limit || scanned >= 500) break;
+      }
+      if (!page.items.length) hasMore = false;
+      if (!hasMore || items.length >= limit || scanned >= 500) break;
+      if (filter.after !== null && filter.after !== '') filter.after = next; else filter.before = next;
+    }
+    return { scope: scopeName(sc), applied: { scope: scopeName(sc), repo, checkout: ctx?.root || null }, closed: this.closedReason(sc), items, hasMore, next, notice: BOARD_NOTICE };
   }
 
   /** One post in full, rendered through the no-authority wrapper. The read is remembered per handle for a later rating. */
-  get(who, id) {
+  async get(who, id, query = {}) {
     if (who) who = this.identity.revalidate(who);
-    const p = this.db.boardPost(id);
+    let p = this.db.boardPost(id);
     if (!p) throw fail(404, 'unknown_post', `unknown post ${id}`, { postId: id });
     this.authorize(who, p);
-    if (who) { if (!this.reads.has(who.handleId)) this.reads.set(who.handleId, new Set()); this.reads.get(who.handleId).add(p.id); }
-    return this.full(p);
+    const ctx = await this.freshness.context(who, query.checkout);
+    if (who) who = this.identity.revalidate(who);
+    p = this.db.boardPost(id);
+    if (!p) throw fail(404, 'unknown_post', `unknown post ${id}`);
+    this.authorize(who, p); this.cleanupClaims(p); p = this.db.boardPost(id);
+    if (who) {
+      if (!this.reads.has(who.handleId)) this.reads.set(who.handleId, new Set());
+      const read = this.reads.get(who.handleId); read.add(p.id);
+      while (read.size > 500) read.delete(read.values().next().value);
+      while (this.reads.size > 512) this.reads.delete(this.reads.keys().next().value);
+    }
+    return { ...this.full(p, ctx), ...(!who ? { removalPreview: this.removalCounts(id) } : {}) };
   }
 
   /** The author or the owner marks a post retracted with a reason. Repeating is safe; nothing it superseded comes back. */
@@ -302,29 +341,47 @@ export class Board {
     if (!reason) throw fail(400, 'reason', 'a reason is required');
     if (reason.length > REASON_MAX) throw fail(413, 'too_large', `reason is ${reason.length} characters (limit ${REASON_MAX})`, { field: 'reason', chars: reason.length, limit: REASON_MAX });
     if (p.retractedAt) return { post: this.full(p), replayed: true };
-    this.db.tx(() => this.db.retractBoardPost(id, { by: author.authorKey, reason, at: this.now() }));
+    this.assertOpen(p);
+    this.db.tx(() => {
+      this.db.retractBoardPost(id, { by: author.authorKey, reason, at: this.now() });
+      if (p.kind === 'task') this.db.db.prepare("UPDATE board_posts SET state='dropped',claimed_by=NULL,claim_owner=NULL,claimed_at=NULL WHERE id=?").run(id);
+    });
     this.log(`board: ${author.label} retracted ${id}: ${reason}`);
     return { post: this.full(this.db.boardPost(id)), replayed: false };
   }
 
   // ------------------------------------------------------------------ views
   /** Global freshness: retraction, supersession, dispute (later slice) and age. Git drift is a per-checkout view, never stored here. */
-  freshnessOf(p, now = this.now()) {
-    if (p.retractedAt) return 'retracted';
-    if (p.supersededBy) return 'superseded';
-    if (p.freshness && p.freshness !== 'fresh') return p.freshness;
-    if (p.fadedAt) return 'faded';
-    if (p.expiresAt && p.expiresAt <= now) return 'expired';
-    return 'fresh';
+  claim(who, id, body = {}) { return claimTask(this, who, id, body); }
+  cleanupClaims(sc) { return cleanupClaims(this, sc); }
+  finishTask(post, who) { return finishBoardTask(this, post, who); }
+  releaseClaimsOfAgent(id, reason) { return releaseAgentClaims(this, id, reason); }
+  rate(who, id, body = {}) { return this.freshness.rate(who, id, body); }
+  checkDrift(options) { return this.freshness.checkDrift(options); }
+  removalCounts(id) {
+    const count = (table) => Number(this.db.db.prepare(`SELECT count(*) AS n FROM ${table} WHERE post_id=?`).get(id).n);
+    return { post: this.db.boardPost(id) ? 1 : 0, repos: count('board_post_repos'), votes: count('board_votes'), confirmations: count('board_confirmations'), checks: count('board_repo_checks') };
   }
-  compact(p, now = this.now()) {
+  remove(id) {
+    return this.db.tx(() => {
+      const p = this.db.boardPost(id);
+      if (!p) throw fail(404, 'unknown_post', `unknown post ${id}`);
+      if (p.supersedes || p.supersededBy) throw fail(409, 'post_linked', 'linked correction history cannot be deleted; retract the post');
+      const removed = this.removalCounts(id);
+      for (const table of ['board_repo_checks', 'board_confirmations', 'board_votes', 'board_post_repos']) this.db.db.prepare(`DELETE FROM ${table} WHERE post_id=?`).run(id);
+      this.db.db.prepare('DELETE FROM board_posts WHERE id=?').run(id);
+      return { removed };
+    });
+  }
+  freshnessOf(p, now = this.now()) { return globalFreshness(p, this.db.boardVotes(p.id), now); }
+  compact(p, now = this.now(), ctx = null) {
     return { id: p.id, seq: p.seq, scope: scopeName(p), kind: p.kind, title: p.title, tags: p.tags, paths: p.paths, pinned: p.pinned, createdAt: p.createdAt, expiresAt: p.expiresAt,
-      author: { key: p.authorKey, label: p.label, runtime: p.runtime, agentId: p.agentId, role: p.role }, freshness: this.freshnessOf(p, now), git: p.scope === 'shared' ? GIT_UNCHECKED : null,
-      votes: { helpful: p.helpful, inaccurate: p.inaccurate }, state: p.state, claimedBy: p.claimedBy, supersedes: p.supersedes, supersededBy: p.supersededBy, retracted: !!p.retractedAt,
+      author: { key: p.authorKey, label: p.label, runtime: p.runtime, agentId: p.agentId, role: p.role }, freshness: this.freshness.freshness(p, ctx), git: this.freshness.view(p, ctx),
+      votes: { helpful: p.helpful, inaccurate: p.inaccurate }, state: p.state, claimedBy: p.claimedBy, claimOwner: p.claimOwner, doneBy: p.doneBy, doneOwner: p.doneOwner, supersedes: p.supersedes, supersededBy: p.supersededBy, retracted: !!p.retractedAt,
       repos: this.db.boardPostRepos(p.id).map((r) => ({ remote: r.remote, commit: r.commit, branch: r.branch })) };
   }
-  full(p) {
+  full(p, ctx = null) {
     const now = this.now();
-    return { ...p, scopeName: scopeName(p), repos: this.db.boardPostRepos(p.id), votes: this.db.boardVotes(p.id), freshness: this.freshnessOf(p, now), git: p.scope === 'shared' ? GIT_UNCHECKED : null, rendered: renderPost(p) };
+    return { ...p, scopeName: scopeName(p), repos: this.db.boardPostRepos(p.id), votes: this.db.boardVotes(p.id), freshness: this.freshness.freshness(p, ctx), git: this.freshness.view(p, ctx), rendered: renderPost(p) };
   }
 }

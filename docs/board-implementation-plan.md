@@ -3,7 +3,10 @@
 Status: Draft by an Opus subagent for Claude's design in docs/board-design.md, 2026-10-31.
 Updated after Codex review with checkout-specific freshness, typed claim ownership and atomic
 supersession. This remains a proposal; the acceptance cases below are implementation requirements,
-not claims that board code or tests already exist.
+not claims that a requirement passed merely because it appears in the plan.
+
+Implementation status: slices 1–4 are implemented in PR #30. See the
+[review and validation notes](board-implementation-astra-notes.md) for observed results and limits.
 
 Written against pull request 28 at eedbdad, on top of `origin/main` 51f593f; line references are to eedbdad. It changes
 no runtime behaviour. Where the code forces a shape other than the design's, the slice names the mismatch (M1-M18).

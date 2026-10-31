@@ -2,9 +2,9 @@
 
 AgentHub is configured through environment variables. `npm start` and the `agenthub` launcher load `.env` from the package folder; explicit environment variables win.
 
-[Hub](#hub) · [Flows and launches](#flows-and-launches) · [Agents](#agents) · [Review evidence](#review-evidence) · [Hook scripts](#hook-scripts) · [MCP bridge and launcher](#mcp-bridge-and-launcher) · [LLM](#llm) · [Files on disk](#files-on-disk) · [Security](#security)
+[Hub](#hub) · [Flows and launches](#flows-and-launches) · [Agents](#agents) · [Boards](#boards) · [Review evidence](#review-evidence) · [Hook scripts](#hook-scripts) · [MCP bridge and launcher](#mcp-bridge-and-launcher) · [LLM](#llm) · [Files on disk](#files-on-disk) · [Security](#security)
 
-The older `AGENT_HUB_<NAME>` spelling still works for everything in the [Hub](#hub), [Flows and launches](#flows-and-launches) and [Agents](#agents) tables, and for `AGENTHUB_URL`, `AGENTHUB_COMMAND`, `AGENTHUB_MAILBOX_TOTAL_SECONDS`, `AGENTHUB_MODEL` and `AGENTHUB_AUTH_FILE`. Everything else reads `AGENTHUB_<NAME>` only.
+The older `AGENT_HUB_<NAME>` spelling still works for everything in the [Hub](#hub), [Flows and launches](#flows-and-launches) [Agents](#agents) and [Boards](#boards) tables, and for `AGENTHUB_URL`, `AGENTHUB_COMMAND`, `AGENTHUB_MAILBOX_TOTAL_SECONDS`, `AGENTHUB_MODEL` and `AGENTHUB_AUTH_FILE`. Everything else reads `AGENTHUB_<NAME>` only.
 
 ## Hub
 
@@ -37,6 +37,12 @@ The older `AGENT_HUB_<NAME>` spelling still works for everything in the [Hub](#h
 | `AGENTHUB_AGENT_RECONCILE_SECONDS` | `5` | How often exited attempts are settled and pending deliveries retried |
 | `AGENTHUB_AGENT_RESUME_ATTEMPTS` | `3` | Resumes per set of pending deliveries before the owner is alerted |
 | `AGENTHUB_AGENT_RESUME_BACKOFF_SECONDS` | `60` | Wait between resumes, doubled per attempt |
+
+## Boards
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `AGENTHUB_BOARD_EXPIRY_DAYS` | `30` | Shared posts expire this many days after creation or their last helpful vote; pinned and private posts do not expire |
 
 ## Review evidence
 

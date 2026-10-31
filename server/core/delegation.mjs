@@ -611,7 +611,7 @@ export class Agents {
         // A coordinator stands for the owner's session across resumes: it stays idle until the owner stops it. A worker
         // lives for its task: idle while the task is open or a delivery pends (the reconcile pass resumes it when one waits), ended otherwise.
         if (a.role === 'coordinator' || pending.length || task) a.state = 'idle';
-        else { a.state = 'ended'; a.endedAt = t; a.endReason = `process exited (${code ?? signal ?? reason ?? 'gone'})`; }
+        else { a.state = 'ended'; a.endedAt = t; a.endReason = `process exited (${code ?? signal ?? reason ?? 'gone'})`; this.hub.board?.releaseClaimsOfAgent(a.id, a.endReason); }
       }
       this.history(a, { event: 'process-exited', note: `${x.kind} attempt ${x.id} (pid ${x.pid ?? '?'}) exited with ${code ?? signal ?? reason ?? '?'} after ${(ms / 1000).toFixed(1)} s` });
       this.save(a);
@@ -883,6 +883,7 @@ export class Agents {
       for (const d of pending) this.db.updateDelivery(d.id, { droppedAt: t, attempts: [...d.attempts, { attemptId: a.attemptId, at: t, transport: 'dropped', reason }] });
       if (a.sessionId) this.hub.bootstrap?.invalidate(a.sessionId, reason);
       this.hub.mcp.revokeAgent(a, reason);
+      this.hub.board?.releaseClaimsOfAgent(a.id, reason);
       this.history(updated, { event: 'stopped', note: `${reason}${tasks.length ? `; tasks ${tasks.map(t => t.id).join(', ')} cancelled` : ''}${pending.length ? `; ${pending.length} pending deliver${pending.length === 1 ? 'y' : 'ies'} dropped` : ''}` });
       this.save(updated);
       this.db.onCommit(() => Object.assign(a, updated));
@@ -916,6 +917,7 @@ export class Agents {
       for (const task of tasks) this.db.updateTask(task.id, { state: 'cancelled', completedAt: t });
       if (a.sessionId) this.hub.bootstrap?.invalidate(a.sessionId, reason);
       this.hub.mcp.revokeAgent(a, 'failed');
+      this.hub.board?.releaseClaimsOfAgent(a.id, reason);
       this.history(updated, { event: 'failed', note: reason });
       this.save(updated);
       this.db.onCommit(() => Object.assign(a, updated));

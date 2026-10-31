@@ -179,7 +179,7 @@ class Hub {
     this.agents = new Agents(this, { launch: { hookClient: path.join(ROOT, 'hooks', 'hook-client.mjs'), hubUrl: `http://${HOST}:${PORT}`, logDir: path.join(HOME, 'spawned'), home: os.homedir() }, maxWorkers: AGENT_MAX_WORKERS, launchTimeoutMs: LAUNCH_TIMEOUT_MS, resumeAttempts: AGENT_RESUME_ATTEMPTS, resumeBackoffMs: AGENT_RESUME_BACKOFF_MS });
     this.bootstrap = new AgentBootstrap(this);
     // Boards (server/core/board.mjs): pull-only shared learnings and private run/tree notes; nothing here emits or delivers.
-    this.board = new Board({ db: this.db, identity: this.mcp, agents: this.agents, session: (id) => this.sessions[id] || null, run: (id) => this.runs[id] || null, log: (t) => this.log(t), expiryMs: BOARD_EXPIRY_MS });
+    this.board = new Board({ db: this.db, identity: this.mcp, agents: this.agents, session: (id) => this.sessions[id] || null, run: (id) => this.runs[id] || null, checkouts: () => [...Object.values(this.sessions).filter(s => !s.helper).map(s => s.cwd), ...this.repoRoots()], log: (t) => this.log(t), expiryMs: BOARD_EXPIRY_MS });
     let repairedEnds = 0;
     for (const s of Object.values(this.sessions)) {
       if (s.status === 'waiting') s.status = 'idle';
@@ -1422,9 +1422,13 @@ const server = http.createServer(async (req, res) => {
     }
     // ---- boards (docs/api.md: Boards): the owner without a handle, or any live handle; private scopes need participation. Pull-only: nothing here emits.
     if (p === '/api/board' || p.startsWith('/api/board/')) {
+      if (p === '/api/board/checkouts' && req.method === 'GET') { if (auth === 'client') throw apiFail(403, 'client_scope', 'checkout inventory is owner-only'); return send(res, 200, await hub.board.freshness.checkouts()); }
+      if ((m = p.match(/^\/api\/board\/([\w-]+)$/)) && req.method === 'DELETE') { if (auth === 'client') throw apiFail(403, 'client_scope', 'deleting board history is owner-only'); return send(res, 200, hub.board.remove(m[1])); }
+      if ((m = p.match(/^\/api\/board\/([\w-]+)\/claim$/)) && req.method === 'POST') { const body = await json(req); return send(res, 200, await hub.board.claim(principal, m[1], body)); }
+      if ((m = p.match(/^\/api\/board\/([\w-]+)\/rate$/)) && req.method === 'POST') { const body = await json(req); return send(res, 200, await hub.board.rate(principal, m[1], body)); }
       if (p === '/api/board' && req.method === 'POST') { const body = await json(req); return send(res, 200, await hub.board.post(principal, body)); }
-      if (p === '/api/board' && req.method === 'GET') return send(res, 200, hub.board.list(principal, Object.fromEntries(url.searchParams)));
-      if ((m = p.match(/^\/api\/board\/([\w-]+)$/)) && req.method === 'GET') return send(res, 200, hub.board.get(principal, m[1]));
+      if (p === '/api/board' && req.method === 'GET') return send(res, 200, await hub.board.list(principal, Object.fromEntries(url.searchParams)));
+      if ((m = p.match(/^\/api\/board\/([\w-]+)$/)) && req.method === 'GET') return send(res, 200, await hub.board.get(principal, m[1], Object.fromEntries(url.searchParams)));
       if ((m = p.match(/^\/api\/board\/([\w-]+)\/retract$/)) && req.method === 'POST') { const body = await json(req); return send(res, 200, hub.board.retract(principal, m[1], body)); }
     }
     // ---- review evidence: immutable workspace snapshots (docs/api.md: Review evidence); a role handle reads its own run's only
@@ -1630,7 +1634,7 @@ server.listen(PORT, HOST, async () => {
   setInterval(() => hub.agents.reconcile('interval').catch((err) => hub.log(`agents: reconcile failed: ${err.message}`)), AGENT_RECONCILE_MS).unref();
   hub.snapshots.sweep(); setInterval(() => hub.snapshots.sweep(), 6 * 3600_000).unref(); // evidence blobs nothing references any more (after a day) and leftovers of interrupted captures
   hub.refreshRepos().catch(() => {});
-  setInterval(() => hub.refreshRepos().catch(() => {}), REPO_REFRESH_MS).unref();
+  setInterval(() => { hub.refreshRepos().catch(() => {}); hub.board.checkDrift().catch(e => hub.log(`board check: ${e.message}`)); }, REPO_REFRESH_MS).unref();
 });
 
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {

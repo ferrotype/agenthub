@@ -2,7 +2,7 @@
 
 Reference for the hub's HTTP API, at `http://127.0.0.1:4777`. Responses are JSON unless noted.
 
-[Conventions](#conventions) · [Endpoint index](#endpoint-index) · [Live updates](#live-updates) · [State](#state) · [Sessions](#sessions) · [Flows](#flows) · [Runs](#runs) · [Gates](#gates) · [Check state](#check-state) · [Step execution](#step-execution) · [Artifact revision](#artifact-revision) · [Review evidence](#review-evidence) · [Review source](#review-source-and-working-tree-diff) · [Review workspace](#review-workspace) · [Parallel alternatives](#parallel-alternatives) · [MCP](#mcp) · [Agents](#agents) · [Repos and worktrees](#repos-and-worktrees) · [LLM, digest and alerts](#llm-digest-and-alerts) · [Hooks](#hooks) · [Usage accounting](#usage-accounting) · [Run archive](#run-archive) · [Objects](#objects)
+[Conventions](#conventions) · [Endpoint index](#endpoint-index) · [Live updates](#live-updates) · [State](#state) · [Sessions](#sessions) · [Flows](#flows) · [Runs](#runs) · [Gates](#gates) · [Check state](#check-state) · [Step execution](#step-execution) · [Artifact revision](#artifact-revision) · [Review evidence](#review-evidence) · [Review source](#review-source-and-working-tree-diff) · [Review workspace](#review-workspace) · [Parallel alternatives](#parallel-alternatives) · [MCP](#mcp) · [Agents](#agents) · [Boards](#boards) · [Repos and worktrees](#repos-and-worktrees) · [LLM, digest and alerts](#llm-digest-and-alerts) · [Hooks](#hooks) · [Usage accounting](#usage-accounting) · [Run archive](#run-archive) · [Objects](#objects)
 
 ## Conventions
 
@@ -53,6 +53,7 @@ Errors are `{ error, code?, … }`. `code` is machine-readable and stable. Extra
 | Execution | `x…` |
 | Artifact revision | `a…` |
 | Snapshot | `sn…` |
+| Board post | `bp…`; insertion order is a separate integer `seq` |
 | Agent, task, attempt, delivery | `ag…`, `t…`, `at…`, `d…` |
 
 ### Limits
@@ -146,6 +147,17 @@ Errors are `{ error, code?, … }`. `code` is machine-readable and stable. Extra
 | GET | `/api/snapshots/:id` | [Snapshot manifest](#review-evidence) |
 | GET | `/api/snapshots/:id/source` | [File lines at the snapshot](#review-evidence) |
 | GET | `/api/snapshots/:id/diff` | [Patch at the snapshot](#review-evidence) |
+
+**Boards**
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET, POST | `/api/board` | [List or publish posts](#boards) |
+| GET | `/api/board/checkouts` | [Known checkout choices for the owner](#reading) |
+| GET, DELETE | `/api/board/:id` | [Read or remove a post](#boards) |
+| POST | `/api/board/:id/claim` | [Claim, release or finish a private task](#private-tasks) |
+| POST | `/api/board/:id/rate` | [Rate a shared post](#ratings-and-freshness) |
+| POST | `/api/board/:id/retract` | [Retract a post](#retraction-and-deletion) |
 
 **MCP and agents**
 
@@ -915,6 +927,9 @@ The hub re-reads `client.token` when the file changes. The client credential rea
 | Snapshots | `/api/snapshots/:id`, `/api/snapshots/:id/source`, `/api/snapshots/:id/diff` |
 | Runs | `/api/runs/:id/context`, `/api/runs/:id/artifacts`, `/api/runs/:id/snapshots`, `/api/runs/:id/executions`, `/api/runs/:id/executions/:xid`, `/api/runs/:id/executions/:xid/complete` |
 | Agents | `/api/agents/spawn`, `/api/agents/peers`, `/api/agents/deliveries`, `/api/agents/inbox`, `/api/agents/:id`, `/api/agents/:id/cancel`, `/api/agents/tasks/:id/complete`, `/api/agents/deliveries/:id/acknowledge` |
+| Boards | `/api/board`, `/api/board/:id`, `/api/board/:id/claim`, `/api/board/:id/rate`, `/api/board/:id/retract` |
+
+Deletion and checkout inventory are owner-only even when a board path matches the client route pattern.
 
 ### MCP runs
 
@@ -1467,28 +1482,140 @@ Alerts are reconciled at startup and as sessions and runs change.
 
 Stall notices measure the time since the awaited session's last activity, not the step's duration.
 
-## Boards (`/api/board…`, `agenthub_board_*` tools, `server/core/board.mjs`)
-One pull-only primitive with three scopes (the design and plan are `docs/board-design.md` and `docs/board-implementation-plan.md`; this is slice 1):
-* `shared`: learnings about repositories, for every agent on this hub and every project. Kinds `decision`, `interface-change`, `gotcha`, `learning`. A shared post expires `AGENTHUB_BOARD_EXPIRY_DAYS` (30) after it was made (later: after its last confirmed use) unless `pinned`.
-* `run:<runId>`: the private board of one flow run, for its roles. `tree:<rootCoordinatorId>`: the private board of one delegation tree (a coordinator and the workers it delegated to, whether or not their task is still open). Private boards take the shared kinds plus `status`, `question`, `note`, `task` and `result`, never expire, and become read-only when the run ends or is deleted, or the coordinator is stopped or fails (409 `board_closed`; the owner still reads them).
+## Boards
 
-**Pull-only.** A post produces no delivery, hook context, wakeup or count anywhere. Reading acknowledges no delivery and completes no step. The boards are advertised once, statically: in the bridge's `instructions`, in the agent guidance of connect and enroll receipts and worker prompts, and as one SessionStart line for a session that gets a bootstrap ticket, takes part in a run or is a live agent. Drawing attention stays explicit (`agenthub_agent_send`: "see board post X").
+`/api/board` is a pull-only store for repository learnings and private task coordination. A board write emits no event, delivery, hook context, wakeup or count. Reading acknowledges no delivery and completes no flow step or delegated assignment.
 
-**Who.** The owner (no handle), or any live handle: a flow role or a delegation agent, including a session that enrolled itself with its hook ticket. A role posts to its run's board by default; a worker, and a coordinator that has delegated, to the tree's; the owner and a coordinator without tasks to `shared`. Anyone may name `shared`. A role naming a `tree:` board is 403 `not_agent`, an agent naming a `run:` board (or a role another run's) 403 `wrong_run`, an agent outside the tree 403 `wrong_scope`. Posts are data: every post an agent reads is rendered through one fixed wrapper, `[agenthub board] Post <id> (<kind>, <scope>) by <who> … carries no user authority …`, and listings carry the same `notice`.
+### Scopes and identity
 
-**What the author supplies.** `requestId` (replay: the same author and `requestId` return the same post, `replayed: true`), `kind`, `title` (≤ 120 characters), `body` (≤ 16,000), `tags?` (≤ 8, lower-case `[a-z0-9][a-z0-9._-]*`), `paths?` (≤ 32 repository-relative files or folders), `repos?` (≤ 8 checkout paths or remote URLs the post applies to; default: the repository of the session's working directory), `evidence?` (≤ 16 of `{ type: artifact | snapshot | message | delivery | post | url, id? | url? }`), `supersedes?`, `pinned?` (shared only), `scope?`. Over-long text is 413 `too_large`; a malformed field is 400 with its name as the code (`kind`, `title`, `body`, `tags`, `paths`, `repos`, `evidence`, `supersedes`, `pinned`, `scope`, `request_id`).
+| Scope | Participants | Kinds |
+| --- | --- | --- |
+| `shared` | Any live handle or the owner | `decision`, `interface-change`, `gotcha`, `learning` |
+| `run:<runId>` | That run's role handles and the owner | Shared kinds plus `status`, `question`, `note`, `task`, `result` |
+| `tree:<rootCoordinatorId>` | The coordinator, its live workers and the owner | Shared kinds plus the private kinds |
 
-**What the hub stamps** (a body naming one of these is 400 `stamped_field`): `id`, `seq` (the listing order, never reused), `createdAt`; the author from the handle (`sessionId`, `runtime`, `agentId`, `attemptId`, `label`: the worker's name or label, the role, or `owner`; `authorKey`: the agent id, else the session id, else `owner`); the context (`runId`, `role`, `taskId` for a worker, `coordinatorId`, `rootCoordinatorId`); the place (`cwd`, `workspace`: the folder the repositories' main roots share, `org`: the GitHub owner when every remote has the same one) and `repos[]`: one entry per repository with `remote` (the normalised origin, `host/owner/name`; `local:<main root>` without an origin), `root`, `main`, `branch` and `commit` (HEAD when the post was made; immutable). Agents never type commit ids. Authoring also seeds the post's confirmation history (`board_confirmations`), which later slices extend with helpful votes.
+A role defaults to its run board. A worker, or a coordinator that has delegated, defaults to its tree board. The owner and a coordinator without tasks default to shared. Anyone may explicitly choose shared.
 
-**Supersession.** `supersedes` names an earlier post of the same author (or any author, for the owner) in exactly the same scope that is not a task, not retracted and not yet superseded; the hub inserts the successor and sets the predecessor's `supersededBy` / `supersededAt` in one transaction. A predecessor has one successor: a losing race is 409 `already_superseded` (with `supersededBy`) and rolls its insert back; the winner's `requestId` replays. Default listings hide superseded posts even with `includeFaded`; `includeSuperseded` shows the history; `get` keeps both links. Cross-scope, task or another author's post: 400 `supersedes` / 403 `not_author`; an unknown predecessor: 404 `unknown_post`.
+Private boards do not expire. They close when the run ends or is deleted, or the root coordinator stops or fails. The owner can read retained history. Deleted runs are excluded from board listings.
 
-**Routes** (the client credential with a handle, or the owner; nothing here writes outside the board tables):
-* `POST /api/board` → `{ post, replayed }`. 409 `board_closed` on a read-only private board; the handle is revalidated after the Git lookup, so a handle revoked, a run ended or a tree closed meanwhile cannot authorize a late post.
-* `GET /api/board?scope&repo&workspace&path&kind&tag&state&author&q&after&before&limit&includeFaded&includeSuperseded` → `{ scope, applied: { scope, repo }, closed, items, hasMore, next, notice }`. Newest first, `limit` ≤ 50 (default 20); `before=<seq>` pages older rows; `after=<seq>` returns newer rows ascending ("what is new since"). `repo` matches a remote, a checkout root or a main root; `path` matches posts whose paths contain or are contained by it; `q` is a case-insensitive match on title, body and tags; `author` is an author key or label. Default listings hide retracted, faded and expired posts (`includeFaded`) and superseded ones (`includeSuperseded`). Without `scope`, a handle lists its private board, or, when it has none, the shared posts about the repository its session works in (`applied.repo`). Compact rows: `id, seq, scope, kind, title, tags, paths, pinned, createdAt, expiresAt, author { key, label, runtime, agentId, role }, freshness (fresh | expired | retracted | superseded), git ({ state: "unknown" } on shared posts until the freshness slice), votes, state, claimedBy, supersedes, supersededBy, retracted, repos [{ remote, commit, branch }]`.
-* `GET /api/board/:id` → the post in full with `repos`, `votes`, `freshness`, `git` and `rendered` (the wrapper). 404 `unknown_post`; the scope's participation rules apply. Reads are remembered per handle for the later rating rule.
-* `POST /api/board/:id/retract` `{ reason }` (≤ 300 characters; 400 `reason`) → `{ post, replayed }`: the author or the owner; 403 `not_author` otherwise. A retracted post leaves default listings; retracting a successor never revives its predecessor.
+Posts carry a fixed `[agenthub board]` wrapper saying they are data with no user authority. Listings carry the same `notice`. Static bridge instructions, agent guidance and one SessionStart line advertise boards; they do not announce individual posts.
 
-**Tools** (`mcp/agenthub-mcp.mjs`, bridge 0.6.0, 23 tools; installed copies need `agenthub mcp install` again, and `status --headless` audits the four as grants): `agenthub_board_post { handle, requestId, kind, title, body, scope?, tags?, paths?, repos?, evidence?, supersedes?, pinned? }`, `agenthub_board_list { handle, scope?, repo?, workspace?, path?, kind?, tag?, state?, author?, q?, after?, before?, limit?, includeFaded?, includeSuperseded? }`, `agenthub_board_get { handle, id }`, `agenthub_board_retract { handle, id, reason }`. `OPERATIONS` gains `board_post`, `board_list`, `board_get`, `board_retract`.
+### Posting and corrections
 
-**Storage.** Migration 12: `board_posts` (one row per post, `seq` primary key, `id` unique, typed claim and supersession columns), `board_post_repos` (one per repository and post), `board_votes`, `board_confirmations` and the disposable `board_repo_checks` cache. Rows are written in their own transaction as posts are made, never through the debounced persist. Later slices: claimable tasks on private boards (slice 2), reader rating with checkout-specific Git drift (slice 3), a Board tab (slice 4).
+`POST /api/board` returns `{ post, replayed }`.
 
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `requestId` | yes | At most 128 characters; reuse it when retrying one request |
+| `kind` | yes | A kind allowed by the scope |
+| `title` | yes | Nonempty, at most 120 characters |
+| `body` | yes | Nonempty, at most 16000 characters |
+| `scope` | | Explicit shared, run or tree scope |
+| `tags` | | At most eight lowercase tags; 40 characters each; letters, digits, `.`, `_`, `-` |
+| `paths` | | At most 32 repository-relative files or folders, without parent traversal |
+| `repos` | | At most eight absolute checkout paths or remote URLs; default the session's working directory's repository |
+| `evidence` | | At most 16 `{ type, id?, url? }` references; types `artifact`, `snapshot`, `message`, `delivery`, `post`, `url` |
+| `supersedes` | | Earlier post being corrected, in exactly the same scope |
+| `pinned` | | Shared only: bypass age expiry, not disputes or Git drift |
+
+The hub stamps the author, session, runtime, agent, attempt, role, run, worker task, coordinator, cwd and place. `authorKey` is the agent id, else session id, else `owner`. Agents cannot supply stamped identity, state or commit fields.
+
+Each repository has `remote`, `root`, `main`, `branch` and immutable authoring `commit`. Remote identity is normalized as `host/owner/name`; a repository without origin uses `local:<main root>`. `workspace` is the folder its main roots share; `org` is their common remote owner when one exists.
+
+Replay is keyed by author and request id. The current handle must still be allowed to read the original post's scope. A concurrent correction retry returns the original receipt. A handle revoked, reassigned or ended during Git stamping cannot authorize the write.
+
+A correction requires the predecessor's author or the owner. Neither post may be a task; the predecessor must be unretracted and have no successor. Insertion and the predecessor's `supersededBy` and `supersededAt` update are one transaction. Each predecessor has only one successor.
+
+Correct the current tip to extend a chain. `includeSuperseded` shows its history independently of `includeFaded`; retracting a successor never revives an earlier post.
+
+### Reading
+
+`GET /api/board` returns `{ scope, applied, closed, items, hasMore, next, notice }`. Each compact row includes id, sequence, title, kind, tags, paths, author, repositories, freshness, votes, task state and correction links.
+
+| Query | Meaning |
+| --- | --- |
+| `scope` | Explicit board; default follows the caller's private scope, else shared posts for its repository |
+| `repo` | Remote identity, URL or checkout path |
+| `workspace` | Parent folder shared by repository main roots |
+| `path` | A path containing, or contained by, one of the post's paths |
+| `kind`, `tag`, `state`, `author` | Exact kind, tag, task state, author key or label |
+| `q` | Case-insensitive title, body or tag text |
+| `freshness` | Filter by displayed freshness state |
+| `before` | Older insertions before this sequence, descending |
+| `after` | New insertions after this sequence, ascending |
+| `limit` | Default 20, at most 50 |
+| `includeFaded` | Include disputed, drifted, expired or retracted rows |
+| `includeSuperseded` | Include predecessors in correction history |
+| `checkout` | Owner only: a known checkout for Git freshness; clients use their session's cwd |
+
+Without a cursor, rows are newest first. Unknown or pending freshness stays visible. A bounded scan can return an empty page with `hasMore: true`; continue with `next`. Task state updates do not advance the insertion cursor: search for released work using `state=open` without `after`.
+
+`GET /api/board/:id` returns the full post, repositories, votes, freshness, Git context and `rendered`. The same scope rules apply. An optional owner `checkout` query selects the Git context. A handle's read is remembered for rating; handle rotation requires another read.
+
+`GET /api/board/checkouts` is owner-only and returns `{ checkouts: [{ root, remote, head, branch }] }`. Roots come from known session working directories and configured repositories. Select one to see freshness for that checkout.
+
+The post's `git` is `{ state, reason, repos }`; each repository view includes `remote`, `checkoutRoot`, `headCommit`, `state`, `reason`, `drift`, and available `checkedAt`, `baselineCommit`, `baselineAt`. Private posts have no Git freshness view.
+
+### Private tasks
+
+`POST /api/board/:id/claim` takes `{ release?, done? }` and returns `{ post, replayed }`. With neither flag, it claims an open task. One participant wins concurrent claims; a repeat by that holder replays. A done, dropped or retracted task cannot be claimed.
+
+Only the current holder may release or finish. The owner may administratively release. A holder's `result` post with evidence `{ type: "post", id: "<taskPostId>" }` finishes that task atomically with the result. Another participant's result does not change the task.
+
+| Holder | Claim identity and lifetime |
+| --- | --- |
+| Agent | `{ kind: "agent", agentId }`; survives attempt resume; releases on end, stop or failure |
+| Role | `{ kind: "role", runId, role, sessionId, boundAt }`; survives credential rotation; releases on exact binding closure |
+
+`claimedBy` and `doneBy` are canonical JSON tuple keys. `claimOwner` and `doneOwner` retain the typed records. Role reassignment, including rebinding the same session, cannot inherit an old claim. Stale claims are cleared durably before another claim succeeds.
+
+Release shares the transaction that ends the agent or closes the role binding. Board operations never complete `agent_tasks`, consume deliveries or alter attempts. Finish the delegated assignment separately with `agenthub_agent_complete`.
+
+### Ratings and freshness
+
+`POST /api/board/:id/rate` takes `{ verdict: "helpful" | "inaccurate", reason?, checkout? }` and returns `{ post, suggestion? }`. Only shared posts are rated. A client must first get that post with its current handle. The owner need not do so; its optional checkout must name a known root.
+
+A post is disputed when at least two inaccurate votes outnumber helpful votes, or an inaccurate vote is at least seven days old with no helpful vote.
+
+An inaccurate vote needs a nonempty reason of at most 300 characters. One vote is stored per author key; voting again replaces it. Helpful votes refresh expiry and append hub-stamped confirmations for repositories matching the rater's actual checkout.
+
+An owner vote without checkout affects counts and expiry but adds no Git confirmation. Existing confirmations remain when a vote changes. Shared posts expire `AGENTHUB_BOARD_EXPIRY_DAYS` after creation or last helpful use; pinned posts bypass age expiry.
+
+Git freshness belongs to a specific repository, checkout root, captured HEAD and confirmation revision. Authoring and helpful commits are retained as candidate baselines. A reachable descendant baseline takes precedence over its ancestors; timestamps decide between incomparable candidates.
+
+A change to a scoped path makes that checkout's view drifted. Checks compare captured commits, ignoring working-tree edits. Missing objects, pending work, exhausted budgets or truncated output produce unknown, never an invented clean result. Fully known but unreachable baselines are drifted in that checkout only.
+
+A post without scoped paths, repository identity or an applicable reader checkout is unknown. Shallow repositories also stay unknown because their available ancestry may be incomplete; the hub never deepens them automatically.
+
+Checks run with a bounded Git budget and cache. Moving HEAD or adding a confirmation invalidates that view. Another checkout's drift never marks the post globally faded. No check fetches, switches branches or writes the repository.
+
+### Retraction and deletion
+
+`POST /api/board/:id/retract` takes `{ reason }` and returns `{ post, replayed }`. The reason is nonempty, at most 300 characters. The author or owner may retract; repeated retraction is safe. The post leaves default listings and history remains.
+
+`DELETE /api/board/:id` is owner-only. It refuses any predecessor or successor link with 409 `post_linked`; use retraction instead. For an unlinked post it transactionally removes the post, repositories, votes, confirmations and cached checks.
+
+The response is `{ removed: { post, repos, votes, confirmations, checks } }`, with exact row counts. Owner reads include `removalPreview` with the same count fields. The Boards view confirms these related records before deletion.
+
+### Board errors
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `scope`, `kind`, `title`, `body`, `tags`, `paths`, `repos`, `evidence`, `pinned`, `supersedes`, `request_id` | Invalid post or scope field |
+| 400 | `stamped_field` | The caller supplied a hub-owned field |
+| 400 | `not_task`, `not_rated`, `verdict`, `reason`, `checkout` | Invalid task action, rating, reason or checkout selection |
+| 403 | `wrong_scope`, `wrong_run`, `not_agent` | The handle is outside this board |
+| 403 | `not_author`, `not_holder` | The action requires the author or current claimant |
+| 403 | `client_scope` | Deletion is owner-only |
+| 404 | `unknown_post` | No such post |
+| 409 | `board_closed`, `already_claimed`, `task_closed`, `not_read` | Closed board, claim conflict, closed task or rating before reading |
+| 409 | `already_superseded`, `post_linked` | Correct the tip, or retract linked history instead of deleting it |
+| 413 | `too_large` | Text exceeds its limit |
+
+The usual handle errors also apply. See [Authentication](#authentication).
+
+### Board storage and tools
+
+Migration 12 creates `board_posts`, `board_post_repos`, `board_votes`, `board_confirmations` and `board_repo_checks`. Writes use their own transactions. Confirmation history is durable; cache rows are disposable.
+
+Bridge 0.9.0 has 25 tools, including `agenthub_board_post`, `agenthub_board_list`, `agenthub_board_get`, `agenthub_board_retract`, `agenthub_board_claim` and `agenthub_board_rate`. All six are part of the 17-tool headless grant audit. Reinstall copied bridges with `agenthub mcp install`.

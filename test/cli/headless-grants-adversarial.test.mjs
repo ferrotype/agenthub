@@ -99,7 +99,7 @@ test('Codex nested candidate overrides replace arrays and retain unrelated per-t
   const last = path.join(child, '.codex/config.toml');
   write(last, '[mcp_servers.agenthub]\nenabled_tools=["agenthub_session_connect","agenthub_agent_send","agenthub_agent_spawn"]\n[mcp_servers.agenthub.tools.agenthub_agent_send]\napproval_mode="prompt"\n');
   const audit = f.audit('codex', { cwd: child });
-  assert.deepEqual(permissions(audit), { agenthub_session_connect: 'grant', agenthub_instruction_read: 'deny', agenthub_agent_enroll: 'deny', agenthub_agent_spawn: 'ask', agenthub_agent_cancel: 'deny', agenthub_agent_peers: 'deny', agenthub_agent_send: 'ask', agenthub_agent_receive: 'deny', agenthub_agent_complete: 'deny', agenthub_agent_acknowledge: 'deny', agenthub_agent_status: 'deny', agenthub_board_post: 'deny', agenthub_board_list: 'deny', agenthub_board_get: 'deny', agenthub_board_retract: 'deny' });
+  assert.deepEqual(permissions(audit), { agenthub_session_connect: 'grant', agenthub_instruction_read: 'deny', agenthub_agent_enroll: 'deny', agenthub_agent_spawn: 'ask', agenthub_agent_cancel: 'deny', agenthub_agent_peers: 'deny', agenthub_agent_send: 'ask', agenthub_agent_receive: 'deny', agenthub_agent_complete: 'deny', agenthub_agent_acknowledge: 'deny', agenthub_agent_status: 'deny', agenthub_board_post: 'deny', agenthub_board_list: 'deny', agenthub_board_get: 'deny', agenthub_board_retract: 'deny', agenthub_board_claim: 'deny', agenthub_board_rate: 'deny' });
   assert.equal(audit.tools.find(tool => tool.name === 'agenthub_agent_send').source, last);
   assert.equal(audit.tools.find(tool => tool.name === 'agenthub_agent_spawn').source, f.codexFile);
 });

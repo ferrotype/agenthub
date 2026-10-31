@@ -20,7 +20,7 @@ import { BOARD_SENTENCE } from './board.mjs';
 export const PROTOCOL = 'agenthub-mcp/1';
 export const OPERATIONS = ['session_probe', 'instruction_read', 'run_context', 'artifact_publish', 'artifact_get', 'artifact_list_findings', 'artifact_get_finding', 'step_complete',
   'agent_enroll', 'agent_spawn', 'agent_cancel', 'agent_peers', 'agent_send', 'agent_receive', 'agent_complete', 'agent_acknowledge', 'agent_status',
-  'board_post', 'board_list', 'board_get', 'board_retract'];
+  'board_post', 'board_list', 'board_get', 'board_retract', 'board_claim', 'board_rate'];
 export const PROBE_TTL_MS = 10 * 60_000;
 export const PROBE_MAX_BYTES = 4096;
 export const ENROLL_TTL_MS = 15 * 60_000;

@@ -98,6 +98,9 @@ server/
     instructions.mjs     scoped, paged reads of archived instructions
     read-instruction.mjs standalone reader entry for commands already issued
     usage.mjs            durable provider usage per session and run
+    board.mjs            shared learnings, private tasks, ratings and contextual Git freshness
+    board-tasks.mjs      atomic typed claims and lifecycle cleanup
+    board-freshness.mjs  vote rules, checkout discovery and bounded Git checks
     attention.mjs        which alerts a state change resolves
   transport/
     launch.mjs           providers, command lines, sandbox policy, process cleanup
@@ -240,7 +243,7 @@ Most browser tests skip when `playwright-core` or its Chromium is unavailable. `
 
 ## Storage
 
-State lives in `<AGENTHUB_HOME>/state.db`, through `node:sqlite`, in WAL mode with `synchronous=NORMAL`. The schema version is in `PRAGMA user_version`, and migrations are numbered in `MIGRATIONS` in `server/core/db.mjs`. The current version is 11.
+State lives in `<AGENTHUB_HOME>/state.db`, through `node:sqlite`, in WAL mode with `synchronous=NORMAL`. The schema version is in `PRAGMA user_version`, and migrations are numbered in `MIGRATIONS` in `server/core/db.mjs`. The current version is 12.
 
 | Tables | Hold |
 | --- | --- |
@@ -256,6 +259,8 @@ State lives in `<AGENTHUB_HOME>/state.db`, through `node:sqlite`, in WAL mode wi
 | `review_drafts` | The owner's working copies |
 | `usage_events`, `usage_cursors` | Usage ledger and read positions |
 | `agents`, `agent_tasks`, `agent_attempts`, `agent_deliveries` | Delegation |
+| `board_posts`, `board_post_repos` | Board posts, supersession links, typed task holders and immutable authoring commits |
+| `board_votes`, `board_confirmations`, `board_repo_checks` | Ratings, confirmation history and disposable checkout-specific Git checks |
 | `alerts`, `meta` | Alerts; repos, digest, message sequence, bootstrap state |
 
 **Write rules**
@@ -267,6 +272,7 @@ State lives in `<AGENTHUB_HOME>/state.db`, through `node:sqlite`, in WAL mode wi
 | A run and its bindings | Before `POST /api/runs` answers |
 | Step effects | One transaction per stage, with the run. `done` and `dropped` also persist changed sessions. |
 | Agents and deliveries | Their own transactions as they change, not through the flush |
+| Boards | Transactional writes; claim release shares the agent-end or role-unbind transaction. Git checks never change global freshness. |
 
 Flow definitions are not in the database. Built-ins are in `flows/*.json`, and user flows in `<AGENTHUB_HOME>/flows`.
 
@@ -287,6 +293,8 @@ Flow definitions are not in the database. Built-ins are in `flows/*.json`, and u
 **Live connection.** Tabs share one `/events` stream through a SharedWorker (`ui/lib/live-worker.js`), named after a SHA-256 of the token, because browsers allow about six HTTP/1.1 connections per host. Where SharedWorker, `crypto.subtle` or EventSource in workers is missing, each tab opens its own stream and releases it while hidden.
 
 **Keep the mock in step.** `ui/mock/server.mjs` mirrors the API. Update it with any response the UI reads.
+
+**Boards.** Writes emit no event or delivery. The Board view refreshes by explicit reads. Freshness uses the selected checkout and captured HEAD; unknown checks stay visible. Task claims belong to an agent or an exact run/role/session binding.
 
 ## Recipes
 

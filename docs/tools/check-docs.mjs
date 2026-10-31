@@ -170,6 +170,7 @@ for (const m of clientSection.matchAll(/`(\/[^`]+)`/g)) {
 const toolNames = new Set(TOOLS.map((t) => t.name));
 for (const doc of DOCS) for (const m of docText[doc].matchAll(/\bagenthub_[a-z_]+\b/g)) {
   note('tool mentions');
+  if (docText[doc][m.index + m[0].length] === '*' && m[0] === 'agenthub_board_') continue;
   if (!toolNames.has(m[0])) bad(doc, `${m[0]} is not a tool`);
 }
 {
@@ -206,7 +207,7 @@ for (const doc of DOCS) for (const m of docText[doc].matchAll(/\bagenthub_[a-z_]
   }
   const grants = [...delegation.matchAll(/mcp_servers\.agenthub\.tools\.(\w+)/g)].map((m) => m[1]);
   if (grants.length !== DELEGATION_TOOLS.length) bad('docs/delegation.md', `${grants.length} TOML grants, the audit expects ${DELEGATION_TOOLS.length}`);
-  if (DELEGATION_TOOLS.length !== 11 || !delegation.includes('eleven')) bad('docs/delegation.md', 'the grant count is not eleven');
+  if (!delegation.includes(`The ${DELEGATION_TOOLS.length} tools`) || !delegation.includes(`all ${DELEGATION_TOOLS.length} grants`)) bad('docs/delegation.md', `the grant count is not ${DELEGATION_TOOLS.length}`);
 }
 
 // ------------------------------------------------------------------ flows
@@ -462,7 +463,7 @@ for (const [doc, claim, file, code] of FACTS) {
   if (!claim.test(docText[doc])) bad(doc, `fact no longer stated: ${claim}`);
   if (!code.test(read(file))) bad(file, `fact not found in the code: ${code}`);
 }
-// The seven views and their keys, and the run tabs.
+// The views and their keys, and the run tabs.
 {
   const nav = [...read('ui/views/nav.js').matchAll(/label: '(\w+)'/g)].map((m) => m[1]);
   nav.forEach((label, i) => { note('ui labels'); if (!docText['README.md'].includes(`| **${label}** | \`${i + 1}\` |`)) bad('README.md', `view ${label} should have key ${i + 1}`); });

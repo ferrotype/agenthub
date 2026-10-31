@@ -16,6 +16,7 @@ export function normalizeState(raw) {
     hub,
     sessions: arr(s.sessions).filter((x) => x && x.id),
     runs: arr(s.runs).filter((x) => x && x.id),
+    agents: arr(s.agents).filter((x) => x && x.id),
     flows: arr(s.flows).filter((x) => x && x.id),
     repos: arr(s.repos).filter((x) => x && x.root),
     digest: s.digest && typeof s.digest === 'object' && s.digest.text ? s.digest : null,

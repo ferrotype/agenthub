@@ -21,6 +21,7 @@ import { renderRuns, runsActions, filteredRuns, isActiveRun, runTabsKey, runPick
 import { toolActions } from './views/tools.js';
 import { renderRepos, reposActions } from './views/repos.js';
 import { renderActivity, activityActions } from './views/activity.js';
+import { renderBoard, boardActions, boardRoute } from './views/board.js';
 import { renderDialog, dialogActions, confirmHandlers, closeDialog } from './views/dialogs.js';
 import { renderPalette, paletteActions, openPalette, closePalette, movePalette, runPaletteItem, setPaletteRunner } from './views/palette.js';
 
@@ -47,6 +48,7 @@ const ACTIONS = {
   ...toolActions,
   ...reposActions,
   ...activityActions,
+  ...boardActions,
   ...dialogActions,
   ...paletteActions,
   'open-session': (el) => { location.hash = `#/conversations/${encodeURIComponent(el.dataset.id)}`; },
@@ -65,7 +67,7 @@ Object.assign(confirmHandlers, ACTIONS);
 setPaletteRunner((name) => ACTIONS[name]?.(document.body, new Event('click')));
 
 // ------------------------------------------------------------------ shell
-const TITLES = { overview: 'Overview', sessions: 'Sessions', conversations: 'Conversations', flows: 'Flow definitions', runs: 'Runs', repos: 'Repos', activity: 'Activity' };
+const TITLES = { overview: 'Overview', sessions: 'Sessions', conversations: 'Conversations', flows: 'Flow definitions', runs: 'Runs', repos: 'Repos', activity: 'Activity', board: 'Boards' };
 
 // ------------------------------------------------------------------ rail (sidebar)
 // Collapsed = icons only. Your choice is saved; until you make one it follows the window width.
@@ -164,6 +166,7 @@ function viewContent() {
     case 'runs': return renderRuns();
     case 'repos': return renderRepos();
     case 'activity': return renderActivity();
+    case 'board': return renderBoard();
     default: return renderOverview();
   }
 }
@@ -282,6 +285,7 @@ function onRoute() {
   }
   if (r.view === 'runs' && r.id && (prev.view !== 'runs' || prev.id !== r.id)) { loadRun(r.id); runPicked(); }
   if (r.view === 'activity' && prev.view !== 'activity') loadLlm();
+  if (r.view === 'board') boardRoute();
   if (r.view !== 'conversations' && (navView(prev) !== navView(r) || prev.id !== r.id)) document.getElementById('view')?.scrollTo?.(0, 0);
   invalidate();
 }

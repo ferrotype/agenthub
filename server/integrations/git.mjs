@@ -380,12 +380,13 @@ export async function workingDiff(cwd, { file = null } = {}) {
 // ---------------------------------------------------------------- review evidence plumbing (server/flows/evidence/snapshots.mjs)
 /**
  * A Git command's output as bytes, bounded at `limit` (`truncated` past it; the command is stopped then). Rejects
- * on a timeout or an exit code outside `okCodes`, with Git's stderr. Nothing here writes to the repository.
+ * on a timeout or an exit code outside `okCodes`, with Git's stderr. Missing promisor objects must fail
+ * instead of triggering a lazy fetch: these inspection helpers never write to the repository.
  */
 export function gitBytes(args, cwd, { limit = 8 << 20, timeoutMs = 60_000, okCodes = [0] } = {}) {
   return new Promise((resolve, reject) => {
     let child;
-    try { child = spawn('git', args, { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    try { child = spawn('git', args, { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' }, stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (err) { return reject(err); }
     const chunks = []; let size = 0, truncated = false, stderr = '', timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill(); }, timeoutMs);
@@ -539,4 +540,19 @@ export async function filePatch(cwd, ref, paths, { limit = 4 << 20 } = {}) {
 export async function untrackedPatch(cwd, relPath, { limit = 4 << 20 } = {}) {
   const r = await gitBytes(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--no-index', '--', '/dev/null', relPath], cwd, { limit, okCodes: [0, 1] });
   return { text: r.bytes.toString('utf8'), truncated: r.truncated };
+}
+
+/** True only when both commits resolve and baseline is an ancestor of the captured head. */
+export async function isAncestor(cwd, commit, head) {
+  const result = await gitBytes(['merge-base', '--is-ancestor', commit, head], cwd, { okCodes: [0, 1], timeoutMs: 10_000 });
+  if (result.truncated) throw new Error('ancestry output truncated');
+  return result.code === 0;
+}
+
+/** Shallow ancestry cannot prove that a known baseline is unreachable. */
+export async function isShallow(cwd) {
+  const result = await gitBytes(['rev-parse', '--is-shallow-repository'], cwd, { timeoutMs: 10_000 });
+  const value = result.bytes.toString('utf8').trim();
+  if (result.truncated || !['true', 'false'].includes(value)) throw new Error('unknown shallow-history state');
+  return value === 'true';
 }

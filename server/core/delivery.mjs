@@ -1,11 +1,8 @@
 import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
-
-const READER = fileURLToPath(new URL('./read-instruction.mjs', import.meta.url));
 const shellQuote = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
 
 /** Keep transport payloads small without losing any instruction or queued message. */
-export function deliveryText(items, { db, dbPath, sessionId }) {
+export function deliveryText(items, { db, dbPath, sessionId, instructionCommand = ['agenthub', 'instruction', 'read'] }) {
   const text = items.map((item) => item.text).join('\n\n');
   if (Buffer.byteLength(text) <= 40_000) return text;
   // Archive writes can temporarily fail. Never deliver a pointer to missing content:
@@ -14,7 +11,7 @@ export function deliveryText(items, { db, dbPath, sessionId }) {
     const row = db.messageRow(item.id);
     return row?.session_id === sessionId && row.direction === 'in' && row.text === item.text;
   })) return text;
-  const command = [process.execPath, '--no-warnings', READER, '--db', dbPath, '--session', sessionId,
+  const command = [...instructionCommand, '--db', dbPath, '--session', sessionId,
     '--ids', items.map((item) => item.id).join(',')].map(shellQuote).join(' ');
   const length = Array.from(text).length;
   const digest = crypto.createHash('sha256').update(text).digest('hex');

@@ -47,6 +47,11 @@ const PORT = Number(env('PORT', 4777));
 const HOME = env('HOME', '') || path.join(os.homedir(), '.agenthub');
 const LEGACY_HOME = path.join(os.homedir(), '.agent-hub');
 const TOKEN = env('TOKEN', '');
+// Public executable contract: an installed command, or the bin declared by this checkout.
+const CLI_ENTRY = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).bin.agenthub;
+const INSTRUCTION_COMMAND = env('COMMAND', '')
+  ? [env('COMMAND'), 'instruction', 'read']
+  : [process.execPath, '--no-warnings', path.resolve(ROOT, CLI_ENTRY), 'instruction', 'read'];
 const HOLD_MAX_MS = Number(env('HOLD_SECONDS', 3300)) * 1000;
 const MAILBOX_MAX_MS = Number(env('MAILBOX_SECONDS', 1500)) * 1000;
 const REPO_REFRESH_MS = Number(env('REPO_REFRESH_SECONDS', 30)) * 1000;
@@ -509,7 +514,7 @@ class Hub {
   noteHandoff(s) { s.handoff = { n: (s.handoff?.n || 0) + 1, at: now(), turnSeq: s.turns || 0, turnId: s.turnId || null }; }
 
   deliveryText(s, items) {
-    return deliveryText(items, { db: this.db, dbPath: path.resolve(HOME, 'state.db'), sessionId: s.id });
+    return deliveryText(items, { db: this.db, dbPath: path.resolve(HOME, 'state.db'), sessionId: s.id, instructionCommand: INSTRUCTION_COMMAND });
   }
 
   /** Only an actually delivered terminal prompt owns the next Stop, even after unbinding. */

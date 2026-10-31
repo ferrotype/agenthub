@@ -149,6 +149,10 @@ Nothing here uses undocumented APIs. Everything goes through hooks, public CLI c
 
 ## Install
 
+For a macOS launchd service using the newest locally installed Node 24 through
+nvm, use the [stable launcher setup](docs/launchd.md). The service runs
+`agenthub start`; large instructions use `agenthub instruction read`.
+
 ```bash
 cd agenthub
 npm install
@@ -390,7 +394,7 @@ server/core/          the hub without flows or a browser (docs/refactor-plan-mod
   db.mjs              SQLite state + archive (node:sqlite), migrations, one-time state.json import
   identity.mjs        MCP identity: client credential, enrollment tokens, handles for flow roles and for agents' attempts, probes
   delegation.mjs      cross-runtime delegation: agents, tasks, attempts, deliveries; spawn, messages, acknowledgement, hub-owned resume
-  delivery.mjs        oversized payloads become an archive reference (read-instruction.mjs reads them back)
+  delivery.mjs        oversized payloads become an archive reference (agenthub instruction read reads them back)
   usage.mjs           durable provider usage per session and run; attention.mjs: which alerts a state change resolves
 server/transport/     what the hub knows about each agent runtime (Claude Code, Codex)
   launch.mjs          fresh or resumed CLI sessions: providers, command lines, sandbox policy, process cleanup

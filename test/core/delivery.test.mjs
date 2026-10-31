@@ -12,7 +12,7 @@ test('long Unicode deliveries survive mailbox, held Stop, queued batches and arc
   const H = await startHub({ home, env: { AGENTHUB_HOLD_SECONDS: '20' } });
   const text = '🟢é'.repeat(9000) + '\nFINAL REQUIREMENT';
   const recover = (payload) => {
-    const command = payload.split('\n').find((line) => line.includes('read-instruction.mjs'));
+    const command = payload.split('\n').find((line) => line.includes("'instruction' 'read'"));
     assert.ok(command, 'long UTF-8 text gets a complete archive reference');
     const base = command.replace(' --offset 0 --limit 12000', '');
     const read = (suffix = '') => execFileSync('/bin/sh', ['-c', base + suffix], { encoding: 'utf8' });

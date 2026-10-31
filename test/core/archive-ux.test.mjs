@@ -73,7 +73,7 @@ test('Codex completion echoes match lossless inline and archive delivery: batche
       assert.equal(typeof delivered, 'string');
       if (long || mode === 'cut-away') {
         assert.match(delivered, /Nothing has been cut/); assert.ok(delivered.length < 4000);
-        const command = delivered.split('\n').find((line) => line.includes('read-instruction.mjs'));
+        const command = delivered.split('\n').find((line) => line.includes("'instruction' 'read'"));
         const full = execFileSync('/bin/sh', ['-c', command.replace(' --offset 0 --limit 12000', '')], { encoding: 'utf8' });
         assert.equal(full, batched ? `${prefix}\n\n${original}` : original, 'the executable archive reference recovers every queued byte');
       } else if (batched) assert.ok(delivered.startsWith(prefix), 'inline batch includes the coordinator note');

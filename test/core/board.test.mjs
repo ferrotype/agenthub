@@ -312,7 +312,7 @@ test('the expiry backstop: an unpinned shared post leaves default listings after
     await sleep(60);
     let page = await listed(owner,'scope=shared'); assert.deepEqual(ids(page), [pinned.id]);
     page = await listed(owner,'scope=shared&includeFaded=1'); assert.deepEqual(ids(page).sort(), [short.id, pinned.id].sort());
-    assert.equal(page.items.find((p) => p.id === short.id).freshness, 'expired'); assert.equal(page.items.find((p) => p.id === pinned.id).freshness, 'unknown');
+    assert.equal(page.items.find((p) => p.id === short.id).freshness, 'expired'); assert.equal(page.items.find((p) => p.id === pinned.id).freshness, 'fresh', 'a post without paths has nothing that can drift');
     assert.equal((await H.api(`/api/board/${short.id}`)).body.freshness, 'expired');
   } finally { await done(); }
 });

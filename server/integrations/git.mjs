@@ -549,6 +549,18 @@ export async function isAncestor(cwd, commit, head) {
   return result.code === 0;
 }
 
+/**
+ * Of these commits, the ones no other commit in the list reaches (`git merge-base --independent`): the tips among
+ * them, in one subprocess instead of one ancestry test per pair. Every id must be a commit hash.
+ */
+export async function independentCommits(cwd, commits) {
+  if (!commits.length) return [];
+  if (commits.some((c) => typeof c !== 'string' || !/^[0-9a-f]{4,64}$/i.test(c))) throw new Error('independentCommits takes commit hashes');
+  const result = await gitBytes(['merge-base', '--independent', ...commits], cwd, { timeoutMs: 10_000 });
+  if (result.truncated) throw new Error('merge-base output truncated');
+  return result.bytes.toString('utf8').split('\n').map((s) => s.trim()).filter(Boolean);
+}
+
 /** Shallow ancestry cannot prove that a known baseline is unreachable. */
 export async function isShallow(cwd) {
   const result = await gitBytes(['rev-parse', '--is-shallow-repository'], cwd, { timeoutMs: 10_000 });

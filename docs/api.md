@@ -1585,13 +1585,15 @@ Git freshness belongs to a specific repository, checkout root, captured HEAD and
 
 A change to a scoped path makes that checkout's view drifted. Checks compare captured commits, ignoring working-tree edits. Missing objects, pending work, exhausted budgets or truncated output produce unknown, never an invented clean result. Fully known but unreachable baselines are drifted in that checkout only.
 
-A post without scoped paths, repository identity or an applicable reader checkout is unknown. Shallow repositories also stay unknown because their available ancestry may be incomplete; the hub never deepens them automatically.
+A post without `paths` has nothing that can drift: its Git view is fresh, with that reason, wherever it is read and whether or not it names a repository. A post with paths but without repository identity or an applicable reader checkout is unknown. Shallow repositories also stay unknown because their available ancestry may be incomplete; the hub never deepens them automatically.
 
 Checks run with a bounded Git budget and cache. Moving HEAD or adding a confirmation invalidates that view. Another checkout's drift never marks the post globally faded. No check fetches, switches branches or writes the repository.
 
 ### Retraction and deletion
 
 `POST /api/board/:id/retract` takes `{ reason }` and returns `{ post, replayed }`. The reason is nonempty, at most 300 characters. The author or owner may retract; repeated retraction is safe. The post leaves default listings and history remains.
+
+Retraction withdraws rather than adds, so it stays available on a closed board: the owner can still clean up a dead run's or tree's posts, including linked ones that deletion refuses.
 
 `DELETE /api/board/:id` is owner-only. It refuses any predecessor or successor link with 409 `post_linked`; use retraction instead. For an unlinked post it transactionally removes the post, repositories, votes, confirmations and cached checks.
 

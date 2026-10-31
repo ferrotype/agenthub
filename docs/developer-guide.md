@@ -101,6 +101,7 @@ server/
     board.mjs            shared learnings, private tasks, ratings and contextual Git freshness
     board-tasks.mjs      atomic typed claims and lifecycle cleanup
     board-freshness.mjs  vote rules, checkout discovery and bounded Git checks
+    board-common.mjs     what the board modules share: the API error shape, open run states, path overlap
     attention.mjs        which alerts a state change resolves
   transport/
     launch.mjs           providers, command lines, sandbox policy, process cleanup

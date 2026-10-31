@@ -1,7 +1,9 @@
-/** Advisory private-board tasks. Ownership follows a durable agent or an exact role binding,
- * never a bearer handle or runtime process. Hub assignments and deliveries are not changed. */
-const ACTIVE_RUN = ['starting', 'running', 'paused'];
-const fail = (status, code, message, extra = {}) => Object.assign(new Error(message), { status, code, body: { code, ...extra } });
+/**
+ * Advisory private-board tasks (docs/api.md: Boards). A claim belongs to a durable owner, an agent or an exact role
+ * binding (run, role, session, bound-at), never to a bearer handle or a process: it survives a resume or a credential
+ * rotation and ends with the agent or the binding. The hub's own tasks, attempts and deliveries are never changed here.
+ */
+import { fail, ACTIVE_RUN } from './board-common.mjs';
 
 export const ownerKey = owner => owner.kind === 'agent'
   ? JSON.stringify(['agent', owner.agentId])
@@ -29,18 +31,16 @@ export function claimOwnerLive(board, owner, sc) {
   return board.db.runSessions(owner.runId).some(b => b.role === owner.role && b.sessionId === owner.sessionId && b.boundAt === owner.boundAt && b.unboundAt == null);
 }
 
-/** Persist recovery of stale holders before a reader sees or a worker claims an open task. */
+/**
+ * Release the claims of holders that are gone (an ended agent, a closed binding, a retracted task) before a reader sees
+ * or a worker claims an open task. Reads first; a write transaction opens only when something is stale, and each release
+ * is conditional on the holder it saw, so a claim that changed meanwhile is left alone.
+ */
 export function cleanup(board, sc) {
   if (sc.scope === 'shared') return 0;
-  return board.db.tx(() => {
-    let released = 0;
-    for (const task of board.db.boardClaimedPosts(sc.scope, sc.scopeId)) {
-      if (task.retractedAt || !claimOwnerLive(board, task.claimOwner, sc) || task.claimedBy !== ownerKey(task.claimOwner)) {
-        released += Number(board.db.releaseBoardClaim(task.id, task.claimedBy));
-      }
-    }
-    return released;
-  });
+  const stale = board.db.boardClaimedPosts(sc.scope, sc.scopeId).filter((task) => task.retractedAt || !claimOwnerLive(board, task.claimOwner, sc) || task.claimedBy !== ownerKey(task.claimOwner));
+  if (!stale.length) return 0;
+  return board.db.tx(() => stale.reduce((released, task) => released + Number(board.db.releaseBoardClaim(task.id, task.claimedBy)), 0));
 }
 
 /** Atomically claim, release, or finish one task. Only release is available without a handle. */

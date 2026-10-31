@@ -390,6 +390,22 @@ export class Db {
       bvOfPost: q('SELECT * FROM board_votes WHERE post_id = ? ORDER BY at, rowid'),
       bcInsert: q('INSERT INTO board_confirmations (post_id, remote, commit_id, confirmer, confirmed_at) VALUES (?, ?, ?, ?, ?)'),
       bcOfRepo: q('SELECT * FROM board_confirmations WHERE post_id = ? AND remote = ? ORDER BY confirmed_at, id'),
+      bcCommits: q('SELECT commit_id, max(confirmed_at) AS at FROM board_confirmations WHERE post_id = ? AND remote = ? GROUP BY commit_id ORDER BY at DESC LIMIT ?'),
+      bvUpsert: q(`INSERT INTO board_votes (post_id, voter, verdict, reason, commit_id, at) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(post_id, voter) DO UPDATE SET verdict = excluded.verdict, reason = excluded.reason, commit_id = excluded.commit_id, at = excluded.at`),
+      bprBump: q('UPDATE board_post_repos SET confirmation_revision = confirmation_revision + 1 WHERE post_id = ? AND remote = ?'),
+      bpExpiry: q('UPDATE board_posts SET expires_at = ? WHERE id = ?'),
+      bpCounts: q('UPDATE board_posts SET helpful = ?, inaccurate = ? WHERE id = ?'),
+      bpDrop: q("UPDATE board_posts SET state = 'dropped', claimed_by = NULL, claim_owner = NULL, claimed_at = NULL WHERE id = ? AND kind = 'task'"),
+      bpDelete: q('DELETE FROM board_posts WHERE id = ?'),
+      brcGet: q('SELECT * FROM board_repo_checks WHERE post_id = ? AND remote = ? AND checkout_root = ? AND head_commit = ? AND confirmation_revision = ?'),
+      brcPut: q(`INSERT OR REPLACE INTO board_repo_checks (post_id, remote, checkout_root, head_commit, confirmation_revision, baseline_commit, baseline_at, freshness, checked_at, drift, reason)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      brcTrim: q('DELETE FROM board_repo_checks WHERE rowid IN (SELECT rowid FROM board_repo_checks ORDER BY checked_at DESC, rowid DESC LIMIT -1 OFFSET ?)'),
+      bprCount: q('SELECT count(*) AS n FROM board_post_repos WHERE post_id = ?'), bprDelete: q('DELETE FROM board_post_repos WHERE post_id = ?'),
+      bvCount: q('SELECT count(*) AS n FROM board_votes WHERE post_id = ?'), bvDelete: q('DELETE FROM board_votes WHERE post_id = ?'),
+      bcCount: q('SELECT count(*) AS n FROM board_confirmations WHERE post_id = ?'), bcDelete: q('DELETE FROM board_confirmations WHERE post_id = ?'),
+      brcCount: q('SELECT count(*) AS n FROM board_repo_checks WHERE post_id = ?'), brcDelete: q('DELETE FROM board_repo_checks WHERE post_id = ?'),
     };
     this.sessionRunsDirty = true; this.sessionRunsCache = new Map();
     this.lastSummaryAt = this.q.sumMaxUpdated.get().t || 0;
@@ -895,6 +911,30 @@ export class Db {
     return bindings.reduce((n, b) => n + this.releaseBoardClaimsOfHolder(JSON.stringify(['role', b.runId, b.role, b.sessionId, b.boundAt])), 0);
   }
   finishBoardClaim(id, key, owner, at) { return Number(this.q.bpDone.run(key, JSON.stringify(owner), at, id, key).changes) > 0; }
+  /** A retracted task is dropped: its claim is cleared and nobody claims it again. */
+  dropBoardTask(id) { return Number(this.q.bpDrop.run(id).changes) > 0; }
+  // ---- ratings and confirmations (server/core/board-freshness.mjs)
+  upsertBoardVote({ postId, voter, verdict, reason = null, commit = null, at }) { this.q.bvUpsert.run(postId, voter, verdict, n(reason), n(commit), at); }
+  setBoardVoteCounts(id, helpful, inaccurate) { this.q.bpCounts.run(helpful, inaccurate, id); }
+  setBoardExpiry(id, expiresAt) { this.q.bpExpiry.run(n(expiresAt), id); }
+  bumpBoardConfirmationRevision(postId, remote) { this.q.bprBump.run(postId, remote); }
+  /** Distinct confirmed commits of one repository of a post, newest confirmation first: the drift baseline candidates. */
+  boardConfirmationCommits(postId, remote, limit) { return this.q.bcCommits.all(postId, remote, limit).map((r) => ({ commit: r.commit_id, at: r.at })); }
+  // ---- the disposable per-checkout freshness cache: one row per (post, remote, checkout root, captured HEAD, confirmation revision)
+  boardCheck({ postId, remote, checkoutRoot, headCommit, confirmationRevision }) { const r = this.q.brcGet.get(postId, remote, checkoutRoot, headCommit, confirmationRevision); return r ? this.toBoardCheck(r) : null; }
+  /** Record a view's result and keep the cache at `keep` rows, oldest checks out first. */
+  saveBoardCheck({ postId, remote, checkoutRoot, headCommit, confirmationRevision }, result, { at = Date.now(), keep = 2000 } = {}) {
+    this.q.brcPut.run(postId, remote, checkoutRoot, headCommit, confirmationRevision, n(result.baselineCommit), n(result.baselineAt), result.state, at, JSON.stringify(result.drift || []), n(result.reason));
+    this.q.brcTrim.run(keep);
+  }
+  toBoardCheck(r) { return { state: r.freshness, reason: r.reason, checkedAt: r.checked_at, baselineCommit: r.baseline_commit, baselineAt: r.baseline_at, drift: parse(r.drift, []) || [] }; }
+  // ---- the owner's delete
+  /** What deleting a post removes, by table. */
+  boardRemovalCounts(id) {
+    return { post: this.q.bpGet.get(String(id)) ? 1 : 0, repos: Number(this.q.bprCount.get(id).n), votes: Number(this.q.bvCount.get(id).n), confirmations: Number(this.q.bcCount.get(id).n), checks: Number(this.q.brcCount.get(id).n) };
+  }
+  /** Remove a post with its repositories, votes, confirmations and cached checks, inside the caller's transaction (dependents first). */
+  deleteBoardPost(id) { for (const s of [this.q.brcDelete, this.q.bcDelete, this.q.bvDelete, this.q.bprDelete, this.q.bpDelete]) s.run(id); }
   /** The post row and its repositories, inside the caller's transaction (the post first: the repositories reference it). */
   insertBoardPost(p, repos = []) {
     this.q.bpInsert.run(p.id, p.createdAt, p.authorKey, n(p.requestId), p.scope, n(p.scopeId), p.kind, p.title, p.body, j(p.tags || []), j(p.paths || []), j(p.evidence || []), n(p.supersedes), p.pinned ? 1 : 0,
@@ -914,10 +954,11 @@ export class Db {
   /**
    * Posts of one scope, newest first by default; `before` / `after` are `seq` values (`after` pages forwards, ascending,
    * for "what is new since"). Default listings hide retracted, faded and expired posts (`includeFaded`) and superseded
-   * ones (`includeSuperseded`). `repoKeys` match a repository's remote, checkout root or main root; `path` matches posts
-   * whose paths contain or are contained by it; `q` is a case-insensitive match on title, body and tags.
+   * ones (`includeSuperseded`). `repoKeys` match a repository's remote, checkout root or main root; `q` is a
+   * case-insensitive match on title, body and tags. Path matching and the reader's freshness need the parsed row and
+   * the Git view, so Board.list applies them to the rows this returns.
    */
-  boardPosts({ scope, scopeId = null, repoKeys = [], workspace = null, path: pathPrefix = null, kind = null, tag = null, state = null, author = null, q: text = null, after = null, before = null, limit = 20, includeFaded = false, includeSuperseded = false, now = Date.now() }) {
+  boardPosts({ scope, scopeId = null, repoKeys = [], workspace = null, kind = null, tag = null, state = null, author = null, q: text = null, after = null, before = null, limit = 20, includeFaded = false, includeSuperseded = false, now = Date.now() }) {
     const lim = Math.max(1, Math.min(50, Number(limit) || 20));
     const like = (s) => String(s).replace(/[\\%_]/g, (c) => `\\${c}`);
     const where = ['p.scope = ?']; const args = [scope];
@@ -926,7 +967,6 @@ export class Db {
     const keys = [...new Set(repoKeys.filter((k) => typeof k === 'string' && k))];
     if (keys.length) { const marks = keys.map(() => '?').join(', '); where.push(`EXISTS (SELECT 1 FROM board_post_repos br WHERE br.post_id = p.id AND (br.remote IN (${marks}) OR br.root IN (${marks}) OR br.main IN (${marks})))`); args.push(...keys, ...keys, ...keys); }
     if (workspace) { where.push('p.workspace = ?'); args.push(workspace); }
-    if (pathPrefix) { where.push("EXISTS (SELECT 1 FROM json_each(p.paths) jp WHERE jp.value = ? OR substr(jp.value, 1, length(?) + 1) = ? || '/' OR substr(?, 1, length(jp.value) + 1) = jp.value || '/')"); args.push(pathPrefix, pathPrefix, pathPrefix, pathPrefix); }
     if (kind) { where.push('p.kind = ?'); args.push(kind); }
     if (tag) { where.push('EXISTS (SELECT 1 FROM json_each(p.tags) jt WHERE jt.value = ?)'); args.push(tag); }
     if (state) { where.push('p.state = ?'); args.push(state); }

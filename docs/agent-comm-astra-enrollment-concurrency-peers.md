@@ -239,33 +239,3 @@ hook context. Mixed-runtime sibling routing is covered by integration fixtures;
 the real sibling pairs each used the same runtime. Shared-worktree edit isolation,
 nested worker spawning, and coordination between unrelated coordinator assignments
 remain outside this implementation.
-
-### Remote Control observation and possible follow-up
-
-`Calc.py teammate probe` appears in Claude Desktop's **agenthub Remote Control**
-group. Its visible prompt matches the October 27 interactive CLI teammate probe
-recorded in the earlier research. Those CLI launches used neither `-p` nor an
-explicit Remote Control flag. This machine currently has
-`remoteControlAtStartup: true` in Claude settings and
-`preferences.ccRemoteControlDefaultEnabled: true` in Desktop configuration.
-Automatic Remote Control is therefore the likely explanation; the historical
-setting value was not independently recovered, and the removed probe transcripts
-prevent an exact local-UUID-to-remote-ID match.
-
-Remote Control lets the GUI operate a session running on the local machine. It
-does not turn that process into a native Desktop-created session. A remote history
-entry can remain after the CLI is gone, explaining the probe's disconnected state.
-See Anthropic's [Remote Control settings](https://code.claude.com/docs/en/remote-control#enable-remote-control-for-all-sessions)
-and [Desktop visibility controls](https://code.claude.com/docs/en/desktop#control-which-sessions-appear-on-your-other-devices).
-
-An optional Claude CLI plus Remote Control launcher could let AgentHub create a
-GUI-accessible session without asking the user to create and submit a native GUI
-chat. This is a follow-up hypothesis, not an implemented or accepted launch path.
-Current workers use `claude -p` with `stream-json` and an optional print-only
-`--max-budget-usd` cap. Remote Control uses an interactive session, so the adapter
-needs different I/O and a replacement or explicit omission for that budget cap.
-Background `--bg` has a supervisor and is incompatible with `-p`. A new adapter
-must establish process ownership, session identity, hooks, cancellation and
-recovery, and avoid competing with Claude's supervisor. See the
-[CLI reference](https://code.claude.com/docs/en/cli-reference)
-and [supervisor lifecycle](https://code.claude.com/docs/en/agent-view#the-supervisor-process).

@@ -1,4 +1,4 @@
-import { LLM } from '../server/llm.mjs';
+import { LLM } from '../server/brain/llm.mjs';
 const llm = await new LLM({ log: console.log }).init();
 console.log('status:', llm.status());
 if (llm.enabled) {

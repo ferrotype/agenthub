@@ -11,9 +11,9 @@
  *  - topic(session)          a stable 2–5 word topic for grouping, from the session's first prompts
  *                            (not from the rolling summary, whose headline changes every turn)
  */
-import { readTranscript } from './transcript.mjs';
-import { ACTIVE_SUMMARY_INTERVAL_MS } from '../ui/lib/constants.js';
-export { ACTIVE_SUMMARY_INTERVAL_MS } from '../ui/lib/constants.js';
+import { readTranscript } from '../transport/transcript.mjs';
+import { ACTIVE_SUMMARY_INTERVAL_MS } from '../../ui/lib/constants.js';
+export { ACTIVE_SUMMARY_INTERVAL_MS } from '../../ui/lib/constants.js';
 
 const TURN_DEBOUNCE_MS = 4000;
 const DIGEST_MIN_INTERVAL_MS = 90_000;

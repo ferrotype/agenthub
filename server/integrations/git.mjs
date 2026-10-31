@@ -377,7 +377,7 @@ export async function workingDiff(cwd, { file = null } = {}) {
     statTruncated: stat.truncated, filesTruncated, untrackedTruncated: others.truncated };
 }
 
-// ---------------------------------------------------------------- review evidence plumbing (server/snapshots.mjs)
+// ---------------------------------------------------------------- review evidence plumbing (server/flows/evidence/snapshots.mjs)
 /**
  * A Git command's output as bytes, bounded at `limit` (`truncated` past it; the command is stopped then). Rejects
  * on a timeout or an exit code outside `okCodes`, with Git's stderr. Nothing here writes to the repository.

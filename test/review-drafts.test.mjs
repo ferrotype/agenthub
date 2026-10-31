@@ -9,8 +9,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { startHub, makeRepo } from './helpers.mjs';
-import { DRAFT_MAX_BYTES } from '../server/review-drafts.mjs';
-import { MIGRATION_SQL, SCHEMA_VERSION } from '../server/db.mjs';
+import { DRAFT_MAX_BYTES } from '../server/flows/evidence/review-drafts.mjs';
+import { MIGRATION_SQL, SCHEMA_VERSION } from '../server/core/db.mjs';
 
 const runOf = (st, id) => st.runs.find((x) => x.id === id);
 const pendingCount = (st, sid) => st.sessions.find((x) => x.id === sid)?.pendingCount || 0;

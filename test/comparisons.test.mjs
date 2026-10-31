@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startHub, makeRepo } from './helpers.mjs';
-import { expandComparison } from '../server/comparisons.mjs';
+import { expandComparison } from '../server/flows/comparisons.mjs';
 
 const base = JSON.parse(fs.readFileSync(new URL('../flows/parallel-research.json', import.meta.url)));
 test('comparison requires a bounded worker list and preserves independent instructions', () => {

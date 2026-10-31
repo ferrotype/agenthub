@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { startHub, makeRepo } from './helpers.mjs';
-import { reviewContext } from '../server/review-context.mjs';
-import { workingDiff } from '../server/git.mjs';
+import { reviewContext } from '../server/flows/evidence/review-context.mjs';
+import { workingDiff } from '../server/integrations/git.mjs';
 
 test('code excerpts and the working-tree diff of the implementer, scoped to its tree', async () => {
   const H = await startHub();

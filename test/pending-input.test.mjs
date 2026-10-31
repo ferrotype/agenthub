@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { startHub } from './helpers.mjs';
-import { FlowEngine } from '../server/flows.mjs';
+import { FlowEngine } from '../server/flows/engine.mjs';
 
 test('queued input drained while a step handover settles still prevents routing the older Stop', async () => {
   let release;

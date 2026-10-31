@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { LLM } from '../server/llm.mjs';
+import { LLM } from '../server/brain/llm.mjs';
 
 test('AI gateway selects Haiku and obtains a fresh helper key for each request', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'agenthub-gateway-'));

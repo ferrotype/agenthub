@@ -253,7 +253,7 @@ test('a reply that arrives while its step prompt is still being delivered (codex
 });
 
 test('codex sandbox: a configured mode that is not allowed is never inherited', async () => {
-  const { normalizeLaunch, providers, launchCommand } = await import('../server/launch.mjs');
+  const { normalizeLaunch, providers, launchCommand } = await import('../server/transport/launch.mjs');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-cfg-'));
   const dir = workdir({});
   fs.mkdirSync(path.join(home, '.codex'));

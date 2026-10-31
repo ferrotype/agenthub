@@ -20,7 +20,7 @@
  *    keeps the newer one, and a restarted hub's states (even "not summarized") replace older ones
  */
 import crypto from 'node:crypto';
-import { selectTask } from '../ui/lib/task.js';
+import { selectTask } from '../../ui/lib/task.js';
 import { SUMMARY_MIN_CHARS } from './summaries.mjs';
 
 const MAX_QUEUE = 50;

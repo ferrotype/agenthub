@@ -6,8 +6,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { Db } from '../server/db.mjs';
-import { Agents, canonical, renderDelivery } from '../server/agents.mjs';
+import { Db } from '../server/core/db.mjs';
+import { Agents, canonical, renderDelivery } from '../server/core/delegation.mjs';
 import { startHub } from './helpers.mjs';
 
 function fixture(t, { runtime = 'codex', role = 'coordinator', pid = null, pending = true, ended = false } = {}) {

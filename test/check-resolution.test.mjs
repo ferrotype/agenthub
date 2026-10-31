@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { startHub, makeRepo } from './helpers.mjs';
-import { emptyCheckState, applyChecks, waiveCheck, openFailures, checkKey } from '../server/checks.mjs';
+import { emptyCheckState, applyChecks, waiveCheck, openFailures, checkKey } from '../server/flows/checks.mjs';
 import { runOf, pending, openOf, checkAlerts, flow, SHELL, setup, answer, checksDone } from './check-helpers.mjs';
 
 test('check state (unit): identity, skip, supersede, exact-attempt waiver, stale late attempts', () => {
@@ -274,7 +274,7 @@ test('restart: the state persists; a legacy run (no state, old alert key, finish
 });
 
 test('legacy inference uses historical roles and launch folders only; what it cannot recover stays unverified', async () => {
-  const { FlowEngine } = await import('../server/flows.mjs');
+  const { FlowEngine } = await import('../server/flows/engine.mjs');
   const os = await import('node:os');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-legacy-'));
   const A = path.join(tmp, 'a'), B = path.join(tmp, 'b'); fs.mkdirSync(A); fs.mkdirSync(B);

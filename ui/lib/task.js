@@ -1,6 +1,6 @@
 /**
  * What a run is about, and short labels for its parameters. Pure functions shared by the UI and the
- * hub (server/task-summaries.mjs imports this file), so both pick the same task field.
+ * hub (server/brain/task-summaries.mjs imports this file), so both pick the same task field.
  */
 
 /** Parameter keys that hold a run's task, in order of preference. No other key is ever a task. */
@@ -46,7 +46,7 @@ export function paramLabel(key, spec) {
 }
 
 // ------------------------------------------------------------------ run titles
-/** Longest run title, in Unicode code points (server/run-titles.mjs enforces the same limit). */
+/** Longest run title, in Unicode code points (server/brain/run-titles.mjs enforces the same limit). */
 export const TITLE_MAX = 120;
 
 /**

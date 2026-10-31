@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FlowEngine } from '../server/flows.mjs';
-import { openFailures, applyChecks, checkKey } from '../server/checks.mjs';
+import { FlowEngine } from '../server/flows/engine.mjs';
+import { openFailures, applyChecks, checkKey } from '../server/flows/checks.mjs';
 import { retrySummary } from '../ui/lib/retry.js';
 import { flow } from './check-helpers.mjs';
 

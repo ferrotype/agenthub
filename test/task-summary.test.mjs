@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { startHub, sleep } from './helpers.mjs';
-import { TaskSummaries } from '../server/task-summaries.mjs';
+import { TaskSummaries } from '../server/brain/task-summaries.mjs';
 import { selectTask, paramLabel } from '../ui/lib/task.js';
 
 const TASK = 'Add an audit log for admin actions.\n\n## Scope\n\n- Record who, what and when for every admin endpoint.\n- Keep entries for 400 days.\n\n```sql\nCREATE TABLE audit (id bigserial primary key, actor text, action text, at timestamptz);\n```\n\n' + 'Entries are append-only and never edited. '.repeat(6);

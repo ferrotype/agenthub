@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { startHub, sleep } from './helpers.mjs';
-import { RunTitles, cleanTitle, initialTitle } from '../server/run-titles.mjs';
+import { RunTitles, cleanTitle, initialTitle } from '../server/brain/run-titles.mjs';
 import { normalizeTitle, fallbackTitle, clipWords, TITLE_MAX } from '../ui/lib/task.js';
 
 const TASK = 'Add an audit log for admin actions.\n\n## Scope\n\n- Record who, what and when for every admin endpoint.\n- Keep entries for 400 days.';

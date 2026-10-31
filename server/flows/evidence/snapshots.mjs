@@ -8,7 +8,7 @@
  *
  * A snapshot is taken when a step that reviews a workspace is entered (`step.evidence.role`), before the reviewer
  * is prompted: every file that differs from the base — committed since, staged, unstaged, untracked — with its
- * content before and after (content-addressed blobs, server/blobs.mjs), its patch, and what was left out and why
+ * content before and after (content-addressed blobs, server/flows/evidence/blobs.mjs), its patch, and what was left out and why
  * (credentials and runtime files by default, oversized, binary, symlinks, anything beyond the limits). The
  * working tree is read, never changed (no stash, no index update, no commit); a listing taken before and after
  * the content must agree, else the capture is retried and finally reported as failed. Once stored, a snapshot is
@@ -16,7 +16,7 @@
  *
  * When the review completes, the workspace is listed again against the same base and compared with the snapshot:
  * a difference that is still present ("Files changed during review") or a workspace that cannot be read ("Could
- * not check for file changes") holds the run for the owner (server/flows.mjs: evidence gate).
+ * not check for file changes") holds the run for the owner (server/flows/engine.mjs: evidence gate).
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,7 +24,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { constants } from 'node:fs';
 import { BlobStore, sha256 } from './blobs.mjs';
-import { canonicalPath, repoIdentity, headOf, resolveCommit, emptyTreeOf, changesSince, workspaceStatus, treeEntries, blobAt, filePatch, untrackedPatch } from './git.mjs';
+import { canonicalPath, repoIdentity, headOf, resolveCommit, emptyTreeOf, changesSince, workspaceStatus, treeEntries, blobAt, filePatch, untrackedPatch } from '../../integrations/git.mjs';
 
 const envNum = (k, d) => { const v = Number(process.env[`AGENTHUB_${k}`]); return Number.isFinite(v) && v > 0 ? v : d; };
 export const LIMITS = {

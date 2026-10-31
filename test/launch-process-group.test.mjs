@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { alive, killGroup } from '../server/launch.mjs';
+import { alive, killGroup } from '../server/transport/launch.mjs';
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(predicate, timeout = 5000) {

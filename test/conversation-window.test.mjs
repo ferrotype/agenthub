@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Db } from '../server/db.mjs';
+import { Db } from '../server/core/db.mjs';
 
 test('restart restores prompts and replies alongside recent tools without changing archive pagination', () => {
   const db = new Db(':memory:');

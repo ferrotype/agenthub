@@ -10,9 +10,9 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startHub, sleep, makeRepo } from './helpers.mjs';
-import { Db } from '../server/db.mjs';
-import { observedModel } from '../server/models.mjs';
-import { MessageSummaries } from '../server/summaries.mjs';
+import { Db } from '../server/core/db.mjs';
+import { observedModel } from '../server/transport/models.mjs';
+import { MessageSummaries } from '../server/brain/summaries.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-uxbin-'));

@@ -1,4 +1,4 @@
-import { LLM } from '../server/llm.mjs';
+import { LLM } from '../server/brain/llm.mjs';
 for (const m of ['openai-codex/gpt-5.6-luna', 'openai-codex/gpt-5.3-codex-spark', 'openai-codex/gpt-5.6-terra', 'openai-codex/gpt-5.4', 'openai-codex/gpt-5.5']) {
   const llm = await new LLM({ modelSpec: m }).init();
   if (!llm.enabled) { console.log(m, '→ disabled:', llm.reason); continue; }

@@ -8,7 +8,7 @@
     "agenthub": "./cli/agenthub.mjs"
   },
   "scripts": {
-    "start": "node --env-file-if-exists=.env server/hub.mjs",
+    "start": "node --env-file-if-exists=.env server/core/hub.mjs",
     "install-hooks": "node install.mjs",
     "test": "node --test test/*.test.mjs",
     "test:ui": "node --test test/ui.test.mjs test/run-layout.test.mjs",

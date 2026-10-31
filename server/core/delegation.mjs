@@ -5,7 +5,7 @@
  * recovery:
  *
  *  - Four records, each with its own id: agent, task, attempt (one process the hub started, or the external process of
- *    a hand-started coordinator) and delivery. The MCP credential is bound to the attempt (server/mcp.mjs): a tool call
+ *    a hand-started coordinator) and delivery. The MCP credential is bound to the attempt (server/core/identity.mjs): a tool call
  *    from a superseded attempt and a hook whose launch id names one are refused.
  *  - A delivery is `accepted` when recorded, `injected` when a transport of the hub's delivery ladder hands its text
  *    over (or the recipient reads it with agenthub_agent_receive), and `consumed` only by the recipient's
@@ -23,9 +23,9 @@
  */
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { normalizeLaunch, launchCommand, startProcess, alive, commandOf, killGroup, newLaunchId, newUuid, logTail } from './launch.mjs';
-import { codexSetThreadName } from './adapters.mjs';
-import { fail, agentEnrollmentText } from './mcp.mjs';
+import { normalizeLaunch, launchCommand, startProcess, alive, commandOf, killGroup, newLaunchId, newUuid, logTail } from '../transport/launch.mjs';
+import { codexSetThreadName } from '../transport/adapters.mjs';
+import { fail, agentEnrollmentText } from './identity.mjs';
 
 export const RUNTIMES = ['claude', 'codex'];
 export const TEXT_MAX_CHARS = 100_000; // a message, a task prompt or a result; larger payloads reach the agent as an archive reference anyway

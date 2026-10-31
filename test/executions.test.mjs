@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { startHub, sleep } from './helpers.mjs';
-import { canonical, sha256, summaryOf, legacyRevisionId, ARTIFACT_MAX_BYTES } from '../server/artifacts.mjs';
+import { canonical, sha256, summaryOf, legacyRevisionId, ARTIFACT_MAX_BYTES } from '../server/flows/artifacts.mjs';
 
 const block = (o, prose = 'Here it is.') => `${prose}\n\`\`\`json\n${JSON.stringify(o, null, 1)}\n\`\`\``;
 const plan = (title, n = 2) => ({ schema: 'plan.v1', title, goal: 'Make the thing work end to end.', assumptions: ['tests exist'], steps: Array.from({ length: n }, (_, i) => ({ id: `s${i + 1}`, title: `Step ${i + 1} ${title}`, files: [{ path: `src/f${i + 1}.js`, change: 'edit it' }], details: 'do the thing', verify: 'npm test', dependsOn: i ? [`s${i}`] : [] })), verification: ['npm test'], risks: [{ risk: 'none', mitigation: 'n/a' }], openQuestions: [] });

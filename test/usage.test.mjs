@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { Db, MIGRATION_SQL, SCHEMA_VERSION } from '../server/db.mjs';
-import { Usage, usageEvent, estimateCost } from '../server/usage.mjs';
+import { Db, MIGRATION_SQL, SCHEMA_VERSION } from '../server/core/db.mjs';
+import { Usage, usageEvent, estimateCost } from '../server/core/usage.mjs';
 
 const tokenLine = (timestamp, input, cached, output, reasoning = 0) => ({ timestamp, type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: input, cached_input_tokens: cached, output_tokens: output, reasoning_output_tokens: reasoning } } } });
 const claudeLine = (id, timestamp, output) => ({ type:'assistant', timestamp, message:{ id, model:'test-model', usage:{ input_tokens:20,cache_read_input_tokens:50,cache_creation_input_tokens:10,output_tokens:output } } });

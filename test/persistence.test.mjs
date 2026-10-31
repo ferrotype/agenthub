@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { SCHEMA_VERSION } from '../server/db.mjs';
+import { SCHEMA_VERSION } from '../server/core/db.mjs';
 import { startHub, sleep } from './helpers.mjs';
 
 const tmpHome = (tag) => fs.mkdtempSync(path.join(os.tmpdir(), `agenthub-${tag}-`));
@@ -216,7 +216,7 @@ test('run transcript cache: cursor, dedup, final output that the Stop hook beat 
 // ---------------------------------------------------------------- failure injection and repair
 
 test('Db.persist: a rolled-back flush leaves nothing marked as written; the retry writes the rows', async () => {
-  const { Db } = await import('../server/db.mjs');
+  const { Db } = await import('../server/core/db.mjs');
   const file = path.join(tmpHome('rollback'), 'state.db');
   const db = new Db(file);
   try {
@@ -292,8 +292,8 @@ test('archive writes that fail are queued and retried, not dropped; the failure 
 });
 
 test('transcript cache keeps oversized entries whole, steps over lines too large to cache, and never stalls', async () => {
-  const { Db } = await import('../server/db.mjs');
-  const { ingestTranscript } = await import('../server/transcript.mjs');
+  const { Db } = await import('../server/core/db.mjs');
+  const { ingestTranscript } = await import('../server/transport/transcript.mjs');
   const dir = tmpHome('bigtr');
   const db = new Db(path.join(dir, 'state.db'));
   const file = path.join(dir, 't.jsonl');
@@ -329,8 +329,8 @@ test('transcript cache keeps oversized entries whole, steps over lines too large
 });
 
 test('transcript entries go to the run/role whose binding interval holds them; Stop copies match per run and turn', async () => {
-  const { Db } = await import('../server/db.mjs');
-  const { ingestTranscript, recordStopEntry } = await import('../server/transcript.mjs');
+  const { Db } = await import('../server/core/db.mjs');
+  const { ingestTranscript, recordStopEntry } = await import('../server/transport/transcript.mjs');
   const dir = tmpHome('attr');
   const db = new Db(path.join(dir, 'state.db'));
   const file = path.join(dir, 't.jsonl');
@@ -377,8 +377,8 @@ test('transcript entries go to the run/role whose binding interval holds them; S
 });
 
 test('codex transcript: the response_item/event_msg twin of a message is collapsed, identical tool results of different calls are not', async () => {
-  const { Db } = await import('../server/db.mjs');
-  const { ingestTranscript, readTranscript } = await import('../server/transcript.mjs');
+  const { Db } = await import('../server/core/db.mjs');
+  const { ingestTranscript, readTranscript } = await import('../server/transport/transcript.mjs');
   const dir = tmpHome('codextwin');
   const db = new Db(path.join(dir, 'state.db'));
   const file = path.join(dir, 'rollout.jsonl');

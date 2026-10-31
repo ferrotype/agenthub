@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { codexSetThreadName } from '../server/adapters.mjs';
-import { startProcess, alive } from '../server/launch.mjs';
+import { codexSetThreadName } from '../server/transport/adapters.mjs';
+import { startProcess, alive } from '../server/transport/launch.mjs';
 
 async function until(predicate, timeoutMs = 3000) {
   const end = Date.now() + timeoutMs;

@@ -12,16 +12,16 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { detectTestCommand, planWorkspace, createPlannedWorktrees, inspectTreeSync, retainedTrees, canonicalPath } from './git.mjs';
-import { normalizeLaunch, launchCommand, readyPrompt, startProcess, newLaunchId, newUuid, killGroup, alive, commandOf, logTail, desktopLink, launchToken } from './launch.mjs';
+import { detectTestCommand, planWorkspace, createPlannedWorktrees, inspectTreeSync, retainedTrees, canonicalPath } from '../integrations/git.mjs';
+import { normalizeLaunch, launchCommand, readyPrompt, startProcess, newLaunchId, newUuid, killGroup, alive, commandOf, logTail, desktopLink, launchToken } from '../transport/launch.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const BUILTIN_DIR = path.join(__dirname, '..', 'flows');
+const BUILTIN_DIR = path.join(__dirname, '..', '..', 'flows');
 import { loadSchemas, loadBlueprints, validate as validateArtifact, extractJson, consistency, renderArtifact } from './schema.mjs';
 import { emptyCheckState, checkKey, applyChecks, waiveCheck, openFailures, effectOf } from './checks.mjs';
-import { initialTitle } from './run-titles.mjs';
+import { initialTitle } from '../brain/run-titles.mjs';
 import { summaryOf } from './artifacts.mjs';
-import { enrollmentText } from './mcp.mjs';
+import { enrollmentText } from '../core/identity.mjs';
 import { Comparisons, expandComparison } from './comparisons.mjs';
 
 const CHECK_TYPES = ['shell', 'regex', 'llm', 'git-clean', 'schema'];
@@ -245,7 +245,7 @@ export class FlowEngine {
     return !!(run && run.hold && run.status === 'running' && run.expecting && !run.expecting.listen.includes(sessionId));
   }
 
-  /** A run as clients see it: no flow snapshot; the task summary and the title as their current state (server/task-summaries.mjs, server/run-titles.mjs). */
+  /** A run as clients see it: no flow snapshot; the task summary and the title as their current state (server/brain/task-summaries.mjs, server/brain/run-titles.mjs). */
   publicRun(run) {
     this.checkState(run);
     const { flow, taskSummary, title, ...rest } = run;
@@ -328,7 +328,7 @@ export class FlowEngine {
       launch: freshRoles.length ? {} : null,
       workspace: ws ? { mode: ws.mode, root: ws.root, repoName: ws.repoName, base: ws.base, baseCommit: ws.baseCommit, branch: ws.branch, trees: ws.trees.map((t) => ({ roles: t.roles, branch: t.branch, path: t.path, state: 'planned' })) } : null,
     };
-    run.title = initialTitle(run, flow.name); // a deterministic title from the first write; the hub's LLM may replace it (server/run-titles.mjs)
+    run.title = initialTitle(run, flow.name); // a deterministic title from the first write; the hub's LLM may replace it (server/brain/run-titles.mjs)
     for (const role of freshRoles) {
       const L = fresh[role];
       const sessionUuid = L.agent === 'claude' && !L.assisted ? newUuid() : null;
@@ -599,7 +599,7 @@ export class FlowEngine {
 
   /**
    * A validated artifact from this turn's message: stored as an immutable revision (the archived message is its
-   * provenance; server/artifacts.mjs) and recorded on the run. Without a database the run keeps the value alone.
+   * provenance; server/flows/artifacts.mjs) and recorded on the run. Without a database the run keeps the value alone.
    */
   storeArtifact(run, step, session, kind, value, { executionId = null, messageId = null, execution = null } = {}) {
     let rev = null;
@@ -695,7 +695,7 @@ export class FlowEngine {
       this.hub.alert({ level: run.outcome === 'failed' ? 'warn' : 'info', runId: run.id, title: `Run ${run.id} (${run.flow.name}) ${run.outcome}`, detail: (extra.message || '').slice(0, 300), key: `run-end:${run.id}` });
       return this.finish(run);
     }
-    // An MCP run releases a role's instruction only once that role verified its connection (server/mcp.mjs: probe).
+    // An MCP run releases a role's instruction only once that role verified its connection (server/core/identity.mjs: probe).
     if (run.transport === 'mcp' && !run.capabilities?.[role]?.verifiedAt) { this.holdForConnect(run, step, role, sid, extra); this.touch(run); return run; }
     await this.deliverStep(run, step, role, sid, ctx, extra);
     this.touch(run);
@@ -1571,7 +1571,7 @@ export class FlowEngine {
     this.touch(run); return run;
   }
 
-  /** The run's current check status (server/checks.mjs), inferred once from the history for runs recorded before it existed. */
+  /** The run's current check status (server/flows/checks.mjs), inferred once from the history for runs recorded before it existed. */
   checkState(run) {
     if (run.checkState && typeof run.checkState === 'object' && run.checkState.items) return run.checkState;
     const state = emptyCheckState();

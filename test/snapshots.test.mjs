@@ -12,9 +12,9 @@ import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { startHub, makeRepo, sleep } from './helpers.mjs';
-import { globToRegExp, patchLines, excerpt, DEFAULT_EXCLUDES } from '../server/snapshots.mjs';
-import { BlobStore, sha256 } from '../server/blobs.mjs';
-import { parseStatusZ, parseNameStatusZ } from '../server/git.mjs';
+import { globToRegExp, patchLines, excerpt, DEFAULT_EXCLUDES } from '../server/flows/evidence/snapshots.mjs';
+import { BlobStore, sha256 } from '../server/flows/evidence/blobs.mjs';
+import { parseStatusZ, parseNameStatusZ } from '../server/integrations/git.mjs';
 import { HubClient, callTool, TOOLS } from '../mcp/agenthub-mcp.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -266,7 +266,7 @@ test('limits: oversized files and files past the count are left out visibly and 
     await H.until((st) => runOf(st, run.id)?.status === 'done'); assert.equal((await H.api(`/api/runs/${run.id}`)).body.outcome, 'done');
   } finally { await H.stop(); rmrf(H.tmp); }
   // changed during capture: the service's own passes disagree (a writer keeps modifying files); nothing is published as evidence
-  const { Snapshots } = await import('../server/snapshots.mjs');
+  const { Snapshots } = await import('../server/flows/evidence/snapshots.mjs');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-snap-race-'));
   try {
     const repo = makeRepo(path.join(dir, 'race')); write(repo, 'f.txt', 'v0\n');

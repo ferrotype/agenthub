@@ -156,7 +156,7 @@ test('burst: 300 concurrent hook events keep state consistent', async () => {
 });
 
 test('inlineHooks: every lifecycle event, quoted paths, async where expected', async () => {
-  const { inlineHooks } = await import('../server/adapters.mjs');
+  const { inlineHooks } = await import('../server/transport/adapters.mjs');
   const cx = inlineHooks('codex', '/some dir/hook-client.mjs');
   assert.deepEqual(Object.keys(cx).sort(), ['Interrupt', 'PostToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
   assert.match(cx.Stop[0].hooks[0].command, /"\/some dir\/hook-client.mjs" codex$/);

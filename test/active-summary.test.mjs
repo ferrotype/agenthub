@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Brain, ACTIVE_SUMMARY_INTERVAL_MS as INTERVAL } from '../server/brain.mjs';
+import { Brain, ACTIVE_SUMMARY_INTERVAL_MS as INTERVAL } from '../server/brain/brain.mjs';
 import { agentNotification, summaryIsStale, messagePresentation } from '../ui/lib/message.js';
 
 function fixture() {

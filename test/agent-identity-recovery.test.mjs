@@ -6,9 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { Db, MIGRATION_SQL, SCHEMA_VERSION } from '../server/db.mjs';
-import { Agents, renderDelivery } from '../server/agents.mjs';
-import { Identity } from '../server/mcp.mjs';
+import { Db, MIGRATION_SQL, SCHEMA_VERSION } from '../server/core/db.mjs';
+import { Agents, renderDelivery } from '../server/core/delegation.mjs';
+import { Identity } from '../server/core/identity.mjs';
 
 function fixture(t, coordinatorKind = 'launch') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-identity-recovery-'));

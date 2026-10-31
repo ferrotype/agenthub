@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Db } from '../server/db.mjs';
-import { Agents, renderDelivery } from '../server/agents.mjs';
+import { Db } from '../server/core/db.mjs';
+import { Agents, renderDelivery } from '../server/core/delegation.mjs';
 import { startHub } from './helpers.mjs';
 
 function fixture(t) {

@@ -150,7 +150,7 @@ function unreachable() {
   return html`<div class="view-pad"><div class="fatal">
     <p class="fatal-title">${auth ? (token ? 'The hub rejected this token.' : 'This hub needs a token.') : `Can't reach the hub at ${location.host}.`}</p>
     <p class="fatal-body">${auth ? html`The hub was started with <code class="mono">AGENT_HUB_TOKEN</code>. Open this page as <code class="mono">${location.origin}/?token=…</code> with that value.` : st.loadError}</p>
-    ${auth ? '' : html`<p class="fatal-body">Start it with <code class="mono">node server/hub.mjs</code>. This page keeps retrying on its own.</p>`}
+    ${auth ? '' : html`<p class="fatal-body">Start it with <code class="mono">node server/core/hub.mjs</code>. This page keeps retrying on its own.</p>`}
     <button type="button" class="btn btn-primary" data-act="retry">${icon('refresh')}<span>Try again</span></button>
   </div></div>`;
 }

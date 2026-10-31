@@ -2,7 +2,7 @@
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
-import { workingDiff, workingTreeInfo, canonicalPath } from './git.mjs';
+import { workingDiff, workingTreeInfo, canonicalPath } from '../../integrations/git.mjs';
 
 const fail = (status, code, error) => Object.assign(new Error(error), { status, code });
 export async function reviewContext(hub, run, kind, query) {

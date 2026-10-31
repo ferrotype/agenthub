@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Db } from '../server/db.mjs';
-import { Agents, renderDelivery } from '../server/agents.mjs';
-import { Identity } from '../server/mcp.mjs';
+import { Db } from '../server/core/db.mjs';
+import { Agents, renderDelivery } from '../server/core/delegation.mjs';
+import { Identity } from '../server/core/identity.mjs';
 
 function fixture(t, runtime = 'claude') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-recovery-stress-'));

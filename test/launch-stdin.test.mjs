@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launchCommand, startProcess } from '../server/launch.mjs';
+import { launchCommand, startProcess } from '../server/transport/launch.mjs';
 
 const fake = fileURLToPath(new URL('./fake-agent.mjs', import.meta.url));
 

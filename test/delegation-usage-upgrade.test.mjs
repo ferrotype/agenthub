@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { Db, MIGRATION_SQL, SCHEMA_VERSION } from '../server/db.mjs';
+import { Db, MIGRATION_SQL, SCHEMA_VERSION } from '../server/core/db.mjs';
 
 // Keep the already-published migration independent of the current migration array.
 const USAGE_V9 = `CREATE TABLE usage_events (

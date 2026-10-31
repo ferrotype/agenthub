@@ -15,7 +15,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { startHub, sleep } from './helpers.mjs';
-import { MIGRATION_SQL, SCHEMA_VERSION } from '../server/db.mjs';
+import { MIGRATION_SQL, SCHEMA_VERSION } from '../server/core/db.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-agentbin-'));

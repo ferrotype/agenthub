@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { Db } from '../server/db.mjs';
-import { Agents, canonical, renderDelivery } from '../server/agents.mjs';
+import { Db } from '../server/core/db.mjs';
+import { Agents, canonical, renderDelivery } from '../server/core/delegation.mjs';
 import { startHub } from './helpers.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-review-hook-recovery-'));

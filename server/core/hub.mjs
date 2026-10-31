@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 import { Usage } from './usage.mjs';
-import { expandComparison } from './comparisons.mjs';
+import { expandComparison } from '../flows/comparisons.mjs';
 /**
  * agenthub — local coordination server for Claude Code and Codex CLI sessions (v2).
  *
- *   node server/hub.mjs            # http://127.0.0.1:4777   (docs/api.md is the contract)
+ *   node server/core/hub.mjs            # http://127.0.0.1:4777   (docs/api.md is the contract)
  *
  * Inputs:  hook events from both tools (hooks/hook-client.mjs), Claude Code's live-session
  *          registry (~/.claude/sessions), Codex thread names, git (worktrees, status, PRs).
  * Outputs: messages delivered into sessions (held Stop hook → mailbox → codex queue → outbox),
- *          flow runs (server/flows.mjs), LLM summaries/digest/alerts (server/brain.mjs), SSE + UI.
+ *          flow runs (server/flows/engine.mjs), LLM summaries/digest/alerts (server/brain/brain.mjs), SSE + UI.
  */
 import http from 'node:http';
 import fs from 'node:fs';
@@ -20,26 +20,26 @@ import { fileURLToPath } from 'node:url';
 import { Db } from './db.mjs';
 import { attentionResolutions, stallActivity } from './attention.mjs';
 import { deliveryText } from './delivery.mjs';
-import { FlowEngine, SCHEMAS } from './flows.mjs';
-import { Artifacts } from './artifacts.mjs';
-import { RoleIdentity, PROTOCOL as MCP_PROTOCOL, OPERATIONS as MCP_OPERATIONS, fail as apiFail } from './mcp.mjs';
-import { Agents } from './agents.mjs';
-import { Snapshots } from './snapshots.mjs';
-import { ReviewDrafts } from './review-drafts.mjs';
-import { Brain } from './brain.mjs';
-import { LLM } from './llm.mjs';
-import { MessageSummaries } from './summaries.mjs';
-import { TaskSummaries } from './task-summaries.mjs';
-import { RunTitles } from './run-titles.mjs';
-import { observedModel, modelCatalog } from './models.mjs';
-import { readTranscript, ingestTranscript, recordStopEntry } from './transcript.mjs';
-import { providers as launchProviders, which } from './launch.mjs';
-import { gitInfo, readClaudeRegistry, readCodexIndex, codexQueue, spawnSession, claudeTrusts, readCodexThreads, readRolloutMeta } from './adapters.mjs';
-import { reviewContext } from './review-context.mjs';
-import { repoInfo, createWorktree, removeWorktree, repoRootOf, mainRootOf } from './git.mjs';
+import { FlowEngine, SCHEMAS } from '../flows/engine.mjs';
+import { Artifacts } from '../flows/artifacts.mjs';
+import { RoleIdentity, PROTOCOL as MCP_PROTOCOL, OPERATIONS as MCP_OPERATIONS, fail as apiFail } from './identity.mjs';
+import { Agents } from './delegation.mjs';
+import { Snapshots } from '../flows/evidence/snapshots.mjs';
+import { ReviewDrafts } from '../flows/evidence/review-drafts.mjs';
+import { Brain } from '../brain/brain.mjs';
+import { LLM } from '../brain/llm.mjs';
+import { MessageSummaries } from '../brain/summaries.mjs';
+import { TaskSummaries } from '../brain/task-summaries.mjs';
+import { RunTitles } from '../brain/run-titles.mjs';
+import { observedModel, modelCatalog } from '../transport/models.mjs';
+import { readTranscript, ingestTranscript, recordStopEntry } from '../transport/transcript.mjs';
+import { providers as launchProviders, which } from '../transport/launch.mjs';
+import { gitInfo, readClaudeRegistry, readCodexIndex, codexQueue, spawnSession, claudeTrusts, readCodexThreads, readRolloutMeta } from '../transport/adapters.mjs';
+import { reviewContext } from '../flows/evidence/review-context.mjs';
+import { repoInfo, createWorktree, removeWorktree, repoRootOf, mainRootOf } from '../integrations/git.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(__dirname, '..');
+const ROOT = path.resolve(__dirname, '..', '..');
 // Settings: AGENTHUB_<NAME> (the old AGENT_HUB_<NAME> spelling is still honoured).
 const env = (name, fallback) => process.env[`AGENTHUB_${name}`] ?? process.env[`AGENT_HUB_${name}`] ?? fallback;
 const HOST = env('HOST', '127.0.0.1');
@@ -129,7 +129,7 @@ class Hub {
     this.messageUpdates = new Map(); // message id -> { transport, deliveredAt, eval } not yet written to the archive
     this.archiveQueue = [];          // archive rows not written yet (a write failed): retried in order, never capped or dropped
     this.captureErrors = new Map();  // sessionId -> last transcript capture error (logged once)
-    // SQLite is the primary store; a v1 state.json is imported once and kept as a backup (server/db.mjs).
+    // SQLite is the primary store; a v1 state.json is imported once and kept as a backup (server/core/db.mjs).
     this.db = new Db(path.join(HOME, 'state.db'));
     const imported = this.db.importStateJson(path.join(HOME, 'state.json'));
     const d = this.db.load({ messageWindow: MAX_MESSAGES, clipText: (t) => clip(t) });
@@ -155,16 +155,16 @@ class Hub {
     this.summaries = new MessageSummaries(this, this.llm);
     this.taskSummaries = new TaskSummaries(this, this.llm);
     this.runTitles = new RunTitles(this, this.llm);
-    this.artifacts = new Artifacts(this, SCHEMAS); // immutable plan / review / design revisions (server/artifacts.mjs)
-    this.mcp = new RoleIdentity(this, { home: HOME, enrollTtlMs: Number(env('ENROLL_SECONDS', 900)) * 1000 }); // MCP role identity: credential, enrollment, handles, probes (server/mcp.mjs)
-    this.snapshots = new Snapshots(this, { home: HOME }); // review evidence: workspace baselines, immutable snapshots and their blobs (server/snapshots.mjs)
-    this.reviewDrafts = new ReviewDrafts(this); // the owner's working copy at a review pause, kept across reloads and tabs (server/review-drafts.mjs)
+    this.artifacts = new Artifacts(this, SCHEMAS); // immutable plan / review / design revisions (server/flows/artifacts.mjs)
+    this.mcp = new RoleIdentity(this, { home: HOME, enrollTtlMs: Number(env('ENROLL_SECONDS', 900)) * 1000 }); // MCP role identity: credential, enrollment, handles, probes (server/core/identity.mjs)
+    this.snapshots = new Snapshots(this, { home: HOME }); // review evidence: workspace baselines, immutable snapshots and their blobs (server/flows/evidence/snapshots.mjs)
+    this.reviewDrafts = new ReviewDrafts(this); // the owner's working copy at a review pause, kept across reloads and tabs (server/flows/evidence/review-drafts.mjs)
     this.flows = new FlowEngine(this, this.brain, {
       userDir: path.join(HOME, 'flows'),
       // Launched sessions use this checkout's hook client: it forwards AGENTHUB_LAUNCH_ID, an older installed copy may not.
       launch: { hookClient: path.join(ROOT, 'hooks', 'hook-client.mjs'), hubUrl: `http://${HOST}:${PORT}`, logDir: path.join(HOME, 'spawned'), timeoutMs: LAUNCH_TIMEOUT_MS, assistedTimeoutMs: ASSISTED_LAUNCH_TIMEOUT_MS, home: os.homedir() },
     });
-    // Cross-runtime delegation (server/agents.mjs): agents, tasks, attempts, deliveries; the same launcher and hook client as flow roles.
+    // Cross-runtime delegation (server/core/delegation.mjs): agents, tasks, attempts, deliveries; the same launcher and hook client as flow roles.
     this.agents = new Agents(this, { launch: { hookClient: path.join(ROOT, 'hooks', 'hook-client.mjs'), hubUrl: `http://${HOST}:${PORT}`, logDir: path.join(HOME, 'spawned'), home: os.homedir() }, launchTimeoutMs: LAUNCH_TIMEOUT_MS, resumeAttempts: AGENT_RESUME_ATTEMPTS, resumeBackoffMs: AGENT_RESUME_BACKOFF_MS });
     let repairedEnds = 0;
     for (const s of Object.values(this.sessions)) {

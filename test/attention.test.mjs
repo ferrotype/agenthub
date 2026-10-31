@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { attentionResolutions, stallActivity } from '../server/attention.mjs';
-import { Brain } from '../server/brain.mjs';
+import { attentionResolutions, stallActivity } from '../server/core/attention.mjs';
+import { Brain } from '../server/brain/brain.mjs';
 
 const alert = (id, key, extra = {}) => ({ id, key, ts: 100, acked: false, sessionId: 's', runId: 'r', ...extra });
 const session = (extra = {}) => ({ id: 's', agent: 'claude', status: 'working', lastEventAt: 110, ...extra });

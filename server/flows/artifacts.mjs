@@ -3,9 +3,9 @@
  * validated, addressed by an id that never changes meaning. A revision is immutable: an owner amendment or a
  * resent plan is a new revision with `parentId` pointing at the one it replaces, so the original and every
  * decision about it stay readable. Nothing here routes a run: publishing is a write, completing a step is the
- * flow engine's business (server/flows.mjs, step executions).
+ * flow engine's business (server/flows/engine.mjs, step executions).
  *
- * Validation is the schema check's (server/schema.mjs: schema + cross-field rules); content is canonical JSON
+ * Validation is the schema check's (server/flows/schema.mjs: schema + cross-field rules); content is canonical JSON
  * (sorted keys), hashed with SHA-256; a canonical document over ARTIFACT_MAX_BYTES is refused whole, never clipped.
  */
 import crypto from 'node:crypto';

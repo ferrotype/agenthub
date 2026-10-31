@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startHub } from './helpers.mjs';
-import { loadSchemas, validate, consistency, extractJson, renderArtifact } from '../server/schema.mjs';
+import { loadSchemas, validate, consistency, extractJson, renderArtifact } from '../server/flows/schema.mjs';
 
 const S = loadSchemas();
 const block = (o, prose = 'Here it is.') => `${prose}\n\`\`\`json\n${JSON.stringify(o, null, 1)}\n\`\`\``;

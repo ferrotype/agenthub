@@ -18,13 +18,13 @@
  *    title still has the rev and input it was queued for and the source is not manual, so a rename
  *    during a generation is never overwritten, and later summaries, retries and restarts never
  *    touch a manual title. Generated titles are stable: nothing regenerates them as the run goes on
- *  - same bounded background pattern as task summaries (server/task-summaries.mjs) with its own
+ *  - same bounded background pattern as task summaries (server/brain/task-summaries.mjs) with its own
  *    queue: a title job and a summary job of one run do not wait for each other; the LLM gateway
  *    bounds the calls in flight and counts this purpose ("title") separately
  */
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { selectTask, fallbackTitle, normalizeTitle, clipWords, TITLE_MAX } from '../ui/lib/task.js';
+import { selectTask, fallbackTitle, normalizeTitle, clipWords, TITLE_MAX } from '../../ui/lib/task.js';
 
 const MAX_QUEUE = 50;
 const CONCURRENCY = 1;

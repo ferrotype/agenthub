@@ -6,7 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { launchCommand, startProcess } from '../../server/launch.mjs';
+import { launchCommand, startProcess } from '../../server/transport/launch.mjs';
 import { pendingResults, validateAcknowledgement, acknowledgeDelivery, resumeCommand } from './resume-state.mjs';
 
 const root = fs.realpathSync(process.argv[2]);

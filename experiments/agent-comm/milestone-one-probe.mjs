@@ -11,8 +11,8 @@ import readline from 'node:readline';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { launchCommand } from '../../server/launch.mjs';
-import { inlineHooks } from '../../server/adapters.mjs';
+import { launchCommand } from '../../server/transport/launch.mjs';
+import { inlineHooks } from '../../server/transport/adapters.mjs';
 
 const dir = fileURLToPath(new URL('./', import.meta.url));
 const repo = fileURLToPath(new URL('../../', import.meta.url));

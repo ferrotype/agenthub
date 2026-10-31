@@ -1,6 +1,6 @@
 /** Parallel alternatives reuse ordinary child runs: each child owns one execution and result. */
 import path from 'node:path';
-import { canonicalPath } from './git.mjs';
+import { canonicalPath } from '../integrations/git.mjs';
 
 const active = r => r && ['starting', 'running', 'paused'].includes(r.status);
 const error = (message, status = 400) => Object.assign(new Error(message), { status });

@@ -43,9 +43,9 @@ The AgentHub MCP server gives agents 19 tools. Flow roles use them to hand artif
 
 **Handles.** Every tool except `agenthub_session_connect` and `agenthub_agent_enroll` takes a `handle`. Nothing about the current role is kept on the connection, so several threads can share one bridge process. A swap, a reissue, a resume or the end of the run revokes a handle.
 
-**Retries.** A `requestId` is your id for one request, at most 128 characters. While your handle is valid, the same `requestId` returns the original answer, marked `replayed` or `repeated`. Use it whenever an answer is lost.
+**Retries.** A `requestId` is your id for one request, at most 128 characters. While your handle is valid, reusing it avoids repeating the operation. The answer is marked `replayed` or `repeated`; agent and delivery fields may reflect their current state. Reuse it when an answer is lost.
 
-**Errors.** A failed call returns `isError: true` with `{ error, code, status, … }`.
+**Errors.** A failed call returns `isError: true` with `{ error, code, … }`. HTTP responses also include `status`; errors produced locally by the bridge may omit it.
 
 | Code | Where | Meaning |
 | --- | --- | --- |

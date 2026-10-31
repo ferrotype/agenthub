@@ -153,6 +153,6 @@ Everything lives under `AGENTHUB_HOME`.
 - Without `AGENTHUB_TOKEN`, any local process can call the owner API.
 - With `AGENTHUB_TOKEN`, hooks need the variable in their environment, and the web UI needs `?token=<token>`.
 - Setting `AGENTHUB_HOST` beyond loopback relaxes the `Host` check and does not require a token. Set `AGENTHUB_TOKEN` if you do this.
-- The MCP client credential reaches only the role-scoped API, and acts through a session handle. See [Authentication](api.md#authentication).
+- The MCP client credential reaches only the scoped client API, and acts through a role or agent session handle. See [Authentication](api.md#authentication).
 - Shell checks run with `AGENTHUB_TOKEN` removed from their environment.
 - `state.db` and `<AGENTHUB_HOME>/mcp/client.token` hold live credentials. Treat the hub's home as sensitive.

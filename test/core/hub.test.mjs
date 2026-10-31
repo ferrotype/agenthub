@@ -103,9 +103,13 @@ test('flows: definitions, validation, user flows', async () => {
   const good = { id: 'my-flow', name: 'Mine', roles: { a: { label: 'A' } }, params: {}, checks: {}, steps: [{ id: 'go', role: 'a', prompt: 'hi {{params.x}}', next: 'end' }, { id: 'end', role: 'a', terminal: true }] };
   r = await H.api('/api/flows/my-flow', good, 'PUT'); assert.equal(r.status, 200); assert.equal(r.body.builtin, false);
   assert.ok((await H.api('/api/flows')).body.some((f) => f.id === 'my-flow'));
-  assert.equal((await H.api('/api/flows/implement-review', {}, 'DELETE')).status, 500);
+  r = await H.api('/api/flows/implement-review', {}, 'DELETE');
+  assert.equal(r.status, 409); assert.equal(r.body.code, 'builtin_flow'); assert.match(r.body.error, /built-in/);
+  assert.equal((await H.api('/api/flows/implement-review')).status, 200, 'the built-in flow is still there');
   assert.equal((await H.api('/api/flows/my-flow', {}, 'DELETE')).status, 200);
   assert.equal((await H.api('/api/flows/my-flow')).status, 404);
+  r = await H.api('/api/flows/my-flow', {}, 'DELETE');
+  assert.equal(r.status, 404); assert.equal(r.body.code, 'unknown_flow');
 });
 
 test('run start validation', async () => {

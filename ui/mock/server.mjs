@@ -1156,7 +1156,7 @@ async function route(req, res, url) {
     }
     if (M === 'DELETE') {
       if (!flows.has(id)) throw new HttpError(404, 'unknown flow');
-      if (BUILTIN_IDS.has(id)) throw new HttpError(400, `"${id}" is a built-in flow and can't be deleted`);
+      if (BUILTIN_IDS.has(id)) throw new HttpError(409, `"${id}" is a built-in flow and can't be deleted`);
       flows.delete(id);
       log(`flow ${id} deleted`);
       emit('state', { reason: 'flow deleted' });

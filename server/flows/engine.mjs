@@ -50,12 +50,14 @@ const MCP_BLUEPRINTS = Object.fromEntries(Object.entries(BLUEPRINTS).filter(([k]
 function lookup(ctx, p) { return p.split('.').reduce((o, k) => (o == null ? undefined : o[k]), ctx); }
 function truthy(v) { return !(v === undefined || v === null || v === '' || v === false || (Array.isArray(v) && !v.length)); }
 function resolve(ctx, expr) { for (const alt of expr.split('|')) { const v = lookup(ctx, alt.trim()); if (truthy(v)) return v; } return undefined; }
-/** `{{a.b}}`, `{{a|b}}` (first non-empty), `{{#if a.b}}…{{/if}}` */
+const INNERMOST_IF = /\{\{#if ([\w.|]+)\}\}((?:(?!\{\{#if [\w.|]+\}\}|\{\{\/if\}\})[\s\S])*)\{\{\/if\}\}/g;
+/** `{{a.b}}`, `{{a|b}}` (first non-empty), `{{#if a.b}}…{{/if}}`, which may nest */
 export function render(tpl, ctx) {
   if (typeof tpl !== 'string') return tpl == null ? '' : String(tpl);
-  return tpl
-    .replace(/\{\{#if ([\w.|]+)\}\}([\s\S]*?)\{\{\/if\}\}/g, (_, expr, body) => (truthy(resolve(ctx, expr)) ? body : ''))
-    .replace(/\{\{([\w.|]+)\}\}/g, (_, expr) => { const v = resolve(ctx, expr); return v == null ? '' : String(v); });
+  // Conditionals resolve innermost first and before any value is filled in, so template syntax inside a value stays text.
+  let text = tpl; let before;
+  do { before = text; text = text.replace(INNERMOST_IF, (_, expr, body) => (truthy(resolve(ctx, expr)) ? body : '')); } while (text !== before);
+  return text.replace(/\{\{([\w.|]+)\}\}/g, (_, expr) => { const v = resolve(ctx, expr); return v == null ? '' : String(v); });
 }
 
 function runShell(cmd, cwd, timeoutMs = 300_000) {
@@ -216,8 +218,8 @@ export class FlowEngine {
 
   remove(id) {
     const f = this.flows.get(id);
-    if (!f) throw new Error('unknown flow');
-    if (f.builtin) throw new Error('built-in flows cannot be deleted (save a copy under another id instead)');
+    if (!f) throw apiError(404, 'unknown_flow', 'unknown flow');
+    if (f.builtin) throw apiError(409, 'builtin_flow', 'built-in flows cannot be deleted (save a copy under another id instead)');
     fs.rmSync(path.join(this.userDir, `${id}.json`), { force: true });
     this.loadFlows();
   }

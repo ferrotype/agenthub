@@ -1,0 +1,297 @@
+{
+  "recordedAt": "2026-10-31T09:22:46.790Z",
+  "scope": "Two native GUI coordinator sessions on the authorized live installation; self-enrollment, identical-request replay, two overlapping opposite-runtime workers each, and explicit result acknowledgements. Fixed-result tasks do not exercise peer cooperation or file editing.",
+  "installation": {
+    "launchdService": "com.cristian.agenthub",
+    "hubStartedAtBefore": 1793434773238,
+    "hubStartedAtAfter": 1793438041940,
+    "nodeLauncherChanged": false,
+    "hooksChanged": false,
+    "doctors": [
+      {
+        "client": "codex",
+        "installed": true,
+        "bridgeVersion": "0.5.0",
+        "normalPath": {
+          "ok": true,
+          "tools": 19
+        },
+        "minimalGuiPath": {
+          "ok": true,
+          "tools": 19
+        },
+        "hubReachable": true,
+        "credentialAccepted": true,
+        "permanentPermissionsAdded": false
+      },
+      {
+        "client": "claude-code",
+        "installed": true,
+        "bridgeVersion": "0.5.0",
+        "normalPath": {
+          "ok": true,
+          "tools": 19
+        },
+        "minimalGuiPath": {
+          "ok": true,
+          "tools": 19
+        },
+        "hubReachable": true,
+        "credentialAccepted": true,
+        "permanentPermissionsAdded": false
+      }
+    ]
+  },
+  "sourceSha256": {
+    "server/core/delegation.mjs": "119f30ac5e4a8ea6d8e7f5ba05bc71e520cabbfead31cbac8e93f7861e5b3f48",
+    "server/core/hub.mjs": "c548e2d010e85703159c47fcc62ea940a936909c739250137d2c4fe15e971e70",
+    "server/core/identity.mjs": "8ac222d3bf8697824e00198b640c2867cab7d953a057a927f7a0611820f30d63",
+    "server/core/agent-bootstrap.mjs": "9515d76f2deb86c4929b13ee50c40236ffa25581c65670e5650684024e9835fe",
+    "hooks/hook-client.mjs": "6f835a312f76cab66bc15b8c2f6ed574b561743fd9e2a8eebc68526844efe326",
+    "mcp/agenthub-mcp.mjs": "195f9a81a8767687b2bc137791e4ce89f660f4ccc92d11b197b8a91b3b79ac8c"
+  },
+  "versions": {
+    "node": "v24.22.1",
+    "codex": "codex-cli 0.163.0",
+    "claude": "2.1.311 (Claude Code)"
+  },
+  "cases": [
+    {
+      "runtime": "codex",
+      "agentId": "agf8c5a403",
+      "sessionId": "codex:01a1913e-607a-7663-9379-b5a621f76261",
+      "state": "registered",
+      "tasks": [
+        {
+          "id": "tfb6db22659",
+          "state": "completed",
+          "workerId": "agca97b91f",
+          "coordinatorId": "agf8c5a403",
+          "requestId": "ASTRA_GUI_CODEX_20261031-worker-1",
+          "createdAt": 1793438176441,
+          "completedAt": 1793438186097,
+          "resultChars": 33
+        },
+        {
+          "id": "tab5c140402",
+          "state": "completed",
+          "workerId": "ag1c053c24",
+          "coordinatorId": "agf8c5a403",
+          "requestId": "ASTRA_GUI_CODEX_20261031-worker-2",
+          "createdAt": 1793438177794,
+          "completedAt": 1793438186770,
+          "resultChars": 33
+        }
+      ],
+      "source": [
+        {
+          "ts": 1793438161545,
+          "event": "enrolled",
+          "note": "codex:01a1913e-607a-7663-9379-b5a621f76261 (self-enrolled through hook ticket)"
+        }
+      ],
+      "deliveries": [
+        {
+          "id": "d35dc200e50",
+          "kind": "result",
+          "from": "agca97b91f",
+          "to": "agf8c5a403",
+          "taskId": "tfb6db22659",
+          "state": "consumed",
+          "acceptedAt": 1793438186097,
+          "injectedAt": 1793438186099,
+          "consumedAt": 1793438200154
+        },
+        {
+          "id": "d40b2beb8bb",
+          "kind": "result",
+          "from": "ag1c053c24",
+          "to": "agf8c5a403",
+          "taskId": "tab5c140402",
+          "state": "consumed",
+          "acceptedAt": 1793438186770,
+          "injectedAt": 1793438193523,
+          "consumedAt": 1793438201753
+        }
+      ],
+      "guiFinalMarker": "GUI_ENROLLMENT_PASS",
+      "enrollmentReplayMatched": true,
+      "openTasksOverlapped": true,
+      "pass": true,
+      "workers": [
+        {
+          "id": "ag1c053c24",
+          "sessionId": "claude:ea4b7a04-804e-43a7-b3fb-2786ffd45a0b",
+          "runtime": "claude",
+          "model": "opus",
+          "state": "ended"
+        },
+        {
+          "id": "agca97b91f",
+          "sessionId": "claude:3fef34d5-8a16-44fb-ab04-43b40b15b285",
+          "runtime": "claude",
+          "model": "opus",
+          "state": "ended"
+        }
+      ]
+    },
+    {
+      "runtime": "claude",
+      "agentId": "ag6e790dd7",
+      "sessionId": "claude:eb368675-fbe0-4011-a294-42eb09c16565",
+      "state": "registered",
+      "tasks": [
+        {
+          "id": "t49b435acac",
+          "state": "completed",
+          "workerId": "agad87ca52",
+          "coordinatorId": "ag6e790dd7",
+          "requestId": "ASTRA_GUI_CLAUDE_20261031-worker-1",
+          "createdAt": 1793438201814,
+          "completedAt": 1793438225152,
+          "resultChars": 34
+        },
+        {
+          "id": "t9c0f55acf1",
+          "state": "completed",
+          "workerId": "ag0c8fdc34",
+          "coordinatorId": "ag6e790dd7",
+          "requestId": "ASTRA_GUI_CLAUDE_20261031-worker-2",
+          "createdAt": 1793438204943,
+          "completedAt": 1793438225507,
+          "resultChars": 34
+        }
+      ],
+      "source": [
+        {
+          "ts": 1793438190011,
+          "event": "enrolled",
+          "note": "claude:eb368675-fbe0-4011-a294-42eb09c16565 (self-enrolled through hook ticket)"
+        }
+      ],
+      "deliveries": [
+        {
+          "id": "d47f90ac721",
+          "kind": "result",
+          "from": "agad87ca52",
+          "to": "ag6e790dd7",
+          "taskId": "t49b435acac",
+          "state": "consumed",
+          "acceptedAt": 1793438225152,
+          "injectedAt": 1793438225154,
+          "consumedAt": 1793438228655
+        },
+        {
+          "id": "d2df3092678",
+          "kind": "result",
+          "from": "ag0c8fdc34",
+          "to": "ag6e790dd7",
+          "taskId": "t9c0f55acf1",
+          "state": "consumed",
+          "acceptedAt": 1793438225507,
+          "injectedAt": 1793438229175,
+          "consumedAt": 1793438232549
+        }
+      ],
+      "guiFinalMarker": "GUI_ENROLLMENT_PASS",
+      "enrollmentReplayMatched": true,
+      "openTasksOverlapped": true,
+      "pass": true,
+      "workers": [
+        {
+          "id": "ag0c8fdc34",
+          "sessionId": "codex:01a1913f-447f-72e3-8649-27320e44d1cb",
+          "runtime": "codex",
+          "model": "gpt-6-astra",
+          "state": "ended"
+        },
+        {
+          "id": "agad87ca52",
+          "sessionId": "codex:01a1913f-3939-7580-b532-e0e6cbddc49f",
+          "runtime": "codex",
+          "model": "gpt-6-astra",
+          "state": "ended"
+        }
+      ]
+    }
+  ],
+  "cleanup": {
+    "allAgentsEnded": true,
+    "ownedProcessGroupsAbsent": true,
+    "guiChatsArchived": true,
+    "codexWorkerChatsArchived": true,
+    "hubSessionsForgotten": true,
+    "historyRetained": true
+  },
+  "retention": "Sanitized evidence only; no tickets, handles, credentials, or raw transcripts. Remove with astra-capabilities-gui-inventory.json when no longer needed.",
+  "reviewValidation": {
+    "recordedAt": "2026-10-31T10:38:26.727Z",
+    "scope": "PR 28 review fixes: automated fixtures and MCP/HTTP integration. Earlier real CLI and GUI trials predate these changes; no new GUI trial was run.",
+    "focused": {
+      "command": "node --test test/core/agent-bootstrap.test.mjs test/core/agent-concurrency-peers.test.mjs test/core/mcp.test.mjs",
+      "tests": 34,
+      "passed": 34,
+      "failed": 0
+    },
+    "fullSuite": {
+      "command": "npm test",
+      "tests": 570,
+      "passed": 570,
+      "failed": 0,
+      "skipped": 0
+    },
+    "sandboxAttempt": {
+      "tests": 570,
+      "passed": 493,
+      "failed": 77,
+      "reason": "Sandbox denied ps process inspection and headless Chromium startup; the entire suite passed after rerunning with the required permissions."
+    },
+    "sourceSha256": {
+      "server/core/delegation.mjs": "d7f6052760424895cb226d7cdf62a4ba85c09e0a0a1483d81f11d2529932fa24",
+      "server/core/hub.mjs": "c548e2d010e85703159c47fcc62ea940a936909c739250137d2c4fe15e971e70",
+      "server/core/identity.mjs": "8ac222d3bf8697824e00198b640c2867cab7d953a057a927f7a0611820f30d63",
+      "server/core/agent-bootstrap.mjs": "3050eb8666d56a1ae0bb44bda0922de23b28173a1f0d1f3ac08a1dc47406744b",
+      "hooks/hook-client.mjs": "6f835a312f76cab66bc15b8c2f6ed574b561743fd9e2a8eebc68526844efe326",
+      "mcp/agenthub-mcp.mjs": "28f34ea6f18f95e81604eddfc377a951414ef6c1292c3bea6b979cce17f1d713"
+    },
+    "fixes": [
+      "Suppress bootstrap tickets while a current coordinator handle is live, and reject unused tickets recovering it; retain exact-request replay.",
+      "Restore coordinator-worker messages after task completion while retaining sibling open-task restrictions.",
+      "Use a named worker’s name in peer summaries; document the bounded prompt fallback.",
+      "Document PID generation changes and redact machine-specific home prefixes from the GUI inventory."
+    ],
+    "liveRefresh": {
+      "restartedAt": 1793443149472,
+      "idleBeforeRestart": true,
+      "doctors": [
+        {
+          "client": "codex",
+          "normalPathOk": true,
+          "minimalGuiPathOk": true,
+          "tools": 19,
+          "credentialAccepted": true
+        },
+        {
+          "client": "claude-code",
+          "normalPathOk": true,
+          "minimalGuiPathOk": true,
+          "tools": 19,
+          "credentialAccepted": true
+        }
+      ],
+      "guiRetested": false
+    },
+    "cleanup": {
+      "temporaryRoot": "/private/tmp/agenthub-astra-pr28-review-3TPEvf",
+      "temporaryRootRemoved": true,
+      "ownedTestCommandsCompleted": true,
+      "matchingProcessesRemaining": 0,
+      "retained": "Sanitized counts and tested source hashes only; raw test logs and disposable fixtures removed.",
+      "terminatedRemainingFakeProcess": {
+        "pid": 76430,
+        "group": 76430,
+        "verifiedAbsent": true
+      }
+    }
+  }
+}

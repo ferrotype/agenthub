@@ -1,0 +1,151 @@
+{
+  "task": "astra-live-gui-enrollment",
+  "root": "/private/tmp/agenthub-astra-gui-enrollment-8VyQt2",
+  "liveHubUsed": true,
+  "liveHub": "http://127.0.0.1:4777",
+  "sessions": [
+    "codex:01a1913f-447f-72e3-8649-27320e44d1cb",
+    "codex:01a1913f-3939-7580-b532-e0e6cbddc49f",
+    "claude:eb368675-fbe0-4011-a294-42eb09c16565",
+    "claude:ea4b7a04-804e-43a7-b3fb-2786ffd45a0b",
+    "claude:3fef34d5-8a16-44fb-ab04-43b40b15b285",
+    "codex:01a1913e-607a-7663-9379-b5a621f76261"
+  ],
+  "agentIds": [
+    "ag0c8fdc34",
+    "agad87ca52",
+    "ag6e790dd7",
+    "ag1c053c24",
+    "agca97b91f",
+    "agf8c5a403"
+  ],
+  "flowIds": [],
+  "runIds": [],
+  "ownedProcesses": [
+    {
+      "pid": 42715,
+      "group": 42715,
+      "agentId": "ag0c8fdc34",
+      "attemptId": "at23817ab14d",
+      "state": "verified-absent"
+    },
+    {
+      "pid": 42136,
+      "group": 42136,
+      "agentId": "agad87ca52",
+      "attemptId": "at856470a4f8",
+      "state": "verified-absent"
+    },
+    {
+      "pid": 40473,
+      "group": 40473,
+      "agentId": "ag1c053c24",
+      "attemptId": "at79a5cfa769",
+      "state": "verified-absent"
+    },
+    {
+      "pid": 40401,
+      "group": 40401,
+      "agentId": "agca97b91f",
+      "attemptId": "at8ef38cd029",
+      "state": "verified-absent"
+    }
+  ],
+  "paths": [
+    "evidence/",
+    "inventory.json",
+    "codex-gui.prompt",
+    "claude-gui.prompt"
+  ],
+  "cleanup": "Stop only listed AgentHub test coordinators and workers via owner API; archive only recorded GUI test chats. Forgetting hub sessions hides listings and preserves archive messages. Remove this root after saving sanitized evidence.",
+  "codexTestChat": {
+    "threadId": "01a1913e-607a-7663-9379-b5a621f76261",
+    "hostId": "local",
+    "title": "AgentHub GUI enrollment acceptance — disposable",
+    "archived": true
+  },
+  "claudeTestChat": {
+    "uiId": "local_358f5cb4-244c-46fd-ac3f-631bf1b59971",
+    "title": "AgentHub GUI enrollment acceptance",
+    "archived": true
+  },
+  "coordinators": [
+    {
+      "runtime": "codex",
+      "agentId": "agf8c5a403",
+      "sessionId": "codex:01a1913e-607a-7663-9379-b5a621f76261"
+    },
+    {
+      "runtime": "claude",
+      "agentId": "ag6e790dd7",
+      "sessionId": "claude:eb368675-fbe0-4011-a294-42eb09c16565"
+    }
+  ],
+  "taskIds": [
+    "t9c0f55acf1",
+    "t49b435acac",
+    "tab5c140402",
+    "tfb6db22659"
+  ],
+  "agentStopCompletedAt": "2026-10-31T09:20:17.125Z",
+  "finalAgents": [
+    {
+      "id": "ag0c8fdc34",
+      "state": "ended"
+    },
+    {
+      "id": "agad87ca52",
+      "state": "ended"
+    },
+    {
+      "id": "ag6e790dd7",
+      "state": "ended"
+    },
+    {
+      "id": "ag1c053c24",
+      "state": "ended"
+    },
+    {
+      "id": "agca97b91f",
+      "state": "ended"
+    },
+    {
+      "id": "agf8c5a403",
+      "state": "ended"
+    }
+  ],
+  "sessionsForgotten": true,
+  "cleanedAt": "2026-10-31T09:21:13.984Z",
+  "codexWorkerChatsArchived": [
+    "01a1913f-3939-7580-b532-e0e6cbddc49f",
+    "01a1913f-447f-72e3-8649-27320e44d1cb"
+  ],
+  "retainedLaunchLogs": [
+    {
+      "agentId": "ag0c8fdc34",
+      "attemptId": "at23817ab14d",
+      "path": "<AGENTHUB_HOME>/spawned/agent-ag0c8fdc34-launch-2026-10-31T09-16-44-943Z.log"
+    },
+    {
+      "agentId": "agad87ca52",
+      "attemptId": "at856470a4f8",
+      "path": "<AGENTHUB_HOME>/spawned/agent-agad87ca52-launch-2026-10-31T09-16-41-815Z.log"
+    },
+    {
+      "agentId": "ag1c053c24",
+      "attemptId": "at79a5cfa769",
+      "path": "<AGENTHUB_HOME>/spawned/agent-ag1c053c24-launch-2026-10-31T09-16-17-795Z.log"
+    },
+    {
+      "agentId": "agca97b91f",
+      "attemptId": "at8ef38cd029",
+      "path": "<AGENTHUB_HOME>/spawned/agent-agca97b91f-launch-2026-10-31T09-16-16-443Z.log"
+    }
+  ],
+  "retentionReason": "Sanitized test evidence. Native chat transcripts, live hub agent/task/delivery history, archived messages and launch logs remain as acceptance history; archiving/forgetting does not delete them.",
+  "retainedCleanup": "Remove the two astra-capabilities-gui JSON files when evidence is no longer needed. Native chats can be restored from their product archive. Hub sessions are already forgotten and agents stopped. The hub has no supported API to purge its agent history; do not edit its live database. Retained launch logs may be removed individually by exact paths below after confirming their attempts remain ended.",
+  "temporaryRootRemoved": true,
+  "pathPlaceholders": {
+    "<AGENTHUB_HOME>": "The tested live installation home, normally ~/.agenthub. Expand this placeholder before using a retained log path."
+  }
+}

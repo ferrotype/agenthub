@@ -1,0 +1,252 @@
+{
+  "startedAt": "2026-10-31T09:01:04.617Z",
+  "scope": "Real CLI sessions, production hooks and MCP. No GUI evidence. Peer messaging is an observation, not a guaranteed model decision.",
+  "cases": [
+    {
+      "coordinatorRuntime": "codex",
+      "workerRuntime": "claude",
+      "workers": [
+        {
+          "id": "ag43ea4c5b",
+          "runtime": "claude",
+          "model": "opus",
+          "sessionId": "claude:7438ebd6-b111-4d28-9280-9564e533aa4c",
+          "state": "ended",
+          "taskId": "ta26ee0d260",
+          "taskState": "completed"
+        },
+        {
+          "id": "ag18e21391",
+          "runtime": "claude",
+          "model": "opus",
+          "sessionId": "claude:a6e46826-99a2-46a4-8146-13b44b78b2dd",
+          "state": "ended",
+          "taskId": "t231c7c621d",
+          "taskState": "completed"
+        }
+      ],
+      "pass": true,
+      "coordinatorId": "ag5fec4c9d",
+      "sessionId": "codex:01a19130-ed95-7421-b8ad-dd0aafd87b21",
+      "openTasksOverlapped": true,
+      "concurrent": true,
+      "results": [
+        {
+          "id": "d4a0cb2387e",
+          "from": "ag18e21391",
+          "taskId": "t231c7c621d",
+          "state": "consumed"
+        },
+        {
+          "id": "d8b5d9a9ebb",
+          "from": "ag43ea4c5b",
+          "taskId": "ta26ee0d260",
+          "state": "consumed"
+        }
+      ],
+      "peerMessages": [
+        {
+          "id": "d0ed411c70d",
+          "from": "ag18e21391",
+          "to": "ag43ea4c5b",
+          "taskId": "ta26ee0d260",
+          "state": "consumed"
+        },
+        {
+          "id": "dc2517d150c",
+          "from": "ag18e21391",
+          "to": "ag43ea4c5b",
+          "taskId": "ta26ee0d260",
+          "state": "consumed"
+        },
+        {
+          "id": "dbe684bfa34",
+          "from": "ag43ea4c5b",
+          "to": "ag18e21391",
+          "taskId": "t231c7c621d",
+          "state": "consumed"
+        },
+        {
+          "id": "d487084678d",
+          "from": "ag43ea4c5b",
+          "to": "ag18e21391",
+          "taskId": "t231c7c621d",
+          "state": "consumed"
+        }
+      ],
+      "coordinatorTools": [
+        {
+          "tool": "agenthub_agent_enroll",
+          "status": "completed"
+        },
+        {
+          "tool": "agenthub_agent_spawn",
+          "status": "completed"
+        },
+        {
+          "tool": "agenthub_agent_spawn",
+          "status": "completed"
+        },
+        {
+          "tool": "agenthub_agent_receive",
+          "status": "completed"
+        },
+        {
+          "tool": "agenthub_agent_acknowledge",
+          "status": "completed"
+        },
+        {
+          "tool": "agenthub_agent_receive",
+          "status": "completed"
+        },
+        {
+          "tool": "agenthub_agent_acknowledge",
+          "status": "completed"
+        }
+      ],
+      "enrolledThroughMcp": true
+    },
+    {
+      "coordinatorRuntime": "claude",
+      "workerRuntime": "codex",
+      "workers": [
+        {
+          "id": "ag32e3dabd",
+          "runtime": "codex",
+          "model": "gpt-6-astra",
+          "sessionId": "codex:01a19132-b152-7001-8ebc-fcc329423306",
+          "state": "ended",
+          "taskId": "t2edf3245d7",
+          "taskState": "completed"
+        },
+        {
+          "id": "ag869b796e",
+          "runtime": "codex",
+          "model": "gpt-6-astra",
+          "sessionId": "codex:01a19132-a85c-75e1-a6a3-a5c8413d88a2",
+          "state": "ended",
+          "taskId": "tae9b9c1bc4",
+          "taskState": "completed"
+        }
+      ],
+      "pass": true,
+      "coordinatorId": "agb3509adf",
+      "sessionId": "claude:b60464e1-e44e-4fdd-865b-d4ec1325d8e8",
+      "openTasksOverlapped": true,
+      "concurrent": true,
+      "results": [
+        {
+          "id": "dba814e5e8b",
+          "from": "ag869b796e",
+          "taskId": "tae9b9c1bc4",
+          "state": "consumed"
+        },
+        {
+          "id": "d38a85ed950",
+          "from": "ag32e3dabd",
+          "taskId": "t2edf3245d7",
+          "state": "consumed"
+        }
+      ],
+      "peerMessages": [
+        {
+          "id": "d17da9f9752",
+          "from": "ag869b796e",
+          "to": "ag32e3dabd",
+          "taskId": "t2edf3245d7",
+          "state": "consumed"
+        },
+        {
+          "id": "d58c4f47d35",
+          "from": "ag32e3dabd",
+          "to": "ag869b796e",
+          "taskId": "tae9b9c1bc4",
+          "state": "consumed"
+        }
+      ],
+      "coordinatorTools": [
+        {
+          "tool": "mcp__agenthub__agenthub_agent_enroll"
+        },
+        {
+          "tool": "mcp__agenthub__agenthub_agent_spawn"
+        },
+        {
+          "tool": "mcp__agenthub__agenthub_agent_spawn"
+        },
+        {
+          "tool": "mcp__agenthub__agenthub_agent_receive"
+        },
+        {
+          "tool": "mcp__agenthub__agenthub_agent_receive"
+        },
+        {
+          "tool": "mcp__agenthub__agenthub_agent_acknowledge"
+        },
+        {
+          "tool": "mcp__agenthub__agenthub_agent_acknowledge"
+        },
+        {
+          "tool": "mcp__agenthub__agenthub_agent_send"
+        },
+        {
+          "tool": "mcp__agenthub__agenthub_agent_receive"
+        },
+        {
+          "tool": "mcp__agenthub__agenthub_agent_acknowledge"
+        }
+      ],
+      "enrolledThroughMcp": true
+    }
+  ],
+  "errors": [],
+  "sourceSha256": {
+    "server/core/delegation.mjs": "47bb4be0d19617e7fae5c4d95cb54f86ccee94c395a2dd7a3fd3f99ba42b4a6f",
+    "server/core/hub.mjs": "c548e2d010e85703159c47fcc62ea940a936909c739250137d2c4fe15e971e70",
+    "server/core/identity.mjs": "6c4f2a1d310d176c43a4bf9df1f167160b9905dfe84bd31bbb5947d6c7487543",
+    "server/core/agent-bootstrap.mjs": "81329cc3c2a10262108668f06db98b24326f9cecf248f852b51178372e76ba53",
+    "hooks/hook-client.mjs": "6f835a312f76cab66bc15b8c2f6ed574b561743fd9e2a8eebc68526844efe326",
+    "mcp/agenthub-mcp.mjs": "195f9a81a8767687b2bc137791e4ce89f660f4ccc92d11b197b8a91b3b79ac8c"
+  },
+  "versions": {
+    "node": "v24.22.1",
+    "codex": "codex-cli 0.163.0",
+    "claude": "2.1.311 (Claude Code)"
+  },
+  "authentication": "Isolated Codex auth copy; Claude access token only in child environment. No credential in retained evidence.",
+  "cleanup": {
+    "ownedGroupsAbsent": true,
+    "liveHubUsed": false
+  },
+  "finishedAt": "2026-10-31T09:04:17.152Z",
+  "validation": {
+    "fullSuite": {
+      "command": "npm test",
+      "tests": 565,
+      "passed": 565,
+      "failed": 0,
+      "skipped": 0
+    },
+    "focused": {
+      "tests": 59,
+      "passed": 59,
+      "failed": 0
+    },
+    "reviewFixes": [
+      "Worker coordinator-status projection excludes sibling inboxes/results/history.",
+      "Owner re-enrollment invalidates used and unused bootstrap tickets.",
+      "Fresh user turns can self-enroll again after explicit coordinator stop."
+    ],
+    "timing": "Real CLI cases ran before final owner-reissue hardening and legacy-receipt guidance changes. Those paths were then covered by regression tests; the final complete suite passed.",
+    "gui": "Not exercised for these capabilities."
+  },
+  "finalSourceSha256": {
+    "server/core/delegation.mjs": "119f30ac5e4a8ea6d8e7f5ba05bc71e520cabbfead31cbac8e93f7861e5b3f48",
+    "server/core/hub.mjs": "c548e2d010e85703159c47fcc62ea940a936909c739250137d2c4fe15e971e70",
+    "server/core/identity.mjs": "8ac222d3bf8697824e00198b640c2867cab7d953a057a927f7a0611820f30d63",
+    "server/core/agent-bootstrap.mjs": "9515d76f2deb86c4929b13ee50c40236ffa25581c65670e5650684024e9835fe",
+    "hooks/hook-client.mjs": "6f835a312f76cab66bc15b8c2f6ed574b561743fd9e2a8eebc68526844efe326",
+    "mcp/agenthub-mcp.mjs": "195f9a81a8767687b2bc137791e4ce89f660f4ccc92d11b197b8a91b3b79ac8c"
+  },
+  "retention": "Sanitized validation history: no credentials, prompts or raw runtime transcripts. Remove this file and astra-capabilities-cli-inventory.json when no longer needed."
+}

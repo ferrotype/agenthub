@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ensureInstalled, paths, bridgeCommand } from '../../cli/mcp-install.mjs';
+import { BRIDGE_VERSION } from '../../mcp/agenthub-mcp.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const quote = s => `'${s.replaceAll("'", "'\\''")}'`;
@@ -26,7 +27,7 @@ test('service and installed MCP launchers: PATH 24 wins; absent or wrong Node fa
   const marker = path.join(root, 'nvm-used');
   const env = { HOME: root, NVM_DIR: nvm, PATH: `${good}:/usr/bin:/bin` };
   const call = (command, args, overrides = {}) => spawnSync(command, args, { cwd: '/', env: { ...env, ...overrides }, encoding: 'utf8', timeout: 15000 });
-  const commands = [[service, ['version'], /^agenthub /], [installed.command, [P.bridge, '--version'], /^0\.4\.0/]];
+  const commands = [[service, ['version'], /^agenthub /], [installed.command, [P.bridge, '--version'], new RegExp(`^${BRIDGE_VERSION.replaceAll('.', '\\.')}\\s*$`)]];
   // If sourced, this nvm would fail: a valid PATH installation must bypass it entirely.
   fs.writeFileSync(path.join(nvm, 'nvm.sh'), `echo touched > ${quote(marker)}\nreturn 1\n`);
   for (const [command, args, expected] of commands) {

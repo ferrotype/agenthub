@@ -40,6 +40,67 @@ async function hubWithCredential(extra = {}) {
   return { H, home, hubHome: path.join(home, 'hub'), client };
 }
 
+test('bridge enrolls the calling Claude and Codex sessions from hook tickets, replays handles and scopes peer/cancel tools', async () => {
+  const { H, home, hubHome } = await hubWithCredential();
+  let mcp;
+  try {
+    const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'mcp', 'agenthub-mcp.mjs'), '--home', hubHome], env: { ...process.env, AGENTHUB_URL: H.base }, stderr: 'pipe' });
+    mcp = new Client({ name: 'agenthub-bootstrap-test', version: '1' });
+    await mcp.connect(transport);
+    fs.writeFileSync(path.join(home, 'inventory.json'), JSON.stringify({ task: 'astra-capabilities-mcp-enrollment', paths: [home], processes: [H.child.pid, transport.pid].filter(Boolean), sessions: ['claude:bridge-enroll-claude', 'codex:bridge-enroll-codex'], liveHubUsed: false, cleanup: 'Close bridge and stop fixture hub, then remove this exact home.' }));
+    const call = async (name, args) => {
+      const r = await mcp.callTool({ name, arguments: args });
+      return { error: !!r.isError, body: r.structuredContent ?? JSON.parse(r.content[0].text) };
+    };
+    const tools = (await mcp.listTools()).tools;
+    for (const name of ['agenthub_agent_enroll', 'agenthub_agent_peers', 'agenthub_agent_cancel']) assert.ok(tools.some(tool => tool.name === name));
+    assert.equal(tools.find(tool => tool.name === 'agenthub_agent_spawn').inputSchema.properties.name.maxLength, 80);
+    assert.equal(tools.find(tool => tool.name === 'agenthub_agent_enroll').inputSchema.properties.handle, undefined);
+    assert.equal((await call('agenthub_agent_enroll', { requestId: 'missing-ticket' })).body.code, 'invalid_arguments');
+    assert.equal((await call('agenthub_agent_peers', {})).body.code, 'invalid_arguments');
+    const enrolled = [];
+    for (const runtime of ['claude', 'codex']) {
+      const sid = `bridge-enroll-${runtime}`;
+      const hook = await H.hook(runtime, sid, 'SessionStart', { source: 'startup' });
+      const context = hook.body.hookSpecificOutput?.additionalContext || '';
+      const ticket = context.match(/agenthub-bootstrap:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/)?.[0];
+      assert.ok(ticket, `${runtime} hook supplies its enrollment ticket`);
+      const secondHook = await H.hook(runtime, sid, 'UserPromptSubmit', { prompt: 'Before enrollment' });
+      const unusedTicket = secondHook.body.hookSpecificOutput?.additionalContext?.match(/agenthub-bootstrap:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/)?.[0];
+      assert.ok(unusedTicket);
+      const r = await call('agenthub_agent_enroll', { ticket, requestId: `enroll-${runtime}` });
+      assert.equal(r.error, false, JSON.stringify(r.body));
+      assert.equal(r.body.sessionId, `${runtime}:${sid}`); assert.equal(r.body.agent.role, 'coordinator');
+      assert.equal(r.body.requirements.probe, false); assert.deepEqual(r.body.clientCapabilities, ['instruction_read']);
+      assert.deepEqual(r.body.tasks, []);
+      assert.match(r.body.instructions, /agenthub_agent_peers/);
+      assert.match(r.body.instructions, /agenthub_agent_cancel/);
+      const again = await call('agenthub_agent_enroll', { ticket, requestId: `enroll-${runtime}` });
+      assert.equal(again.error, false); assert.equal(again.body.replayed, true); assert.equal(again.body.handle, r.body.handle);
+      const copied = await call('agenthub_agent_enroll', { ticket: unusedTicket, requestId: `copied-${runtime}` });
+      assert.equal(copied.error, true); assert.equal(copied.body.code, 'bootstrap_connected');
+      assert.equal(JSON.stringify(copied.body).includes(r.body.handle), false);
+      const connectedHook = await H.hook(runtime, sid, 'UserPromptSubmit', { prompt: 'Already enrolled' });
+      assert.doesNotMatch(JSON.stringify(connectedHook.body), /agenthub-bootstrap:/);
+      const status = await call('agenthub_agent_status', { handle: r.body.handle });
+      assert.equal(status.error, false); assert.equal(status.body.id, r.body.agent.id); assert.deepEqual(status.body.tasks, []);
+      const roster = await call('agenthub_agent_peers', { handle: r.body.handle });
+      assert.equal(roster.error, false); assert.deepEqual(roster.body.items.map(item => item.id), [r.body.agent.id]);
+      assert.equal(roster.body.items[0].sessionId, undefined); assert.equal(roster.body.items[0].pendingDeliveries, undefined);
+      const forbidden = await call('agenthub_agent_cancel', { handle: r.body.handle, agentId: r.body.agent.id });
+      assert.equal(forbidden.error, true); assert.equal(forbidden.body.code, 'wrong_agent');
+      // Forward optional name to server validation, without starting a runtime process.
+      const invalid = await call('agenthub_agent_spawn', { handle: r.body.handle, requestId: 'invalid-name', runtime, name: ' ', prompt: 'This must not launch.' });
+      assert.equal(invalid.error, true); assert.equal(invalid.body.code, 'name');
+      enrolled.push(r.body);
+    }
+    assert.notEqual(enrolled[0].handle, enrolled[1].handle, 'one shared bridge preserves both caller identities');
+    const foreign = await call('agenthub_agent_cancel', { handle: enrolled[0].handle, agentId: enrolled[1].agent.id });
+    assert.equal(foreign.error, true); assert.equal(foreign.body.code, 'wrong_agent');
+    assert.equal((await H.api('/api/agents')).body.items.length, 2, 'retries and refused spawns/cancellations created no extra agents');
+  } finally { await mcp?.close(); await H.stop(); fs.rmSync(home, { recursive: true, force: true }); }
+});
+
 test('MCP run: enrollment in the first prompt, connect once, the probe releases the instruction; handles are scoped, revoked on swap and end', async () => {
   const { H, hubHome, client } = await hubWithCredential();
   try {
@@ -204,7 +265,7 @@ test('bridge round trip over stdio with the MCP SDK client: tools, connect, prob
     await connectBridge();
     const tools = (await mcp.listTools()).tools.map((t) => t.name);
     assert.deepEqual(tools, ['agenthub_session_connect', 'agenthub_session_probe', 'agenthub_instruction_read', 'agenthub_run_context', 'agenthub_artifact_publish', 'agenthub_artifact_get', 'agenthub_artifact_list_findings', 'agenthub_artifact_get_finding', 'agenthub_step_complete', 'agenthub_snapshot_get',
-      'agenthub_agent_spawn', 'agenthub_agent_send', 'agenthub_agent_receive', 'agenthub_agent_complete', 'agenthub_agent_acknowledge', 'agenthub_agent_status']);
+      'agenthub_agent_enroll', 'agenthub_agent_spawn', 'agenthub_agent_cancel', 'agenthub_agent_peers', 'agenthub_agent_send', 'agenthub_agent_receive', 'agenthub_agent_complete', 'agenthub_agent_acknowledge', 'agenthub_agent_status']);
     const call = async (name, args) => { const r = await mcp.callTool({ name, arguments: args }); return { isError: !!r.isError, body: r.structuredContent ?? JSON.parse(r.content[0].text) }; };
     // the implementer connects and probes through the bridge; its instruction is released
     const tI = tokenIn((await outboxOf(H, 'claude:mb-i'))[0].text);

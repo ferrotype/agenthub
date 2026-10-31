@@ -32,8 +32,8 @@ runtime permissions.
   configuration; the per-attempt credential bounds the damage, nothing prevents the read.
 - **Auth lifetime.** A resume needs valid runtime credentials and intact history; an expired
   OAuth token stops every resume, and the hub only reports the log tail.
-- **Depth.** One open task per coordinator, one coordinator per worker, no worker spawns; a
-  deeper tree is a decision, not a parameter.
+- **Depth.** Multiple concurrent workers per coordinator are supported. Each worker has one
+  assignment and cannot spawn workers; a deeper tree is a separate capability.
 - **Stronger process identity.** External observations now distinguish live/dead/unknown and
   retain conflicting processes. PID-less restart ambiguity requires stopping and freshly
   enrolling the session. Process birth/UID/group identity remains unimplemented; runtime-name

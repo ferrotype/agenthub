@@ -25,6 +25,7 @@ import { FlowEngine, SCHEMAS } from '../flows/engine.mjs';
 import { Artifacts } from '../flows/artifacts.mjs';
 import { RoleIdentity, PROTOCOL as MCP_PROTOCOL, OPERATIONS as MCP_OPERATIONS, fail as apiFail } from './identity.mjs';
 import { Agents } from './delegation.mjs';
+import { AgentBootstrap } from './agent-bootstrap.mjs';
 import { Snapshots } from '../flows/evidence/snapshots.mjs';
 import { ReviewDrafts } from '../flows/evidence/review-drafts.mjs';
 import { Brain } from '../brain/brain.mjs';
@@ -64,6 +65,7 @@ const LAUNCH_TIMEOUT_MS = Number(env('LAUNCH_TIMEOUT_SECONDS', 120)) * 1000; // 
 const AGENT_RECONCILE_MS = Number(env('AGENT_RECONCILE_SECONDS', 5)) * 1000; // agents (docs/api.md: Agents): exited attempts, stale reservations, resumes
 const AGENT_RESUME_ATTEMPTS = Number(env('AGENT_RESUME_ATTEMPTS', 3)); // resumes per pending set before the owner is asked
 const AGENT_RESUME_BACKOFF_MS = Number(env('AGENT_RESUME_BACKOFF_SECONDS', 60)) * 1000; // between resumes, doubled per attempt
+const AGENT_MAX_WORKERS = Number(env('AGENT_MAX_WORKERS', 8));
 const ASSISTED_LAUNCH_TIMEOUT_MS = Number(env('ASSISTED_LAUNCH_TIMEOUT_SECONDS', 900)) * 1000; // a desktop role: a person opens the link and presses Send
 const DEDUP_MS = 3000;
 const CAPTURE_DELAYS_MS = [0, 1500, 5000, 15000]; // transcript passes after a Stop: the file is often flushed after the hook fires
@@ -172,7 +174,8 @@ class Hub {
       launch: { hookClient: path.join(ROOT, 'hooks', 'hook-client.mjs'), hubUrl: `http://${HOST}:${PORT}`, logDir: path.join(HOME, 'spawned'), timeoutMs: LAUNCH_TIMEOUT_MS, assistedTimeoutMs: ASSISTED_LAUNCH_TIMEOUT_MS, home: os.homedir() },
     });
     // Cross-runtime delegation (server/core/delegation.mjs): agents, tasks, attempts, deliveries; the same launcher and hook client as flow roles.
-    this.agents = new Agents(this, { launch: { hookClient: path.join(ROOT, 'hooks', 'hook-client.mjs'), hubUrl: `http://${HOST}:${PORT}`, logDir: path.join(HOME, 'spawned'), home: os.homedir() }, launchTimeoutMs: LAUNCH_TIMEOUT_MS, resumeAttempts: AGENT_RESUME_ATTEMPTS, resumeBackoffMs: AGENT_RESUME_BACKOFF_MS });
+    this.agents = new Agents(this, { launch: { hookClient: path.join(ROOT, 'hooks', 'hook-client.mjs'), hubUrl: `http://${HOST}:${PORT}`, logDir: path.join(HOME, 'spawned'), home: os.homedir() }, maxWorkers: AGENT_MAX_WORKERS, launchTimeoutMs: LAUNCH_TIMEOUT_MS, resumeAttempts: AGENT_RESUME_ATTEMPTS, resumeBackoffMs: AGENT_RESUME_BACKOFF_MS });
+    this.bootstrap = new AgentBootstrap(this);
     let repairedEnds = 0;
     for (const s of Object.values(this.sessions)) {
       if (s.status === 'waiting') s.status = 'idle';
@@ -778,6 +781,7 @@ class Hub {
     }
     // The first hook of an attempt the hub started for an agent registers it (docs/api.md: Agents); one of a superseded attempt is ignored.
     if (!externalObserved) { try { this.agents.onHook(s, input); } catch (err) { this.log(`agent registration for ${s.id}: ${err.message}`); } }
+    this.bootstrap.observe(s, input);
 
     switch (key) {
       case 'sessionstart': {
@@ -786,6 +790,8 @@ class Hub {
         this.setStatus(s, 'idle');
         this.addMessage(s, { kind: 'event', text: `session start (${input.source || 'startup'})` });
         const ctx = [];
+        const bootstrap = this.bootstrap.context(s);
+        if (bootstrap) ctx.push(bootstrap);
         const run = this.flows.runOf(s.id);
         if (run) ctx.push(`[agenthub] This session takes part in flow run ${run.id} ("${run.flow.name}") as ${String(this.flows.roleOf(run, s.id) || 'a role').toUpperCase()}. Instructions from the hub arrive prefixed with [agent-hub]; your final message of each turn is relayed according to the flow.`);
         const pending = this.awaitingReady(s) ? null : this.takeOutbox(s);
@@ -804,7 +810,8 @@ class Hub {
           if (this.markHelper(s, 'app helper', { name: 'app helper (suggested next message)' })) this.emit('state', {}); // the UI already saw its SessionStart: make it reload the filtered list
         }
         const pending = this.awaitingReady(s) ? null : this.takeOutbox(s);
-        return pending ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: pending } } : {};
+        const ctx = [this.bootstrap.context(s), pending].filter(Boolean);
+        return ctx.length ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: ctx.join('\n\n') } } : {};
       }
       case 'pretooluse':
       case 'posttooluse': {
@@ -1095,7 +1102,7 @@ function authKind(req, url) {
   if (!TOKEN) return 'owner';
   return bearer === TOKEN ? 'owner' : null;
 }
-const CLIENT_PATHS = /^\/(healthz|api\/mcp\/(connect|probe|whoami|instructions)|api\/artifacts(\/[\w-]+(\/findings(\/[^/]+)?)?)?|api\/snapshots\/[\w-]+(\/(source|diff))?|api\/runs\/[\w-]+\/(context|artifacts|snapshots|executions(\/[\w-]+(\/complete)?)?)|api\/agents\/(spawn|deliveries|inbox|me|ag[\w-]*|tasks\/[\w-]+\/complete|deliveries\/[\w-]+\/acknowledge))$/; // agents: the tool routes and one agent's view; listing, enrolling and stopping stay the owner's
+const CLIENT_PATHS = /^\/(healthz|api\/mcp\/(connect|agent-enroll|probe|whoami|instructions)|api\/artifacts(\/[\w-]+(\/findings(\/[^/]+)?)?)?|api\/snapshots\/[\w-]+(\/(source|diff))?|api\/runs\/[\w-]+\/(context|artifacts|snapshots|executions(\/[\w-]+(\/complete)?)?)|api\/agents\/(spawn|peers|deliveries|inbox|me|ag[\w-]*(\/cancel)?|tasks\/[\w-]+\/complete|deliveries\/[\w-]+\/acknowledge))$/; // owner enrollment/list/stop stay separate from hook-proven self-enrollment
 
 function serveStatic(res, rel) {
   const file = path.normalize(path.join(ROOT, 'ui', rel));
@@ -1140,7 +1147,7 @@ const server = http.createServer(async (req, res) => {
     // A session handle names the role acting: required of a client beyond connect/whoami, honoured from an owner too.
     const handleHeader = req.headers['x-agenthub-session'];
     const principal = handleHeader ? hub.mcp.resolve(String(handleHeader)) : null;
-    if (auth === 'client' && !principal && !/^\/(healthz|api\/mcp\/(connect|whoami))$/.test(p)) return send(res, 401, { error: 'a session handle is required (X-AgentHub-Session header): connect first', code: 'handle_required' });
+    if (auth === 'client' && !principal && !/^\/(healthz|api\/mcp\/(connect|agent-enroll|whoami))$/.test(p)) return send(res, 401, { error: 'a session handle is required (X-AgentHub-Session header): connect first', code: 'handle_required' });
     const ownRun = (runId) => { if (principal && principal.runId !== runId) throw Object.assign(new Error(`this session handle belongs to run ${principal.runId}`), { status: 403, body: { code: 'wrong_run' } }); };
     const hasBody = Number(req.headers['content-length'] || 0) > 0 || !!req.headers['transfer-encoding'];
     if (req.method !== 'GET' && hasBody && !/^application\/json\b/i.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'send JSON with Content-Type: application/json' });
@@ -1371,6 +1378,7 @@ const server = http.createServer(async (req, res) => {
     // ---- MCP role identity (docs/api.md: MCP)
     if (p === '/api/mcp/whoami' && req.method === 'GET') return send(res, 200, { auth, client: auth === 'client', hub: { version: VERSION }, protocol: MCP_PROTOCOL, operations: MCP_OPERATIONS, principal: !principal ? null : principal.agentId ? { agentId: principal.agentId, attemptId: principal.attemptId, role: principal.agent.role, sessionId: principal.sessionId } : { runId: principal.runId, role: principal.role, sessionId: principal.sessionId } });
     if (p === '/api/mcp/connect' && req.method === 'POST') { const body = await json(req); const r = hub.mcp.connect({ token: body.token, requestId: body.requestId, capabilities: body.capabilities }); return send(res, 200, { ...r.receipt, replayed: r.replayed }); }
+    if (p === '/api/mcp/agent-enroll' && req.method === 'POST') { const body = await json(req); const r = hub.bootstrap.enroll(body); return send(res, 200, { ...r.receipt, replayed: r.replayed }); }
     if (p === '/api/mcp/probe' && req.method === 'POST') {
       const body = await json(req);
       const who = principal || (typeof body.handle === 'string' ? hub.mcp.resolve(body.handle) : null);
@@ -1398,6 +1406,8 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/agents/spawn' && req.method === 'POST') { const who = agentPrincipal(); const body = await json(req); return send(res, 200, await hub.agents.spawn(who, body)); }
       if (p === '/api/agents/deliveries' && req.method === 'POST') { const who = agentPrincipal(); const body = await json(req); return send(res, 200, await hub.agents.send(who, body)); }
       if (p === '/api/agents/inbox' && req.method === 'GET') { const who = agentPrincipal(); return send(res, 200, hub.agents.receive(who, { after: url.searchParams.get('after') })); }
+      if (p === '/api/agents/peers' && req.method === 'GET') { const who = agentPrincipal(); return send(res, 200, hub.agents.peers(who)); }
+      if ((m = p.match(/^\/api\/agents\/([\w-]+)\/cancel$/)) && req.method === 'POST') { const who = agentPrincipal(); const body = await json(req); return send(res, 200, await hub.agents.cancel(who, m[1], body)); }
       if ((m = p.match(/^\/api\/agents\/tasks\/([\w-]+)\/complete$/)) && req.method === 'POST') { const who = agentPrincipal(); const body = await json(req); return send(res, 200, await hub.agents.complete(who, m[1], body)); }
       if ((m = p.match(/^\/api\/agents\/deliveries\/([\w-]+)\/acknowledge$/)) && req.method === 'POST') { const who = agentPrincipal(); const body = await json(req); return send(res, 200, hub.agents.acknowledge(who, m[1], body)); }
       if ((m = p.match(/^\/api\/agents\/([\w-]+)\/stop$/)) && req.method === 'POST') { ownerOnly(); const body = await json(req); return send(res, 200, await hub.agents.stop(m[1], typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 200) : 'stopped by the owner')); }

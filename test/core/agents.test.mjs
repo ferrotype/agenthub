@@ -78,7 +78,7 @@ async function spawnWorker(H, client, handle, { runtime, dir, requestId, prompt 
 }
 
 test('agents: the owner enrolls a coordinator; it spawns a labelled worker; messages both ways with their states; exactly-once completion and acknowledgement; stop', async () => {
-  const { H, client } = await hubWithCredential();
+  const { H, client } = await hubWithCredential({ env: { AGENTHUB_AGENT_MAX_WORKERS: '1' } });
   const dir = workdir({ claude: { reply: 'worker reply' } });
   try {
     // the owner enrolls a hand-started session; the client credential cannot
@@ -107,14 +107,14 @@ test('agents: the owner enrolls a coordinator; it spawns a labelled worker; mess
     r = await client('/api/agents', null, 'GET', hC); assert.equal(r.status, 403); assert.equal(r.body.code, 'client_scope');
     r = await client(`/api/agents/${C.id}/stop`, {}, 'POST', hC); assert.equal(r.status, 403); assert.equal(r.body.code, 'client_scope');
     r = await client(`/api/agents/${C.id}/deliveries`, null, 'GET', hC); assert.equal(r.status, 403); assert.equal(r.body.code, 'client_scope');
-    // spawn: validation; reservation then launch; the same requestId returns the same worker; one open task
+    // spawn: validation; reservation then launch; the same requestId returns the same worker; configured capacity
     r = await client('/api/agents/spawn', { requestId: 's0', runtime: 'gemini', prompt: 'x' }, 'POST', hC); assert.equal(r.status, 400); assert.equal(r.body.code, 'runtime');
     r = await client('/api/agents/spawn', { runtime: 'claude', prompt: 'x' }, 'POST', hC); assert.equal(r.status, 400); assert.equal(r.body.code, 'request_id');
     r = await client('/api/agents/spawn', { requestId: 's1', runtime: 'claude', prompt: 'Say hello to the coordinator.', cwd: dir, maxBudgetUsd: 1.5 }, 'POST', hC);
     assert.equal(r.status, 200, JSON.stringify(r.body)); const W = r.body;
     assert.match(W.agentId, /^ag[0-9a-f]+$/); assert.match(W.taskId, /^t[0-9a-f]+$/); assert.equal(W.label, `agenthub:worker:${W.agentId}`); assert.ok(['launching', 'working'].includes(W.state), W.state); assert.match(W.sessionId, /^claude:[0-9a-f-]{36}$/);
     r = await client('/api/agents/spawn', { requestId: 's1', runtime: 'codex', prompt: 'other' }, 'POST', hC); assert.equal(r.status, 200); assert.equal(r.body.replayed, true); assert.equal(r.body.agentId, W.agentId); assert.equal(r.body.taskId, W.taskId);
-    r = await client('/api/agents/spawn', { requestId: 's2', runtime: 'claude', prompt: 'another' }, 'POST', hC); assert.equal(r.status, 409); assert.equal(r.body.code, 'limit'); assert.equal(r.body.taskId, W.taskId);
+    r = await client('/api/agents/spawn', { requestId: 's2', runtime: 'claude', prompt: 'another' }, 'POST', hC); assert.equal(r.status, 409); assert.equal(r.body.code, 'limit'); assert.equal(r.body.limit, 1); assert.deepEqual(r.body.taskIds, [W.taskId]);
     // the worker registers from its first hook: label, preassigned session id, budget flag; the sessions list shows it by label
     let st = await H.until((s) => agentOf(s, W.agentId)?.state === 'working', 15000);
     let w = agentOf(st, W.agentId);

@@ -17,7 +17,6 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MODULES = [
   [/^server\/transport\//, 'transport'], [/^server\/integrations\//, 'integrations'], [/^server\/core\//, 'core'], [/^server\/flows\//, 'flows'],
   [/^server\/brain\//, 'brain'], [/^server\/app\//, 'app'], [/^shared\//, 'shared'], [/^ui\//, 'ui'], [/^cli\//, 'cli'], [/^mcp\//, 'mcp'], [/^hooks\//, 'hooks'], [/^install\.mjs$/, 'integrations'],
-  [/^server\/hub\.mjs$/, 'core'], // the compatibility entry point: one import of core/hub.mjs, for services that start `node server/hub.mjs`
 ];
 /** What each module may import, besides itself. */
 export const ALLOWED = {
@@ -136,12 +135,6 @@ test('module boundaries: every relative import resolves, and the only edges outs
   const stale = known.filter((v) => !found.includes(v));
   assert.deepEqual(unexpected, [], `new imports across module boundaries (see docs/refactor-plan-module-boundaries.md, section 2):\n${unexpected.join('\n')}`);
   assert.deepEqual(stale, [], `edges listed as known violations that no longer exist; delete them from KNOWN_VIOLATIONS:\n${stale.join('\n')}`);
-});
-
-test('module boundaries: the compatibility entry point server/hub.mjs only imports core/hub.mjs', () => {
-  const text = fs.readFileSync(path.join(ROOT, 'server', 'hub.mjs'), 'utf8');
-  assert.deepEqual(specifiers(text), [{ spec: './core/hub.mjs', dynamic: false }]);
-  assert.equal(text.split('\n').filter((l) => l.trim() && !l.trim().startsWith('//')).length, 1, 'one import statement and comments, nothing else');
 });
 
 test('module boundaries: every file under server/ belongs to a module', () => {

@@ -385,7 +385,6 @@ Session ids are `claude:<session_id>` and `codex:<thread_id>` — the ids the to
 ## Layout
 
 ```
-server/hub.mjs        compatibility entry point: `node server/hub.mjs` still starts the hub (it imports server/core/hub.mjs)
 server/core/          the hub without flows or a browser (docs/refactor-plan-module-boundaries.md has the module rules)
   hub.mjs             HTTP server, hook handling, delivery ladder, holds, SSE, registry sync, repos, alerts; wires every module
   db.mjs              SQLite state + archive (node:sqlite), migrations, one-time state.json import

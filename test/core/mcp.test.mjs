@@ -265,7 +265,8 @@ test('bridge round trip over stdio with the MCP SDK client: tools, connect, prob
     await connectBridge();
     const tools = (await mcp.listTools()).tools.map((t) => t.name);
     assert.deepEqual(tools, ['agenthub_session_connect', 'agenthub_session_probe', 'agenthub_instruction_read', 'agenthub_run_context', 'agenthub_artifact_publish', 'agenthub_artifact_get', 'agenthub_artifact_list_findings', 'agenthub_artifact_get_finding', 'agenthub_step_complete', 'agenthub_snapshot_get',
-      'agenthub_agent_enroll', 'agenthub_agent_spawn', 'agenthub_agent_cancel', 'agenthub_agent_peers', 'agenthub_agent_send', 'agenthub_agent_receive', 'agenthub_agent_complete', 'agenthub_agent_acknowledge', 'agenthub_agent_status']);
+      'agenthub_agent_enroll', 'agenthub_agent_spawn', 'agenthub_agent_cancel', 'agenthub_agent_peers', 'agenthub_agent_send', 'agenthub_agent_receive', 'agenthub_agent_complete', 'agenthub_agent_acknowledge', 'agenthub_agent_status',
+      'agenthub_board_post', 'agenthub_board_list', 'agenthub_board_get', 'agenthub_board_retract']);
     const call = async (name, args) => { const r = await mcp.callTool({ name, arguments: args }); return { isError: !!r.isError, body: r.structuredContent ?? JSON.parse(r.content[0].text) }; };
     // the implementer connects and probes through the bridge; its instruction is released
     const tI = tokenIn((await outboxOf(H, 'claude:mb-i'))[0].text);

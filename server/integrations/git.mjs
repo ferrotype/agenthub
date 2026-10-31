@@ -420,6 +420,32 @@ export async function headOf(cwd) {
   return { commit, branch, detached: !branch };
 }
 
+/** The `origin` URL of a checkout, or null when it has no such remote. */
+export async function remoteOf(cwd) {
+  try { return (await gitText(['remote', 'get-url', 'origin'], cwd, { timeoutMs: 10_000 })).trim() || null; } catch { return null; }
+}
+
+/**
+ * A remote URL as a stable repository identity: `host/owner/name`, lower-case host, no scheme, user, port or `.git`.
+ * `git@h:o/n.git`, `ssh://git@h/o/n`, `https://h/o/n.git` and `h/o/n` all give `h/o/n`; null when nothing usable remains.
+ */
+export function normalizeRemote(url) {
+  if (typeof url !== 'string') return null;
+  let s = url.trim();
+  if (!s || /\s/.test(s)) return null;
+  let m = s.match(/^[\w.-]+@([^:/]+):(.+)$/); // scp-like: git@host:owner/name.git
+  if (m) s = `${m[1]}/${m[2]}`;
+  else {
+    m = s.match(/^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+)$/i); // scheme://user@host:port/owner/name
+    if (m) s = `${m[1]}/${m[2]}`;
+  }
+  s = s.replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '').replace(/\/+$/, '');
+  const parts = s.split('/').filter(Boolean);
+  if (parts.length < 2) return null;
+  parts[0] = parts[0].toLowerCase();
+  return parts.join('/');
+}
+
 /** The empty tree's id in this repository's object format (every repository can resolve it). */
 export async function emptyTreeOf(cwd) { return (await gitText(['hash-object', '-t', 'tree', '/dev/null'], cwd, { timeoutMs: 10_000 })).trim(); }
 

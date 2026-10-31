@@ -10,6 +10,7 @@ export const DELEGATION_TOOLS = Object.freeze([
   'agenthub_agent_spawn', 'agenthub_agent_cancel', 'agenthub_agent_peers', 'agenthub_agent_send',
   'agenthub_agent_receive', 'agenthub_agent_complete', 'agenthub_agent_acknowledge',
   'agenthub_agent_status',
+  'agenthub_board_post', 'agenthub_board_list', 'agenthub_board_get', 'agenthub_board_retract',
 ]);
 const object = x => !!x && typeof x === 'object' && !Array.isArray(x);
 const strings = x => Array.isArray(x) && x.every(v => typeof v === 'string');

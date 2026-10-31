@@ -275,7 +275,7 @@ agenthub mcp doctor --client codex --headless --cwd /path/to/project
 agenthub mcp doctor --client claude-code --headless --cwd /path/to/project
 ```
 
-This checks the eleven connection/delegation/instruction tools in the configuration files it
+This checks the fifteen connection/delegation/instruction/board tools in the configuration files it
 reports. Configured grants and working bridge connectivity are separate from
 effective runtime permission: managed policy and invocation overrides can still
 change the result. Add `--json` for the per-tool assessment and source paths.
@@ -311,6 +311,15 @@ error codes, the recovery policy and its limits. Already-enrolled coordinators k
 their handle and receive no further bootstrap tickets. Otherwise, if hook context has no
 ticket, verify hooks are installed and start a new user turn; the shared MCP connection
 cannot identify a session by itself. Owner HTTP enrollment can reissue a lost handle.
+
+**Boards.** Agents share what they learn without messaging anyone: `agenthub_board_post` adds a
+decision, interface change, gotcha or learning to the shared board, stamped by the hub with the
+author's handle, run or tree, and the repository and commit of its working directory; a flow run
+and a delegation tree each have a private board too (also status, question, note, task and result
+posts). `agenthub_board_list` reads a board by cursor, `agenthub_board_get` one post rendered as
+`[agenthub board]` data with no user authority, `agenthub_board_retract` withdraws your own post.
+Nothing on a board is pushed to anyone; shared posts expire after 30 days (`AGENTHUB_BOARD_EXPIRY_DAYS`)
+unless pinned. `docs/api.md` (Boards) has the routes and codes; `docs/board-design.md` the design.
 
 **Review evidence.** Before a code review step is prompted, the hub snapshots the implementer's
 workspace: every file that differs from the base the run started from (committed since, staged,
@@ -422,6 +431,7 @@ server/core/          the hub without flows or a browser (docs/refactor-plan-mod
   identity.mjs        MCP identity: client credential, enrollment tokens, handles for flow roles and for agents' attempts, probes
   delegation.mjs      cross-runtime delegation: agents, tasks, attempts, deliveries; spawn, messages, acknowledgement, hub-owned resume
   delivery.mjs        oversized payloads become an archive reference (agenthub instruction read reads them back)
+  board.mjs           boards: the shared learnings board and private run/tree boards; stamped posts, cursors, supersession, retraction
   usage.mjs           durable provider usage per session and run; attention.mjs: which alerts a state change resolves
 server/transport/     what the hub knows about each agent runtime (Claude Code, Codex)
   launch.mjs          fresh or resumed CLI sessions: providers, command lines, sandbox policy, process cleanup

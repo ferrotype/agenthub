@@ -26,6 +26,7 @@ import { Artifacts } from '../flows/artifacts.mjs';
 import { RoleIdentity, PROTOCOL as MCP_PROTOCOL, OPERATIONS as MCP_OPERATIONS, fail as apiFail } from './identity.mjs';
 import { Agents } from './delegation.mjs';
 import { AgentBootstrap } from './agent-bootstrap.mjs';
+import { Board, BOARD_SENTENCE } from './board.mjs';
 import { Snapshots } from '../flows/evidence/snapshots.mjs';
 import { ReviewDrafts } from '../flows/evidence/review-drafts.mjs';
 import { Brain } from '../brain/brain.mjs';
@@ -66,6 +67,7 @@ const AGENT_RECONCILE_MS = Number(env('AGENT_RECONCILE_SECONDS', 5)) * 1000; // 
 const AGENT_RESUME_ATTEMPTS = Number(env('AGENT_RESUME_ATTEMPTS', 3)); // resumes per pending set before the owner is asked
 const AGENT_RESUME_BACKOFF_MS = Number(env('AGENT_RESUME_BACKOFF_SECONDS', 60)) * 1000; // between resumes, doubled per attempt
 const AGENT_MAX_WORKERS = Number(env('AGENT_MAX_WORKERS', 8));
+const BOARD_EXPIRY_MS = Number(env('BOARD_EXPIRY_DAYS', 30)) * 86_400_000; // boards (docs/api.md: Boards): a shared post expires this long after its last confirmed use
 const ASSISTED_LAUNCH_TIMEOUT_MS = Number(env('ASSISTED_LAUNCH_TIMEOUT_SECONDS', 900)) * 1000; // a desktop role: a person opens the link and presses Send
 const DEDUP_MS = 3000;
 const CAPTURE_DELAYS_MS = [0, 1500, 5000, 15000]; // transcript passes after a Stop: the file is often flushed after the hook fires
@@ -176,6 +178,8 @@ class Hub {
     // Cross-runtime delegation (server/core/delegation.mjs): agents, tasks, attempts, deliveries; the same launcher and hook client as flow roles.
     this.agents = new Agents(this, { launch: { hookClient: path.join(ROOT, 'hooks', 'hook-client.mjs'), hubUrl: `http://${HOST}:${PORT}`, logDir: path.join(HOME, 'spawned'), home: os.homedir() }, maxWorkers: AGENT_MAX_WORKERS, launchTimeoutMs: LAUNCH_TIMEOUT_MS, resumeAttempts: AGENT_RESUME_ATTEMPTS, resumeBackoffMs: AGENT_RESUME_BACKOFF_MS });
     this.bootstrap = new AgentBootstrap(this);
+    // Boards (server/core/board.mjs): pull-only shared learnings and private run/tree notes; nothing here emits or delivers.
+    this.board = new Board({ db: this.db, identity: this.mcp, agents: this.agents, session: (id) => this.sessions[id] || null, run: (id) => this.runs[id] || null, log: (t) => this.log(t), expiryMs: BOARD_EXPIRY_MS });
     let repairedEnds = 0;
     for (const s of Object.values(this.sessions)) {
       if (s.status === 'waiting') s.status = 'idle';
@@ -794,6 +798,8 @@ class Hub {
         if (bootstrap) ctx.push(bootstrap);
         const run = this.flows.runOf(s.id);
         if (run) ctx.push(`[agenthub] This session takes part in flow run ${run.id} ("${run.flow.name}") as ${String(this.flows.roleOf(run, s.id) || 'a role').toUpperCase()}. Instructions from the hub arrive prefixed with [agent-hub]; your final message of each turn is relayed according to the flow.`);
+        // The boards are advertised once, here, to sessions that can hold a handle; never with the per-turn ticket.
+        if (bootstrap || run || this.agents.sessionAgents.has(s.id)) ctx.push(`[agenthub] ${BOARD_SENTENCE}`);
         const pending = this.awaitingReady(s) ? null : this.takeOutbox(s);
         if (pending) ctx.push(pending);
         this.save();
@@ -1102,7 +1108,7 @@ function authKind(req, url) {
   if (!TOKEN) return 'owner';
   return bearer === TOKEN ? 'owner' : null;
 }
-const CLIENT_PATHS = /^\/(healthz|api\/mcp\/(connect|agent-enroll|probe|whoami|instructions)|api\/artifacts(\/[\w-]+(\/findings(\/[^/]+)?)?)?|api\/snapshots\/[\w-]+(\/(source|diff))?|api\/runs\/[\w-]+\/(context|artifacts|snapshots|executions(\/[\w-]+(\/complete)?)?)|api\/agents\/(spawn|peers|deliveries|inbox|me|ag[\w-]*(\/cancel)?|tasks\/[\w-]+\/complete|deliveries\/[\w-]+\/acknowledge))$/; // owner enrollment/list/stop stay separate from hook-proven self-enrollment
+const CLIENT_PATHS = /^\/(healthz|api\/mcp\/(connect|agent-enroll|probe|whoami|instructions)|api\/board(\/[\w-]+(\/(rate|claim|retract))?)?|api\/artifacts(\/[\w-]+(\/findings(\/[^/]+)?)?)?|api\/snapshots\/[\w-]+(\/(source|diff))?|api\/runs\/[\w-]+\/(context|artifacts|snapshots|executions(\/[\w-]+(\/complete)?)?)|api\/agents\/(spawn|peers|deliveries|inbox|me|ag[\w-]*(\/cancel)?|tasks\/[\w-]+\/complete|deliveries\/[\w-]+\/acknowledge))$/; // owner enrollment/list/stop stay separate from hook-proven self-enrollment
 
 function serveStatic(res, rel) {
   const file = path.normalize(path.join(ROOT, 'ui', rel));
@@ -1413,6 +1419,13 @@ const server = http.createServer(async (req, res) => {
       if ((m = p.match(/^\/api\/agents\/([\w-]+)\/stop$/)) && req.method === 'POST') { ownerOnly(); const body = await json(req); return send(res, 200, await hub.agents.stop(m[1], typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 200) : 'stopped by the owner')); }
       if ((m = p.match(/^\/api\/agents\/([\w-]+)\/deliveries$/)) && req.method === 'GET') { ownerOnly(); return send(res, 200, hub.agents.deliveries(m[1])); }
       if ((m = p.match(/^\/api\/agents\/([\w-]+)$/)) && req.method === 'GET') { const who = principal?.agentId ? principal : auth === 'client' ? agentPrincipal() : null; return send(res, 200, hub.agents.status(who, m[1])); }
+    }
+    // ---- boards (docs/api.md: Boards): the owner without a handle, or any live handle; private scopes need participation. Pull-only: nothing here emits.
+    if (p === '/api/board' || p.startsWith('/api/board/')) {
+      if (p === '/api/board' && req.method === 'POST') { const body = await json(req); return send(res, 200, await hub.board.post(principal, body)); }
+      if (p === '/api/board' && req.method === 'GET') return send(res, 200, hub.board.list(principal, Object.fromEntries(url.searchParams)));
+      if ((m = p.match(/^\/api\/board\/([\w-]+)$/)) && req.method === 'GET') return send(res, 200, hub.board.get(principal, m[1]));
+      if ((m = p.match(/^\/api\/board\/([\w-]+)\/retract$/)) && req.method === 'POST') { const body = await json(req); return send(res, 200, hub.board.retract(principal, m[1], body)); }
     }
     // ---- review evidence: immutable workspace snapshots (docs/api.md: Review evidence); a role handle reads its own run's only
     if ((m = p.match(/^\/api\/snapshots\/([\w-]+)$/)) && req.method === 'GET') {

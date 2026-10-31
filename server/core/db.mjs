@@ -173,6 +173,44 @@ const MIGRATIONS = [
      WHERE consumed_at IS NOT NULL AND EXISTS (
        SELECT 1 FROM json_each(CASE WHEN json_valid(agent_deliveries.attempts) THEN agent_deliveries.attempts ELSE '[]' END)
        WHERE json_extract(value, '$.transport') = 'dropped');`,
+  // 12: boards (docs/api.md: Boards): append-only posts on the shared board or a run's / delegation tree's private board,
+  //     stamped with their author, context and place; the repositories each post applies to (immutable authoring commit);
+  //     readers' votes; the confirmation history helpful votes build; and a disposable per-checkout freshness cache.
+  //     `seq` orders posts and is never reused; `id` is what posts and tools reference.
+  `CREATE TABLE board_posts (
+     seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, author_key TEXT NOT NULL,
+     request_id TEXT, scope TEXT NOT NULL, scope_id TEXT,
+     kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, tags TEXT, paths TEXT, evidence TEXT,
+     supersedes TEXT REFERENCES board_posts(id), superseded_by TEXT REFERENCES board_posts(id), superseded_at INTEGER,
+     pinned INTEGER NOT NULL DEFAULT 0,
+     session_id TEXT, runtime TEXT, agent_id TEXT, attempt_id TEXT, label TEXT,
+     run_id TEXT, role TEXT, task_id TEXT, coordinator_id TEXT, root_coordinator_id TEXT, cwd TEXT, workspace TEXT, org TEXT,
+     state TEXT, claimed_by TEXT, claim_owner TEXT, claimed_at INTEGER, done_by TEXT, done_owner TEXT, done_at INTEGER,
+     helpful INTEGER NOT NULL DEFAULT 0, inaccurate INTEGER NOT NULL DEFAULT 0, expires_at INTEGER,
+     freshness TEXT NOT NULL DEFAULT 'fresh', faded_at INTEGER,
+     retracted_at INTEGER, retracted_by TEXT, retract_reason TEXT);
+   CREATE UNIQUE INDEX board_posts_request ON board_posts(author_key, request_id) WHERE request_id IS NOT NULL;
+   CREATE UNIQUE INDEX board_successor ON board_posts(supersedes) WHERE supersedes IS NOT NULL;
+   CREATE INDEX board_scope ON board_posts(scope, scope_id, seq);
+   CREATE INDEX board_claims ON board_posts(claimed_by) WHERE claimed_by IS NOT NULL;
+   CREATE TABLE board_post_repos (
+     post_id TEXT NOT NULL REFERENCES board_posts(id), remote TEXT NOT NULL, root TEXT, main TEXT, branch TEXT,
+     commit_id TEXT, confirmation_revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (post_id, remote));
+   CREATE INDEX board_repo_remote ON board_post_repos(remote, post_id);
+   CREATE TABLE board_votes (
+     post_id TEXT NOT NULL REFERENCES board_posts(id), voter TEXT NOT NULL,
+     verdict TEXT NOT NULL, reason TEXT, commit_id TEXT, at INTEGER NOT NULL, PRIMARY KEY (post_id, voter));
+   CREATE TABLE board_confirmations (
+     id INTEGER PRIMARY KEY AUTOINCREMENT, post_id TEXT NOT NULL, remote TEXT NOT NULL,
+     commit_id TEXT NOT NULL, confirmer TEXT NOT NULL, confirmed_at INTEGER NOT NULL,
+     FOREIGN KEY (post_id, remote) REFERENCES board_post_repos(post_id, remote));
+   CREATE INDEX board_confirmations_repo ON board_confirmations(post_id, remote, confirmed_at);
+   CREATE TABLE board_repo_checks (
+     post_id TEXT NOT NULL, remote TEXT NOT NULL, checkout_root TEXT NOT NULL, head_commit TEXT NOT NULL,
+     confirmation_revision INTEGER NOT NULL, baseline_commit TEXT, baseline_at INTEGER,
+     freshness TEXT NOT NULL, checked_at INTEGER NOT NULL, drift TEXT, reason TEXT,
+     PRIMARY KEY (post_id, remote, checkout_root, head_commit, confirmation_revision),
+     FOREIGN KEY (post_id, remote) REFERENCES board_post_repos(post_id, remote));`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const MIGRATION_SQL = MIGRATIONS; // read by the upgrade tests, which build older databases from the first migrations
@@ -334,6 +372,19 @@ export class Db {
       rdGet: q('SELECT * FROM review_drafts WHERE run_id = ? AND key = ?'),
       rdInsert: q('INSERT OR IGNORE INTO review_drafts (run_id, key, rev, data, client, updated_at) VALUES (?, ?, 1, ?, ?, ?)'),
       rdUpdate: q('UPDATE review_drafts SET rev = rev + 1, data = ?, client = ?, updated_at = ? WHERE run_id = ? AND key = ? AND rev = ?'),
+      // ---- boards (docs/api.md: Boards): posts are written in their own transaction as they are made, never through persist()
+      bpInsert: q(`INSERT INTO board_posts (id, created_at, author_key, request_id, scope, scope_id, kind, title, body, tags, paths, evidence, supersedes, pinned,
+          session_id, runtime, agent_id, attempt_id, label, run_id, role, task_id, coordinator_id, root_coordinator_id, cwd, workspace, org, state, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      bpGet: q('SELECT * FROM board_posts WHERE id = ?'),
+      bpByRequest: q('SELECT * FROM board_posts WHERE author_key = ? AND request_id = ?'),
+      bpRetract: q('UPDATE board_posts SET retracted_at = ?, retracted_by = ?, retract_reason = ? WHERE id = ? AND retracted_at IS NULL'),
+      bpSupersede: q('UPDATE board_posts SET superseded_by = ?, superseded_at = ? WHERE id = ? AND superseded_by IS NULL'),
+      bprInsert: q('INSERT INTO board_post_repos (post_id, remote, root, main, branch, commit_id) VALUES (?, ?, ?, ?, ?, ?)'),
+      bprOfPost: q('SELECT * FROM board_post_repos WHERE post_id = ? ORDER BY rowid'),
+      bvOfPost: q('SELECT * FROM board_votes WHERE post_id = ? ORDER BY at, rowid'),
+      bcInsert: q('INSERT INTO board_confirmations (post_id, remote, commit_id, confirmer, confirmed_at) VALUES (?, ?, ?, ?, ?)'),
+      bcOfRepo: q('SELECT * FROM board_confirmations WHERE post_id = ? AND remote = ? ORDER BY confirmed_at, id'),
     };
     this.sessionRunsDirty = true; this.sessionRunsCache = new Map();
     this.lastSummaryAt = this.q.sumMaxUpdated.get().t || 0;
@@ -819,6 +870,67 @@ export class Db {
   insertProbe(p) { this.q.pInsert.run(p.id, p.runId, p.role, n(p.handleId), p.generation, p.purpose, p.payload, p.hash, p.createdAt, p.expiresAt); }
   probe(id) { const r = this.q.pGet.get(String(id)); return r ? { id: r.id, runId: r.run_id, role: r.role, handleId: r.handle_id, generation: r.generation, purpose: r.purpose, payload: r.payload, hash: r.hash, createdAt: r.created_at, expiresAt: r.expires_at } : null; }
   sweepProbes(now = Date.now()) { return Number(this.q.pSweep.run(now).changes); }
+
+  // ------------------------------------------------------------ boards (docs/api.md: Boards)
+  /** The post row and its repositories, inside the caller's transaction (the post first: the repositories reference it). */
+  insertBoardPost(p, repos = []) {
+    this.q.bpInsert.run(p.id, p.createdAt, p.authorKey, n(p.requestId), p.scope, n(p.scopeId), p.kind, p.title, p.body, j(p.tags || []), j(p.paths || []), j(p.evidence || []), n(p.supersedes), p.pinned ? 1 : 0,
+      n(p.sessionId), n(p.runtime), n(p.agentId), n(p.attemptId), n(p.label), n(p.runId), n(p.role), n(p.taskId), n(p.coordinatorId), n(p.rootCoordinatorId), n(p.cwd), n(p.workspace), n(p.org), n(p.state), n(p.expiresAt));
+    for (const r of repos) this.q.bprInsert.run(p.id, r.remote, n(r.root), n(r.main), n(r.branch), n(r.commit));
+  }
+  boardPost(id) { const r = this.q.bpGet.get(String(id)); return r ? this.toBoardPost(r) : null; }
+  boardPostByRequest(authorKey, requestId) { const r = this.q.bpByRequest.get(authorKey, requestId); return r ? this.toBoardPost(r) : null; }
+  boardPostRepos(postId) { return this.q.bprOfPost.all(postId).map((r) => this.toBoardRepo(r)); }
+  boardVotes(postId) { return this.q.bvOfPost.all(postId).map((r) => ({ voter: r.voter, verdict: r.verdict, reason: r.reason, commit: r.commit_id, at: r.at })); }
+  insertBoardConfirmation(c) { this.q.bcInsert.run(c.postId, c.remote, c.commit, c.confirmer, c.at); }
+  boardConfirmations(postId, remote) { return this.q.bcOfRepo.all(postId, remote).map((r) => ({ id: r.id, commit: r.commit_id, confirmer: r.confirmer, at: r.confirmed_at })); }
+  /** True when this call retracted it (false: already retracted). */
+  retractBoardPost(id, { by, reason, at = Date.now() }) { return Number(this.q.bpRetract.run(at, by, reason, id).changes) > 0; }
+  /** Compare-and-set: the predecessor takes `successorId` only while it has no successor yet. True when this call set it. */
+  supersedeBoardPost(id, successorId, at = Date.now()) { return Number(this.q.bpSupersede.run(successorId, at, id).changes) > 0; }
+  /**
+   * Posts of one scope, newest first by default; `before` / `after` are `seq` values (`after` pages forwards, ascending,
+   * for "what is new since"). Default listings hide retracted, faded and expired posts (`includeFaded`) and superseded
+   * ones (`includeSuperseded`). `repoKeys` match a repository's remote, checkout root or main root; `path` matches posts
+   * whose paths contain or are contained by it; `q` is a case-insensitive match on title, body and tags.
+   */
+  boardPosts({ scope, scopeId = null, repoKeys = [], workspace = null, path: pathPrefix = null, kind = null, tag = null, state = null, author = null, q: text = null, after = null, before = null, limit = 20, includeFaded = false, includeSuperseded = false, now = Date.now() }) {
+    const lim = Math.max(1, Math.min(50, Number(limit) || 20));
+    const like = (s) => String(s).replace(/[\\%_]/g, (c) => `\\${c}`);
+    const where = ['p.scope = ?']; const args = [scope];
+    if (scope === 'shared') where.push('p.scope_id IS NULL'); else { where.push('p.scope_id = ?'); args.push(scopeId); }
+    where.push("NOT EXISTS (SELECT 1 FROM runs r WHERE p.scope = 'run' AND r.id = p.scope_id AND r.deleted_at IS NOT NULL)");
+    const keys = [...new Set(repoKeys.filter((k) => typeof k === 'string' && k))];
+    if (keys.length) { const marks = keys.map(() => '?').join(', '); where.push(`EXISTS (SELECT 1 FROM board_post_repos br WHERE br.post_id = p.id AND (br.remote IN (${marks}) OR br.root IN (${marks}) OR br.main IN (${marks})))`); args.push(...keys, ...keys, ...keys); }
+    if (workspace) { where.push('p.workspace = ?'); args.push(workspace); }
+    if (pathPrefix) { where.push("EXISTS (SELECT 1 FROM json_each(p.paths) jp WHERE jp.value = ? OR substr(jp.value, 1, length(?) + 1) = ? || '/' OR substr(?, 1, length(jp.value) + 1) = jp.value || '/')"); args.push(pathPrefix, pathPrefix, pathPrefix, pathPrefix); }
+    if (kind) { where.push('p.kind = ?'); args.push(kind); }
+    if (tag) { where.push('EXISTS (SELECT 1 FROM json_each(p.tags) jt WHERE jt.value = ?)'); args.push(tag); }
+    if (state) { where.push('p.state = ?'); args.push(state); }
+    if (author) { where.push('(p.author_key = ? OR p.label = ?)'); args.push(author, author); }
+    if (text) { const pat = `%${like(text)}%`; where.push("(p.title LIKE ? ESCAPE '\\' OR p.body LIKE ? ESCAPE '\\' OR coalesce(p.tags, '') LIKE ? ESCAPE '\\')"); args.push(pat, pat, pat); }
+    if (!includeFaded) { where.push('p.retracted_at IS NULL AND p.faded_at IS NULL AND (p.expires_at IS NULL OR p.expires_at > ?)'); args.push(now); }
+    if (!includeSuperseded) where.push('p.superseded_by IS NULL');
+    const num = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+    const asc = num(after);
+    if (asc) { where.push('p.seq > ?'); args.push(Number(after)); }
+    if (num(before)) { where.push('p.seq < ?'); args.push(Number(before)); }
+    const rows = this.db.prepare(`SELECT p.* FROM board_posts p WHERE ${where.join(' AND ')} ORDER BY p.seq ${asc ? 'ASC' : 'DESC'} LIMIT ?`).all(...args, lim + 1);
+    const hasMore = rows.length > lim; if (hasMore) rows.length = lim;
+    return { items: rows.map((r) => this.toBoardPost(r)), hasMore };
+  }
+  toBoardPost(r) {
+    return { id: r.id, seq: r.seq, createdAt: r.created_at, authorKey: r.author_key, requestId: r.request_id, scope: r.scope, scopeId: r.scope_id,
+      kind: r.kind, title: r.title, body: r.body, tags: parse(r.tags, []) || [], paths: parse(r.paths, []) || [], evidence: parse(r.evidence, []) || [],
+      supersedes: r.supersedes, supersededBy: r.superseded_by, supersededAt: r.superseded_at, pinned: !!r.pinned,
+      sessionId: r.session_id, runtime: r.runtime, agentId: r.agent_id, attemptId: r.attempt_id, label: r.label,
+      runId: r.run_id, role: r.role, taskId: r.task_id, coordinatorId: r.coordinator_id, rootCoordinatorId: r.root_coordinator_id,
+      cwd: r.cwd, workspace: r.workspace, org: r.org,
+      state: r.state, claimedBy: r.claimed_by, claimOwner: parse(r.claim_owner), claimedAt: r.claimed_at, doneBy: r.done_by, doneOwner: parse(r.done_owner), doneAt: r.done_at,
+      helpful: r.helpful, inaccurate: r.inaccurate, expiresAt: r.expires_at, freshness: r.freshness, fadedAt: r.faded_at,
+      retractedAt: r.retracted_at, retractedBy: r.retracted_by, retractReason: r.retract_reason };
+  }
+  toBoardRepo(r) { return { remote: r.remote, root: r.root, main: r.main, branch: r.branch, commit: r.commit_id, confirmationRevision: r.confirmation_revision }; }
 
   toArtifact(r) {
     const a = { id: r.id, runId: r.run_id, executionId: r.execution_id, step: r.step, role: r.role, sessionId: r.session_id, kind: r.kind, schema: r.schema, hash: r.hash, bytes: r.bytes, summary: r.summary,

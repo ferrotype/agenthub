@@ -3,8 +3,8 @@
  *
  * The bridge is installed to a stable location under the hub home — <home>/mcp/agenthub-mcp.mjs, its profile
  * <home>/mcp/profiles/local.json and the client credential <home>/mcp/client.token (0600) — and every client is
- * pointed at that copy with the absolute path of this Node, never at a checkout or at a `node` on some shell's
- * PATH. One bounded manifest (<home>/mcp/install.json) records each entry written, so upgrade and uninstall
+ * pointed at that copy through a stable launcher (Node 24 on PATH, then nvm), never at a checkout.
+ * One bounded manifest (<home>/mcp/install.json) records each entry written, so upgrade and uninstall
  * touch exactly those; nothing accumulates.
  *
  * Adapters edit only the AgentHub entry and preserve everything else, what the user added to our entry included
@@ -55,7 +55,7 @@ export function parseArgs(args) {
 
 export function paths({ home = process.env.AGENTHUB_HOME || process.env.AGENT_HUB_HOME || path.join(os.homedir(), '.agenthub'), userHome = os.homedir() } = {}) {
   const dir = path.join(home, 'mcp');
-  return { home, userHome, dir, bridge: path.join(dir, 'agenthub-mcp.mjs'), profiles: path.join(dir, 'profiles'), profile: path.join(dir, 'profiles', 'local.json'), credential: path.join(dir, 'client.token'), manifest: path.join(dir, 'install.json'),
+  return { home, userHome, dir, launcher: path.join(dir, 'agenthub-node'), bridge: path.join(dir, 'agenthub-mcp.mjs'), profiles: path.join(dir, 'profiles'), profile: path.join(dir, 'profiles', 'local.json'), credential: path.join(dir, 'client.token'), manifest: path.join(dir, 'install.json'),
     codexConfig: path.join(userHome, '.codex', 'config.toml'), claudeDesktopConfig: claudeDesktopConfigPath(userHome) };
 }
 export function claudeDesktopConfigPath(userHome = os.homedir(), platform = process.platform, env = process.env) {
@@ -65,11 +65,14 @@ export function claudeDesktopConfigPath(userHome = os.homedir(), platform = proc
 }
 
 /**
- * The command every client runs: this Node by absolute path, the installed bridge, the hub home it belongs to and the
+ * The command every client runs: a stable installed launcher, the installed bridge, the hub home it belongs to and the
  * profile. The home travels as an argument because a GUI client inherits no AGENTHUB_HOME: without it the bridge would
  * read ~/.agenthub and miss a custom home's profile and credential.
  */
-export function bridgeCommand(P, { node = process.execPath, profile = 'local' } = {}) { return { command: node, args: [P.bridge, '--home', P.home, '--profile', profile] }; }
+export function bridgeCommand(P, { profile = 'local' } = {}) {
+  // nvm-sh is POSIX-only; preserve the existing native Windows installation contract.
+  return { command: process.platform === 'win32' ? process.execPath : P.launcher, args: [P.bridge, '--home', P.home, '--profile', profile] };
+}
 const fingerprintOf = (c) => sha(JSON.stringify([c.command, ...c.args])).slice(0, 16);
 
 const writeAtomic = (file, text, mode) => { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, text, mode !== undefined ? { mode } : undefined); fs.renameSync(tmp, file); };
@@ -80,6 +83,10 @@ export function ensureInstalled(P, { hubUrl = 'http://127.0.0.1:4777', dry = fal
   const src = fs.readFileSync(path.join(ROOT, 'mcp', 'agenthub-mcp.mjs'), 'utf8');
   const version = (src.match(/BRIDGE_VERSION = '([^']+)'/) || [])[1] || '0';
   const changes = [];
+  const launcher = `#!/bin/bash\n${fs.readFileSync(path.join(ROOT, 'shared', 'node24.sh'), 'utf8')}\nexec node "$@"\n`;
+  let haveLauncher = null; try { haveLauncher = fs.readFileSync(P.launcher, 'utf8'); } catch { /* not installed */ }
+  const launcherChanged = process.platform !== 'win32' && (haveLauncher !== launcher || (fs.statSync(P.launcher).mode & 0o111) !== 0o111);
+  if (launcherChanged) changes.push({ file: P.launcher, action: haveLauncher === null ? 'create' : 'update', note: 'Node 24 on PATH, then locally installed nvm 24' });
   let have = null; try { have = fs.readFileSync(P.bridge, 'utf8'); } catch { have = null; }
   if (have !== src) changes.push({ file: P.bridge, action: have === null ? 'create' : 'update', note: `bridge ${version}` });
   const profile = `${JSON.stringify({ hubUrl, credentialFile: P.credential }, null, 2)}\n`;
@@ -89,6 +96,7 @@ export function ensureInstalled(P, { hubUrl = 'http://127.0.0.1:4777', dry = fal
   if (!hasCredential) changes.push({ file: P.credential, action: 'create', note: 'client credential (mode 0600; never shown)' });
   if (!dry) {
     fs.mkdirSync(P.dir, { recursive: true, mode: 0o700 });
+    if (launcherChanged) { writeAtomic(P.launcher, launcher, 0o755); fs.chmodSync(P.launcher, 0o755); }
     if (have !== src) writeAtomic(P.bridge, src, 0o644);
     if (haveProfile !== profile) writeAtomic(P.profile, profile, 0o644);
     if (!hasCredential) { writeAtomic(P.credential, `${crypto.randomBytes(32).toString('hex')}\n`, 0o600); try { fs.chmodSync(P.credential, 0o600); } catch { /* platform */ } }
@@ -342,7 +350,7 @@ function claudeEntry(bin, c, cwd) {
 }
 
 // ------------------------------------------------------------------ the commands
-export async function mcpCommand(sub, rawArgs, { stdout = process.stdout, stderr = process.stderr, env = process.env, home = null, userHome = null, node = process.execPath } = {}) {
+export async function mcpCommand(sub, rawArgs, { stdout = process.stdout, stderr = process.stderr, env = process.env, home = null, userHome = null } = {}) {
   const a = parseArgs(rawArgs);
   const P = paths({ home: a.values.home || home || undefined, userHome: userHome || undefined });
   const json = a.flags.has('json');
@@ -368,7 +376,7 @@ export async function mcpCommand(sub, rawArgs, { stdout = process.stdout, stderr
     if (client === 'claude-code' && scope === 'local' && !project) throw new CliError('--scope local needs --project <dir>: the folder the entry applies to');
     const dry = a.flags.has('dry-run'); const force = a.flags.has('force');
     const hubUrl = a.values['hub-url'] || readHubUrl(P);
-    const c = bridgeCommand(P, { node });
+    const c = bridgeCommand(P);
     const key = entryKey(client, scope, project);
     if (sub === 'install' || sub === 'uninstall') {
       const uninstall = sub === 'uninstall';
@@ -479,6 +487,7 @@ async function status({ P, client, scope, project, c, hubUrl, env }) {
   if (client === 'codex') { try { const plan = codexPlan(P.codexConfig, c, { recorded: entry }); installed = !plan.changed && fs.existsSync(P.codexConfig); note = describe(plan, P.codexConfig); } catch (err) { installed = false; note = failed(err); } }
   else if (client === 'claude-desktop') { try { const plan = desktopPlan(P.claudeDesktopConfig, c, { recorded: entry }); installed = !plan.changed && fs.existsSync(P.claudeDesktopConfig); note = describe(plan, P.claudeDesktopConfig); } catch (err) { installed = false; note = failed(err); } }
   else { const bin = claudeBin(env); if (!bin) { installed = null; note = 'claude is not on PATH'; } else { const have = claudeEntry(bin, c, scope === 'local' ? project : undefined); installed = have.present && have.ours; note = have.present ? (have.ours ? 'claude mcp get lists it' : 'a different agenthub entry is there') : 'claude mcp get does not list it'; clientLoaded = installed || null; } }
+  if (process.platform !== 'win32' && !fs.existsSync(P.launcher)) { installed = false; note = 'the Node launcher is missing; install again'; }
   if (!fs.existsSync(P.bridge)) { installed = false; note = `${note ? `${note}; ` : ''}the bridge is not installed at ${P.bridge}`; }
   const hub = { url: hubUrl, reachable: false, version: null, error: null };
   const credential = { present: fs.existsSync(P.credential), accepted: null, error: null };
@@ -514,6 +523,8 @@ async function bridgeCheck(P, c, { env, hubUrl }) {
     child.stderr.on('data', (d) => { se += d; });
     const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
     child.on('close', () => { clearTimeout(timer); resolve({ so, se }); });
+    child.on('error', (err) => { clearTimeout(timer); resolve({ so, se: err.message }); });
+    child.stdin.on('error', () => {}); // a missing launcher may close stdin before the handshake is written
     child.stdin.write(input); child.stdin.end();
   });
   try {

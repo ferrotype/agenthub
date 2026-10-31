@@ -61,7 +61,7 @@ test('codex: the table is added after the user\'s config byte for byte, idempote
     assert.ok(after.startsWith(CODEX_TOML), 'everything before our table is byte for byte the same');
     const block = after.slice(CODEX_TOML.length);
     assert.match(block, /^\n\[mcp_servers\.agenthub\]\n# managed by `agenthub mcp install`/);
-    assert.match(block, new RegExp(`command = ${JSON.stringify(process.execPath).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), 'this node, by absolute path, even with no PATH');
+    assert.match(block, new RegExp(`command = ${JSON.stringify(path.join(F.hubHome, 'mcp', 'agenthub-node')).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), 'stable launcher, without a pinned Node path');
     assert.match(block, /args = \["[^"]*my home[^"]*"/.test(block) ? /my home/ : /args = \[/);
     assert.ok(block.includes(JSON.stringify(path.join(F.hubHome, 'mcp', 'agenthub-mcp.mjs'))), 'the installed bridge, quoted');
     assert.ok(block.includes(`"--home", ${JSON.stringify(F.hubHome)}`), 'the hub home travels as an argument: a GUI client inherits no AGENTHUB_HOME');
@@ -81,9 +81,10 @@ test('codex: the table is added after the user\'s config byte for byte, idempote
     // an older install (the args as the manifest recorded them): the upgrade rewrites our lines in place and keeps theirs
     const manifestFile = path.join(F.hubHome, 'mcp', 'install.json');
     const oldArgs = `args = [${JSON.stringify(path.join(F.hubHome, 'mcp', 'agenthub-mcp.mjs'))}, "--profile", "local"]`;
-    const ourArgs = /^args = \[.*agenthub-mcp\.mjs.*$/m; const ourCommand = new RegExp(`^command = ${JSON.stringify(process.execPath).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'); // ours, not the user's other table's
-    fs.writeFileSync(file, withUser.replace(ourArgs, oldArgs));
-    const m0 = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); m0.entries['codex:user:-'].entry = m0.entries['codex:user:-'].entry.replace(ourArgs, oldArgs); fs.writeFileSync(manifestFile, JSON.stringify(m0));
+    const ourArgs = /^args = \[.*agenthub-mcp\.mjs.*$/m; const ourCommand = new RegExp(`^command = ${JSON.stringify(path.join(F.hubHome, 'mcp', 'agenthub-node')).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'); // ours, not the user's other table's
+    const oldCommand = 'command = "/removed/nvm/v24.15.0/bin/node"';
+    fs.writeFileSync(file, withUser.replace(ourArgs, oldArgs).replace(ourCommand, oldCommand));
+    const m0 = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); m0.entries['codex:user:-'].entry = m0.entries['codex:user:-'].entry.replace(ourArgs, oldArgs).replace(ourCommand, oldCommand); fs.writeFileSync(manifestFile, JSON.stringify(m0));
     const up = cli(F, ['mcp', 'install', '--client', 'codex']);
     assert.equal(up.code, 0, up.err); assert.match(up.out, /updated the agenthub table, keeping 1 setting of yours \(enabled = false\)/);
     assert.equal(fs.readFileSync(file, 'utf8'), withUser, 'our lines rewritten in place, theirs kept');
@@ -168,7 +169,7 @@ test('claude desktop: other keys kept, invalid JSON refused untouched; claude co
     const d = cli(F, ['mcp', 'install', '--client', 'claude-desktop']);
     assert.equal(d.code, 0, d.err); assert.match(d.out, /Restart Claude desktop/);
     let j = JSON.parse(fs.readFileSync(cfg, 'utf8'));
-    assert.equal(j.theme, 'dark'); assert.equal(j.mcpServers.other.command, 'o'); assert.equal(j.mcpServers.agenthub.command, process.execPath); assert.equal(j.mcpServers.agenthub.agenthub.managed, true);
+    assert.equal(j.theme, 'dark'); assert.equal(j.mcpServers.other.command, 'o'); assert.equal(j.mcpServers.agenthub.command, path.join(F.hubHome, 'mcp', 'agenthub-node')); assert.equal(j.mcpServers.agenthub.agenthub.managed, true);
     assert.deepEqual(j.mcpServers.agenthub.args.slice(1), ['--home', F.hubHome, '--profile', 'local']);
     // a key the user adds to our entry survives; our args changed by hand are refused unless --force (their key still kept)
     j.mcpServers.agenthub.env = { AGENTHUB_LOG: '1' }; fs.writeFileSync(cfg, JSON.stringify(j, null, 2));
@@ -192,7 +193,7 @@ test('claude desktop: other keys kept, invalid JSON refused untouched; claude co
     const legacy = cli(F, ['mcp', 'install', '--client', 'claude-desktop']);
     assert.equal(legacy.code, 3, legacy.out); assert.equal(JSON.parse(fs.readFileSync(cfg, 'utf8')).mcpServers.agenthub.command, '/my/wrapper/node');
     assert.equal(cli(F, ['mcp', 'install', '--client', 'claude-desktop', '--force']).code, 0);
-    assert.equal(JSON.parse(fs.readFileSync(cfg, 'utf8')).mcpServers.agenthub.command, process.execPath);
+    assert.equal(JSON.parse(fs.readFileSync(cfg, 'utf8')).mcpServers.agenthub.command, path.join(F.hubHome, 'mcp', 'agenthub-node'));
     assert.equal(cli(F, ['mcp', 'uninstall', '--client', 'claude-desktop']).code, 0);
     j = JSON.parse(fs.readFileSync(cfg, 'utf8')); assert.equal(j.mcpServers.agenthub, undefined); assert.equal(j.mcpServers.other.command, 'o');
     fs.writeFileSync(cfg, '{ not json');
@@ -219,7 +220,7 @@ process.exit(1);`);
     assert.equal(u.code, 0, u.err);
     const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     const add = calls.find((c) => c[1] === 'add');
-    assert.deepEqual(add.slice(0, 6), ['mcp', 'add', '--scope', 'user', 'agenthub', '--']); assert.equal(add[6], process.execPath); assert.equal(add[7], path.join(F.hubHome, 'mcp', 'agenthub-mcp.mjs')); assert.deepEqual(add.slice(8), ['--home', F.hubHome, '--profile', 'local']);
+    assert.deepEqual(add.slice(0, 6), ['mcp', 'add', '--scope', 'user', 'agenthub', '--']); assert.equal(add[6], path.join(F.hubHome, 'mcp', 'agenthub-node')); assert.equal(add[7], path.join(F.hubHome, 'mcp', 'agenthub-mcp.mjs')); assert.deepEqual(add.slice(8), ['--home', F.hubHome, '--profile', 'local']);
     const st = cli(F, ['mcp', 'status', '--client', 'claude-code', '--scope', 'user', '--json', '--hub-url', 'http://127.0.0.1:9'], { path: PATH });
     assert.equal(JSON.parse(st.out).installed, true); assert.equal(JSON.parse(st.out).clientLoaded, true);
     assert.match(cli(F, ['mcp', 'install', '--client', 'claude-code', '--scope', 'user'], { path: PATH }).out, /up to date/);
@@ -251,10 +252,10 @@ test('doctor against a running hub: installed, reachable, credential accepted, b
     const d = cli(F, ['mcp', 'doctor', '--client', 'codex', '--json']);
     const j = JSON.parse(d.out);
     assert.equal(d.code, 0, `${d.err}\n${d.out}`);
-    assert.equal(j.installed, true); assert.equal(j.hub.reachable, true); assert.equal(j.hub.url, H.base); assert.equal(j.credential.accepted, true); assert.equal(j.bridge.ok, true); assert.equal(j.bridge.tools, 15); assert.equal(j.bridge.stdoutClean, true); assert.equal(j.verified.count, 0);
+    assert.equal(j.installed, true); assert.equal(j.hub.reachable, true); assert.equal(j.hub.url, H.base); assert.equal(j.credential.accepted, true); assert.equal(j.bridge.ok, true); assert.equal(j.bridge.tools, 16); assert.equal(j.bridge.stdoutClean, true); assert.equal(j.verified.count, 0);
     assert.equal(j.bridge.selfTest.home, F.hubHome); assert.equal(j.bridge.selfTest.credentialFile, path.join(F.hubHome, 'mcp', 'client.token'));
     const human = cli(F, ['mcp', 'doctor', '--client', 'codex']);
-    assert.match(human.out, /credential accepted:\s+yes/); assert.match(human.out, /bridge self-test:\s+ok \(15 tools/);
+    assert.match(human.out, /credential accepted:\s+yes/); assert.match(human.out, /bridge self-test:\s+ok \(16 tools/);
     // the generated command itself, as a GUI client would run it: a clean environment, another HOME, nothing inherited
     const entry = JSON.parse(fs.readFileSync(path.join(F.hubHome, 'mcp', 'install.json'), 'utf8')).entries['codex:user:-'];
     const clean = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^AGENT_?HUB_/.test(k))), HOME: F.userHome };
@@ -262,6 +263,11 @@ test('doctor against a running hub: installed, reachable, credential accepted, b
     const rep = JSON.parse(self.stdout.trim().split('\n').pop());
     assert.equal(rep.ok, true, self.stdout); assert.equal(rep.home, F.hubHome); assert.equal(rep.profileFile, path.join(F.hubHome, 'mcp', 'profiles', 'local.json')); assert.equal(rep.credentialFile, path.join(F.hubHome, 'mcp', 'client.token')); assert.equal(rep.hubUrl, H.base); assert.equal(rep.accepted, true);
     assert.equal(fs.existsSync(path.join(F.userHome, '.agenthub')), false, 'nothing was read from or written to ~/.agenthub');
+    const launcher = path.join(F.hubHome, 'mcp', 'agenthub-node');
+    fs.renameSync(launcher, launcher + '.saved');
+    const missing = cli(F, ['mcp', 'doctor', '--client', 'codex', '--json']);
+    assert.equal(missing.code, 1); assert.equal(JSON.parse(missing.out).bridge.ok, false);
+    fs.renameSync(launcher + '.saved', launcher);
     // a hub other than the profile's is reported, not papered over
     const other = JSON.parse(cli(F, ['mcp', 'doctor', '--client', 'codex', '--json', '--hub-url', 'http://127.0.0.1:9']).out);
     assert.equal(other.bridge.ok, false); assert.match(other.bridge.error, /installed profile points at/);

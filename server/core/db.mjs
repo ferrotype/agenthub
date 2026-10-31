@@ -775,6 +775,7 @@ export class Db {
   touchHandle(id, at = Date.now()) { this.q.hTouch.run(at, id); }
   revokeHandles(runId, role, reason, at = Date.now()) { return role == null ? Number(this.q.hRevokeRun.run(at, reason, runId).changes) : Number(this.q.hRevoke.run(at, reason, runId, role).changes); }
   activeHandles() { return this.q.hActive.all(); }
+  sessionHandles(sessionId) { return this.db.prepare('SELECT * FROM role_handles WHERE session_id = ? AND revoked_at IS NULL ORDER BY created_at DESC').all(sessionId).map(r => this.toHandle(r)); }
   toHandle(r) { return { id: r.id, runId: r.run_id, role: r.role, agentId: r.agent_id, attemptId: r.attempt_id, sessionId: r.session_id, generation: r.generation, enrollmentId: r.enrollment_id, handleHash: r.handle_hash, createdAt: r.created_at, lastUsedAt: r.last_used_at, revokedAt: r.revoked_at, reason: r.reason }; }
   /** An agent's unused tokens and live handles are revoked together (stop, reissue) or by attempt. Resume gets a fresh enrollment. */
   revokeAgentCredentials(agentId, reason, at = Date.now()) { return Number(this.q.enRevokeAgent.run(at, reason, agentId).changes) + Number(this.q.hRevokeAgent.run(at, reason, agentId).changes); }

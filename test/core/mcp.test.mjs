@@ -203,7 +203,7 @@ test('bridge round trip over stdio with the MCP SDK client: tools, connect, prob
     };
     await connectBridge();
     const tools = (await mcp.listTools()).tools.map((t) => t.name);
-    assert.deepEqual(tools, ['agenthub_session_connect', 'agenthub_session_probe', 'agenthub_run_context', 'agenthub_artifact_publish', 'agenthub_artifact_get', 'agenthub_artifact_list_findings', 'agenthub_artifact_get_finding', 'agenthub_step_complete', 'agenthub_snapshot_get',
+    assert.deepEqual(tools, ['agenthub_session_connect', 'agenthub_session_probe', 'agenthub_instruction_read', 'agenthub_run_context', 'agenthub_artifact_publish', 'agenthub_artifact_get', 'agenthub_artifact_list_findings', 'agenthub_artifact_get_finding', 'agenthub_step_complete', 'agenthub_snapshot_get',
       'agenthub_agent_spawn', 'agenthub_agent_send', 'agenthub_agent_receive', 'agenthub_agent_complete', 'agenthub_agent_acknowledge', 'agenthub_agent_status']);
     const call = async (name, args) => { const r = await mcp.callTool({ name, arguments: args }); return { isError: !!r.isError, body: r.structuredContent ?? JSON.parse(r.content[0].text) }; };
     // the implementer connects and probes through the bridge; its instruction is released
@@ -384,4 +384,96 @@ for (const fresh of [false, true]) test(`comparison MCP: ${fresh ? 'assisted fre
     assert.equal((await H.api(`/api/runs/${id}/comparison/choose`,{role:'worker1'})).status,200);
     assert.equal((await client('/api/mcp/whoami',null,'GET',coordinator)).status,410,'parent handle ends with the comparison');
   } finally { await H.stop(); fs.rmSync(home,{recursive:true,force:true}); }
+});
+
+test('oversized instructions read through MCP: Unicode paging, exact scope, restart, revocation and fallback', async () => {
+  let { H, home, hubHome, client } = await hubWithCredential();
+  let mcp;
+  const session = 'claude:instruction-reader';
+  fs.writeFileSync(path.join(home, 'inventory.json'), JSON.stringify({ task: 'mcp-instruction-test', root: home, processes: [H.child.pid], sessions: [session, 'claude:instruction-other'], liveHubUsed: false, cleanup: 'Close MCP client, stop hub and remove this root' }));
+  try {
+    for (const sid of ['instruction-reader', 'instruction-other']) await H.hook('claude', sid, 'SessionStart');
+    // Clear enrollment before probing so the delivery contains precisely the step prompt.
+    const task = 'Read every character 🚀é\n'.repeat(2300) + 'FINAL REQUIREMENT';
+    const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: session, reviewer: 'claude:instruction-other' }, params: { task }, artifacts: 'mcp' })).body;
+    const enrollment = (await outboxOf(H, session))[0];
+    const token = tokenIn(enrollment.text);
+    await H.hook('claude', 'instruction-reader', 'UserPromptSubmit', { prompt: 'Connect' });
+    mcp = new Client({ name: 'instruction-test', version: '1' });
+    await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'mcp/agenthub-mcp.mjs'), '--home', hubHome], env: { ...process.env, AGENTHUB_URL: H.base }, stderr: 'pipe' }));
+    const call = async (name, args) => {
+      const r = await mcp.callTool({ name, arguments: args });
+      return { error: !!r.isError, body: r.structuredContent ?? JSON.parse(r.content[0].text) };
+    };
+    const connected = await call('agenthub_session_connect', { token, requestId: 'instruction-connect' });
+    const handle = connected.body.handle;
+    assert.ok(handle, JSON.stringify(connected));
+    await call('agenthub_session_probe', { handle });
+    const box = await outboxOf(H, session);
+    const instruction = box.find(it => it.text.includes('FINAL REQUIREMENT'));
+    assert.ok(instruction);
+    const delivered = (await H.hook('claude', 'instruction-reader', 'Stop', { last_assistant_message: 'ready', turn_id: 'instructions-ready' })).body.reason;
+    assert.match(delivered, /agenthub_instruction_read/);
+    assert.doesNotMatch(delivered, /--db|state\.db|'instruction' 'read'/);
+    const ids = [instruction.id];
+    let offset = 0, text = '', pages = 0;
+    do {
+      const r = await call('agenthub_instruction_read', { handle, messageIds: ids, offset });
+      assert.equal(r.error, false, JSON.stringify(r));
+      text += r.body.text; pages++; offset = r.body.nextOffset;
+      assert.equal(r.body.totalChars, Array.from(instruction.text).length);
+      assert.equal(r.body.sha256, crypto.createHash('sha256').update(instruction.text).digest('hex'));
+    } while (offset !== null);
+    assert.ok(pages > 1); assert.equal(text, instruction.text);
+    const port = H.port;
+    await H.stop(); H = await startHub({ home, port });
+    const afterRestart = await call('agenthub_instruction_read', { handle, messageIds: ids, limit: 3 });
+    assert.equal(afterRestart.error, false); assert.equal(afterRestart.body.text, Array.from(text).slice(0, 3).join(''));
+    await H.api(`/api/sessions/${session}/send`, { text: task });
+    const restartedDelivery = (await H.hook('claude', 'instruction-reader', 'UserPromptSubmit', { prompt: 'After restart' })).body;
+    assert.match(JSON.stringify(restartedDelivery), /agenthub_instruction_read/, 'negotiated capability survives restart');
+    const inventoryFile = path.join(home, 'inventory.json'); const inventory = JSON.parse(fs.readFileSync(inventoryFile)); inventory.processes.push(H.child.pid); fs.writeFileSync(inventoryFile, JSON.stringify(inventory));
+    const otherId = (await outboxOf(H, 'claude:instruction-other'))[0].id;
+    for (const messageIds of [[instruction.id, otherId], [999999999], [instruction.id, instruction.id]]) {
+      const r = await call('agenthub_instruction_read', { handle, messageIds });
+      assert.equal(r.error, true); assert.equal(r.body.text, undefined);
+    }
+    for (const query of ['offset=-1', 'offset=', 'offset=9007199254740992', 'limit=0', 'limit=12001', 'limit=1e3', `offset=${Array.from(text).length + 1}`]) {
+      const r = await client(`/api/mcp/instructions?messageIds=${instruction.id}&${query}`, null, 'GET', handle);
+      assert.equal(r.status, 400, JSON.stringify(r));
+    }
+    assert.equal((await client(`/api/mcp/instructions?messageIds=${instruction.id}`)).status, 401);
+    assert.equal((await H.api(`/api/runs/${run.id}`)).body.execution.state, 'open', 'reading never completes the step');
+    await H.api(`/api/runs/${run.id}/enroll`, { role: 'implementer' });
+    const newToken = lastTokenIn(JSON.stringify(await outboxOf(H, session)));
+    const revoked = await call('agenthub_instruction_read', { handle, messageIds: ids });
+    assert.equal(revoked.error, true); assert.equal(revoked.body.code, 'handle_revoked');
+    // No usable handle: a large manual instruction remains readable through the public CLI.
+    await H.api(`/api/sessions/${session}/send`, { text: task });
+    const fallback = (await H.hook('claude', 'instruction-reader', 'UserPromptSubmit', { prompt: 'Continue' })).body;
+    assert.match(JSON.stringify(fallback), /'instruction' 'read'/);
+    // A bridge predating instruction_read connects without capabilities: do not send it a missing tool.
+    assert.ok(newToken);
+    const legacy = await client('/api/mcp/connect', { token: newToken, requestId: 'legacy-connect' });
+    assert.equal(legacy.status, 200);
+    const legacyReplay = await call('agenthub_session_connect', { token: newToken, requestId: 'legacy-connect' });
+    assert.deepEqual(legacyReplay.body.clientCapabilities, [], 'retries preserve the original receipt even through a newer bridge');
+    await client('/api/mcp/probe', {}, 'POST', legacy.body.handle);
+    await H.api(`/api/sessions/${session}/send`, { text: task });
+    const oldBridge = (await H.hook('claude', 'instruction-reader', 'UserPromptSubmit', { prompt: 'Legacy client' })).body;
+    assert.match(JSON.stringify(oldBridge), /'instruction' 'read'/);
+    assert.doesNotMatch(JSON.stringify(oldBridge), /Call agenthub_instruction_read/);
+    // Agent identities use their own scope even when the same runtime also has flow-role tools.
+    await H.hook('claude', 'instruction-agent', 'SessionStart');
+    await H.api('/api/agents/enroll', { sessionId: 'claude:instruction-agent' });
+    const agentEnrollment = (await outboxOf(H, 'claude:instruction-agent'))[0];
+    const agentConnected = await call('agenthub_session_connect', { token: tokenIn(agentEnrollment.text), requestId: 'agent-connect' });
+    const agentHandle = agentConnected.body.handle; assert.ok(agentHandle);
+    const agentRead = await call('agenthub_instruction_read', { handle: agentHandle, messageIds: [agentEnrollment.id] });
+    assert.equal(agentRead.error, false); assert.equal(agentRead.body.text, agentEnrollment.text);
+    assert.equal((await call('agenthub_instruction_read', { handle: agentHandle, messageIds: ids })).error, true);
+    assert.equal((await call('agenthub_instruction_read', { handle: legacy.body.handle, messageIds: [agentEnrollment.id] })).error, true);
+    await H.api('/api/agents/enroll', { sessionId: 'claude:instruction-agent' });
+    assert.equal((await call('agenthub_instruction_read', { handle: agentHandle, messageIds: [agentEnrollment.id] })).error, true);
+  } finally { await mcp?.close(); await H.stop(); fs.rmSync(home, { recursive: true, force: true }); }
 });

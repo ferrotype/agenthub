@@ -44,7 +44,7 @@ test('Codex per-tool prompts and exposure restrictions override a server grant',
   assert.equal(audit.tools.find(t => t.name === 'agenthub_agent_send').permission, 'deny');
   assert.equal(audit.assessment, 'needs-attention'); assert.equal(headlessAuditExitCode(audit), 1);
   write(f.codexFile, '[mcp_servers.agenthub]\ndefault_tools_approval_mode="approve"\nenabled_tools=["agenthub_session_connect"]\n');
-  audit = f.audit(); assert.equal(audit.tools.filter(t => t.permission === 'deny').length, 6);
+  audit = f.audit(); assert.equal(audit.tools.filter(t => t.permission === 'deny').length, DELEGATION_TOOLS.length - 1);
   write(f.codexFile, '[mcp_servers.agenthub]\ndefault_tools_approval_mode="approve"\nenabled=false\n');
   assert.ok(f.audit().tools.every(t => t.permission === 'deny'));
 });

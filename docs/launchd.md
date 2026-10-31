@@ -1,14 +1,24 @@
-# Running AgentHub with launchd and nvm
+# Running AgentHub with launchd
 
 Use a stable installed command as launchd's entry point. Package files beneath
 `server/` are implementation details. The public Node executable is declared by
 `package.json`'s `bin.agenthub` field.
 
-For an nvm installation, `cli/agenthub-nvm.sh` supplies a user-level launcher.
-It initializes `$NVM_DIR/nvm.sh` explicitly, selects the newest **locally installed
-Node 24**, reads the package's public executable from `package.json`, and replaces
-itself with Node using `exec`. Selection happens on each invocation, including
-each launchd restart. It does not download Node or load interactive shell profiles.
+`cli/agenthub-nvm.sh` supplies a user-level launcher. It first checks whether
+`node` on PATH runs Node 24. If so, it uses that installation without loading nvm.
+Otherwise it initializes `$NVM_DIR/nvm.sh` explicitly and selects the newest
+**locally installed Node 24**. It reads the package's public executable from
+`package.json` and replaces itself with Node using `exec`. Selection happens on
+each invocation, including each launchd restart. It does not download Node or
+load interactive shell profiles. No absolute or versioned Node path is required.
+The installed launcher path is absolute so launchd can find it with a minimal PATH.
+
+On macOS/Linux, `agenthub mcp install` installs the same Node selection policy
+inside `<AGENTHUB_HOME>/mcp/agenthub-node`. Client configuration names that stable
+launcher and the installed bridge, not a Node patch or checkout path. Re-run
+`agenthub mcp install --client <client>` to upgrade an existing managed entry;
+user-added settings are preserved. Start a fresh client session afterward.
+Native Windows retains its existing direct Node startup; nvm-sh is POSIX-only.
 
 From the checkout, create the installed command (preserve any existing command
 before replacing it):
@@ -42,7 +52,7 @@ CLI locations and system tools; the launcher adds the selected Node's bin direct
 Validate the plist, then reload it with `launchctl bootout` and `launchctl bootstrap`
 in the user's GUI domain. Reloading closes held connections; clients reconnect.
 
-The nvm launcher exports `AGENTHUB_COMMAND` as its installed path. The hub uses
+The launcher exports `AGENTHUB_COMMAND` as its installed path. The hub uses
 that executable for generated archive-reader commands:
 
 ```sh
@@ -56,3 +66,11 @@ chunk boundaries, and fail without partial output if any message is unavailable.
 The command does not start the hub, create its home, or run database migrations.
 `server/core/read-instruction.mjs` remains a compatibility entry for commands issued
 before the public CLI; new instructions do not expose that implementation path.
+
+For an oversized instruction addressed to a connected MCP role or agent, the hub
+instead names `agenthub_instruction_read` and archived message IDs. The tool reads
+through the authenticated hub API, checks role/agent scope, and returns up to
+12000 Unicode characters plus `nextOffset`, `totalChars`, and the full SHA-256.
+No shell or database path is needed by that agent. Enrollment, revoked/ended
+handles, or mixed batches that no single handle can read use the CLI fallback.
+Fetching pages does not acknowledge peer deliveries or complete flow steps.

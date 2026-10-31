@@ -1,22 +1,19 @@
 #!/bin/bash
-# Optional nvm-backed entry point; install a stable symlink to this script.
-export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
-if [ ! -s "$NVM_DIR/nvm.sh" ]; then
-  echo "agenthub: nvm is unavailable at $NVM_DIR/nvm.sh" >&2
-  exit 1
-fi
-if ! . "$NVM_DIR/nvm.sh" --no-use; then
-  echo "agenthub: could not initialize nvm" >&2
-  exit 1
-fi
-if ! nvm use --silent 24 >/dev/null; then
-  echo "agenthub: install a Node 24 release with nvm before starting AgentHub" >&2
-  exit 1
-fi
+# Stable entry point: Node 24 on PATH first, nvm only as a fallback.
 case "$0" in
   /*) agenthub_command="$0" ;;
   *) agenthub_command="$PWD/$0" ;;
 esac
+# Resolve this symlink before Node is available, including relative link targets.
+agenthub_source="$agenthub_command"
+while [ -L "$agenthub_source" ]; do
+  agenthub_link=$(readlink "$agenthub_source") || exit 1
+  case "$agenthub_link" in
+    /*) agenthub_source="$agenthub_link" ;;
+    *) agenthub_source="$(dirname "$agenthub_source")/$agenthub_link" ;;
+  esac
+done
+. "$(dirname "$agenthub_source")/../shared/node24.sh" || exit 1
 agenthub_package_dir="${AGENTHUB_PACKAGE_DIR:-$(node --input-type=commonjs -e '
   const fs = require("node:fs"), path = require("node:path");
   process.stdout.write(path.resolve(path.dirname(fs.realpathSync(process.argv[1])), ".."));

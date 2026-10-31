@@ -4,7 +4,7 @@
  * desktop) starts; it talks to the running hub through its authenticated local API and never starts a hub or
  * opens its database. Protocol on stdout only, logs on stderr only. Dependency-free on purpose: `agenthub mcp
  * install` copies this file to <AGENTHUB_HOME>/mcp and points the client at it, so the client never depends on
- * a checkout that may move; the system Node runs it.
+ * a checkout that may move; its installed launcher resolves Node at startup.
  *
  *   agenthub-mcp.mjs --home <dir> --profile local   # <dir>/mcp/profiles/local.json: { hubUrl, credentialFile }
  *                                                   # (--home beats AGENTHUB_HOME; the installer writes it into the client's command)
@@ -21,7 +21,7 @@ import https from 'node:https';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
-export const BRIDGE_VERSION = '0.3.0';
+export const BRIDGE_VERSION = '0.4.0';
 export const PROTOCOL = 'agenthub-mcp/1';
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 const GET_BUDGET_CHARS = 60_000;
@@ -82,10 +82,15 @@ const obj = (properties, required) => ({ type: 'object', properties, required, a
 export const TOOLS = [
   { name: 'agenthub_session_connect', description: 'Exchange the enrollment token from your startup prompt for a session handle scoped to your run and role. The token works once; the same requestId again returns the same answer. Errors name the cause: unknown_token, expired_token, already_used, registration_pending, role_reassigned, run_ended.',
     inputSchema: obj({ token: { type: 'string', description: 'The agenthub-enroll:… token from your startup prompt.' }, requestId: S.requestId }, ['token', 'requestId']),
-    call: async (hub, a) => hub.request('POST', '/api/mcp/connect', { body: { token: a.token, requestId: a.requestId } }) },
+    call: async (hub, a) => hub.request('POST', '/api/mcp/connect', { body: { token: a.token, requestId: a.requestId, capabilities: ['instruction_read'] } }) },
   { name: 'agenthub_session_probe', description: 'Prove the connection end to end: a small payload is written through the artifact service, read back and returned with its hash. Your first instruction is released once this succeeds. A probe is not an artifact; its id cannot complete a step.',
     inputSchema: obj({ handle: S.handle, payload: { type: 'string', description: 'Up to 4096 bytes; a random nonce when omitted.' } }, ['handle']),
     call: async (hub, a) => hub.request('POST', '/api/mcp/probe', { handle: a.handle, body: { payload: a.payload ?? crypto.randomBytes(16).toString('hex') } }) },
+  { name: 'agenthub_instruction_read', description: 'Read the archived instruction IDs named in your delivery prompt, in that order. Only your own role or agent instructions are accessible. Returns text, totalChars, nextOffset (null at the end), and the whole instruction SHA-256. Read every page before acting. Reading does not acknowledge deliveries or complete steps.',
+    inputSchema: obj({ handle: S.handle, messageIds: { type: 'array', items: { type: 'integer', minimum: 1 }, minItems: 1, maxItems: 128, uniqueItems: true }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 12000 } }, ['handle', 'messageIds']),
+    call: async (hub, a) => Array.isArray(a.messageIds)
+      ? hub.request('GET', `/api/mcp/instructions?${qs({ messageIds: a.messageIds.join(','), offset: a.offset, limit: a.limit })}`, { handle: a.handle })
+      : { status: 400, body: { error: 'messageIds must be an array', code: 'invalid_arguments' } } },
   { name: 'agenthub_run_context', description: 'What you are expected to do now: your current step execution (its id, round, and the artifact schema it expects, if any), whether the run waits on you, and exact references to the run\'s latest plan, design and review.',
     inputSchema: obj({ handle: S.handle }, ['handle']),
     call: async (hub, a, who) => hub.request('GET', `/api/runs/${enc(who.runId)}/context`, { handle: a.handle }) },

@@ -29,6 +29,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { auditHeadlessGrants, headlessAuditExitCode } from './headless-grants.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const CLIENTS = ['codex', 'claude-code', 'claude-desktop'];
@@ -46,7 +47,7 @@ export function parseArgs(args) {
     const a = args[i];
     if (!a.startsWith('--')) continue;
     const k = a.slice(2);
-    if (['dry-run', 'json', 'force'].includes(k)) o.flags.add(k);
+    if (['dry-run', 'json', 'force', 'headless'].includes(k)) o.flags.add(k);
     else { o.values[k] = args[i + 1]; i += 1; }
   }
   return o;
@@ -348,6 +349,10 @@ export async function mcpCommand(sub, rawArgs, { stdout = process.stdout, stderr
   const say = (t) => stdout.write(`${t}\n`);
   const emit = (o, human) => { if (json) say(JSON.stringify(o, null, 2)); else say(human); };
   try {
+    const headless = a.flags.has('headless');
+    if ((headless || a.values.cwd !== undefined) && !['status', 'doctor'].includes(sub)) throw new CliError('--headless and --cwd apply only to mcp status or doctor');
+    if (a.values.cwd !== undefined && !headless) throw new CliError('--cwd requires --headless');
+    if (rawArgs.includes('--cwd') && (typeof a.values.cwd !== 'string' || !a.values.cwd || a.values.cwd.startsWith('--'))) throw new CliError('--cwd requires a working directory');
     if (sub === 'credential') {
       const r = ensureInstalled(P, { hubUrl: a.values['hub-url'] || readHubUrl(P), dry: a.flags.has('dry-run') });
       emit({ ...r, credential: P.credential }, `${r.changes.length ? r.changes.map((x) => `${x.action} ${x.file} (${x.note})`).join('\n') : 'nothing to do'}\ncredential: ${P.credential}`);
@@ -389,8 +394,13 @@ export async function mcpCommand(sub, rawArgs, { stdout = process.stdout, stderr
       return 0;
     }
     if (sub === 'status' || sub === 'doctor') {
+      // A headless audit must inspect the runtime's selected home, not silently
+      // combine grants from CODEX_HOME with an install check of another file.
+      if (headless && client === 'codex' && env.CODEX_HOME) P.codexConfig = path.join(path.resolve(env.CODEX_HOME), 'config.toml');
       const st = await status({ P, client, scope, project, c, hubUrl, env });
       if (sub === 'doctor') st.bridge = await bridgeCheck(P, c, { env, hubUrl });
+      st.runtimePermissionsVerified = false;
+      if (headless) st.headless = auditHeadlessGrants({ client, cwd: a.values.cwd || project || process.cwd(), userHome: P.userHome, env });
       const states = [
         `installed:            ${st.installed === true ? 'yes' : st.installed === false ? 'no' : 'unknown'}${st.entry?.note ? ` (${st.entry.note})` : ''}`,
         `hub reachable:        ${st.hub.reachable ? `yes (${st.hub.url}, ${st.hub.version})` : `no (${st.hub.url}${st.hub.error ? `: ${st.hub.error}` : ''})`}`,
@@ -400,7 +410,16 @@ export async function mcpCommand(sub, rawArgs, { stdout = process.stdout, stderr
         `restart required:     ${st.restart}`,
       ];
       if (st.bridge) states.push(`bridge self-test:     ${st.bridge.ok ? `ok (${st.bridge.tools} tools, protocol ${st.bridge.protocol || '?'})` : `failed (${st.bridge.error})`}`);
+      if (st.headless) {
+        states.push(`headless grants:      ${st.headless.assessment} (static audit; effective runtime policy unverified)`);
+        states.push(`audit scope:          ${st.headless.scope}; cwd ${st.headless.cwd}`);
+        for (const source of st.headless.sources) states.push(`  ${source.state}: ${source.path}${source.reason ? ` (${source.reason})` : ''}`);
+        for (const tool of st.headless.tools.filter(t => t.permission !== 'grant')) states.push(`  ${tool.name}: ${tool.permission} — ${tool.reason}\n    ${tool.nextAction}`);
+        for (const limit of st.headless.limitations) states.push(`  Note: ${limit}`);
+        if (st.headless.reason) states.push(`  ${st.headless.reason}`);
+      } else states.push('runtime permissions:  not checked (use --headless for a static delegation-tool grant audit)');
       emit(st, states.join('\n'));
+      if (st.headless && headlessAuditExitCode(st.headless) !== 0) return headlessAuditExitCode(st.headless);
       return st.installed && st.hub.reachable && st.credential.accepted && (!st.bridge || st.bridge.ok) ? 0 : 1;
     }
     throw new CliError(`unknown mcp command ${sub}`);

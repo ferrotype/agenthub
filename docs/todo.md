@@ -12,6 +12,37 @@ automatically generated, editable run titles.
 It is a proposed design with delivery slices and acceptance criteria, not a list
 of shipped features.
 
+## Cross-runtime delegation (after milestone one)
+
+What [the agent-comm plan](agent-comm-implementation-plan-milestone-one.md) leaves open, each
+discussed in section 4 of [the proposal](agent-comm-claude-proposal.md):
+
+The [follow-up slices](agent-comm-astra-follow-up-slices-2026-10-29.md) add a
+read-only headless grant audit, explicit external-process uncertainty and
+bounded Codex naming retries. Their static checks do not verify effective
+runtime permissions.
+
+- **Native children stay observe-only.** `SubagentStart`/`SubagentStop` are recorded as events;
+  enrolling a native child, a scoped credential through `additionalContext`, and cancellation
+  across native and hub-managed descendants are untested.
+- **Persistent transports.** The App Server, the Agent SDK and the ACP adapters add interrupt,
+  mid-turn injection and a peer provenance for results; choose one only after a reconnect test
+  (can a client reattach to a running session after the hub process restarts?).
+- **Isolation.** A worker under the same OS account can read another agent's private
+  configuration; the per-attempt credential bounds the damage, nothing prevents the read.
+- **Auth lifetime.** A resume needs valid runtime credentials and intact history; an expired
+  OAuth token stops every resume, and the hub only reports the log tail.
+- **Depth.** One open task per coordinator, one coordinator per worker, no worker spawns; a
+  deeper tree is a decision, not a parameter.
+- **Stronger process identity.** External observations now distinguish live/dead/unknown and
+  retain conflicting processes. PID-less restart ambiguity requires stopping and freshly
+  enrolling the session. Process birth/UID/group identity remains unimplemented; runtime-name
+  checks and observed PIDs are not a complete ownership proof.
+- **Codex label failures.** Naming now makes at most three attempts per session, including after a hub
+  restart. Exhausted failures remain visible in `codexLabel`; there is no owner retry control.
+- **A UI view.** Workers show up in the sessions list by label and in `GET /api/state` `agents`;
+  there is no Agents page yet.
+
 ## Keep the hub healthy
 
 - **Archive retention.** `state.db` keeps every message of every session for ever (48 MB after one

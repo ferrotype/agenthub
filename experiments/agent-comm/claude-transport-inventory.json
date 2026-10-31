@@ -1,0 +1,135 @@
+{
+  "task": "agenthub-agent-comm-20261028/claude-transport",
+  "root": "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport",
+  "hubHome": "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport/hub",
+  "paths": [
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport/acp-a-calls.jsonl",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport/acp-b-calls.jsonl",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport/acp-config",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport/acp-events.jsonl",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport/acp-stderr.log",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport/auth-smoke-config",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport/deps",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport/direct-b-calls.jsonl",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport/direct-b-config",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport/direct-calls.jsonl",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport/direct-config",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport/direct-events.jsonl",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport/npm-cache",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport/results.json",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport/visibility-config",
+    "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport/workspace"
+  ],
+  "processes": [
+    {
+      "pid": 4580,
+      "label": "sdk-direct",
+      "group": 4580,
+      "stopped": true,
+      "verification": "signal 0: ESRCH"
+    },
+    {
+      "pid": 5190,
+      "label": "sdk-direct",
+      "group": 5190,
+      "stopped": true,
+      "verification": "signal 0: ESRCH"
+    },
+    {
+      "pid": 5354,
+      "label": "sdk-direct",
+      "group": 5354,
+      "stopped": true,
+      "verification": "signal 0: ESRCH"
+    },
+    {
+      "pid": 5928,
+      "label": "sdk-direct",
+      "group": 5928,
+      "stopped": true,
+      "verification": "signal 0: ESRCH"
+    },
+    {
+      "pid": 6110,
+      "label": "sdk-direct",
+      "group": 6110,
+      "stopped": true,
+      "verification": "signal 0: ESRCH"
+    },
+    {
+      "pid": 6185,
+      "label": "acp",
+      "group": 6185,
+      "stopped": true,
+      "verification": "signal 0: ESRCH"
+    },
+    {
+      "pid": 8114,
+      "label": "visibility",
+      "group": 8114,
+      "stopped": true,
+      "verification": "signal 0: ESRCH"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "e960cfa5-c95d-4607-a63b-6d0336356bc0",
+      "transport": "direct"
+    },
+    {
+      "id": "c490b023-c0bd-45ed-8cdf-f0ee485eaa1b",
+      "transport": "direct"
+    },
+    {
+      "id": "64d12e64-d4dc-4904-872e-9d038ea2ea96",
+      "transport": "direct-b"
+    },
+    {
+      "id": "c139409c-e5c9-4117-b2b6-83b84f02b819",
+      "transport": "direct"
+    },
+    {
+      "id": "50ac6f87-2fac-4c88-9648-f7e81de1f6a2",
+      "transport": "direct-b"
+    },
+    {
+      "id": "23c19db4-4ded-421e-8faa-1ea116a7122b",
+      "transport": "acp",
+      "scope": "a"
+    },
+    {
+      "id": "168a9949-d269-4b78-814f-38fb57205c11",
+      "transport": "acp",
+      "scope": "b"
+    },
+    {
+      "id": "5d2e322d-7835-4ca3-9d69-626c6922b0fe",
+      "transport": "visibility"
+    },
+    {
+      "id": "ef18e665-2941-4eaf-8186-d5adf6894879",
+      "transport": "auth-smoke",
+      "processCompletion": "exec session 63237 exited 0"
+    }
+  ],
+  "liveHubUsed": false,
+  "cleanup": "Stop only recorded owned processes; remove temporary configuration, dependencies, cache and raw output under this exact root. Retain sanitized evidence in experiments/agent-comm/claude-transport*.",
+  "cleanupComplete": true,
+  "harnessPid": 8099,
+  "cleanedAt": "2026-10-28T07:55:53.782Z",
+  "retained": [
+    {
+      "path": "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/claude-transport/inventory.json",
+      "reason": "Parent task cleanup will remove the final temporary inventory."
+    }
+  ],
+  "handoff": [
+    {
+      "path": "/private/tmp/agenthub-agent-comm-20261028.z4NOTq/fabric/private-auth-source.json",
+      "owner": "root fabric task",
+      "purpose": "Private refreshed credential copy requested by parent; parent handles cleanup."
+    }
+  ],
+  "worktrees": [],
+  "flows": []
+}

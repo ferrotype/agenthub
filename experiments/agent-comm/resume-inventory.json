@@ -1,0 +1,710 @@
+{
+  "task": "agenthub-agent-comm-resume-20261028",
+  "root": "/private/tmp/agenthub-agent-comm-resume-20261028-AibwZp/resume",
+  "liveHubUsed": false,
+  "worktrees": [],
+  "flowIds": [],
+  "processes": [
+    {
+      "pid": 42326,
+      "group": 42326,
+      "label": "resume-hub",
+      "state": "verified-absent",
+      "reason": "test hub restart with pending result",
+      "checkedAt": "2026-10-28T10:20:41.335Z"
+    },
+    {
+      "pid": 42358,
+      "group": 42358,
+      "label": "claude-after-ack-470f1a:initial",
+      "executionId": "e6b5894b-b125-4ccb-b5ec-d74816bf416c",
+      "state": "verified-absent",
+      "reason": "case cleanup",
+      "checkedAt": "2026-10-28T10:20:47.744Z"
+    },
+    {
+      "pid": 42385,
+      "group": 42385,
+      "label": "codex-86749a261d:initial",
+      "executionId": "d5434dbc-8018-403a-9d97-238f2c799fa7",
+      "state": "verified-absent",
+      "reason": "case cleanup",
+      "checkedAt": "2026-10-28T10:20:47.744Z"
+    },
+    {
+      "pid": 42802,
+      "group": 42802,
+      "label": "label-and-list",
+      "state": "verified-absent",
+      "reason": "cleanup",
+      "checkedAt": "2026-10-28T10:20:29.074Z"
+    },
+    {
+      "pid": 42841,
+      "group": 42841,
+      "label": "resume-hub",
+      "state": "verified-absent",
+      "reason": "faulted hub reaped",
+      "checkedAt": "2026-10-28T10:20:46.216Z"
+    },
+    {
+      "pid": 42873,
+      "group": 42873,
+      "label": "claude-after-ack-470f1a:resume",
+      "executionId": "84b65cb0-f53c-42c9-aa06-21af0cef55d7",
+      "state": "verified-absent",
+      "reason": "injected coordinator crash after hub fault, before reconnect",
+      "checkedAt": "2026-10-28T10:20:46.215Z"
+    },
+    {
+      "pid": 42894,
+      "group": 42894,
+      "label": "resume-hub",
+      "state": "verified-absent",
+      "reason": "verify acknowledged results do not replay",
+      "checkedAt": "2026-10-28T10:20:46.428Z"
+    },
+    {
+      "pid": 42896,
+      "group": 42896,
+      "label": "resume-hub",
+      "state": "verified-absent",
+      "reason": "cleanup",
+      "checkedAt": "2026-10-28T10:20:47.850Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "cbc744b1-95c7-4080-8a19-9df96b9f96fd",
+      "agentId": "claude-after-ack-470f1a",
+      "runtime": "claude",
+      "label": "agenthub:coordinator:claude-after-ack-470f1a"
+    },
+    {
+      "id": "01a18206-5880-7d92-8310-9cf680a47c76",
+      "agentId": "codex-86749a261d",
+      "runtime": "codex",
+      "label": "agenthub:worker:codex-86749a261d"
+    }
+  ],
+  "paths": [
+    "config.json",
+    "state.json",
+    "codex-home/ (private auth)",
+    "claude-home/ (private runtime state)",
+    "private/ (MCP credentials)",
+    "logs/",
+    "workspaces/",
+    "hub/",
+    "tmp/"
+  ],
+  "cleanup": "Stop only recorded groups and remove exact task root after saving sanitized evidence.",
+  "previousRun": {
+    "task": "agenthub-agent-comm-resume-20261028",
+    "root": "/private/tmp/agenthub-agent-comm-resume-20261028-AibwZp/resume",
+    "liveHubUsed": false,
+    "worktrees": [],
+    "flowIds": [],
+    "processes": [
+      {
+        "pid": 37519,
+        "group": 37519,
+        "label": "resume-hub",
+        "state": "verified-absent",
+        "reason": "test hub restart with pending result",
+        "checkedAt": "2026-10-28T10:10:26.994Z"
+      },
+      {
+        "pid": 37531,
+        "group": 37531,
+        "label": "codex-before-ack-b141c4:initial",
+        "executionId": "e3cceb78-8608-4adc-806d-f07497cb0df3",
+        "state": "verified-absent",
+        "reason": "case cleanup",
+        "checkedAt": "2026-10-28T10:10:46.361Z"
+      },
+      {
+        "pid": 37939,
+        "group": 37939,
+        "label": "claude-20a0b95050:initial",
+        "executionId": "bfa6bb7e-343b-49a3-a887-d43f7c879698",
+        "state": "verified-absent",
+        "reason": "case cleanup",
+        "checkedAt": "2026-10-28T10:10:46.361Z"
+      },
+      {
+        "pid": 38074,
+        "group": 38074,
+        "label": "resume-hub",
+        "state": "verified-absent",
+        "reason": "faulted hub reaped",
+        "checkedAt": "2026-10-28T10:10:33.708Z"
+      },
+      {
+        "pid": 38084,
+        "group": 38084,
+        "label": "codex-before-ack-b141c4:resume",
+        "executionId": "9cd5e093-8290-4c14-b698-67c7e647446a",
+        "state": "verified-absent",
+        "reason": "injected coordinator crash after hub fault, before reconnect",
+        "checkedAt": "2026-10-28T10:10:33.707Z"
+      },
+      {
+        "pid": 38448,
+        "group": 38448,
+        "label": "resume-hub",
+        "state": "verified-absent",
+        "reason": "verify acknowledged results do not replay",
+        "checkedAt": "2026-10-28T10:10:45.042Z"
+      },
+      {
+        "pid": 38458,
+        "group": 38458,
+        "label": "codex-before-ack-b141c4:resume",
+        "executionId": "85d6b141-3e3b-4102-aa69-e028adcea8e0",
+        "state": "verified-absent",
+        "reason": "case cleanup",
+        "checkedAt": "2026-10-28T10:10:46.361Z"
+      },
+      {
+        "pid": 38832,
+        "group": 38832,
+        "label": "resume-hub",
+        "state": "verified-absent",
+        "reason": "test hub restart with pending result",
+        "checkedAt": "2026-10-28T10:11:18.815Z"
+      },
+      {
+        "pid": 38868,
+        "group": 38868,
+        "label": "claude-before-ack-5f5a9d:initial",
+        "executionId": "6b0c6b62-ccb1-45ad-a6ef-8be64b52a546",
+        "state": "verified-absent",
+        "reason": "case cleanup",
+        "checkedAt": "2026-10-28T10:11:47.976Z"
+      },
+      {
+        "pid": 38902,
+        "group": 38902,
+        "label": "codex-8da5ddddcc:initial",
+        "executionId": "bac3fb54-8304-4492-9ca7-ff6a4e0c02c8",
+        "state": "verified-absent",
+        "reason": "case cleanup",
+        "checkedAt": "2026-10-28T10:11:47.976Z"
+      },
+      {
+        "pid": 39333,
+        "group": 39333,
+        "label": "label-and-list",
+        "state": "verified-absent",
+        "reason": "cleanup",
+        "checkedAt": "2026-10-28T10:11:09.219Z"
+      },
+      {
+        "pid": 39356,
+        "group": 39356,
+        "label": "resume-hub",
+        "state": "verified-absent",
+        "reason": "faulted hub reaped",
+        "checkedAt": "2026-10-28T10:11:34.081Z"
+      },
+      {
+        "pid": 39388,
+        "group": 39388,
+        "label": "claude-before-ack-5f5a9d:resume",
+        "executionId": "8f3609e4-babc-4534-86d8-19c88013a5e2",
+        "state": "verified-absent",
+        "reason": "injected coordinator crash after hub fault, before reconnect",
+        "checkedAt": "2026-10-28T10:11:34.080Z"
+      },
+      {
+        "pid": 39457,
+        "group": 39457,
+        "label": "resume-hub",
+        "state": "verified-absent",
+        "reason": "verify acknowledged results do not replay",
+        "checkedAt": "2026-10-28T10:11:46.660Z"
+      },
+      {
+        "pid": 39489,
+        "group": 39489,
+        "label": "claude-before-ack-5f5a9d:resume",
+        "executionId": "ea839dcf-8d79-41e6-bdd2-f76370cd96c7",
+        "state": "verified-absent",
+        "reason": "case cleanup",
+        "checkedAt": "2026-10-28T10:11:47.976Z"
+      },
+      {
+        "pid": 39527,
+        "group": 39527,
+        "label": "resume-hub",
+        "state": "verified-absent",
+        "reason": "test hub restart with pending result",
+        "checkedAt": "2026-10-28T10:12:16.864Z"
+      },
+      {
+        "pid": 39540,
+        "group": 39540,
+        "label": "codex-after-ack-ec9880:initial",
+        "executionId": "15070bbe-ee97-4e82-8d50-4624b66a71c7",
+        "state": "verified-absent",
+        "reason": "case cleanup",
+        "checkedAt": "2026-10-28T10:12:25.736Z"
+      },
+      {
+        "pid": 39970,
+        "group": 39970,
+        "label": "claude-4aa8c03fe2:initial",
+        "executionId": "a930ab26-f0d3-4496-9407-02e724b5b626",
+        "state": "verified-absent",
+        "reason": "case cleanup",
+        "checkedAt": "2026-10-28T10:12:25.736Z"
+      },
+      {
+        "pid": 40065,
+        "group": 40065,
+        "label": "resume-hub",
+        "state": "verified-absent",
+        "reason": "faulted hub reaped",
+        "checkedAt": "2026-10-28T10:12:24.204Z"
+      },
+      {
+        "pid": 40075,
+        "group": 40075,
+        "label": "codex-after-ack-ec9880:resume",
+        "executionId": "af6f72b4-61f0-46cb-af1b-0dcb18e0e08b",
+        "state": "verified-absent",
+        "reason": "injected coordinator crash after hub fault, before reconnect",
+        "checkedAt": "2026-10-28T10:12:24.204Z"
+      },
+      {
+        "pid": 40468,
+        "group": 40468,
+        "label": "resume-hub",
+        "state": "verified-absent",
+        "reason": "verify acknowledged results do not replay",
+        "checkedAt": "2026-10-28T10:12:24.417Z"
+      },
+      {
+        "pid": 40472,
+        "group": 40472,
+        "label": "resume-hub",
+        "state": "verified-absent",
+        "reason": "cleanup",
+        "checkedAt": "2026-10-28T10:14:56.107Z"
+      },
+      {
+        "pid": 40509,
+        "group": 40509,
+        "label": "claude-after-ack-f4f535:initial",
+        "executionId": "baa04ac4-e484-44d1-9af8-0a9a1022c41b",
+        "state": "verified-absent",
+        "reason": "case cleanup",
+        "checkedAt": "2026-10-28T10:14:55.900Z"
+      },
+      {
+        "pid": 40543,
+        "group": 40543,
+        "label": "codex-181e001dc7:initial",
+        "executionId": "b6705edf-85d4-4fab-a060-b854fccc51db",
+        "state": "verified-absent",
+        "reason": "case cleanup",
+        "checkedAt": "2026-10-28T10:14:56.003Z"
+      }
+    ],
+    "sessions": [
+      {
+        "id": "01a181fc-e07c-7683-812f-1c3b0712ab2e",
+        "agentId": "codex-before-ack-b141c4",
+        "runtime": "codex",
+        "label": "agenthub:coordinator:codex-before-ack-b141c4"
+      },
+      {
+        "id": "e9edbfbb-c0b8-4f90-8caa-caf129885b66",
+        "agentId": "claude-20a0b95050",
+        "runtime": "claude",
+        "label": "agenthub:worker:claude-20a0b95050"
+      },
+      {
+        "id": "82f4559b-0005-4fb7-a22e-105d49dbbb94",
+        "agentId": "claude-before-ack-5f5a9d",
+        "runtime": "claude",
+        "label": "agenthub:coordinator:claude-before-ack-5f5a9d"
+      },
+      {
+        "id": "01a181fd-bc4b-74c2-aa57-6da3c75f280a",
+        "agentId": "codex-8da5ddddcc",
+        "runtime": "codex",
+        "label": "agenthub:worker:codex-8da5ddddcc"
+      },
+      {
+        "id": "01a181fe-96af-7fd0-add3-6776373e5b12",
+        "agentId": "codex-after-ack-ec9880",
+        "runtime": "codex",
+        "label": "agenthub:coordinator:codex-after-ack-ec9880"
+      },
+      {
+        "id": "36b74962-ab15-4e29-a1ef-b9cd8c677965",
+        "agentId": "claude-4aa8c03fe2",
+        "runtime": "claude",
+        "label": "agenthub:worker:claude-4aa8c03fe2"
+      },
+      {
+        "id": "9dd14d11-d63f-45a3-a490-f185a3d20629",
+        "agentId": "claude-after-ack-f4f535",
+        "runtime": "claude",
+        "label": "agenthub:coordinator:claude-after-ack-f4f535"
+      },
+      {
+        "id": "01a181ff-4272-7073-b412-fc7eb34f3c83",
+        "agentId": "codex-181e001dc7",
+        "runtime": "codex",
+        "label": "agenthub:worker:codex-181e001dc7"
+      }
+    ],
+    "paths": [
+      "config.json",
+      "state.json",
+      "codex-home/ (private auth)",
+      "claude-home/ (private runtime state)",
+      "private/ (MCP credentials)",
+      "logs/",
+      "workspaces/",
+      "hub/",
+      "tmp/"
+    ],
+    "cleanup": "Stop only recorded groups and remove exact task root after saving sanitized evidence.",
+    "previousRun": {
+      "task": "agenthub-agent-comm-resume-20261028",
+      "root": "/private/tmp/agenthub-agent-comm-resume-20261028-AibwZp/resume",
+      "liveHubUsed": false,
+      "worktrees": [],
+      "flowIds": [],
+      "processes": [
+        {
+          "pid": 33474,
+          "group": 33474,
+          "label": "resume-hub",
+          "state": "verified-absent",
+          "reason": "test hub restart with pending result",
+          "checkedAt": "2026-10-28T10:00:30.313Z"
+        },
+        {
+          "pid": 33487,
+          "group": 33487,
+          "label": "codex-queued-78f941:initial",
+          "executionId": "bcbb6cbe-610c-46ed-9083-8b52ec2ddb22",
+          "state": "verified-absent",
+          "reason": "case cleanup",
+          "checkedAt": "2026-10-28T10:00:47.595Z"
+        },
+        {
+          "pid": 33914,
+          "group": 33914,
+          "label": "claude-9633c061ab:initial",
+          "executionId": "92eee325-d82d-464c-92bd-c6c8bb2f3227",
+          "state": "verified-absent",
+          "reason": "case cleanup",
+          "checkedAt": "2026-10-28T10:00:47.595Z"
+        },
+        {
+          "pid": 34058,
+          "group": 34058,
+          "label": "resume-hub",
+          "state": "verified-absent",
+          "reason": "verify acknowledged results do not replay",
+          "checkedAt": "2026-10-28T10:00:46.279Z"
+        },
+        {
+          "pid": 34068,
+          "group": 34068,
+          "label": "codex-queued-78f941:resume",
+          "executionId": "9e71965d-2d9b-42f1-a00a-0477fc0f70f6",
+          "state": "verified-absent",
+          "reason": "case cleanup",
+          "checkedAt": "2026-10-28T10:00:47.595Z"
+        },
+        {
+          "pid": 34470,
+          "group": 34470,
+          "label": "resume-hub",
+          "state": "verified-absent",
+          "reason": "test hub restart with pending result",
+          "checkedAt": "2026-10-28T10:01:13.102Z"
+        },
+        {
+          "pid": 34504,
+          "group": 34504,
+          "label": "claude-queued-456f32:initial",
+          "executionId": "f56e4ecf-63ce-46bc-8148-cebb467f1816",
+          "state": "verified-absent",
+          "reason": "case cleanup",
+          "checkedAt": "2026-10-28T10:01:20.993Z"
+        },
+        {
+          "pid": 34535,
+          "group": 34535,
+          "label": "codex-0524ccda34:initial",
+          "executionId": "1b14e63b-c092-4684-b7ba-34efcbdddd0d",
+          "state": "verified-absent",
+          "reason": "case cleanup",
+          "checkedAt": "2026-10-28T10:01:20.994Z"
+        },
+        {
+          "pid": 34941,
+          "group": 34941,
+          "label": "label-and-list",
+          "state": "verified-absent",
+          "reason": "cleanup",
+          "checkedAt": "2026-10-28T10:01:03.546Z"
+        },
+        {
+          "pid": 34961,
+          "group": 34961,
+          "label": "resume-hub",
+          "state": "verified-absent",
+          "reason": "verify acknowledged results do not replay",
+          "checkedAt": "2026-10-28T10:01:19.676Z"
+        },
+        {
+          "pid": 34993,
+          "group": 34993,
+          "label": "claude-queued-456f32:resume",
+          "executionId": "d2da9679-1fd2-4e4e-8cc2-f6bda8d7bfb6",
+          "state": "verified-absent",
+          "reason": "case cleanup",
+          "checkedAt": "2026-10-28T10:01:20.993Z"
+        },
+        {
+          "pid": 35016,
+          "group": 35016,
+          "label": "resume-hub",
+          "state": "verified-absent",
+          "reason": "test hub restart with pending result",
+          "checkedAt": "2026-10-28T10:01:55.096Z"
+        },
+        {
+          "pid": 35031,
+          "group": 35031,
+          "label": "codex-before-ack-ee2aee:initial",
+          "executionId": "83a2b851-c932-4a1e-a593-e4cf7d988a12",
+          "state": "verified-absent",
+          "reason": "cleanup",
+          "checkedAt": "2026-10-28T10:03:47.057Z"
+        },
+        {
+          "pid": 35462,
+          "group": 35462,
+          "label": "claude-acd257cfeb:initial",
+          "executionId": "de662d80-eb8b-423f-8def-6b82f29bfb6c",
+          "state": "verified-absent",
+          "reason": "cleanup",
+          "checkedAt": "2026-10-28T10:03:47.057Z"
+        },
+        {
+          "pid": 35601,
+          "group": 35601,
+          "label": "resume-hub",
+          "state": "verified-absent",
+          "reason": "cleanup",
+          "checkedAt": "2026-10-28T10:03:46.955Z"
+        },
+        {
+          "pid": 35612,
+          "group": 35612,
+          "label": "codex-before-ack-ee2aee:resume",
+          "executionId": "553a58d9-d613-495d-9098-74691804af84",
+          "state": "verified-absent",
+          "reason": "cleanup",
+          "checkedAt": "2026-10-28T10:03:47.056Z"
+        }
+      ],
+      "sessions": [
+        {
+          "id": "01a181f3-ca87-7950-ac83-46b7333e6bab",
+          "agentId": "codex-queued-78f941",
+          "runtime": "codex",
+          "label": "agenthub:coordinator:codex-queued-78f941"
+        },
+        {
+          "id": "ba21beb6-c47b-4d70-a118-352af91d2a37",
+          "agentId": "claude-9633c061ab",
+          "runtime": "claude",
+          "label": "agenthub:worker:claude-9633c061ab"
+        },
+        {
+          "id": "d80e6281-a16d-4b3f-b678-dca9828688a9",
+          "agentId": "claude-queued-456f32",
+          "runtime": "claude",
+          "label": "agenthub:coordinator:claude-queued-456f32"
+        },
+        {
+          "id": "01a181f4-8e06-7a72-9cc0-9bd46930e6f2",
+          "agentId": "codex-0524ccda34",
+          "runtime": "codex",
+          "label": "agenthub:worker:codex-0524ccda34"
+        },
+        {
+          "id": "01a181f5-058a-76b1-991b-928cb9a7940c",
+          "agentId": "codex-before-ack-ee2aee",
+          "runtime": "codex",
+          "label": "agenthub:coordinator:codex-before-ack-ee2aee"
+        },
+        {
+          "id": "c550e794-8be4-4a2c-9f7a-a55399c7b907",
+          "agentId": "claude-acd257cfeb",
+          "runtime": "claude",
+          "label": "agenthub:worker:claude-acd257cfeb"
+        }
+      ],
+      "paths": [
+        "config.json",
+        "state.json",
+        "codex-home/ (private auth)",
+        "claude-home/ (private runtime state)",
+        "private/ (MCP credentials)",
+        "logs/",
+        "workspaces/",
+        "hub/",
+        "tmp/"
+      ],
+      "cleanup": "Stop only recorded groups and remove exact task root after saving sanitized evidence.",
+      "previousRun": {
+        "task": "agenthub-agent-comm-resume-20261028",
+        "root": "/private/tmp/agenthub-agent-comm-resume-20261028.89yiKg/resume",
+        "liveHubUsed": false,
+        "worktrees": [],
+        "flowIds": [],
+        "processes": [],
+        "sessions": [],
+        "paths": [
+          "config.json",
+          "state.json",
+          "codex-home/ (private auth)",
+          "claude-home/ (private runtime state)",
+          "private/ (MCP credentials)",
+          "logs/",
+          "workspaces/",
+          "hub/",
+          "tmp/"
+        ],
+        "cleanup": "Stop only recorded groups and remove exact task root after saving sanitized evidence.",
+        "removedPrivateState": true,
+        "cleanedAt": "2026-10-28T08:48:55.590Z",
+        "previousRun": {
+          "task": "agenthub-agent-comm-resume-20261028",
+          "root": "/private/tmp/agenthub-agent-comm-resume-20261028.89yiKg/resume",
+          "provenance": "First aborted run inventory captured before it was replaced by the expiry-preflight run; verified cleanup output retained in this task.",
+          "liveHubUsed": false,
+          "flowIds": [],
+          "worktrees": [],
+          "processes": [
+            {
+              "pid": 18993,
+              "group": 18993,
+              "label": "resume-hub",
+              "state": "verified-absent"
+            },
+            {
+              "pid": 19005,
+              "group": 19005,
+              "label": "codex-queued-5b803d:initial",
+              "state": "verified-absent"
+            },
+            {
+              "pid": 19433,
+              "group": 19433,
+              "label": "claude-b8c679c7e2:initial",
+              "state": "verified-absent"
+            },
+            {
+              "pid": 19926,
+              "group": 19926,
+              "label": "claude-queued-73a87b:initial",
+              "state": "verified-absent"
+            }
+          ],
+          "sessions": [
+            {
+              "id": "01a181a9-2b67-7f83-9827-98e887797ffd",
+              "agentId": "codex-queued-5b803d",
+              "runtime": "codex"
+            },
+            {
+              "id": "3eedc2dd-a381-4edd-87ff-9a37132a7de6",
+              "agentId": "claude-b8c679c7e2",
+              "runtime": "claude"
+            },
+            {
+              "id": "ce554cfd-f7d5-4694-8339-1dee5d400680",
+              "agentId": "claude-queued-73a87b",
+              "runtime": "claude"
+            }
+          ],
+          "paths": [
+            "config.json",
+            "state.json",
+            "codex-home/ (private auth)",
+            "claude-home/ (private runtime state)",
+            "private/ (MCP credentials)",
+            "logs/",
+            "workspaces/",
+            "hub/",
+            "tmp/"
+          ],
+          "removedPrivateState": true,
+          "cleanedAt": "2026-10-28T08:41:10.735Z"
+        },
+        "isolatedKeychain": {
+          "service": "Claude Code-credentials-feae0d22",
+          "absent": true
+        },
+        "nativeSocketAudit": {
+          "paths": [
+            "/tmp/cc-socks/18993.sock",
+            "/tmp/cc-socks/19005.sock",
+            "/tmp/cc-socks/19433.sock",
+            "/tmp/cc-socks/19926.sock"
+          ],
+          "allAbsent": true
+        },
+        "retentionReason": "Reproducible experimental evidence, including the failed authentication prerequisite; no credentials or raw transcripts.",
+        "retainedCleanup": "Remove resume probe/state/tests/results/inventory and the dated resume report when retired; shared fabric sources also serve the earlier experiment.",
+        "temporaryRootRemoved": true
+      },
+      "nativeSockets": [],
+      "isolatedKeychain": {
+        "service": "Claude Code-credentials-ff75583f",
+        "absent": true
+      },
+      "removedPrivateState": true,
+      "cleanedAt": "2026-10-28T10:03:47.083Z",
+      "temporaryRootRemoved": true
+    },
+    "nativeSockets": [],
+    "isolatedKeychain": {
+      "service": "Claude Code-credentials-ff75583f",
+      "absent": true
+    },
+    "removedPrivateState": true,
+    "cleanedAt": "2026-10-28T10:14:56.148Z",
+    "temporaryRootRemoved": true
+  },
+  "nativeSockets": [],
+  "isolatedKeychain": {
+    "service": "Claude Code-credentials-ff75583f",
+    "absent": true
+  },
+  "removedPrivateState": true,
+  "cleanedAt": "2026-10-28T10:20:47.876Z",
+  "temporaryRootRemoved": true,
+  "retentionReason": "Non-authoritative recovery evidence and scoped cleanup history; no credentials or full transcripts.",
+  "retainedCleanup": "Remove the resume probe, helpers, tests, result/inventory files, and dated resume report when retired. Shared fabric sources also serve earlier experiments.",
+  "finalAudit": {
+    "at": "2026-10-28T10:23:25.193Z",
+    "batches": 3,
+    "recordedGroups": 48,
+    "allRecordedGroupsPreviouslyVerifiedAbsent": true,
+    "temporaryRootRemoved": true
+  }
+}

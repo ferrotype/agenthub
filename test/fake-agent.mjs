@@ -6,9 +6,16 @@
  *   fake-agent.mjs <claude|codex> <the CLI's own argv…>
  *
  * Behaviour comes from <cwd>/fake-agent.json: { "<agent>": { "mode": "ok" | "exit" | "silent",
- * "reply": "text", "flushLate": true } }. It records its argv and environment facts in
- * <cwd>/fake-<agent>-args.json. In "ok" mode every turn's reply is the READY word for the hub's
- * READY prompt, otherwise `reply`; a held Stop answered with {decision:"block"} starts the next turn.
+ * "reply": "text", "flushLate": true, "dieAt": "before-hook" | "after-start" | "after-prompt" | "after-stop",
+ * "dieCode": 1, "once": true, "resumeDelayMs": 0 } }. It records its argv and environment facts in <cwd>/fake-<agent>-args.json
+ * (`sessionId`, `launchId`, `name` from --name, `resume` when it continued a session). In "ok" mode every
+ * turn's reply is the READY word for the hub's READY prompt, otherwise `reply`; a held Stop answered with
+ * {decision:"block"} starts the next turn. `dieAt` exits with `dieCode` at that point (a process that dies
+ * mid-turn); with `once` the setting is removed from the file first, so the next launch in that folder runs
+ * normally (a relaunch or a resume after the death). Like the real CLIs, a Claude session continues with
+ * `--resume <id>` and a Codex one with `exec … resume <id>`, keeping that session id; a Codex process prints
+ * the `thread.started` event of `exec --json` first, and `codex app-server` answers `thread/name/set`
+ * (recorded as $FAKE_QUEUE_DIR/named-<thread>).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,18 +35,56 @@ if (argv[0] === '--help') {
   if (!dir || !fs.existsSync(path.join(dir, `block-${thread}`))) process.exit(0);
   fs.writeFileSync(path.join(dir, `queued-${thread}`), (argv.find((a) => a.startsWith('--message=')) || '').slice(10));
   const t = setInterval(() => { if (!fs.existsSync(path.join(dir, `block-${thread}`))) { clearInterval(t); process.exit(0); } }, 20);
+} else if (agent === 'codex' && argv[0] === 'app-server') {
+  // `codex app-server --listen stdio://`: JSON lines in, JSON lines out; `thread/name/set` is recorded for the test.
+  let buf = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (c) => {
+    buf += c;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line) continue;
+      let m; try { m = JSON.parse(line); } catch { continue; }
+      if (m.id === undefined) continue;
+      if (m.method === 'thread/name/set' && process.env.FAKE_QUEUE_DIR) fs.writeFileSync(path.join(process.env.FAKE_QUEUE_DIR, `named-${m.params?.threadId}`), String(m.params?.name || ''));
+      process.stdout.write(`${JSON.stringify({ id: m.id, result: {} })}\n`);
+    }
+  });
+  process.stdin.on('end', () => process.exit(0));
 } else {
 const cwd = process.cwd();
-let cfg = {};
-try { cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'fake-agent.json'), 'utf8'))[agent] || {}; } catch { /* defaults */ }
+const cfgFile = path.join(cwd, 'fake-agent.json');
+let all = {}; let cfg = {};
+try { all = JSON.parse(fs.readFileSync(cfgFile, 'utf8')); cfg = all[agent] || {}; } catch { /* defaults */ }
 const dash = argv.indexOf('--');
-const prompt0 = dash >= 0 ? argv.slice(dash + 1).join(' ') : '';
-const sidArg = argv.indexOf('--session-id');
-const sessionId = agent === 'claude' && sidArg >= 0 ? argv[sidArg + 1] : crypto.randomUUID();
-fs.writeFileSync(path.join(cwd, `fake-${agent}-args.json`), JSON.stringify({ argv, sessionId, launchId: process.env.AGENTHUB_LAUNCH_ID || null, hubUrl: process.env.AGENTHUB_URL || null, pid: process.pid }));
+let prompt0 = dash >= 0 ? argv.slice(dash + 1).join(' ') : '';
+if (!prompt0 || (agent === 'codex' && prompt0 === '-')) {
+  prompt0 = '';
+  process.stdin.setEncoding('utf8');
+  for await (const chunk of process.stdin) prompt0 += chunk;
+}
+const flagValue = (flag) => { const i = argv.indexOf(flag); return i >= 0 && (dash < 0 || i < dash) ? argv[i + 1] : null; };
+const codexResume = agent === 'codex' && argv.indexOf('resume') >= 0 && (dash < 0 || argv.indexOf('resume') < dash) ? argv[argv.indexOf('resume') + 1] : null;
+const resume = agent === 'claude' ? flagValue('--resume') : codexResume;
+const sessionId = resume || (agent === 'claude' ? flagValue('--session-id') : null) || crypto.randomUUID();
+fs.writeFileSync(path.join(cwd, `fake-${agent}-args.json`), JSON.stringify({ argv, sessionId, resume, name: flagValue('--name'), launchId: process.env.AGENTHUB_LAUNCH_ID || null, hubUrl: process.env.AGENTHUB_URL || null, pid: process.pid, prompt: prompt0 }));
+if (agent === 'codex') process.stdout.write(`${JSON.stringify({ type: 'thread.started', thread_id: sessionId })}\n`); // the first event of `codex exec --json`
+
+// A death at a chosen point: `once` removes the setting first, so the next process in this folder lives.
+const die = (point) => {
+  if (cfg.dieAt !== point) return;
+  if (cfg.once) { const next = { ...cfg }; delete next.dieAt; delete next.dieCode; delete next.once; try { fs.writeFileSync(cfgFile, JSON.stringify({ ...all, [agent]: next })); } catch { /* keep going */ } }
+  process.stderr.write(`fake ${agent}: dying at ${point} (test)\n`);
+  process.exit(cfg.dieCode ?? 1);
+};
+die('before-hook');
 
 if (cfg.mode === 'exit') { process.stderr.write(`fake ${agent}: refusing to start (test)\n`); process.exit(3); }
-if (cfg.mode === 'silent') { setInterval(() => {}, 1 << 30); } else {
+if (cfg.mode === 'silent') {
+  if (cfg.once) { const next = { ...cfg }; delete next.mode; delete next.once; try { fs.writeFileSync(cfgFile, JSON.stringify({ ...all, [agent]: next })); } catch { /* keep going */ } }
+  setInterval(() => {}, 1 << 30);
+} else {
   const hub = process.env.AGENTHUB_URL;
   const transcript = path.join(cwd, `transcript-${agent}-${sessionId}.jsonl`);
   // The model the transcript names, like the real CLIs record it (Claude per assistant message, Codex per turn).
@@ -53,23 +98,29 @@ if (cfg.mode === 'silent') { setInterval(() => {}, 1 << 30); } else {
       : { timestamp: ts, type: 'event_msg', payload: { type: role === 'user' ? 'user_message' : 'agent_message', message: text } };
     fs.appendFileSync(transcript, `${JSON.stringify(rec)}\n`);
   };
+  // The environment facts the real hook client forwards: the launch id, and the CLI's own pid (CLAUDE_PID; for Codex the hook's parent).
+  const hubEnv = { AGENTHUB_LAUNCH_ID: process.env.AGENTHUB_LAUNCH_ID, ...(agent === 'claude' ? { CLAUDE_PID: String(process.pid) } : { PPID: String(process.pid) }) };
   const hook = async (event, extra = {}) => {
-    const body = { session_id: sessionId, cwd, hook_event_name: event, transcript_path: transcript, hub_agent: agent, hub_env: { AGENTHUB_LAUNCH_ID: process.env.AGENTHUB_LAUNCH_ID }, ...extra };
+    const body = { session_id: sessionId, cwd, hook_event_name: event, transcript_path: transcript, hub_agent: agent, hub_env: hubEnv, ...extra };
     try {
       const r = await fetch(`${hub}/hook/${agent}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
       return r.ok ? await r.json() : {};
     } catch { return {}; }
   };
-  await hook('SessionStart', { source: 'startup' });
+  await hook('SessionStart', { source: resume ? 'resume' : 'startup' });
+  die('after-start');
   let prompt = prompt0;
   for (let turn = 0; turn < 20; turn += 1) {
     await hook('UserPromptSubmit', { prompt });
+    die('after-prompt');
+    if (resume && cfg.resumeDelayMs) await new Promise(resolve => setTimeout(resolve, cfg.resumeDelayMs));
     line('user', prompt);
     const reply = /reply with the single word READY/.test(prompt) ? 'READY' : `${cfg.reply || 'done'} (turn ${turn})`;
     if (!cfg.flushLate) line('assistant', reply);
     const answer = hook('Stop', { last_assistant_message: reply, stop_hook_active: turn > 0 });
     if (cfg.flushLate) setTimeout(() => line('assistant', reply), 300); // the final message reaches the file after Stop fired
     const out = await answer;
+    die('after-stop');
     if (out?.decision !== 'block') break;
     prompt = out.reason;
   }

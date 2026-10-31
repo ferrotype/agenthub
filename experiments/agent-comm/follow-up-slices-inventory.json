@@ -1,0 +1,25 @@
+{
+  "task": "agenthub-next-slices-20261029",
+  "root": "/private/tmp/agenthub-next-slices-20261029-xDhev3",
+  "recordedAt": "2026-10-29T17:28:07.986Z",
+  "liveHubUsed": false,
+  "worktrees": [],
+  "summaryOnly": true,
+  "counts": {
+    "paths": 12,
+    "processes": 91,
+    "fixtures": 60
+  },
+  "cleanup": {
+    "rootRemoved": true,
+    "procedure": "All recorded PIDs and groups were verified absent. Remove only this exact task root recursively; retain the code, declared dependency and these sanitized evidence files.",
+    "retention": "This file contains development fixture identifiers and cleanup history, not live user records. Remove together with follow-up-slices-review-checks.json when this history is no longer needed.",
+    "removedAt": "2026-10-29T17:28:28.444Z"
+  },
+  "evidence": "follow-up-slices-review-checks.json",
+  "retention": "Concise completed-cleanup history; raw fixture and PID inventories were removed after cleanup. Earlier commits retain the original inventory. Remove this summary with its companion review-checks evidence when no longer needed.",
+  "retainedDependency": {
+    "path": "node_modules/smol-toml",
+    "reason": "Declared production dependency; not a disposable fixture."
+  }
+}

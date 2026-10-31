@@ -1,0 +1,244 @@
+{
+  "startedAt": "2026-10-29T16:45:10.596Z",
+  "implementation": "real server/hub.mjs and real mcp/agenthub-mcp.mjs",
+  "runtimeSelection": [
+    "codex",
+    "claude"
+  ],
+  "cases": [
+    {
+      "id": "codex-44a9aca9",
+      "coordinatorRuntime": "codex",
+      "assertions": {
+        "coordinatorHeldBeforeCrash": {
+          "pass": true,
+          "consumedPeerGreeting": true
+        },
+        "labelledWorker": {
+          "pass": true,
+          "label": "agenthub:worker:agaee35d50",
+          "nativeLabel": "agenthub:worker:agaee35d50",
+          "nativeEvidence": "claude agents --json",
+          "codexLabel": null
+        },
+        "originalCoordinatorExited": {
+          "pass": true
+        },
+        "sameSessionAndContext": {
+          "pass": true,
+          "sessionId": "codex:01a1888d-1a71-7751-a246-d600c99ac173"
+        },
+        "resultConsumedByModel": {
+          "pass": true,
+          "acceptedAt": 1793292373618,
+          "injectedAt": 1793292374548,
+          "consumedAt": 1793292384865
+        },
+        "workerConsumedParentMessage": {
+          "pass": true
+        },
+        "oneWorkerRecord": {
+          "pass": true,
+          "scope": "Durable worker record count; duplicateSpawn separately verifies the repeated real model calls."
+        },
+        "automaticResume": {
+          "pass": true,
+          "count": 1,
+          "launchIds": [
+            "113d6488841e3846"
+          ],
+          "firstResumeAfterRestartMs": 10102
+        },
+        "pendingEmpty": {
+          "pass": true
+        },
+        "noReplayAfterAcknowledgement": {
+          "pass": true,
+          "observationMs": 2500,
+          "reconcileIntervalMs": 1000
+        },
+        "duplicateSpawn": {
+          "pass": true,
+          "calls": [
+            {
+              "tool": "agenthub_agent_spawn",
+              "requestId": "spawn-codex-44a9aca9",
+              "callId": "item_7",
+              "status": "completed",
+              "workerId": "agaee35d50",
+              "replayed": false
+            },
+            {
+              "tool": "agenthub_agent_spawn",
+              "requestId": "spawn-codex-44a9aca9",
+              "callId": "item_8",
+              "status": "completed",
+              "workerId": "agaee35d50",
+              "replayed": true
+            }
+          ],
+          "scope": "Sanitized metadata captured from the real coordinator JSONL during the run; tokens, handles, task prompts and tool result bodies are omitted."
+        }
+      },
+      "startedAt": "2026-10-29T16:45:10.957Z",
+      "initialCoordinatorPid": 67831,
+      "originalSessionId": "codex:01a1888d-1a71-7751-a246-d600c99ac173",
+      "coordinatorId": "agd8ae842a",
+      "workerId": "agaee35d50",
+      "taskId": "t9bf727b116",
+      "deliveryId": "d9d85809127",
+      "pass": true,
+      "finishedAt": "2026-10-29T16:46:35.181Z"
+    },
+    {
+      "id": "claude-fdcfa98c",
+      "coordinatorRuntime": "claude",
+      "assertions": {
+        "coordinatorHeldBeforeCrash": {
+          "pass": true,
+          "consumedPeerGreeting": true
+        },
+        "labelledWorker": {
+          "pass": true,
+          "label": "agenthub:worker:agab6aaf4e",
+          "nativeLabel": "agenthub:worker:agab6aaf4e",
+          "nativeEvidence": "App Server thread/list with sourceKinds:[exec]",
+          "codexLabel": {
+            "state": "set",
+            "at": 1793292410926
+          }
+        },
+        "originalCoordinatorExited": {
+          "pass": true
+        },
+        "sameSessionAndContext": {
+          "pass": true,
+          "sessionId": "claude:3b05f491-2bdc-45b9-be82-69874815344f"
+        },
+        "resultConsumedByModel": {
+          "pass": true,
+          "acceptedAt": 1793292450571,
+          "injectedAt": 1793292451068,
+          "consumedAt": 1793292463893
+        },
+        "workerConsumedParentMessage": {
+          "pass": true
+        },
+        "oneWorkerRecord": {
+          "pass": true,
+          "scope": "Durable worker record count; duplicateSpawn separately verifies the repeated real model calls."
+        },
+        "automaticResume": {
+          "pass": true,
+          "count": 1,
+          "launchIds": [
+            "662dc54bf4809448"
+          ],
+          "firstResumeAfterRestartMs": 11132
+        },
+        "pendingEmpty": {
+          "pass": true
+        },
+        "noReplayAfterAcknowledgement": {
+          "pass": true,
+          "observationMs": 2500,
+          "reconcileIntervalMs": 1000
+        },
+        "duplicateSpawn": {
+          "pass": true,
+          "calls": [
+            {
+              "tool": "mcp__agenthub__agenthub_agent_spawn",
+              "requestId": "spawn-claude-fdcfa98c",
+              "callId": "toolu_01FM3ujwLc1jHq1v4cpfZT8M",
+              "status": "completed",
+              "workerId": "agab6aaf4e",
+              "replayed": false
+            },
+            {
+              "tool": "mcp__agenthub__agenthub_agent_spawn",
+              "requestId": "spawn-claude-fdcfa98c",
+              "callId": "toolu_01KkvugKDjzEuouxvyja3851",
+              "status": "completed",
+              "workerId": "agab6aaf4e",
+              "replayed": true
+            }
+          ],
+          "scope": "Sanitized metadata captured from the real coordinator JSONL during the run; tokens, handles, task prompts and tool result bodies are omitted."
+        }
+      },
+      "startedAt": "2026-10-29T16:46:35.181Z",
+      "initialCoordinatorPid": 75740,
+      "originalSessionId": "claude:3b05f491-2bdc-45b9-be82-69874815344f",
+      "coordinatorId": "ag0a703099",
+      "workerId": "agab6aaf4e",
+      "taskId": "t8156679ce8",
+      "deliveryId": "d089e32801f",
+      "pass": true,
+      "finishedAt": "2026-10-29T16:47:55.005Z"
+    }
+  ],
+  "errors": [],
+  "previousRun": {
+    "startedAt": "2026-10-29T16:39:13.498Z",
+    "implementation": "real server/hub.mjs and real mcp/agenthub-mcp.mjs",
+    "runtimeSelection": [
+      "codex",
+      "claude"
+    ],
+    "cases": [
+      {
+        "id": "codex-d8072463",
+        "coordinatorRuntime": "codex",
+        "assertions": {},
+        "startedAt": "2026-10-29T16:39:13.844Z",
+        "initialCoordinatorPid": 58857,
+        "error": "fetch failed",
+        "pass": false
+      }
+    ],
+    "errors": [
+      "SIGTERM",
+      "fetch failed"
+    ],
+    "versions": {
+      "codex": "codex-cli 0.163.0",
+      "claude": "2.1.311 (Claude Code)",
+      "node": "v24.20.0"
+    },
+    "authentication": {
+      "claude": "Access token only in child environment; no refresh credential copied",
+      "expiresAt": 1793297542484
+    },
+    "finishedAt": "2026-10-29T16:40:09.270Z",
+    "cleanup": {
+      "ownedGroupsAbsent": true,
+      "taskKeychainAbsent": true,
+      "liveHubUsed": false,
+      "errors": []
+    },
+    "trialDiagnosis": {
+      "phase": "fixture checkpoint before enrollment",
+      "cause": "Codex rejected checkpoint because the tool required approval and approval_policy was never.",
+      "source": "Observed real coordinator JSONL: MCP tool call requires approval, but approval policy is never",
+      "correctiveChange": "Explicit per-server default_tools_approval_mode=approve for the two authorized isolated MCP servers; corrected tool_timeout_sec and fixture annotations.",
+      "productionRecoveryExercised": false
+    }
+  },
+  "versions": {
+    "codex": "codex-cli 0.163.0",
+    "claude": "2.1.311 (Claude Code)",
+    "node": "v24.20.0"
+  },
+  "authentication": {
+    "claude": "Access token only in child environment; no refresh credential copied",
+    "expiresAt": 1793297542484
+  },
+  "finishedAt": "2026-10-29T16:47:55.134Z",
+  "cleanup": {
+    "ownedGroupsAbsent": true,
+    "taskKeychainAbsent": true,
+    "liveHubUsed": false,
+    "errors": []
+  }
+}

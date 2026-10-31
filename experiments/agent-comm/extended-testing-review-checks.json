@@ -1,0 +1,242 @@
+{
+  "task": "agenthub-testing-20261029",
+  "recordedAt": "2026-10-29T17:39:12.704Z",
+  "baseCommit": "c0c5b2042de7166c2ab61c6d8c0ec60ee9210b16",
+  "scope": "Extended testing of cross-runtime delegation and unattended recovery; six reproduced bugs corrected in the uncommitted working tree.",
+  "checks": [
+    {
+      "phase": "browser",
+      "command": "node --test --test-concurrency=3 test/review-ui.test.mjs test/run-layout.test.mjs test/ui.test.mjs",
+      "passed": 60,
+      "failed": 0,
+      "skipped": 0,
+      "durationMs": 39510.810083,
+      "changedSourceDuringRun": [
+        "server/agents.mjs",
+        "cli/headless-grants.mjs"
+      ]
+    },
+    {
+      "phase": "backend-all",
+      "command": "node --test --test-concurrency=3 test/active-summary.test.mjs test/adapter-label-lifecycle.test.mjs test/agent-delivery.test.mjs test/agent-hook-recovery.test.mjs test/agent-identity-recovery.test.mjs test/agent-lifecycle-stress.test.mjs test/agent-recovery-readiness.test.mjs test/agent-recovery-stress.test.mjs test/agents.test.mjs test/archive-ux.test.mjs test/artifacts.test.mjs test/attention.test.mjs test/check-engine.test.mjs test/check-history.test.mjs test/check-resolution.test.mjs test/check-ui.test.mjs test/cli.test.mjs test/conversation-state.test.mjs test/conversation-window.test.mjs test/delivery.test.mjs test/discovery.test.mjs test/executions.test.mjs test/gate-launch.test.mjs test/gate.test.mjs test/headless-grants-adversarial.test.mjs test/headless-grants.test.mjs test/highlight.test.mjs test/hook-casing.test.mjs test/hub-restart.test.mjs test/hub.test.mjs test/launch-process-group.test.mjs test/launch-stdin.test.mjs test/launch-workspace.test.mjs test/launch.test.mjs test/live-tabs.test.mjs test/llm-gateway.test.mjs test/mcp.test.mjs test/patch.test.mjs test/pending-input.test.mjs test/persistence.test.mjs test/review-drafts.test.mjs test/review-fixes.test.mjs test/review-surface.test.mjs test/review-workspace.test.mjs test/run-titles.test.mjs test/scripts.test.mjs test/snapshots.test.mjs test/task-summary.test.mjs test/ux.test.mjs",
+      "passed": 429,
+      "failed": 0,
+      "skipped": 0,
+      "durationMs": 173082.022125,
+      "changedSourceDuringRun": []
+    },
+    {
+      "phase": "final-changed-files",
+      "command": "node --test --test-concurrency=3 test/agent-recovery-stress.test.mjs test/review-ui.test.mjs test/run-layout.test.mjs test/ui.test.mjs",
+      "passed": 104,
+      "failed": 0,
+      "skipped": 0,
+      "durationMs": 41237.575375,
+      "changedSourceDuringRun": []
+    }
+  ],
+  "distinctAutomatedCasesPassed": 491,
+  "countExplanation": "Initial disjoint sweep:60 browser +429 remaining =489. Final changed-file batch:60 browser rechecks +44 recovery stress, of which42 overlap the first sweep and2 are newly added completion-race cases. All final source paths covered;102 overlap executions excluded from unique count.",
+  "additionalFocused": {
+    "grants": {
+      "initial": {
+        "passed": 9,
+        "failed": 1,
+        "reason": "Reproduced restrictive ancestor config omitted through symlinked cwd."
+      },
+      "final": {
+        "passed": 25,
+        "failed": 0,
+        "durationMs": 5176.288417
+      },
+      "generatedCodexCases": 450,
+      "generatedClaudePrecedenceCases": 64
+    },
+    "recovery": {
+      "focused": {
+        "passed": 92,
+        "failed": 0,
+        "durationMs": 54587.129792
+      },
+      "finalStress": {
+        "passed": 44,
+        "failed": 0,
+        "seededTraces": 32,
+        "stepsPerTrace": 80
+      },
+      "faultsReproducedBeforeFix": [
+        "stop cache ended on rolled-back save",
+        "ack history appended on rolled-back save",
+        "resume cache points to nonexistent rolled-back attempt",
+        "failed worker cache remains failed after rollback"
+      ]
+    },
+    "lifecycle": {
+      "initial": {
+        "passed": 5,
+        "failed": 1,
+        "reason": "Malformed JSON null line caused uncaught TypeError before guard fix."
+      },
+      "final": {
+        "passed": 17,
+        "failed": 0,
+        "durationMs": 2307.975958,
+        "newTests": 7,
+        "rapidExitChildren": 24
+      },
+      "sourceSha256": {
+        "server/adapters.mjs": "be571f68e1af6d677fc2a532b411968fe82f83652f1c2fbb1d6200cc4cb02599",
+        "test/agent-lifecycle-stress.test.mjs": "141bd967a37c06de6490c316caf9adb1110c4308a72b5e669ef0f795d804dba7"
+      }
+    }
+  },
+  "generatedCases": {
+    "codexPolicy": 450,
+    "claudePrecedence": 64,
+    "deliveryTraces": 32,
+    "stepsPerTrace": 80,
+    "deliveryOperations": 2560,
+    "rapidExitProcesses": 24
+  },
+  "liveAcceptance": {
+    "file": "extended-testing-live-results.json",
+    "inventory": "extended-testing-live-inventory.json",
+    "directionsPassed": 2,
+    "assertionsPerDirection": 12,
+    "versions": {
+      "codex": "codex-cli 0.163.0",
+      "claude": "2.1.311 (Claude Code)",
+      "node": "v24.20.0"
+    },
+    "explicitPrivateToolGrants": true,
+    "globalRuntimeSettingsModified": false,
+    "liveHubUsed": false
+  },
+  "sourceSha256": {
+    "server/agents.mjs": "0deea26a471979b38567c7ffee18f55c1e53bf4a91b11d57904328e016f6be2c",
+    "server/adapters.mjs": "be571f68e1af6d677fc2a532b411968fe82f83652f1c2fbb1d6200cc4cb02599",
+    "server/hub.mjs": "cc260a5acf49ec3a97b817d5928d4e2e78c4154ea6c8abb200017e4e28278960",
+    "server/launch.mjs": "398fa490ed2871ad714d680369ef154d3adc96235bfaf85537003d330bc53ae8",
+    "server/db.mjs": "1621061754cd2bad6aaaf8eef05c4d1431303ab0f7c055b42c09f595b93e4b7d",
+    "server/mcp.mjs": "ea5cee53cba218629f42b01186e7847255a65da9b3a15d9ae4c69cfcaf9362dd",
+    "cli/headless-grants.mjs": "e7957e7ac0c17643b126e5c28de2c75aedcb0548592c8f20b63f3805231566a3",
+    "cli/mcp-install.mjs": "f6acf8d05af48ed263c01470dfc59e60fc871da4ce7d8b338bc8ec446b872728",
+    "cli/agenthub.mjs": "d3cbb4c3e81c74a5ee74abad893fecb52c5dc18778ad163bbc3ea2f6c7a2ecdd",
+    "hooks/hook-client.mjs": "6f835a312f76cab66bc15b8c2f6ed574b561743fd9e2a8eebc68526844efe326",
+    "mcp/agenthub-mcp.mjs": "e1788a97cc5bb49a546be9c43842d9d506fd353c44ee6478f25593b496c1bfa2",
+    "package.json": "f652e6c37a3e95b26b2f860c7f9dcdee3ca504409f44a7ad5f62b52a776f3c4c",
+    "package-lock.json": "6f9a6907b6dac28d725793eb2793e84ab09610886817d8678998ece62dc0a933",
+    "test/agent-recovery-stress.test.mjs": "51c6433563967104e483cd18819691583b84b60429ed852bececb2801c0b6721",
+    "test/headless-grants-adversarial.test.mjs": "346122f5cbb2589c45cb9b0381d10b5560561c929f6e6bafb900e3a00c6ee96f",
+    "test/agent-lifecycle-stress.test.mjs": "141bd967a37c06de6490c316caf9adb1110c4308a72b5e669ef0f795d804dba7",
+    "experiments/agent-comm/milestone-one-probe.mjs": "e2430503905cb84964f41133ca2c2cd035c7d0890cfd189bf75de17897562ffb"
+  },
+  "cleanup": {
+    "root": "/private/tmp/agenthub-testing-20261029-W37upO",
+    "remainingFixtureDatabases": 138,
+    "recordedPidsAndGroupsVerifiedAbsent": [
+      54444,
+      63401,
+      66156,
+      88001,
+      55628,
+      60427,
+      63148,
+      63713,
+      63198,
+      63280,
+      63296,
+      63439,
+      63708,
+      66089,
+      66132,
+      66394,
+      63737,
+      63740,
+      63828,
+      64231,
+      64244,
+      64344,
+      64872,
+      64876,
+      65190,
+      65726,
+      66032,
+      66038,
+      66075,
+      63168,
+      63179,
+      61697,
+      66196,
+      66207,
+      67642,
+      70793,
+      71611,
+      76016,
+      76139,
+      81528,
+      84980,
+      85070,
+      85995,
+      87100,
+      84515,
+      84516,
+      84981,
+      86332,
+      85629,
+      84019,
+      84020,
+      84108,
+      70186,
+      70187,
+      69882,
+      70056,
+      70057,
+      70148,
+      70146,
+      70147,
+      70149,
+      85485,
+      85502,
+      84238,
+      84237,
+      84381,
+      67664,
+      67665,
+      84654,
+      68611,
+      67203,
+      66919,
+      67025,
+      64075,
+      63770,
+      64091,
+      64782,
+      65353,
+      63745,
+      63749,
+      65587,
+      65477,
+      65939,
+      65917,
+      66454,
+      66154,
+      66913,
+      66859,
+      65473,
+      65914,
+      66151,
+      66237,
+      66855,
+      65417,
+      70283,
+      70284,
+      84113
+    ],
+    "liveRootRemoved": true,
+    "rootRemoved": true,
+    "inventory": "extended-testing-inventory.json",
+    "removedAt": "2026-10-29T17:39:13.189Z"
+  },
+  "retention": "Sanitized verification evidence; remove this JSON and extended-testing-inventory.json when no longer needed with the dated testing notes. Live results/inventory are separate historical evidence."
+}

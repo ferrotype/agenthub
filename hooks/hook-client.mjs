@@ -85,8 +85,10 @@ const req = http.request({
 });
 req.on('error', (err) => {
   trace(`hub unreachable: ${err.code || err.message}`);
-  // A hub restart lasts a second or two: retry a Stop briefly (losing one drops a turn from a run); other events stay silent and fast.
-  if (err.code === 'ECONNREFUSED' && input.hook_event_name === 'Stop' && attempt < 3) { attempt += 1; setTimeout(post, 100 + 200 * attempt); return; }
+  // A hub restart lasts a second or two: retry a Stop briefly (losing one drops a turn from a run, or ends a turn whose
+  // held hook was waiting for a peer's answer); other events stay silent and fast. A refused connection is the hub
+  // being down; a reset socket ("socket hang up", EPIPE) is a held Stop whose hub went away mid-hold (docs/api.md: Agents).
+  if (['ECONNREFUSED', 'ECONNRESET', 'EPIPE'].includes(err.code) && input.hook_event_name === 'Stop' && attempt < 5) { attempt += 1; setTimeout(post, 100 + 200 * attempt); return; }
   process.exit(0);
 });
 req.end(payload);

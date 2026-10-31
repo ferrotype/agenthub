@@ -34,6 +34,11 @@ Clients: codex (CLI and the ChatGPT/Codex app share ~/.codex/config.toml), claud
 claude-desktop (claude_desktop_config.json). Options: --scope user|local, --project <dir> (for local), --dry-run, --json,
 --hub-url <url> (default http://127.0.0.1:4777), --home <dir> (default $AGENTHUB_HOME or ~/.agenthub), --force (rewrite or
 remove an entry of ours that was changed by hand or carries lines of yours; never one this installer did not write).
+
+For status/doctor: --headless [--cwd <dir>] adds a read-only audit of the seven cross-runtime delegation tool grants.
+It runs no model and never changes permission settings. A configured grant is not verified runtime authorization.
+Explicit audit exits: 0 = grants configured and ordinary checks pass; 1 = missing/ask/deny grants or an ordinary
+check failed; 2 = unknown/unsupported audit. Without --headless, exit status covers installation and connectivity only.
 `;
 
 function fail(msg, code = 2) { process.stderr.write(`agenthub: ${msg}\n`); process.exit(code); }

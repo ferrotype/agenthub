@@ -1,0 +1,23 @@
+{
+  "task": "agenthub-testing-20261029",
+  "root": "/private/tmp/agenthub-testing-20261029-W37upO",
+  "liveHubUsed": false,
+  "worktrees": [],
+  "summaryOnly": true,
+  "counts": {
+    "paths": 15,
+    "processes": 4,
+    "fixtures": 138,
+    "cleanupCandidates": 97,
+    "runs": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "cleanup": {
+    "rootRemoved": true,
+    "procedure": "All recorded PIDs/groups verified absent. Remove only the exact task root; the separate live probe has already removed its recorded temporary root. Retain implementation and sanitized evidence files.",
+    "removedAt": "2026-10-29T17:39:13.188Z"
+  },
+  "evidence": "extended-testing-review-checks.json",
+  "retention": "Concise completed-cleanup history; raw fixture and PID inventories were removed after cleanup. Earlier commits retain the original inventory. Remove this summary with its companion review-checks evidence when no longer needed."
+}

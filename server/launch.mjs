@@ -133,15 +133,25 @@ export function readyPrompt({ run, role, label, token = null, enroll = null }) {
   return `[agenthub] You were started by AgentHub for flow run ${run.id} ("${run.flow?.name || run.flowId}") as the ${String(label || role).toUpperCase()}. Do not start any work yet: reply with the single word READY and end your turn. The hub sends your first instruction next; later instructions arrive prefixed with [agent-hub].${enroll ? `\n\n${enroll}` : ''}${token ? `\n\n(${token})` : ''}`;
 }
 
-/** argv + env for one launch. `launchId` goes into the environment; Claude also gets a preassigned session id. */
-export function launchCommand(spec, { hookClient, hubUrl, launchId, sessionUuid, prompt }) {
+/**
+ * argv + env for one launch. `launchId` goes into the environment; Claude also gets a preassigned session id.
+ * `name` labels the session (`claude --name`; Codex has no flag on exec, the hub names the thread after registration).
+ * `resume: { sessionId }` continues an existing runtime session instead of starting one: `--session-id <uuid>` becomes
+ * `--resume <uuid>` for Claude; for Codex `resume <threadId>` goes after the flags and before the `--` delimiter, and
+ * the prompt after `--` is sent into the resumed thread (docs/api.md: Agents). `budget.maxBudgetUsd` is forwarded to
+ * Claude as `--max-budget-usd`; Codex has no equivalent flag.
+ * `stdinPrompt` passes the text through stdin instead of argv (bounded OS argument space).
+ */
+export function launchCommand(spec, { hookClient, hubUrl, launchId, sessionUuid, prompt, name = null, resume = null, budget = null, stdinPrompt = false }) {
   let cmd; let args;
   if (spec.agent === 'claude') {
     cmd = 'claude';
-    args = ['-p', '--session-id', sessionUuid, '--output-format', 'stream-json', '--verbose', '--permission-mode', spec.permissionMode];
+    args = ['-p', ...(resume ? ['--resume', resume.sessionId] : ['--session-id', sessionUuid]), '--output-format', 'stream-json', '--verbose', '--permission-mode', spec.permissionMode];
+    if (name) args.push('--name', name);
     if (spec.model) args.push('--model', spec.model);
+    if (budget?.maxBudgetUsd != null) args.push('--max-budget-usd', String(budget.maxBudgetUsd));
     if (hookClient) args.push('--settings', JSON.stringify({ hooks: inlineHooks('claude', hookClient) }));
-    args.push('--', prompt);
+    args.push('--', ...(stdinPrompt ? [] : [prompt]));
   } else {
     cmd = 'codex';
     args = ['exec', '--json', '--skip-git-repo-check', '--dangerously-bypass-hook-trust', '-C', spec.cwd];
@@ -154,13 +164,14 @@ export function launchCommand(spec, { hookClient, hubUrl, launchId, sessionUuid,
         args.push('-c', `hooks.${ev}=[{hooks=[${inner}]}]`);
       }
     }
-    args.push('--', prompt);
+    if (resume) args.push('resume', resume.sessionId);
+    args.push('--', stdinPrompt ? '-' : prompt);
   }
   const env = { ...process.env, AGENTHUB_LAUNCH_ID: launchId };
   if (spec.model) env.AGENTHUB_REQUESTED_MODEL = spec.model; else delete env.AGENTHUB_REQUESTED_MODEL;
   delete env.CLAUDECODE; // allow starting claude from inside a claude session
   if (hubUrl) { env.AGENTHUB_URL = hubUrl; env.AGENT_HUB_URL = hubUrl; }
-  return { cmd, args, env };
+  return { cmd, args, env, ...(stdinPrompt ? { stdin: prompt } : {}) };
 }
 
 export const newLaunchId = () => crypto.randomBytes(8).toString('hex');
@@ -169,25 +180,46 @@ export const newUuid = () => crypto.randomUUID();
 /**
  * Start the process (own process group, output to a log). Resolves { pid, logFile, command } once it
  * has started; rejects when the binary cannot be started. `onExit({ code, signal, ms, tail })`.
+ * Optional synchronous `onSpawn({ pid, logFile, command })` persists ownership before
+ * stdin is released. If it fails, the child is killed without receiving its prompt.
  */
-export async function startProcess({ cmd, args, env }, { cwd, logDir, label, onExit = null }) {
+export async function startProcess({ cmd, args, env, stdin: input }, { cwd, logDir, label, onExit = null, onSpawn = null }) {
   fs.mkdirSync(logDir, { recursive: true });
   const logFile = path.join(logDir, `${label}-${new Date().toISOString().replace(/[:.]/g, '-')}.log`);
   const out = fs.openSync(logFile, 'a');
   try {
-    const child = spawn(cmd, args, { cwd, env, detached: true, stdio: ['ignore', out, out] });
+    const child = spawn(cmd, args, { cwd, env, detached: true, stdio: [input === undefined ? 'ignore' : 'pipe', out, out] });
+    // Keep task/enrollment and recovery payloads out of argv: multiple pending
+    // deliveries can exceed the OS argument limit even when each is allowed.
+    if (child.stdin) child.stdin.on('error', (err) => {
+      try { fs.appendFileSync(logFile, `\nAgentHub prompt input failed: ${err.message}\n`); } catch { /* process exit remains authoritative */ }
+    });
     const startedAt = Date.now();
     await new Promise((resolve, reject) => {
       child.once('spawn', resolve);
       child.once('error', (err) => reject(Object.assign(new Error(`could not start ${cmd}: ${err.message}`), { status: 502 })));
     });
+    let reportExit = false;
     child.once('exit', (code, signal) => {
-      if (!onExit) return;
+      if (!onExit || !reportExit) return;
       try { onExit({ code, signal, ms: Date.now() - startedAt, tail: logTail(logFile) }); } catch { /* reporting only */ }
     });
-    child.unref();
     const shown = args.map((a) => (a.length > 120 ? `${a.slice(0, 60)}…` : a));
-    return { pid: child.pid, logFile, command: [cmd, ...shown].join(' ') };
+    const receipt = { pid: child.pid, logFile, command: [cmd, ...shown].join(' ') };
+    try {
+      const outcome = onSpawn?.(receipt);
+      if (outcome?.then) throw new Error('onSpawn must persist synchronously');
+    } catch (err) {
+      const closed = new Promise(resolve => child.once('close', resolve));
+      child.stdin?.destroy();
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+      await closed;
+      throw err;
+    }
+    reportExit = true;
+    if (child.stdin) child.stdin.end(input);
+    child.unref();
+    return receipt;
   } finally { try { fs.closeSync(out); } catch { /* */ } }
 }
 
@@ -203,8 +235,15 @@ export function commandOf(pid) { try { return execFileSync('ps', ['-o', 'command
 /** Terminate a launched process group: SIGTERM, then SIGKILL after `graceMs` if still there. */
 export function killGroup(pid, graceMs = 3000) {
   if (!pid) return false;
-  const sig = (s) => { try { process.kill(-pid, s); return true; } catch { try { process.kill(pid, s); return true; } catch { return false; } } };
-  const sent = sig('SIGTERM');
-  if (sent) setTimeout(() => { if (alive(pid)) sig('SIGKILL'); }, graceMs).unref();
-  return sent;
+  // Keep the target that accepted SIGTERM. The leader may exit while children
+  // remain in its group; escalation must still reach them, without switching
+  // from a vanished group to a potentially reused leader pid.
+  let target = -pid;
+  try { process.kill(target, 'SIGTERM'); }
+  catch {
+    target = pid;
+    try { process.kill(target, 'SIGTERM'); } catch { return false; }
+  }
+  setTimeout(() => { if (alive(target)) { try { process.kill(target, 'SIGKILL'); } catch { /* already gone */ } } }, graceMs).unref();
+  return true;
 }

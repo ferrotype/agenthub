@@ -1,0 +1,38 @@
+{
+  "task": "agenthub-milestone-one-live-acceptance",
+  "root": "/private/tmp/agenthub-milestone-one-manual-YYGhI4Dc",
+  "liveHubUsed": false,
+  "worktrees": [],
+  "flows": [],
+  "processes": [
+    {"pid": 67241, "group": 67241, "label": "production-hub", "state": "verified-absent", "checkedAt": "2026-10-31T04:15:52.278Z"},
+    {"pid": 67252, "group": 67252, "label": "external-coordinator:codex-2eb185f6", "state": "verified-absent", "checkedAt": "2026-10-31T04:19:25.239Z"},
+    {"pid": 69610, "group": 69610, "label": "age35040a7:launch", "attemptId": "atc144406a1d", "logFile": "/private/tmp/agenthub-milestone-one-manual-YYGhI4Dc/hub/spawned/agent-age35040a7-launch-2026-10-31T04-15-39-740Z.log", "state": "verified-absent", "checkedAt": "2026-10-31T04:19:25.239Z"},
+    {"pid": 83905, "group": 83905, "label": "production-hub", "state": "verified-absent", "checkedAt": "2026-10-31T04:16:25.851Z"},
+    {"pid": 86909, "group": 86909, "label": "ageef1f8f4:resume", "attemptId": "at7f0fc7fe54", "logFile": "/private/tmp/agenthub-milestone-one-manual-YYGhI4Dc/hub/spawned/agent-ageef1f8f4-resume-2026-10-31T04-16-04-445Z.log", "state": "verified-absent", "checkedAt": "2026-10-31T04:19:25.239Z"},
+    {"pid": 91748, "group": 91748, "label": "production-hub", "state": "verified-absent", "checkedAt": "2026-10-31T04:17:55.652Z"},
+    {"pid": 91827, "group": 91827, "label": "manual-continuation:codex-2eb185f6", "state": "verified-absent", "checkedAt": "2026-10-31T04:16:45.078Z"},
+    {"pid": 92648, "group": 92648, "label": "external-coordinator:claude-295718c5", "state": "verified-absent", "checkedAt": "2026-10-31T04:19:25.239Z"},
+    {"pid": 93404, "group": 93404, "label": "agf00f580a:launch", "attemptId": "atb66585acc2", "logFile": "/private/tmp/agenthub-milestone-one-manual-YYGhI4Dc/hub/spawned/agent-agf00f580a-launch-2026-10-31T04-17-17-633Z.log", "state": "verified-absent", "checkedAt": "2026-10-31T04:19:25.239Z"},
+    {"pid": 95828, "group": 95828, "label": "native-codex-listing", "state": "verified-absent", "checkedAt": "2026-10-31T04:17:55.550Z"},
+    {"pid": 95909, "group": 95909, "label": "production-hub", "state": "verified-absent", "checkedAt": "2026-10-31T04:18:45.636Z"},
+    {"pid": 96303, "group": 96303, "label": "age879773d:resume", "attemptId": "at0f85f7ab00", "logFile": "/private/tmp/agenthub-milestone-one-manual-YYGhI4Dc/hub/spawned/agent-age879773d-resume-2026-10-31T04-18-07-827Z.log", "state": "verified-absent", "checkedAt": "2026-10-31T04:19:25.239Z"},
+    {"pid": 98154, "group": 98154, "label": "production-hub", "state": "verified-absent", "checkedAt": "2026-10-31T04:19:25.239Z"},
+    {"pid": 98201, "group": 98201, "label": "manual-continuation:claude-295718c5", "state": "verified-absent", "checkedAt": "2026-10-31T04:19:25.135Z"}
+  ],
+  "sessions": [
+    {"id": "codex:01a1902b-4caa-74f0-8ee5-afdf26c48676", "agentId": "ageef1f8f4", "runtime": "codex", "role": "coordinator", "label": "agenthub:coordinator:ageef1f8f4"},
+    {"id": "claude:fd7a916b-774a-417e-b5e0-d500454c1d45", "agentId": "age35040a7", "runtime": "claude", "role": "worker", "label": "agenthub:worker:age35040a7"},
+    {"id": "claude:4208b4b9-18bf-4460-988c-6f849c6fbec6", "agentId": "age879773d", "runtime": "claude", "role": "coordinator", "label": "agenthub:coordinator:age879773d"},
+    {"id": "codex:01a1902d-1b5f-7220-81a9-c05d0dcb9426", "agentId": "agf00f580a", "runtime": "codex", "role": "worker", "label": "agenthub:worker:agf00f580a"}
+  ],
+  "agentIds": ["ageef1f8f4", "age35040a7", "age879773d", "agf00f580a"],
+  "taskIds": ["t6ea0de76e3", "t2aa0c7ef9d"],
+  "paths": ["home/", "hub/", "logs/", "workspaces/", "bin/", "private/", "tmp/", "inventory.json"],
+  "cleanup": "Stop only recorded process groups, verify absence, save sanitized evidence, and remove this exact root.",
+  "nativeSockets": [],
+  "isolatedKeychain": {"service": "Claude Code-credentials-ba1aa2d2", "absent": true},
+  "retentionReason": "Sanitized real-production live acceptance evidence; no credential or full transcript retention.",
+  "retainedCleanup": "Remove manual-continuation-live-2026-10-31-results.json and manual-continuation-live-2026-10-31-inventory.json when this evidence is no longer needed; retain the reusable probe while other results depend on it.",
+  "temporaryRootRemoved": true
+}

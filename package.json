@@ -12,7 +12,7 @@
     "install-hooks": "node install.mjs",
     "test": "node --test test/*.test.mjs",
     "test:ui": "node --test test/ui.test.mjs test/run-layout.test.mjs",
-    "test:backend": "node --test test/hub.test.mjs test/hub-restart.test.mjs test/scripts.test.mjs test/persistence.test.mjs test/launch.test.mjs test/review-fixes.test.mjs test/discovery.test.mjs test/task-summary.test.mjs",
+    "test:backend": "node --test test/hub.test.mjs test/hub-restart.test.mjs test/scripts.test.mjs test/persistence.test.mjs test/launch.test.mjs test/launch-stdin.test.mjs test/launch-process-group.test.mjs test/review-fixes.test.mjs test/discovery.test.mjs test/task-summary.test.mjs test/mcp.test.mjs test/agents.test.mjs test/agent-delivery.test.mjs test/agent-identity-recovery.test.mjs test/agent-hook-recovery.test.mjs test/headless-grants.test.mjs test/agent-recovery-readiness.test.mjs test/adapter-label-lifecycle.test.mjs test/headless-grants-adversarial.test.mjs test/agent-recovery-stress.test.mjs test/agent-lifecycle-stress.test.mjs",
     "llm:smoke": "node --env-file-if-exists=.env test/llm-smoke.mjs",
     "mcp:install": "node cli/agenthub.mjs mcp install"
   },
@@ -22,6 +22,7 @@
   "dependencies": {
     "@earendil-works/pi-ai": "1.4.0",
     "@modelcontextprotocol/sdk": "^1.32.1",
+    "smol-toml": "1.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {

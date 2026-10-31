@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Explicit opt-in production acceptance: real server/hub.mjs, real bridge, real
+// Explicit opt-in production acceptance: real server/core/hub.mjs, real bridge, real
 // CLIs. No fixture acknowledges deliveries or impersonates an agent principal.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -35,7 +35,7 @@ const saveInventory = () => privateWrite(path.join(root, 'inventory.json'), JSON
 saveInventory();
 for (const part of ['home/.codex', 'home/.claude', 'hub/mcp/profiles', 'logs', 'workspaces', 'bin', 'private', 'tmp']) fs.mkdirSync(path.join(root, part), { recursive: true, mode: 0o700 });
 const outputFile = path.join(dir, `${evidencePrefix}-results.json`);
-const result = { startedAt: new Date().toISOString(), implementation: 'real server/hub.mjs and real mcp/agenthub-mcp.mjs', runtimeSelection: runtimes, manualContinuation, cases: [], errors: [], ...(fs.existsSync(outputFile) ? { previousRun: JSON.parse(fs.readFileSync(outputFile)) } : {}) };
+const result = { startedAt: new Date().toISOString(), implementation: 'real server/core/hub.mjs and real mcp/agenthub-mcp.mjs', runtimeSelection: runtimes, manualContinuation, cases: [], errors: [], ...(fs.existsSync(outputFile) ? { previousRun: JSON.parse(fs.readFileSync(outputFile)) } : {}) };
 const log = data => console.log(JSON.stringify(data));
 const ownerToken = crypto.randomBytes(24).toString('hex'), clientToken = crypto.randomBytes(24).toString('hex'), fixtureToken = crypto.randomBytes(24).toString('hex');
 const freePort = async () => { const server = net.createServer(); await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); const port = server.address().port; await new Promise(resolve => server.close(resolve)); return port; };
@@ -126,7 +126,7 @@ async function stopGroup(pid, signal = 'SIGTERM') {
 let server;
 async function startServer() {
   const fd = fs.openSync(path.join(root, 'logs', `hub-${Date.now()}.log`), 'w');
-  server = recordProcess(spawn(process.execPath, [path.join(repo, 'server/hub.mjs')], { cwd: repo, env, detached: true, stdio: ['ignore', fd, fd] }), 'production-hub'); fs.closeSync(fd);
+  server = recordProcess(spawn(process.execPath, [path.join(repo, 'server/core/hub.mjs')], { cwd: repo, env, detached: true, stdio: ['ignore', fd, fd] }), 'production-hub'); fs.closeSync(fd);
   await until(async () => { try { return (await fetch(base + '/healthz', { signal: AbortSignal.timeout(1000) })).ok; } catch { return false; } }, { timeout: 15_000, hub: false });
 }
 
@@ -333,7 +333,7 @@ async function cleanup() {
 }
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { result.errors.push(signal); void cleanup().finally(() => process.exit(130)); });
 try {
-  result.sourceSha256 = Object.fromEntries(['server/agents.mjs', 'server/adapters.mjs', 'server/hub.mjs', 'server/launch.mjs', 'server/mcp.mjs', 'server/db.mjs', 'hooks/hook-client.mjs', 'mcp/agenthub-mcp.mjs'].map(file => [file, crypto.createHash('sha256').update(fs.readFileSync(path.join(repo, file))).digest('hex')]));
+  result.sourceSha256 = Object.fromEntries(['server/core/delegation.mjs', 'server/transport/adapters.mjs', 'server/core/hub.mjs', 'server/transport/launch.mjs', 'server/core/identity.mjs', 'server/core/db.mjs', 'hooks/hook-client.mjs', 'mcp/agenthub-mcp.mjs'].map(file => [file, crypto.createHash('sha256').update(fs.readFileSync(path.join(repo, file))).digest('hex')]));
   result.versions = { codex: execFileSync('codex', ['--version'], { encoding: 'utf8' }).trim(), claude: execFileSync(realClaude, ['--version'], { encoding: 'utf8' }).trim(), node: process.version };
   fs.copyFileSync(path.join(sourceCodexHome, 'auth.json'), path.join(env.CODEX_HOME, 'auth.json')); fs.chmodSync(path.join(env.CODEX_HOME, 'auth.json'), 0o600);
   const credential = JSON.parse(execFileSync('security', ['find-generic-password', '-s', 'Claude Code-credentials', '-w'], { stdio: ['ignore', 'pipe', 'pipe'] }));

@@ -416,9 +416,9 @@ hooks/hook-client.mjs the command hook both tools run (stdin → hub → stdout)
 hooks/mailbox.mjs     Claude asyncRewake poller (wakes an idle session)
 ui/index.html         the web UI
 install.mjs           hook installer / uninstaller
-test/sim-run.mjs      simulated two-session implement→review run against a running hub
-test/sim-main-vs-codex.mjs  simulated implementer paired with a REAL Codex reviewer (see docs/findings.md)
-test/llm-smoke.mjs    one LLM call through pi-ai; test/llm-probe-models.mjs lists which plan models answer
+test/sim/sim-run.mjs  simulated two-session implement→review run against a running hub
+test/sim/sim-main-vs-codex.mjs  simulated implementer paired with a REAL Codex reviewer (see docs/findings.md)
+test/brain/llm-smoke.mjs  one LLM call through pi-ai; test/brain/llm-probe-models.mjs lists which plan models answer
 docs/findings.md      what was researched, what works, what does not
 docs/todo.md          open items, most useful first (re-checked 2026-10-24)
 docs/implementation-plan-artifacts-review-usage.md  proposed MCP, review, usage, check-history and run-title changes
@@ -441,7 +441,7 @@ npm test                                   # backend + UI: isolated hubs exercis
 npm run test:backend                       # without the browser
 npm run test:ui                            # browser only (needs playwright-core's cached Chromium; skipped otherwise)
 node server/core/hub.mjs &                      # then, against a running hub:
-SIM_CWD=/path/to/a/git/repo node test/sim-run.mjs      # simulated implement→review run (real shell check)
-SIM_CWD=/path/to/a/git/repo node test/sim-smart.mjs    # LLM check + LLM routing (needs the LLM enabled)
-SIM_CWD=/path/to/a/git/repo node test/sim-pingpong.mjs # ping-pong flow
+SIM_CWD=/path/to/a/git/repo node test/sim/sim-run.mjs      # simulated implement→review run (real shell check)
+SIM_CWD=/path/to/a/git/repo node test/sim/sim-smart.mjs    # LLM check + LLM routing (needs the LLM enabled)
+SIM_CWD=/path/to/a/git/repo node test/sim/sim-pingpong.mjs # ping-pong flow
 ```

@@ -6,7 +6,8 @@ import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 
 export const DELEGATION_TOOLS = Object.freeze([
-  'agenthub_session_connect', 'agenthub_instruction_read', 'agenthub_agent_spawn', 'agenthub_agent_send',
+  'agenthub_session_connect', 'agenthub_instruction_read', 'agenthub_agent_enroll',
+  'agenthub_agent_spawn', 'agenthub_agent_cancel', 'agenthub_agent_peers', 'agenthub_agent_send',
   'agenthub_agent_receive', 'agenthub_agent_complete', 'agenthub_agent_acknowledge',
   'agenthub_agent_status',
 ]);

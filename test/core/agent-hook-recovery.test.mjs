@@ -225,7 +225,7 @@ test('a replacement waits until a known process that ignores SIGTERM has exited'
   const f = fixture('claude', { kind: 'launch', attemptState: 'launching' });
   const proc = await ownedProcess({ ignoreTerm: true });
   try {
-    f.worker.role = 'coordinator'; f.worker.delegatedBy = null;
+    f.worker.role = 'coordinator'; f.worker.delegatedBy = null; f.worker.state = 'registered';
     f.agent.role = 'worker'; f.agent.delegatedBy = f.worker.id;
     f.db.tx(() => {
       f.db.saveAgent(f.worker); f.db.saveAgent(f.agent);
@@ -347,7 +347,7 @@ for (const runtime of ['claude', 'codex']) {
   test(`${runtime}: a visible worker with an open task can continue by hand after its process exits`, async () => {
     const f = fixture(runtime, { kind: 'launch', attemptState: 'exited' }), proc = await ownedProcess({ runtime });
     f.agent.role = 'worker'; f.agent.delegatedBy = f.worker.id;
-    f.worker.role = 'coordinator'; f.worker.delegatedBy = null;
+    f.worker.role = 'coordinator'; f.worker.delegatedBy = null; f.worker.state = 'registered';
     f.db.tx(() => {
       f.db.saveAgent(f.agent); f.db.saveAgent(f.worker);
       f.db.db.prepare('UPDATE agents SET role = ?, delegated_by = ? WHERE id = ?').run('worker', f.worker.id, f.agent.id);
@@ -359,7 +359,7 @@ for (const runtime of ['claude', 'codex']) {
     try {
       // A lost SessionStart can be recovered by the first user prompt.
       let r = await H.hook(runtime, f.session.sessionId, 'UserPromptSubmit', { prompt: 'continue work', hub_env });
-      assert.equal(r.status, 200); assert.match(r.body.hookSpecificOutput?.additionalContext, /agenthub_session_connect/);
+      assert.equal(r.status, 200); assert.match(r.body.hookSpecificOutput?.additionalContext || '', /agenthub_session_connect/, H.log());
       let a = (await H.api(`/api/agents/${f.agent.id}`)).body;
       assert.equal(a.role, 'worker'); assert.equal(a.task.id, f.task.id); assert.equal(a.task.state, 'open');
       assert.equal(a.attempt.kind, 'external'); assert.equal(a.attempt.pid, proc.child.pid);

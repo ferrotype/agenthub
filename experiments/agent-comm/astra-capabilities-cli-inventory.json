@@ -1,0 +1,90 @@
+{
+  "root": "/private/tmp/agenthub-astra-capabilities-80uVmA/real",
+  "task": "astra-capabilities-real-cli",
+  "liveHubUsed": false,
+  "processes": [
+    {
+      "pid": 34771,
+      "group": 34771,
+      "label": "hub",
+      "state": "verified-absent"
+    },
+    {
+      "pid": 34797,
+      "group": 34797,
+      "label": "coordinator-codex",
+      "state": "verified-absent"
+    },
+    {
+      "pid": 35235,
+      "group": 35235,
+      "label": "ag18e21391",
+      "attemptId": "at33371da69e",
+      "state": "verified-absent"
+    },
+    {
+      "pid": 35237,
+      "group": 35237,
+      "label": "ag43ea4c5b",
+      "attemptId": "at29d412f4d1",
+      "state": "verified-absent"
+    },
+    {
+      "pid": 67066,
+      "group": 67066,
+      "label": "coordinator-claude",
+      "state": "verified-absent"
+    },
+    {
+      "pid": 75326,
+      "group": 75326,
+      "label": "ag869b796e",
+      "attemptId": "ate69a05883b",
+      "state": "verified-absent"
+    },
+    {
+      "pid": 75433,
+      "group": 75433,
+      "label": "ag32e3dabd",
+      "attemptId": "at95dcc16820",
+      "state": "verified-absent"
+    }
+  ],
+  "sessions": [
+    "codex:01a19130-ed95-7421-b8ad-dd0aafd87b21",
+    "claude:a6e46826-99a2-46a4-8146-13b44b78b2dd",
+    "claude:7438ebd6-b111-4d28-9280-9564e533aa4c",
+    "claude:b60464e1-e44e-4fdd-865b-d4ec1325d8e8",
+    "codex:01a19132-a85c-75e1-a6a3-a5c8413d88a2",
+    "codex:01a19132-b152-7001-8ebc-fcc329423306"
+  ],
+  "agentIds": [
+    "ag5fec4c9d",
+    "ag18e21391",
+    "ag43ea4c5b",
+    "agb3509adf",
+    "ag869b796e",
+    "ag32e3dabd"
+  ],
+  "taskIds": [
+    "t231c7c621d",
+    "ta26ee0d260",
+    "tae9b9c1bc4",
+    "t2edf3245d7"
+  ],
+  "paths": [
+    "home/",
+    "hub/",
+    "bin/",
+    "logs/",
+    "tmp/",
+    "work/"
+  ],
+  "cleanup": "Stop only recorded groups, verify absence, then remove this exact real-test root. Results outside it contain no credentials or transcripts.",
+  "retentionReason": "Sanitized owned process/session inventory for the real CLI acceptance. All recorded groups were verified absent; task runtime files were removed.",
+  "temporaryRootRemoved": true,
+  "retainedCleanup": "Remove astra-capabilities-cli-inventory.json and astra-capabilities-cli-results.json when this evidence is no longer needed.",
+  "taskParentRoot": "/private/tmp/agenthub-astra-capabilities-80uVmA",
+  "taskParentRootRemoved": true,
+  "finalCleanupCheckedAt": "2026-10-31T09:09:27.091Z"
+}

@@ -275,23 +275,41 @@ agenthub mcp doctor --client codex --headless --cwd /path/to/project
 agenthub mcp doctor --client claude-code --headless --cwd /path/to/project
 ```
 
-This checks the eight connection/delegation/instruction tools in the configuration files it
+This checks the eleven connection/delegation/instruction tools in the configuration files it
 reports. Configured grants and working bridge connectivity are separate from
 effective runtime permission: managed policy and invocation overrides can still
 change the result. Add `--json` for the per-tool assessment and source paths.
 
-**Delegation between runtimes.** A Codex or Claude Code session enrolled as a coordinator
-(`POST /api/agents/enroll { sessionId }`) can delegate one task at a time to a worker that the hub
-launches in either runtime (`agenthub_agent_spawn`), talk to it (`agenthub_agent_send`,
-`agenthub_agent_receive`) and receive its result (`agenthub_agent_complete` on the worker's side) as a
-`[agenthub peer]` delivery it acknowledges with the exact text (`agenthub_agent_acknowledge`). Workers
+**Delegation between runtimes.** An ordinary Codex or Claude Code session can enroll itself
+with `agenthub_agent_enroll`, using the session-bound ticket supplied by AgentHub's hooks.
+It receives its coordinator handle directly; no extra coordinator or proxy session is needed.
+The coordinator can launch several named workers in either runtime (`agenthub_agent_spawn`),
+manage their tasks independently, and cancel one with `agenthub_agent_cancel` without stopping
+the others. The default concurrency limit is 8; configure `AGENTHUB_AGENT_MAX_WORKERS` on the hub
+to change it. With MCP and hooks installed, ask your session, for example: "Use AgentHub to
+delegate the implementation and tests to separate Opus workers."
+
+These tools require bridge 0.5.0 or later and the corresponding hub update. After upgrading
+the checkout, restart the hub, rerun `agenthub mcp install --client codex` and/or
+`agenthub mcp install --client claude-code`, then reload the client MCP connection. The
+installer refreshes its copied bridge; it does not automatically add permission grants.
+
+Workers discover their coordinator and siblings with `agenthub_agent_peers` and exchange
+messages using `agenthub_agent_send` / `agenthub_agent_receive`. AgentHub supplies coordination
+instructions so workers can share relevant dependencies, interface changes, conflicts, and
+blockers without a separate user instruction for every exchange. Delivery is durable and
+occurs at supported runtime opportunities; deciding when a message helps is model behavior.
+Each worker reports its result (`agenthub_agent_complete`) as a
+`[agenthub peer]` delivery that the coordinator acknowledges with the exact text (`agenthub_agent_acknowledge`). Workers
 are labelled `agenthub:worker:<id>` (`claude --name`, Codex `thread/name/set`), never hidden; every
 credential is bound to one attempt (process) and replaced on resume. A delivery moves from
 `accepted` to `injected`; only acknowledgement makes it `consumed`, while stopping drops it
 separately. An agent with an unacknowledged delivery and no live process is resumed by the hub
 in its original session (`claude -p --resume`, `codex exec resume`) a
 bounded number of times before the owner is told. `docs/api.md` (Agents) has the records, routes,
-error codes, the recovery policy and its limits.
+error codes, the recovery policy and its limits. If hook context has no ticket, verify hooks
+are installed and start a new user turn; the shared MCP connection cannot identify a session
+by itself. Owner HTTP enrollment remains available for manual administration.
 
 **Review evidence.** Before a code review step is prompted, the hub snapshots the implementer's
 workspace: every file that differs from the base the run started from (committed since, staged,

@@ -1,6 +1,6 @@
 /**
  * Cross-runtime delegation (docs/api.md: Agents). A coordinator session (Codex or Claude Code, enrolled by the owner)
- * delegates one task at a time to a worker the hub launches in either runtime with the same CLI launcher as flow roles;
+ * delegates concurrent tasks to workers the hub launches in either runtime with the same CLI launcher as flow roles;
  * the two exchange messages and the worker's result through hub tools, and the hub owns identity, delivery state and
  * recovery:
  *
@@ -30,6 +30,7 @@ import { fail, agentEnrollmentText } from './identity.mjs';
 export const RUNTIMES = ['claude', 'codex'];
 export const TEXT_MAX_CHARS = 100_000; // a message, a task prompt or a result; larger payloads reach the agent as an archive reference anyway
 export const DEFAULT_BUDGET_USD = 3;
+export const DEFAULT_MAX_WORKERS = 8;
 export const OWNER = 'owner'; // one owner in milestone one: the loopback user
 export const PEER_PREFIX = '[agenthub peer]';
 
@@ -56,7 +57,9 @@ export function renderDelivery(d) {
 }
 
 export class Agents {
-  constructor(hub, { launch, launchTimeoutMs = 120_000, resumeAttempts = 3, resumeBackoffMs = 60_000, start = startProcess, terminationWaitMs = 4000, labelThread = codexSetThreadName, labelAttempts = 3, labelBackoffMs = 60_000, labelPendingMs = 20_000, clock = now, processAlive = alive, processCommand = commandOf } = {}) {
+  constructor(hub, { launch, maxWorkers = DEFAULT_MAX_WORKERS, launchTimeoutMs = 120_000, resumeAttempts = 3, resumeBackoffMs = 60_000, start = startProcess, terminationWaitMs = 4000, labelThread = codexSetThreadName, labelAttempts = 3, labelBackoffMs = 60_000, labelPendingMs = 20_000, clock = now, processAlive = alive, processCommand = commandOf } = {}) {
+    if (!Number.isSafeInteger(maxWorkers) || maxWorkers < 1) throw new Error('maxWorkers must be a positive safe integer');
+    this.maxWorkers = maxWorkers;
     this.hub = hub; this.launchOpts = launch; this.launchTimeoutMs = launchTimeoutMs; this.resumeAttempts = resumeAttempts; this.resumeBackoffMs = resumeBackoffMs;
     this.startProcess = start; this.terminationWaitMs = terminationWaitMs;
     this.ownedProcesses = new Map(); // attempts spawned in this hub process, even when ps is unavailable
@@ -78,7 +81,8 @@ export class Agents {
   attempt(id) { return id ? this.db.attempt(id) : null; }
   current(a) { return this.attempt(a.attemptId); }
   tasksOf(a) { return a.role === 'coordinator' ? this.db.tasksOfCoordinator(a.id) : this.db.tasksOfWorker(a.id); }
-  openTaskOf(a) { return this.tasksOf(a).find((t) => t.state === 'open') || null; }
+  openTasksOf(a) { return this.tasksOf(a).filter((t) => t.state === 'open'); }
+  openTaskOf(a) { return this.openTasksOf(a)[0] || null; }
   /** The task an agent is about: its open one, else its latest. */
   taskFor(a) { const list = this.tasksOf(a); return list.find((t) => t.state === 'open') || list.at(-1) || null; }
   /** Two agents are related through a task: a coordinator and the worker it delegated to. */
@@ -108,10 +112,14 @@ export class Agents {
     const task = this.taskFor(a);
     const pending = this.db.pendingDeliveries(a.id);
     const out = {
-      id: a.id, runtime: a.runtime, role: a.role, label: a.label, state: a.state, ownerId: a.ownerId, delegatedBy: a.delegatedBy, sessionId: a.sessionId, cwd: a.cwd, model: a.model,
+      id: a.id, runtime: a.runtime, role: a.role, label: a.label, name: a.name || null, state: a.state, ownerId: a.ownerId, delegatedBy: a.delegatedBy, sessionId: a.sessionId, cwd: a.cwd, model: a.model,
       createdAt: a.createdAt, endedAt: a.endedAt, endReason: a.endReason || null, budget: a.budget || null, codexLabel: a.codexLabel || null, liveness: a.liveness || null, recovery: a.recovery || null, relaunches: a.relaunches || 0,
       attempt: attempt ? this.publicAttempt(attempt) : null, task: task ? this.publicTask(task, { result: detail }) : null, pending: pending.length,
     };
+    if (a.role === 'coordinator') {
+      out.tasks = this.tasksOf(a).map(t => this.publicTask(t));
+      out.limits = { maxWorkers: this.maxWorkers, activeWorkers: this.openTasksOf(a).length };
+    }
     if (detail) { out.attempts = this.db.attemptsOf(a.id).map((x) => this.publicAttempt(x)); out.pendingDeliveries = pending.map((d) => this.publicDelivery(d)); out.history = a.history || []; }
     return out;
   }
@@ -120,7 +128,7 @@ export class Agents {
   publicTask(t, { result = false } = {}) { return { id: t.id, state: t.state, workerId: t.workerId, coordinatorId: t.coordinatorId, requestId: t.requestId, createdAt: t.createdAt, completedAt: t.completedAt, ...(result ? { result: t.result } : { resultChars: t.result ? t.result.length : null }) }; }
   publicDelivery(d) { return { id: d.id, kind: d.kind, from: d.fromAgentId, to: d.toAgentId, taskId: d.taskId, text: d.text, rendered: renderDelivery(d), state: d.droppedAt ? 'dropped' : d.consumedAt ? 'consumed' : d.injectedAt ? 'injected' : 'accepted', acceptedAt: d.acceptedAt, injectedAt: d.injectedAt, consumedAt: d.consumedAt, droppedAt: d.droppedAt, attempts: d.attempts, messageId: d.messageId }; }
   /** The receipt a spawn returns, the same for the first answer and every replay. */
-  spawnReceipt(task) { const w = this.agent(task.workerId); return { agentId: task.workerId, taskId: task.id, label: w?.label || null, state: w?.state || null, runtime: w?.runtime || null, sessionId: w?.sessionId || null, task: { state: task.state } }; }
+  spawnReceipt(task) { const w = this.agent(task.workerId); return { agentId: task.workerId, taskId: task.id, label: w?.label || null, name: w?.name || null, state: w?.state || null, runtime: w?.runtime || null, sessionId: w?.sessionId || null, task: { state: task.state } }; }
   deliveryReceipt(d) { return { deliveryId: d.id, kind: d.kind, to: d.toAgentId, taskId: d.taskId, state: d.droppedAt ? 'dropped' : d.consumedAt ? 'consumed' : d.injectedAt ? 'injected' : 'accepted', acceptedAt: d.acceptedAt }; }
 
   // ------------------------------------------------------------------ enrollment (owner): a hand-started session becomes a coordinator
@@ -145,6 +153,7 @@ export class Agents {
         this.hub.mcp.revokeAgent(a, 'reissued by the owner');
         this.history(a, { event: 'enrollment-reissued', note: reason });
       }
+      this.hub.bootstrap?.invalidate(s.id, 'owner enrollment reissued');
       en = this.hub.mcp.issueAgent(a, { id: a.attemptId }, { generation: (a.enrollments || 0) + 1 });
       a.enrollments = (a.enrollments || 0) + 1;
       this.save(a);
@@ -167,8 +176,10 @@ export class Agents {
     const requestId = reqId(body.requestId);
     const prior = this.db.taskByRequest(coord.id, requestId);
     if (prior) return { ...this.spawnReceipt(prior), replayed: true };
-    const open = this.openTaskOf(coord);
-    if (open) throw fail(409, 'limit', `coordinator ${coord.id} already has an open task (${open.id}, worker ${open.workerId}); one task at a time`, { taskId: open.id, workerId: open.workerId });
+    const open = this.openTasksOf(coord);
+    if (open.length >= this.maxWorkers) throw fail(409, 'limit', `coordinator ${coord.id} has ${open.length} active workers (limit ${this.maxWorkers})`, { limit: this.maxWorkers, activeWorkers: open.length, taskIds: open.map(t => t.id), ...(open.length === 1 ? { taskId: open[0].id, workerId: open[0].workerId } : {}) });
+    const name = body.name == null ? null : typeof body.name === 'string' ? body.name.trim() : '';
+    if (body.name != null && (!name || name.length > 80)) throw fail(400, 'name', 'name must be a nonempty string of at most 80 characters');
     if (!RUNTIMES.includes(body.runtime)) throw fail(400, 'runtime', `runtime must be one of ${RUNTIMES.join(', ')}`);
     const prompt = textArg(body.prompt, 'prompt');
     const session = coord.sessionId ? this.hub.sessions[coord.sessionId] : null;
@@ -184,7 +195,7 @@ export class Agents {
     const sessionUuid = body.runtime === 'claude' ? newUuid() : null;
     const worker = {
       id, runtime: body.runtime, role: 'worker', ownerId: coord.ownerId, delegatedBy: coord.id, sessionId: sessionUuid ? `claude:${sessionUuid}` : null, cwd: spec.cwd, model: spec.model,
-      label: `agenthub:worker:${id}`, state: 'reserved', createdAt: t, endedAt: null, attemptId: attempt.id, sessionUuid, spec, budget: { maxBudgetUsd: budgetUsd }, history: [],
+      label: `agenthub:worker:${id}`, name, state: 'reserved', createdAt: t, endedAt: null, attemptId: attempt.id, sessionUuid, spec, budget: { maxBudgetUsd: budgetUsd }, history: [],
     };
     const task = { id: `t${rnd(5)}`, workerId: id, coordinatorId: coord.id, requestId, prompt, state: 'open', createdAt: t };
     let en;
@@ -245,7 +256,7 @@ export class Agents {
       this.clearLaunchBlock(a, attempt, 'launch failed before its task was released');
       if (!this.live(a) || a.attemptId !== attempt.id) return null;
       if (attempt.kind === 'resume') { a.state = 'idle'; this.db.tx(() => this.save(a)); this.emit(a); return null; }
-      this.failAgent(a, `could not start ${a.runtime}: ${err.message}`);
+      await this.failAgent(a, `could not start ${a.runtime}: ${err.message}`);
       throw fail(502, 'launch_failed', `could not start ${a.runtime}: ${err.message}`, { agentId: a.id });
     }
     this.ownedProcesses.set(attempt.id, p.pid); // also covers an injected launcher without onSpawn
@@ -707,13 +718,46 @@ export class Agents {
     const prior = this.db.deliveryBySend(from.id, requestId);
     if (prior) return { ...this.deliveryReceipt(prior), replayed: true };
     const to = this.agent(body.to);
-    if (!to || !this.related(from, to.id)) throw fail(403, 'wrong_agent', `agent ${from.id} can only address ${from.role === 'coordinator' ? 'a worker it delegated to' : 'its coordinator'}`, { to: body.to ?? null });
+    const siblings = from.role === 'worker' && to?.role === 'worker' && from.id !== to.id && from.delegatedBy && from.delegatedBy === to.delegatedBy;
+    if (!to || !(this.related(from, to.id) || siblings)) throw fail(403, 'wrong_agent', `agent ${from.id} can only address its coordinator or workers in the same assignment`, { to: body.to ?? null });
     if (!this.live(to)) throw fail(410, 'agent_ended', `agent ${to.id} is ${to.state}`);
+    const coordinator = from.role === 'coordinator' ? from : this.agent(from.delegatedBy);
+    if (!coordinator || !this.live(coordinator)) throw fail(410, 'agent_ended', 'the coordinator has ended');
+    const sourceTask = from.role === 'worker' ? this.openTaskOf(from) : null;
+    const targetTask = to.role === 'worker' ? this.openTaskOf(to) : null;
+    if ((from.role === 'worker' && (!sourceTask || sourceTask.coordinatorId !== coordinator.id)) ||
+        (to.role === 'worker' && (!targetTask || targetTask.coordinatorId !== coordinator.id))) throw fail(409, 'task_closed', 'new messages require open tasks for the participating workers');
     const text = textArg(body.text, 'text');
-    const task = this.tasksOf(from).filter((t) => (from.role === 'coordinator' ? t.workerId : t.coordinatorId) === to.id).find((t) => t.state === 'open') || this.tasksOf(from).filter((t) => (from.role === 'coordinator' ? t.workerId : t.coordinatorId) === to.id).at(-1) || null;
+    const task = targetTask || sourceTask; // sibling deliveries belong to the recipient's task
     const d = await this.enqueue({ from, to, task, kind: 'message', text, sendRequestId: requestId });
     this.log(`agent ${from.id} → ${to.id}: delivery ${d.id} (${text.length} chars)`);
     return { ...this.deliveryReceipt(d), replayed: false };
+  }
+
+  /** A minimal dynamic assignment roster. This does not grant sibling access to full status or inboxes. */
+  peers(who) {
+    who = this.requireCurrent(who);
+    const caller = who.agent;
+    const coordinator = caller.role === 'coordinator' ? caller : this.agent(caller.delegatedBy);
+    if (!coordinator || !this.live(coordinator)) return { items: [] };
+    const brief = (agent, task = null) => ({ id: agent.id, name: agent.name || null, label: agent.label,
+      runtime: agent.runtime, state: agent.state, taskId: task?.id || null, taskState: task?.state || null,
+      assignment: task ? task.prompt.replace(/\s+/g, ' ').slice(0, 240) : null });
+    const items = [brief(coordinator)];
+    for (const task of this.openTasksOf(coordinator)) {
+      const worker = this.agent(task.workerId);
+      if (worker && this.live(worker)) items.push(brief(worker, task));
+    }
+    return { items };
+  }
+
+  /** A coordinator may cancel its own worker, never a sibling/coordinator/unrelated agent. */
+  async cancel(who, agentId, body = {}) {
+    who = this.requireCurrent(who);
+    const coordinator = who.agent, worker = this.agent(agentId);
+    if (coordinator.role !== 'coordinator' || !worker || worker.role !== 'worker' || worker.delegatedBy !== coordinator.id || !this.related(coordinator, worker.id)) throw fail(403, 'wrong_agent', 'a coordinator may cancel only its own workers');
+    const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 200) : 'cancelled by its coordinator';
+    return this.stop(worker.id, reason);
   }
 
   /** The caller's deliveries not yet consumed, oldest first, with their exact text. Reading injects (the text is in the agent's hands) but never consumes. */
@@ -798,6 +842,19 @@ export class Agents {
     const target = !agentId || agentId === 'me' ? who?.agent || null : this.agent(agentId);
     if (!target) throw fail(404, 'unknown_agent', agentId && agentId !== 'me' ? `unknown agent ${agentId}` : 'no agent handle');
     if (who && target.id !== who.agent.id && !this.related(who.agent, target.id)) throw fail(403, 'wrong_agent', `agent ${who.agent.id} is not related to ${target.id}`);
+    if (who?.agent.role === 'worker' && target.role === 'coordinator') {
+      // A worker's relationship with its coordinator does not grant access to
+      // sibling results, coordinator inbox/history, or process logs. Build the
+      // projection explicitly so future owner-detail fields stay private too.
+      const tasks = this.tasksOf(target).filter(t => t.workerId === who.agent.id);
+      const task = tasks.find(t => t.state === 'open') || tasks.at(-1);
+      return {
+        id: target.id, runtime: target.runtime, role: target.role, label: target.label, name: target.name || null, state: target.state,
+        task: task ? this.publicTask(task, { result: true }) : null,
+        tasks: tasks.map(t => this.publicTask(t)),
+        pending: this.db.pendingDeliveries(target.id).filter(d => d.fromAgentId === who.agent.id).length,
+      };
+    }
     return this.publicAgent(target, { detail: true });
   }
 
@@ -812,17 +869,21 @@ export class Agents {
   async stop(agentId, reason = 'stopped by the owner') {
     const a = this.agent(agentId);
     if (!a) throw fail(404, 'unknown_agent', `unknown agent ${agentId}`);
-    if (!this.live(a)) return { agent: this.publicAgent(a), already: true };
+    if (!this.live(a)) {
+      if (a.role === 'coordinator') await this.stopChildren(a, reason);
+      return { agent: this.publicAgent(a), already: true };
+    }
     const t = now();
-    const task = this.openTaskOf(a);
+    const tasks = this.openTasksOf(a);
     const x = this.current(a);
     const pending = this.db.pendingDeliveries(a.id);
     this.db.tx(() => {
       const updated = { ...a, state: 'ended', endedAt: t, endReason: reason, history: [...(a.history || [])] };
-      if (task) this.db.updateTask(task.id, { state: 'cancelled', completedAt: t });
+      for (const task of tasks) this.db.updateTask(task.id, { state: 'cancelled', completedAt: t });
       for (const d of pending) this.db.updateDelivery(d.id, { droppedAt: t, attempts: [...d.attempts, { attemptId: a.attemptId, at: t, transport: 'dropped', reason }] });
+      if (a.sessionId) this.hub.bootstrap?.invalidate(a.sessionId, reason);
       this.hub.mcp.revokeAgent(a, reason);
-      this.history(updated, { event: 'stopped', note: `${reason}${task ? `; task ${task.id} cancelled` : ''}${pending.length ? `; ${pending.length} pending deliver${pending.length === 1 ? 'y' : 'ies'} dropped` : ''}` });
+      this.history(updated, { event: 'stopped', note: `${reason}${tasks.length ? `; tasks ${tasks.map(t => t.id).join(', ')} cancelled` : ''}${pending.length ? `; ${pending.length} pending deliver${pending.length === 1 ? 'y' : 'ies'} dropped` : ''}` });
       this.save(updated);
       this.db.onCommit(() => Object.assign(a, updated));
     });
@@ -835,35 +896,46 @@ export class Agents {
     this.hub.resolveAlerts((al) => (stopped && al.key === `agent-recovery:${a.id}`) || al.key === `agent-failed:${a.id}`, { by: 'stopped' });
     this.clearExternalLivenessAlert(a, 'stopped');
     this.log(`agent ${a.id}: ${reason}`);
-    if (task) {
+    for (const task of tasks) {
       const partner = this.agent(task.workerId === a.id ? task.coordinatorId : task.workerId);
       if (partner && this.live(partner)) {
         if (a.role === 'worker') await this.enqueue({ from: a, to: partner, task, kind: 'message', text: `[agenthub] Task ${task.id} was cancelled: worker ${a.id} was ${reason}.` });
-        else await this.stop(partner.id, `coordinator ${a.id} was ${reason}`);
+        // The coordinator stops all live children below, including completed tasks.
       }
     }
+    if (a.role === 'coordinator') await this.stopChildren(a, reason);
     this.emit(a);
     return { agent: this.publicAgent(a), already: false };
   }
 
   failAgent(a, reason) {
     const t = now();
-    const task = this.openTaskOf(a);
+    const tasks = this.openTasksOf(a);
     this.db.tx(() => {
       const updated = { ...a, state: 'failed', endedAt: t, endReason: reason, history: [...(a.history || [])] };
-      if (task) this.db.updateTask(task.id, { state: 'cancelled', completedAt: t });
+      for (const task of tasks) this.db.updateTask(task.id, { state: 'cancelled', completedAt: t });
+      if (a.sessionId) this.hub.bootstrap?.invalidate(a.sessionId, reason);
       this.hub.mcp.revokeAgent(a, 'failed');
       this.history(updated, { event: 'failed', note: reason });
       this.save(updated);
       this.db.onCommit(() => Object.assign(a, updated));
     });
     this.log(`agent ${a.id}: failed: ${reason}`);
-    this.hub.alert({ level: 'warn', sessionId: a.sessionId, title: `Agent ${a.id} (${a.label}) failed`, detail: `${reason}${task ? `. Task ${task.id} was cancelled.` : ''}`, key: `agent-failed:${a.id}` });
-    if (task) {
+    this.hub.alert({ level: 'warn', sessionId: a.sessionId, title: `Agent ${a.id} (${a.label}) failed`, detail: `${reason}${tasks.length ? `. Tasks ${tasks.map(t => t.id).join(', ')} were cancelled.` : ''}`, key: `agent-failed:${a.id}` });
+    for (const task of tasks) {
       const coordinator = this.agent(task.coordinatorId);
       if (coordinator && coordinator.id !== a.id && this.live(coordinator)) this.enqueue({ from: a, to: coordinator, task, kind: 'message', text: `[agenthub] Worker ${a.id} failed before completing task ${task.id}: ${reason}. The task was cancelled; you may delegate it again.` }).catch((err) => this.log(`agent ${a.id}: reporting the failure failed: ${err.message}`));
     }
     this.emit(a);
+    if (a.role === 'coordinator') return this.stopChildren(a, reason);
+  }
+
+  /** Parent state and cancellation commit before this asynchronous child cleanup begins. */
+  async stopChildren(coordinator, reason) {
+    const children = this.tasksOf(coordinator).map(t => this.agent(t.workerId)).filter(a => a && this.live(a));
+    const settled = await Promise.allSettled(children.map(worker => this.stop(worker.id, `coordinator ${coordinator.id} was ${reason}`)));
+    const failed = settled.find(r => r.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   // ------------------------------------------------------------------ holds: an agent with an open task waits for its peer through its Stop hook
@@ -892,6 +964,11 @@ export class Agents {
     this.reconciling = true;
     try {
       const t = now();
+      // Parent cancellation is durable before child termination; finish interrupted cleanup after restart.
+      for (const a of this.agents.values()) if (a.role === 'worker' && this.live(a)) {
+        const coordinator = this.agent(a.delegatedBy);
+        if (!coordinator || !this.live(coordinator)) await this.stop(a.id, 'coordinator is no longer active');
+      }
       for (const a of this.agents.values()) this.labelCodexThread(a).catch(err => this.log(`agent ${a.id}: label retry failed: ${err.message}`));
       for (const x of this.db.liveAttempts()) {
         const a = this.agent(x.agentId);
@@ -958,7 +1035,7 @@ export class Agents {
     if (x.kind === 'resume') { a.state = 'idle'; this.db.tx(() => this.save(a)); this.emit(a); return; }
     const task = this.openTaskOf(a);
     if (a.role === 'worker' && task && (a.relaunches || 0) < 1) { a.relaunches = (a.relaunches || 0) + 1; await this.relaunch(a, task); }
-    else this.failAgent(a, `${why}; ${a.relaunches ? 'already relaunched once' : 'not relaunched'}`);
+    else await this.failAgent(a, `${why}; ${a.relaunches ? 'already relaunched once' : 'not relaunched'}`);
   }
 
   /** The same task again in a fresh attempt (a fresh session for Claude: the preassigned id of the superseded one may have been taken). */

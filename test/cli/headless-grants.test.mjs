@@ -36,6 +36,21 @@ test('Codex audit parses quoted/dotted/inline TOML and does not change configura
   assert.match(audit.scope, /delegation tool grants/);
 });
 
+test('existing explicit delegation grants report the new enrollment, peer and cancellation grants missing', t => {
+  const f = fixture(t);
+  const oldTools = ['agenthub_session_connect', 'agenthub_instruction_read', 'agenthub_agent_spawn', 'agenthub_agent_send',
+    'agenthub_agent_receive', 'agenthub_agent_complete', 'agenthub_agent_acknowledge', 'agenthub_agent_status'];
+  const newTools = ['agenthub_agent_enroll', 'agenthub_agent_cancel', 'agenthub_agent_peers'];
+  write(f.codexFile, oldTools.map(name => `[mcp_servers.agenthub.tools.${name}]\napproval_mode="approve"\n`).join(''));
+  write(f.claudeFile, JSON.stringify({ permissions: { allow: oldTools.map(name => `mcp__agenthub__${name}`) } }));
+  for (const client of ['codex', 'claude-code']) {
+    const audit = f.audit(client);
+    assert.equal(audit.assessment, 'needs-attention');
+    assert.deepEqual(audit.tools.filter(tool => tool.permission === 'missing').map(tool => tool.name), newTools);
+    assert.ok(audit.tools.filter(tool => oldTools.includes(tool.name)).every(tool => tool.permission === 'grant'));
+  }
+});
+
 test('Codex per-tool prompts and exposure restrictions override a server grant', t => {
   const f = fixture(t);
   write(f.codexFile, `[mcp_servers.agenthub]\ndefault_tools_approval_mode="approve"\ndisabled_tools=["agenthub_agent_send"]\n[mcp_servers.agenthub.tools.agenthub_agent_spawn]\napproval_mode="prompt"\n`);

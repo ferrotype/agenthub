@@ -450,17 +450,17 @@ test('Claude desktop folder changes after Stop refresh the session and unblock w
   // The app changes its real directory after Stop. No more prompt/tool/Stop hooks occur.
   record.updatedAt = Date.now();
   fs.writeFileSync(registryFile, JSON.stringify(record));
+  // Retry immediately: it must reread the registry rather than depend on the five-second poll.
+  const resumed = await H.api(`/api/runs/${runId}/gate`, { action: 'continue' });
+  assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
+  assert.equal(resumed.body.status, 'running');
+  assert.equal(resumed.body.bindings.reviewer, `claude:${sid}`, 'the same desktop session remains bound');
   state = await H.until(s => s.sessions.find(x => x.id === `claude:${sid}`)?.repoRoot === repo);
   const moved = state.sessions.find(x => x.id === `claude:${sid}`);
   assert.equal(moved.cwd, repo); assert.equal(moved.repoRoot, repo); assert.equal(moved.branch, 'main');
   assert.equal(moved.launchWorkspace.matches, true);
   assert.equal(moved.lastEventAt, before.lastEventAt, 'registry move does not fabricate a hook');
   assert.equal(moved.status, 'idle');
-  assert.equal((await H.api(`/api/runs/${runId}`)).body.status, 'paused', 'folder sync does not auto-resume the run');
-  const resumed = await H.api(`/api/runs/${runId}/gate`, { action: 'continue' });
-  assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
-  assert.equal(resumed.body.status, 'running');
-  assert.equal(resumed.body.bindings.reviewer, `claude:${sid}`, 'the same desktop session remains bound');
 });
 
 test('alerts: ack, ack-all, clear; names; llm disabled degrades', async () => {

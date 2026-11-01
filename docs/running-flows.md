@@ -148,7 +148,7 @@ The model picker offers your configured default, models known on this machine, o
 
 **Desktop roles.** A role registers only if the app's hooks are installed and allowed. The hub cannot stop the app's thread, even when startup fails.
 
-If the app opens a different folder, the run pauses. After Claude switches folders at the end of a turn, AgentHub picks up the new folder from its live session registry; another prompt is not required. Click **Retry workspace check** to continue the paused run with the same sessions.
+If the app opens a different folder, the run pauses. After Claude switches folders at the end of a turn, AgentHub picks up the new folder from its live session registry; another prompt is not required. **Retry workspace check** rereads that registry immediately and continues with the same sessions when the folders match. If they still differ, the pause shows the latest reported folders.
 
 **How startup works**
 

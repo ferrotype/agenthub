@@ -352,7 +352,7 @@ function gateSection(run, flow) {
   if (run.status !== 'paused' || !run.gate) return '';
   if (run.gate.kind === 'workspace') return html`<section class="gate">
     ${secHead('Check desktop folders', { level: 3 })}
-    <p>The run is paused before prompts, checks or review can use the wrong workspace. Open the requested folder in each affected app and send a prompt there, then retry.</p>
+    <p>Open the requested folder in each affected app, then retry. The run resumes once the reported folders match.</p>
     <ul>${run.gate.mismatches.map((m) => html`<li><strong>${roleLabel(flow, m.role)}</strong><dl><dt>Requested</dt><dd class="mono path">${m.requested}</dd><dt>App reports</dt><dd class="mono path">${m.reported}</dd></dl></li>`)}</ul>
     ${btn('Retry workspace check', { act: 'gate-continue', data: { id: run.id }, variant: 'primary', busyKey: `gate:${run.id}` })}
   </section>`;

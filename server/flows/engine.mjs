@@ -1501,8 +1501,13 @@ export class FlowEngine {
     this.notRetrying(run);
     if (run.gate.kind === 'workspace') {
       if (action !== 'continue') throw badRequest('correct the desktop workspace, then continue');
+      this.hub.syncRegistry?.(); // Retry reads the app's current folder, without waiting for a hook or polling tick.
       const mismatches = this.workspaceMismatches(run);
-      if (mismatches.length) throw conflict(this.workspaceMismatchText(mismatches));
+      if (mismatches.length) {
+        run.gate.mismatches = mismatches;
+        this.touch(run);
+        throw conflict(this.workspaceMismatchText(mismatches));
+      }
       const g = run.gate;
       run.gate = null; run.status = 'running'; this.bump(run);
       this.history(run, { step: g.step, event: 'resumed', kind: 'workspace', note: 'desktop workspaces now match their requested folders' });
@@ -1708,7 +1713,7 @@ export class FlowEngine {
   }
 
   workspaceMismatchText(mismatches) {
-    return `Desktop workspace mismatch: ${mismatches.map((m) => `${m.role} requested ${m.requested}, app reports ${m.reported}`).join('; ')}. Open the requested folder and send a prompt there, then continue.`;
+    return `Desktop workspace mismatch: ${mismatches.map((m) => `${m.role} requested ${m.requested}, app reports ${m.reported}`).join('; ')}. Open the requested folder in each affected app, then retry the workspace check.`;
   }
 
   pauseWorkspace(run, step, extra = {}) {

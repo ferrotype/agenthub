@@ -305,3 +305,23 @@ test('real hub board API supports owner browser actions and permanent deletion w
     }, { allowErrors: [/status of 409 \(Conflict\)/] });
   } finally { await H.stop(); fs.rmSync(home, { recursive: true, force: true }); }
 });
+
+test('disabled boards hide navigation and do not fetch board APIs even on a saved deep link', options, async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-boards-disabled-ui-'));
+  fs.writeFileSync(path.join(home, 'inventory.json'), JSON.stringify({ task: 'boards-disabled-ui', root: home, liveHubUsed: false, cleanup: 'Close browser context, stop fixture hub, remove this root.' }));
+  const H = await startHub({ home, env: { AGENTHUB_BOARDS_ENABLED: 'false' } });
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage(), requests = [], errors = [];
+    page.on('request', r => { if (new URL(r.url()).pathname.startsWith('/api/board')) requests.push(r.url()); });
+    page.on('pageerror', e => errors.push(e.message));
+    await page.goto(`${H.base}/#/board/saved-post`);
+    await page.getByText('Boards are disabled on this hub.', { exact: true }).waitFor();
+    assert.equal(await page.locator('#rail-nav a[href="#/board"]').count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Apply filters' }).count(), 0);
+    await page.getByRole('link', { name: 'Overview', exact: true }).click();
+    await page.keyboard.press('8');
+    assert.match(page.url(), /#\/overview$/);
+    assert.deepEqual(requests, []); assert.deepEqual(errors, []);
+  } finally { await context.close(); await H.stop(); fs.rmSync(home, { recursive: true, force: true }); }
+});

@@ -242,3 +242,19 @@ test('HTTP hooks bind both runtimes, keep secrets out of public state, and repla
     assert.equal(retried.body.replayed, true);
   }
 });
+
+test('replayed enrollment refreshes board guidance without changing the handle or task receipt', t => {
+  const f = fixture(t), ticket = f.hook(f.session());
+  const first = f.enroll(ticket).receipt;
+  assert.match(first.instructions, /agenthub_board_list/);
+  f.hub.boardsEnabled = false;
+  const off = f.enroll(ticket);
+  assert.equal(off.replayed, true);
+  assert.equal(off.receipt.handle, first.handle);
+  assert.deepEqual(off.receipt.tasks, first.tasks);
+  assert.doesNotMatch(off.receipt.instructions, /agenthub_board_/);
+  assert.ok(!off.receipt.operations.some(op => op.startsWith('board_')));
+  assert.ok(off.receipt.operations.includes('agent_spawn'));
+  f.hub.boardsEnabled = true;
+  assert.deepEqual(f.enroll(ticket).receipt, first);
+});

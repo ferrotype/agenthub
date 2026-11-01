@@ -162,7 +162,7 @@ export class Agents {
     });
     this.agents.set(a.id, a);
     s.agentId = a.id;
-    const text = agentEnrollmentText({ agent: a, token: en.token, expiresAt: en.expiresAt });
+    const text = agentEnrollmentText({ boardsEnabled: this.hub.boardsEnabled, agent: a, token: en.token, expiresAt: en.expiresAt });
     const transport = await this.hub.deliver(s.id, { kind: 'hub', text, meta: { type: 'agent-enroll', agentId: a.id } });
     this.db.tx(() => { this.history(a, { event: 'enrollment-delivered', note: `enrollment ${en.id} via ${transport}` }); this.save(a); });
     this.log(`agent ${a.id}: coordinator enrollment ${en.id} for ${s.id} via ${transport}`);
@@ -222,7 +222,7 @@ export class Agents {
   }
 
   workerPrompt(worker, task, en) {
-    return `${agentEnrollmentText({ agent: worker, token: en.token, expiresAt: en.expiresAt, task })}\n\n[agenthub] At natural checkpoints, especially before starting another group of edits or a long test, use agenthub_agent_receive to check for coordinator updates. Acknowledge messages you have read; receiving them alone is not acknowledgement.\n\n[agenthub] Task ${task.id} from coordinator agent ${task.coordinatorId}:\n${task.prompt}`;
+    return `${agentEnrollmentText({ boardsEnabled: this.hub.boardsEnabled, agent: worker, token: en.token, expiresAt: en.expiresAt, task })}\n\n[agenthub] At natural checkpoints, especially before starting another group of edits or a long test, use agenthub_agent_receive to check for coordinator updates. Acknowledge messages you have read; receiving them alone is not acknowledgement.\n\n[agenthub] Task ${task.id} from coordinator agent ${task.coordinatorId}:\n${task.prompt}`;
   }
 
   /** The recovery prompt of a resume: fixed text, then the pending deliveries in their wrapper. */
@@ -417,7 +417,7 @@ export class Agents {
     });
     this.hub.resolveAlerts(al => al.key === `agent-recovery:${a.id}`, { by: 'session continued by hand' });
     this.clearExternalLivenessAlert(a, 'session continued by hand');
-    const text = agentEnrollmentText({ agent: a, token: en.token, expiresAt: en.expiresAt, task: a.role === 'worker' ? this.taskFor(a) : null });
+    const text = agentEnrollmentText({ boardsEnabled: this.hub.boardsEnabled, agent: a, token: en.token, expiresAt: en.expiresAt, task: a.role === 'worker' ? this.taskFor(a) : null });
     const message = this.hub.addMessage(s, { kind: 'hub', direction: 'in', text, meta: { type: 'agent-enroll', agentId: a.id, attemptId: attempt.id } });
     s.outbox.push({ id: message.id, text, type: 'agent-enroll', transport: 'outbox-next-prompt' });
     s.agentId = a.id; this.hub.save(); this.emit(a);

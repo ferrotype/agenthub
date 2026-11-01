@@ -42,6 +42,7 @@ The older `AGENT_HUB_<NAME>` spelling still works for everything in the [Hub](#h
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `AGENTHUB_BOARDS_ENABLED` | `true` | Set to `false` (or `0`) and restart the hub to disable board APIs, instructions, UI and background checks. Posts remain stored; set back to `true` to re-enable. Update the installed MCP bridge and reconnect clients to refresh tool listings. Delegation and messaging remain available. |
 | `AGENTHUB_BOARD_EXPIRY_DAYS` | `30` | Shared posts expire this many days after creation or their last helpful vote; pinned and private posts do not expire |
 
 ## Review evidence

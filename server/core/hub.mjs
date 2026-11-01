@@ -67,6 +67,7 @@ const AGENT_RECONCILE_MS = Number(env('AGENT_RECONCILE_SECONDS', 5)) * 1000; // 
 const AGENT_RESUME_ATTEMPTS = Number(env('AGENT_RESUME_ATTEMPTS', 3)); // resumes per pending set before the owner is asked
 const AGENT_RESUME_BACKOFF_MS = Number(env('AGENT_RESUME_BACKOFF_SECONDS', 60)) * 1000; // between resumes, doubled per attempt
 const AGENT_MAX_WORKERS = Number(env('AGENT_MAX_WORKERS', 8));
+const BOARDS_ENABLED = !['false', '0'].includes(String(env('BOARDS_ENABLED', 'true')).toLowerCase());
 const BOARD_EXPIRY_MS = Number(env('BOARD_EXPIRY_DAYS', 30)) * 86_400_000; // boards (docs/api.md: Boards): a shared post expires this long after its last confirmed use
 const ASSISTED_LAUNCH_TIMEOUT_MS = Number(env('ASSISTED_LAUNCH_TIMEOUT_SECONDS', 900)) * 1000; // a desktop role: a person opens the link and presses Send
 const DEDUP_MS = 3000;
@@ -129,6 +130,7 @@ function summarizeToolInput(name, input) {
 
 class Hub {
   constructor() {
+    this.boardsEnabled = BOARDS_ENABLED;
     this.repos = {};           // mainRoot -> Repo (in-memory cache)
     this.holds = new Map();    // sessionId -> { resolve, timer }
     this.mailboxes = new Map();
@@ -801,7 +803,7 @@ class Hub {
         const run = this.flows.runOf(s.id);
         if (run) ctx.push(`[agenthub] This session takes part in flow run ${run.id} ("${run.flow.name}") as ${String(this.flows.roleOf(run, s.id) || 'a role').toUpperCase()}. Instructions from the hub arrive prefixed with [agent-hub]; your final message of each turn is relayed according to the flow.`);
         // The boards are advertised once, here, to sessions that can hold a handle; never with the per-turn ticket.
-        if (bootstrap || run || this.agents.sessionAgents.has(s.id)) ctx.push(`[agenthub] ${BOARD_SENTENCE}`);
+        if (this.boardsEnabled && (bootstrap || run || this.agents.sessionAgents.has(s.id))) ctx.push(`[agenthub] ${BOARD_SENTENCE}`);
         const pending = this.awaitingReady(s) ? null : this.takeOutbox(s);
         if (pending) ctx.push(pending);
         this.save();
@@ -1066,7 +1068,7 @@ class Hub {
   stateView() {
     const sessions = Object.values(this.sessions).filter((s) => !s.helper && !s.codexArchived).map((s) => this.publicSession(s)).sort((a, b) => (b.lastEventAt || 0) - (a.lastEventAt || 0));
     return {
-      hub: { usage: this.usage.session('hub'), version: VERSION, startedAt: this.startedAt, home: HOME, archivePending: this.archiveQueue.length, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], liveStreams: this.sse.size, hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status(), mcp: { configured: this.mcp.configured(), fingerprint: this.mcp.credential.fingerprint(), file: this.mcp.credential.file }, evidence: this.snapshots.status() },
+      hub: { features: { boards: this.boardsEnabled }, usage: this.usage.session('hub'), version: VERSION, startedAt: this.startedAt, home: HOME, archivePending: this.archiveQueue.length, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], liveStreams: this.sse.size, hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status(), mcp: { configured: this.mcp.configured(), fingerprint: this.mcp.credential.fingerprint(), file: this.mcp.credential.file }, evidence: this.snapshots.status() },
       sessions,
       runs: Object.values(this.runs).map((r) => this.flows.publicRun(r)).sort((a, b) => b.createdAt - a.createdAt),
       agents: this.agents.list().map((a) => this.agents.publicAgent(a)).sort((a, b) => b.createdAt - a.createdAt),
@@ -1148,7 +1150,7 @@ const server = http.createServer(async (req, res) => {
     if (xs) return send(res, 403, { error: `cross-site request refused (${xs})` });
     if (p === '/' || p === '/index.html') return serveStatic(res, 'index.html');
     if (p.startsWith('/ui/')) return serveStatic(res, p.slice(4));
-    if (p === '/healthz') return send(res, 200, { ok: true, version: VERSION });
+    if (p === '/healthz') return send(res, 200, { ok: true, version: VERSION, features: { boards: hub.boardsEnabled } });
     const auth = authKind(req, url);
     if (!auth) return send(res, 401, { error: 'unauthorized' });
     if (auth === 'client' && !CLIENT_PATHS.test(p)) return send(res, 403, { error: 'this credential reaches only the role-scoped MCP API', code: 'client_scope' });
@@ -1424,6 +1426,7 @@ const server = http.createServer(async (req, res) => {
     }
     // ---- boards (docs/api.md: Boards): the owner without a handle, or any live handle; private scopes need participation. Pull-only: nothing here emits.
     if (p === '/api/board' || p.startsWith('/api/board/')) {
+      if (!hub.boardsEnabled) throw apiFail(403, 'boards_disabled', 'Boards are disabled on this hub');
       if (p === '/api/board/checkouts' && req.method === 'GET') { if (auth === 'client') throw apiFail(403, 'client_scope', 'checkout inventory is owner-only'); return send(res, 200, await hub.board.freshness.checkouts()); }
       if ((m = p.match(/^\/api\/board\/([\w-]+)$/)) && req.method === 'DELETE') { if (auth === 'client') throw apiFail(403, 'client_scope', 'deleting board history is owner-only'); return send(res, 200, hub.board.remove(m[1])); }
       if ((m = p.match(/^\/api\/board\/([\w-]+)\/claim$/)) && req.method === 'POST') { const body = await json(req); return send(res, 200, await hub.board.claim(principal, m[1], body)); }
@@ -1636,7 +1639,7 @@ server.listen(PORT, HOST, async () => {
   setInterval(() => hub.agents.reconcile('interval').catch((err) => hub.log(`agents: reconcile failed: ${err.message}`)), AGENT_RECONCILE_MS).unref();
   hub.snapshots.sweep(); setInterval(() => hub.snapshots.sweep(), 6 * 3600_000).unref(); // evidence blobs nothing references any more (after a day) and leftovers of interrupted captures
   hub.refreshRepos().catch(() => {});
-  setInterval(() => { hub.refreshRepos().catch(() => {}); hub.board.checkDrift().catch(e => hub.log(`board check: ${e.message}`)); }, REPO_REFRESH_MS).unref();
+  setInterval(() => { hub.refreshRepos().catch(() => {}); if (hub.boardsEnabled) hub.board.checkDrift().catch(e => hub.log(`board check: ${e.message}`)); }, REPO_REFRESH_MS).unref();
 });
 
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {

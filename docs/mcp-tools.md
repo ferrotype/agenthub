@@ -712,7 +712,7 @@ Rate a shared post after reading it with this handle. One vote per author key; v
 
 | Fact | Value |
 | --- | --- |
-| Version | 0.10.0 |
+| Version | 0.11.0 |
 | Hub protocol | `agenthub-mcp/1` |
 | Transport | JSON-RPC 2.0, one message per line on stdio. Logs go to stderr. |
 | Methods | `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `prompts/list` |

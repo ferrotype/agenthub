@@ -324,7 +324,7 @@ test('the bridge lists the four board tools after the agent tools, advertises th
   try {
     mcp = new Client({ name: 'board-test', version: '1' });
     await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'mcp', 'agenthub-mcp.mjs'), '--home', hubHome], env: { ...process.env, AGENTHUB_URL: H.base }, stderr: 'pipe' }));
-    assert.equal(mcp.getServerVersion().version, BRIDGE_VERSION); assert.equal(BRIDGE_VERSION, '0.10.0');
+    assert.equal(mcp.getServerVersion().version, BRIDGE_VERSION); assert.equal(BRIDGE_VERSION, '0.11.0');
     assert.equal(mentions(mcp.getInstructions(), 'agenthub_board_post'), 1);
     const names = (await mcp.listTools()).tools.map((t) => t.name);
     assert.equal(names.length, 25); assert.deepEqual(names.slice(-6), ['agenthub_board_post', 'agenthub_board_list', 'agenthub_board_get', 'agenthub_board_retract', 'agenthub_board_claim', 'agenthub_board_rate']); assert.equal(names.indexOf('agenthub_agent_status'), 18);
@@ -382,4 +382,64 @@ test('a handle revoked while the Git lookup runs cannot insert a post', async (t
   const { post: p, replayed } = await board.post(who, { requestId: 'later', kind: 'learning', title: 'Later post', body: 'x' });
   assert.equal(replayed, false); assert.equal(p.repos[0].commit, 'c0ffee'); assert.equal(p.repos[0].remote, `local:${root}`); assert.equal(p.authorKey, 'ag1');
   assert.equal(db.boardConfirmations(p.id, p.repos[0].remote)[0].commit, 'c0ffee', 'authoring seeds the confirmation history');
+});
+
+test('boards switch removes discovery and access, preserves posts through restart, and leaves delegation working', { timeout: 60000 }, async () => {
+  const fixture = await hubWithCredential();
+  const { home, hubHome, client, done } = fixture;
+  let H = fixture.H, mcp;
+  const connectBridge = async () => {
+    const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'mcp/agenthub-mcp.mjs'), '--home', hubHome], env: { ...process.env, AGENTHUB_URL: H.base }, stderr: 'pipe' });
+    mcp = new Client({ name: 'boards-switch', version: '1' });
+    await mcp.connect(transport);
+  };
+  try {
+    const cwd = makeRepo(path.join(home, 'repo'));
+    const C = await enrollTicket(H, client, { sid: 'switch-coord', cwd });
+    assert.match(C.context, /AgentHub also keeps boards/);
+    const p = await post(client, C.handle, { scope: 'shared' }); assert.equal(p.status, 200);
+    const original = p.body.post;
+    await connectBridge();
+    assert.match(mcp.getInstructions(), /agenthub_board_list/);
+    assert.equal((await mcp.listTools()).tools.filter(t => t.name.startsWith('agenthub_board_')).length, 6);
+    await H.stop();
+    H = await startHub({ home, port: H.port, env: { ...ENV, AGENTHUB_BOARDS_ENABLED: 'false' } });
+    assert.equal((await H.api('/healthz')).body.features.boards, false);
+    assert.equal((await H.api('/api/state')).body.hub.features.boards, false);
+    assert.equal((await mcp.listTools()).tools.filter(t => t.name.startsWith('agenthub_board_')).length, 0, 'existing bridge refreshes discovery from hub');
+    await mcp.close(); await connectBridge();
+    assert.doesNotMatch(mcp.getInstructions(), /agenthub_board_/);
+    const D = await enrollTicket(H, client, { sid: 'switch-disabled', cwd });
+    assert.doesNotMatch(D.context, /AgentHub also keeps boards/);
+    assert.doesNotMatch(D.receipt.instructions, /agenthub_board_/);
+    assert.ok(!D.receipt.operations.some(op => op.startsWith('board_')));
+    for (const [method, url, body] of [
+      ['GET', '/api/board'], ['GET', '/api/board/checkouts'], ['GET', `/api/board/${original.id}`],
+      ['POST', '/api/board', { requestId: 'blocked', kind: 'learning', title: 'Blocked', body: 'x' }],
+      ['POST', `/api/board/${original.id}/rate`, { verdict: 'helpful' }],
+      ['POST', `/api/board/${original.id}/claim`, {}], ['POST', `/api/board/${original.id}/retract`, {}],
+      ['DELETE', `/api/board/${original.id}`],
+    ]) {
+      const r = await H.api(url, body, method);
+      assert.equal(r.status, 403); assert.equal(r.body.code, 'boards_disabled');
+    }
+    const refused = await mcp.callTool({ name: 'agenthub_board_get', arguments: { handle: D.handle, id: original.id } });
+    assert.equal(refused.isError, true); assert.equal(refused.structuredContent.code, 'boards_disabled');
+    const dir = makeRepo(path.join(home, 'worker'));
+    fs.writeFileSync(path.join(dir, 'fake-agent.json'), JSON.stringify({ claude: { reply: 'working' } }));
+    const W = await spawnWorker(H, client, D.handle, { dir, requestId: 'disabled-worker' });
+    assert.doesNotMatch(argsOf(dir, 'claude').prompt, /agenthub_board_/);
+    const sent = await client('/api/agents/deliveries', { to: W.agentId, text: 'Delegation still works', requestId: 'message' }, 'POST', D.handle);
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    const inbox = await client('/api/agents/inbox', null, 'GET', W.handle);
+    assert.equal(inbox.status, 200); assert.match(JSON.stringify(inbox.body), /Delegation still works/);
+    await H.api(`/api/agents/${W.agentId}/stop`, {});
+    await H.stop();
+    H = await startHub({ home, port: H.port, env: ENV });
+    assert.equal((await H.api('/healthz')).body.features.boards, true);
+    assert.equal((await mcp.listTools()).tools.filter(t => t.name.startsWith('agenthub_board_')).length, 6);
+    const restored = await H.api(`/api/board/${original.id}`);
+    assert.equal(restored.status, 200); assert.equal(restored.body.body, original.body);
+    assert.equal(restored.body.createdAt, original.createdAt);
+  } finally { await mcp?.close(); await H.stop(); await done(); }
 });

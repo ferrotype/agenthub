@@ -30,6 +30,7 @@ function queryOf(f) {
 }
 
 export async function loadBoard({ older = false, keepApplied = false, scope = null } = {}) {
+  if (st.hub.features?.boards === false) return;
   const b = state();
   if (older && !b.hasMore) return; // before claiming a sequence number, so an in-flight load still settles
   const seq = ++b.listSeq;
@@ -70,6 +71,8 @@ async function loadPost(id, { followScope = false, keep = false } = {}) {
 }
 /** `entered`: arriving from another view refetches what was shown, since nothing pushes board changes. */
 export function boardRoute({ entered = false } = {}) {
+  if (!st.booted) return;
+  if (st.hub.features?.boards === false) return;
   const b = state();
   if (entered || (!b.loaded && !b.loading)) loadBoard({ keepApplied: true });
   if (entered || !b.checkoutsLoaded) loadCheckouts();
@@ -163,6 +166,7 @@ function detail() {
 }
 
 export function renderBoard() {
+  if (st.hub.features?.boards === false) return html`<p>Boards are disabled on this hub.</p>`;
   const b = state();
   // The notices live in a container that always renders: a notice that came or went would otherwise shift the
   // columns, and morph would rebuild or move them, dropping focus from the open post.

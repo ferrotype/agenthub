@@ -112,7 +112,7 @@ test('navigation: badges fit 1, 12 and 99+ in both rail modes; all eight tabs ke
       if (width === 390 && !collapsed) continue;
       assert.equal(await page.locator('.run-tabs [role=tab] > svg').count(), 8);
       await page.locator('#runtab-messages').focus(); await page.keyboard.press('Home');
-      for (const id of ['roles', 'usage', 'task', 'checks', 'params', 'history', 'flow', 'messages']) {
+      for (const id of ['messages', 'task', 'checks', 'history', 'usage', 'params', 'roles', 'flow']) {
         await page.keyboard.press('ArrowRight');
         await page.waitForFunction((v) => document.activeElement?.id === `runtab-${v}`, id);
         const ring = await page.locator(`#runtab-${id}`).evaluate((el) => {
@@ -208,10 +208,6 @@ test('Messages: flow provenance, final replies outside folded tools, compact sum
     await page.screenshot({ path: path.join(process.env.AGENTHUB_ARCHIVE_EVIDENCE, 'messages.png') });
     await page.setViewportSize({ width: 390, height: 900 });
     await page.locator('#runtab-messages').focus(); await page.keyboard.press('ArrowRight');
-    await page.waitForFunction(() => document.activeElement?.id === 'runtab-roles');
-    await page.keyboard.press('ArrowRight');
-    await page.waitForFunction(() => document.activeElement?.id === 'runtab-usage');
-    await page.keyboard.press('ArrowRight');
     await page.waitForFunction(() => document.activeElement?.id === 'runtab-task');
     await page.screenshot({ path: path.join(process.env.AGENTHUB_ARCHIVE_EVIDENCE, 'narrow-task-focus.png') });
   }
@@ -222,7 +218,7 @@ test('run header: compact, the observed model and state of every role visible, n
   await page.locator('.run-detail .detail-title', { hasText: 'Per-key token-bucket rate limiting' }).waitFor();
   assert.match(await page.locator('.run-detail .detail-flow').innerText(), /^Implement → review loop$/, 'the flow name stays beside the title');
   assert.equal(await selectedTab(page), 'messages', 'Messages is the default tab');
-  assert.deepEqual(await page.locator('.run-tabs [role=tab]').evaluateAll((l) => l.map((t) => [t.dataset.v, t.tabIndex])), [['messages', 0], ['roles', -1], ['usage', -1], ['task', -1], ['checks', -1], ['params', -1], ['history', -1], ['flow', -1]], 'eight tabs, roving tabindex');
+  assert.deepEqual(await page.locator('.run-tabs [role=tab]').evaluateAll((l) => l.map((t) => [t.dataset.v, t.tabIndex])), [['flow', -1], ['messages', 0], ['task', -1], ['checks', -1], ['history', -1], ['usage', -1], ['params', -1], ['roles', -1]], 'eight tabs, roving tabindex');
   const strip = page.locator('.rstrip-item');
   assert.equal(await strip.count(), 2);
   const impl = await strip.filter({ hasText: 'Implementer' }).innerText();
@@ -264,13 +260,13 @@ test('tabs: Left/Right/Home/End with roving tabindex, aria-selected and the pane
     assert.equal(await page.locator('#run-tabpanel').getAttribute('aria-labelledby'), `runtab-${want}`);
     assert.equal(await page.locator('.run-tabs [role=tab][tabindex="0"]').count(), 1);
   };
-  await step('ArrowRight', 'roles');
-  await step('ArrowRight', 'usage');
   await step('ArrowRight', 'task');
-  await step('End', 'flow');
-  await step('ArrowRight', 'messages'); // wraps
-  await step('ArrowLeft', 'flow');
-  await step('Home', 'messages');
+  await step('ArrowRight', 'checks');
+  await step('ArrowRight', 'history');
+  await step('End', 'roles');
+  await step('ArrowRight', 'flow'); // wraps
+  await step('ArrowLeft', 'roles');
+  await step('Home', 'flow');
   await page.locator('.run-task').getByRole('button', { name: 'Read the task' }).click();
   await page.waitForFunction(() => document.activeElement?.id === 'runtab-task');
   assert.equal(await selectedTab(page), 'task');

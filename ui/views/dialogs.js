@@ -316,7 +316,7 @@ function roleLaunch(f, flow, role) {
   const L = F.obj(f.launch[role]);
   const provider = L.provider || (cli.some((p) => p.id === want) ? want : cli[0]?.id || want);
   const models = F.obj(L.models)[provider] || null;
-  return { provider, cwd: (L.cwd || '').trim() || (f.cwd || '').trim(), cwdOverride: L.cwd || '', models, model: pickedModel(models), sandbox: L.sandbox || '', permissionMode: L.permissionMode || '' };
+  return { provider, cwd: (L.cwd || '').trim() || (f.cwd || '').trim(), cwdOverride: L.cwd || '', models, model: pickedModel(models), effort: F.obj(L.efforts)[provider] || '', sandbox: L.sandbox || '', permissionMode: L.permissionMode || '' };
 }
 
 // ---- workspace: where the fresh roles work
@@ -529,7 +529,8 @@ function roleSetup(flow, f, r, def, candidates, focus, d) {
     const fallback = p?.assisted ? providerList().find((x) => launchable(x) && x.agent === p.agent) : null;
     body = html`<div class="field-grid">
         ${field('Start with', html`<select id="${`rl-${r}-provider`}" class="input" ${bindL('provider')} data-rerender${focus ? raw(' data-dialog-focus') : ''}><optgroup label="Launched by the hub (automatic)">${cli.map(opt)}</optgroup>${desk.length ? html`<optgroup label="Desktop apps (assisted)">${desk.map(opt)}</optgroup>` : ''}</select>`, { id: `rl-${r}-provider` })}
-        ${p?.assisted ? html`<div class="field"><span class="field-label">Model</span><p class="field-hint">Chosen in the app: desktop sessions keep their own model setting.</p></div>` : modelPicker({ id: `rl-${r}-model`, agent: p?.agent || 'claude', bind: `ui.dialog.form.launch.${r}.models.${L.provider}`, state: L.models })}
+        ${p?.assisted ? html`<div class="field"><span class="field-label">Model and reasoning effort</span><p class="field-hint">Chosen in the app: desktop sessions keep their own model and reasoning effort settings.</p></div>` : modelPicker({ id: `rl-${r}-model`, agent: p?.agent || 'claude', bind: `ui.dialog.form.launch.${r}.models.${L.provider}`, state: L.models })}
+        ${!p?.assisted && F.arr(p?.effortLevels).length ? field('Reasoning effort', html`<select id="${`rl-${r}-effort`}" class="input" data-bind="${`ui.dialog.form.launch.${r}.efforts.${L.provider}`}" data-rerender><option value=""${!L.effort ? raw(' selected') : ''}>Default — CLI setting</option>${p.effortLevels.map((v) => html`<option value="${v}"${L.effort === v ? raw(' selected') : ''}>${v === 'xhigh' ? 'Extra high' : F.humanize(v)}</option>`)}</select>`, { id: `rl-${r}-effort`, hint: 'Default leaves the CLI setting unchanged. Supported effort levels can vary by model.' }) : ''}
         ${p?.agent === 'codex' && !p.assisted && !comparisonReadOnly ? field('Sandbox', html`<select id="${`rl-${r}-sandbox`}" class="input" ${bindL('sandbox')}>${[['', `default (${p.defaultSandbox && p.defaultSandbox === p.configuredSandbox ? `${p.configuredSandbox}, from your config` : p.defaultSandbox || 'workspace-write'})`], ['workspace-write', 'workspace-write'], ['read-only', 'read-only (cannot edit)']].map(([v, t]) => html`<option value="${v}"${L.sandbox === v ? raw(' selected') : ''}>${t}</option>`)}</select>`, { id: `rl-${r}-sandbox`, hint: 'Never danger-full-access; approvals are not bypassed.' }) : ''}
         ${p?.agent === 'claude' && !p.assisted && !comparisonReadOnly ? field('Permission mode', html`<select id="${`rl-${r}-perm`}" class="input" ${bindL('permissionMode')}>${[['', 'auto (default)'], ['acceptEdits', 'acceptEdits'], ['plan', 'plan (read-only)'], ['dontAsk', 'dontAsk'], ['manual', 'manual']].map(([v, t]) => html`<option value="${v}"${L.permissionMode === v ? raw(' selected') : ''}>${t}</option>`)}</select>`, { id: `rl-${r}-perm`, hint: 'auto: Claude\'s safety classifier approves routine commands such as tests. acceptEdits: file edits only, other commands are denied. Never bypassPermissions.' }) : ''}
         ${comparisonReadOnly && !p?.assisted ? html`<div class="field"><span class="field-label">Permissions</span><p class="field-hint">${p?.agent === 'codex' ? 'read-only sandbox' : 'plan (read-only)'} — this role prepares or compares results.</p></div>` : ''}
@@ -567,6 +568,7 @@ async function submitStartRun(d) {
     launch[r] = { provider: L.provider, cwd: f.ws?.mode !== 'folder' && f.ws ? f.ws.root.trim() : L.cwd };
     if (providerById(L.provider)?.assisted) continue;
     if (L.model) launch[r].model = L.model;
+    if (L.effort) launch[r].effort = L.effort;
     if (L.sandbox) launch[r].sandbox = L.sandbox;
     if (flow.comparison && (r === 'coordinator' || flow.comparison.mode === 'research')) { if (providerById(L.provider)?.agent === 'codex') launch[r].sandbox = 'read-only'; else launch[r].permissionMode = 'plan'; }
     if (L.permissionMode && !(flow.comparison && (r === 'coordinator' || flow.comparison.mode === 'research'))) launch[r].permissionMode = L.permissionMode;

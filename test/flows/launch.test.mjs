@@ -37,6 +37,9 @@ test('providers: the CLIs are automatic, the desktop apps are assisted deep link
   assert.match(list.find((p) => p.id === 'codex-app').detail, /You press Send/);
   assert.match(list.find((p) => p.id === 'claude-desktop').detail, /confirm the folder and press Send/);
   assert.equal(list.find((p) => p.id === 'claude-cli').defaultPermissionMode, 'auto');
+  assert.deepEqual(list.find((p) => p.id === 'claude-cli').effortLevels, ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(list.find((p) => p.id === 'codex-cli').effortLevels, ['low', 'medium', 'high', 'xhigh']);
+  for (const p of list.filter(p => p.assisted)) assert.equal(p.effortLevels, undefined);
   for (const id of ['codex-app', 'claude-desktop']) { const p = list.find((x) => x.id === id); assert.equal(p.assisted, true); assert.equal(p.kind, 'desktop'); }
 });
 
@@ -108,13 +111,17 @@ test('launch validation: sandbox and permission bypasses, both-bound-and-launche
   assert.equal(r.status, 400); assert.match(r.body.error, /not a directory/);
   r = await start({ implementer: { provider: 'claude-cli', cwd: H.fakeHome }, reviewer: { provider: 'codex-cli', cwd: dir } });
   assert.equal(r.status, 400, 'the home directory is refused');
+  for (const effort of ['bogus', 'max', 4]) {
+    r = await start({ implementer: { provider: 'claude-cli', cwd: dir }, reviewer: { provider: 'codex-cli', cwd: dir, effort } });
+    assert.equal(r.status, 400); assert.match(r.body.error, /effort must/);
+  }
   assert.equal(argsOf(dir, 'claude'), null, 'nothing was started');
   await H.hook('claude', 'lv-1', 'SessionEnd', { reason: 'other' });
 });
 
 test('fresh Claude + Codex roles: registered from their first hook, READY not routed, held between steps, run completes, processes exit', async () => {
   const dir = workdir({ claude: { reply: 'implemented the change' }, codex: { reply: 'APPROVED looks fine', flushLate: true } });
-  const res = await H.api('/api/runs', { flowId: 'implement-review', params: { task: 'Add a feature', maxRounds: 3 }, launch: { implementer: { provider: 'claude-cli', cwd: dir }, reviewer: { provider: 'codex-cli', cwd: dir } } });
+  const res = await H.api('/api/runs', { flowId: 'implement-review', params: { task: 'Add a feature', maxRounds: 3 }, launch: { implementer: { provider: 'claude-cli', cwd: dir, model: 'opus', effort: 'max' }, reviewer: { provider: 'codex-cli', cwd: dir, model: 'test-codex', effort: 'xhigh' } } });
   assert.equal(res.status, 200, JSON.stringify(res.body));
   const run = res.body;
   assert.equal(run.status, 'starting', 'the run waits for the launched sessions');
@@ -132,6 +139,11 @@ test('fresh Claude + Codex roles: registered from their first hook, READY not ro
   assert.match(R.bindings.implementer, /^claude:/); assert.match(R.bindings.reviewer, /^codex:/);
   // command lines: explicit, policy-respecting flags
   const cl = argsOf(dir, 'claude'); const cx = argsOf(dir, 'codex');
+  assert.equal(R.launch.implementer.effort, 'max'); assert.equal(R.launch.reviewer.effort, 'xhigh');
+  assert.equal(cl.argv[cl.argv.indexOf('--effort') + 1], 'max');
+  assert.equal(cl.argv[cl.argv.indexOf('--model') + 1], 'opus');
+  assert.ok(cx.argv.includes('model_reasoning_effort="xhigh"'));
+  assert.equal(cx.argv[cx.argv.indexOf('-m') + 1], 'test-codex');
   assert.equal(`claude:${cl.sessionId}`, R.bindings.implementer, 'Claude got the hub-chosen session id');
   assert.ok(cl.argv.includes('-p') && cl.argv.join(' ').includes('--permission-mode auto'), 'Claude defaults to auto (classifier-reviewed), not acceptEdits');
   assert.ok(cx.argv.join(' ').includes('--sandbox workspace-write'), 'codex exec gets workspace-write when the config sets no sandbox');

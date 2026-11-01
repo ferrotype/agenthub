@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { selectTask, fallbackTitle, normalizeTitle } from '../lib/task.js';
 import { createBoardMock } from './board.mjs';
 import { emptyCheckState, applyChecks, checkKey, waiveCheck, openFailures } from '../../server/flows/checks.mjs';
+import { EFFORT_LEVELS } from '../../server/transport/launch.mjs';
 
 // ------------------------------------------------------------------ options
 const argv = process.argv.slice(2);
@@ -780,8 +781,8 @@ function planWorkspace(flowId, ws = {}, roles = []) {
 }
 
 const PROVIDERS = [
-  { id: 'claude-cli', agent: 'claude', kind: 'cli', label: 'Claude Code CLI', available: true, detail: 'claude -p with a hub-chosen session id; kept alive between steps by a held Stop hook (mock).', permissionModes: ['auto', 'acceptEdits', 'plan', 'dontAsk', 'manual'], defaultPermissionMode: 'auto' },
-  { id: 'codex-cli', agent: 'codex', kind: 'cli', label: 'Codex CLI', available: true, detail: 'codex exec --json; sandbox workspace-write (mock).', sandboxes: ['workspace-write', 'read-only'], configuredSandbox: null, defaultSandbox: 'workspace-write' },
+  { id: 'claude-cli', agent: 'claude', kind: 'cli', label: 'Claude Code CLI', available: true, detail: 'claude -p with a hub-chosen session id; kept alive between steps by a held Stop hook (mock).', effortLevels: EFFORT_LEVELS.claude, permissionModes: ['auto', 'acceptEdits', 'plan', 'dontAsk', 'manual'], defaultPermissionMode: 'auto' },
+  { id: 'codex-cli', agent: 'codex', kind: 'cli', label: 'Codex CLI', available: true, detail: 'codex exec --json; sandbox workspace-write (mock).', effortLevels: EFFORT_LEVELS.codex, sandboxes: ['workspace-write', 'read-only'], configuredSandbox: null, defaultSandbox: 'workspace-write' },
   { id: 'codex-app', agent: 'codex', kind: 'desktop', label: 'ChatGPT / Codex app (assisted)', available: true, assisted: true, detail: 'A codex://threads/new link opens a prefilled thread; you press Send (mock).' },
   { id: 'claude-desktop', agent: 'claude', kind: 'desktop', label: 'Claude desktop (assisted)', available: true, assisted: true, detail: 'A claude://code/new link opens a prefilled session; you confirm the folder and press Send (mock).' },
 ];
@@ -795,8 +796,10 @@ function launchRoles(flow, launch) {
     if (!p) throw new HttpError(400, `role ${role}: unknown provider ${spec?.provider}`);
     const cwd = String(spec.cwd || '').trim();
     if (!cwd.startsWith('/')) throw new HttpError(400, `role ${role}: cwd must be an absolute path`);
+    if (spec.effort != null && !p.effortLevels?.includes(spec.effort)) throw new HttpError(400, `role ${role}: unsupported effort`);
     if (p.assisted) { out[role] = { provider: p.id, agent: p.agent, cwd, model: null, assisted: true, hold: false }; continue; }
     out[role] = { provider: p.id, agent: p.agent, cwd, model: spec.model || null, sandbox: p.agent === 'codex' ? spec.sandbox || 'workspace-write' : undefined, permissionMode: p.agent === 'claude' ? spec.permissionMode || 'auto' : undefined };
+    if (spec.effort != null) out[role].effort = spec.effort;
   }
   return out;
 }

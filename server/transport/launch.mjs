@@ -62,10 +62,10 @@ export function providers({ home = os.homedir() } = {}) {
   return [
     { id: 'claude-cli', agent: 'claude', kind: 'cli', label: 'Claude Code CLI', available: !!claude, path: claude,
       detail: 'claude -p with a hub-chosen session id; kept alive between steps by a held Stop hook; resumable with claude --resume <id>.',
-      permissionModes: CLAUDE_PERMISSION_MODES, defaultPermissionMode: 'auto' },
+      effortLevels: EFFORT_LEVELS.claude, permissionModes: CLAUDE_PERMISSION_MODES, defaultPermissionMode: 'auto' },
     { id: 'codex-cli', agent: 'codex', kind: 'cli', label: 'Codex CLI', available: !!codex, path: codex,
       detail: `codex exec --json; kept alive between steps by a held Stop hook; resumable with codex resume <id>. Sandbox: ${!sandbox ? 'workspace-write (your config sets none; exec alone would be read-only)' : CODEX_SANDBOXES.includes(sandbox) ? `${sandbox} (from ~/.codex/config.toml)` : `workspace-write (your config sets ${sandbox}, which hub-launched sessions do not use)`}.`,
-      sandboxes: CODEX_SANDBOXES, configuredSandbox: sandbox, defaultSandbox: sandbox && CODEX_SANDBOXES.includes(sandbox) ? sandbox : 'workspace-write' },
+      effortLevels: EFFORT_LEVELS.codex, sandboxes: CODEX_SANDBOXES, configuredSandbox: sandbox, defaultSandbox: sandbox && CODEX_SANDBOXES.includes(sandbox) ? sandbox : 'workspace-write' },
     { id: 'codex-app', agent: 'codex', kind: 'desktop', label: 'ChatGPT / Codex app (assisted)', available: appInstalled(['ChatGPT.app', 'Codex.app']), assisted: true,
       detail: 'The run page gives you a link that opens a new thread in the app with the folder and a short startup prompt filled in. You press Send; the role joins the run when that prompt reaches the hub (the app\'s hooks must be installed and allowed). The app keeps its own model and sandbox settings; the hub cannot hold or stop that thread.' },
     { id: 'claude-desktop', agent: 'claude', kind: 'desktop', label: 'Claude desktop (assisted)', available: appInstalled(['Claude.app']), assisted: true,

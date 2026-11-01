@@ -350,11 +350,13 @@ The definition format is in [Flow authoring](flow-authoring.md).
 | `provider` | `claude-cli`, `codex-cli`, `codex-app`, `claude-desktop` | Required, or `agent: "claude"` or `"codex"` for the CLI |
 | `cwd` | A directory. Not the home or the root. | Required, unless a worktree is planned |
 | `model` | Letters, digits and `. : / @ [ ] -` | The CLI's default |
+| `effort` | CLI only: `low`, `medium`, `high`, `xhigh`; Claude also accepts `max`. The selected model must support the level. | Omitted: the CLI's setting |
 | `permissionMode` | `auto`, `acceptEdits`, `plan`, `dontAsk`, `manual` | `auto` |
 | `sandbox` | `workspace-write`, `read-only`, `config` | Configured mode if allowed, else `workspace-write` |
 | `hold` | `false` to not hold | Held |
 
-`bypassPermissions` and `danger-full-access` are refused. Desktop providers ignore `model`, `sandbox` and `permissionMode`, and are never held.
+`bypassPermissions` and `danger-full-access` are refused. Desktop providers ignore `model`, `sandbox` and `permissionMode`, reject `effort`, and are never held.
+Explicit effort is passed as Claude's `--effort` or Codex's `-c model_reasoning_effort="…"`.
 
 **Workspace fields**
 
@@ -404,6 +406,8 @@ A launch registers by its first hook: Claude by the hub-chosen session id, Codex
 | --- | --- |
 | `GET /api/launch/providers` | `[{ id, agent, kind, label, available, assisted?, detail, … }]`. `available` means the CLI is on the hub's PATH, or the app is in `/Applications` or `~/Applications`. `codex-cli` adds `configuredSandbox` and `defaultSandbox`. |
 | `GET /api/launch/models` | `{ claude: Catalog, codex: Catalog, desktop }`, from local sources only |
+
+CLI providers include `effortLevels`, the allowed reasoning effort values for launch requests. Desktop providers do not expose effort overrides.
 
 `Catalog` is `{ configured: { model, source } | null, choices: [{ id, label, description?, source }], note, cache? }`. `configured.source` names where the default came from. A choice's `source` is `cli-help`, `local-cache`, `config` or `seen`.
 
@@ -1444,7 +1448,7 @@ The definition format is in [Flow authoring](flow-authoring.md). The API adds `b
 
 | Field | Meaning |
 | --- | --- |
-| `provider`, `agent`, `cwd`, `model`, `sandbox`, `permissionMode`, `hold` | What was asked for |
+| `provider`, `agent`, `cwd`, `model`, `effort?`, `sandbox`, `permissionMode`, `hold` | What was asked for |
 | `state` | `pending`, `launching`, `awaiting-user`, `registered`, `failed`, `cancelled` |
 | `assisted`, `token`, `url` | Desktop roles: the deep link and startup token |
 | `sessionId`, `pid`, `logFile`, `command` | The process |

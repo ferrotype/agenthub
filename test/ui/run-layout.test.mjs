@@ -112,9 +112,12 @@ test('navigation: badges fit 1, 12 and 99+ in both rail modes; all eight tabs ke
       if (width === 390 && !collapsed) continue;
       assert.equal(await page.locator('.run-tabs [role=tab] > svg').count(), 8);
       await page.locator('#runtab-messages').focus(); await page.keyboard.press('Home');
+      // Tab focus moves after the scheduled render. Sending ArrowRight before Home settles
+      // computes the next tab from the old focused Messages tab and can skip it entirely.
+      await page.waitForFunction(() => document.activeElement?.id === 'runtab-flow' && document.activeElement.getAttribute('aria-selected') === 'true');
       for (const id of ['messages', 'task', 'checks', 'history', 'usage', 'params', 'roles', 'flow']) {
         await page.keyboard.press('ArrowRight');
-        await page.waitForFunction((v) => document.activeElement?.id === `runtab-${v}`, id);
+        await page.waitForFunction((v) => document.activeElement?.id === `runtab-${v}` && document.activeElement.getAttribute('aria-selected') === 'true', id);
         const ring = await page.locator(`#runtab-${id}`).evaluate((el) => {
           const s = getComputedStyle(el), b = el.getBoundingClientRect(), clip = el.parentElement.getBoundingClientRect();
           return { keyboard: el.matches(':focus-visible'), width: s.outlineWidth, offset: s.outlineOffset,

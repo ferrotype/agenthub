@@ -14,11 +14,7 @@ const review = (verdict, items = []) => JSON.stringify({ schema: 'review.v1', su
 
 async function setup(t, flowId, testCommand = command) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-test-repair-'));
-  const bin = path.join(home, 'bin'); fs.mkdirSync(bin);
-  // These session ids belong to the fixture, not to a real Codex process. Keep delivery in the
-  // outbox: the installed CLI's queue command can outlive the hub and write into HOME during removal.
-  fs.writeFileSync(path.join(bin, 'codex'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-  const h = await startHub({ home, env: { PATH: `${bin}${path.delimiter}${process.env.PATH || ''}` } });
+  const h = await startHub({ home });
   fs.writeFileSync(path.join(home, 'inventory.json'), JSON.stringify({ task: 'flow-test-repair', root: home, ownedPids: [h.child.pid], sessions: ['codex:i', 'claude:r', 'claude:i', 'codex:r', 'codex:p'], liveHubUsed: false, cleanup: 'Stop fixture hub, then remove this exact root.' }));
   t.after(async () => { await h.stop(); fs.rmSync(h.tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
   const cwd = makeRepo(path.join(h.tmp, 'workspace'));

@@ -2,7 +2,7 @@
 
 Reference for the hub's HTTP API, at `http://127.0.0.1:4777`. Responses are JSON unless noted.
 
-[Conventions](#conventions) · [Endpoint index](#endpoint-index) · [Live updates](#live-updates) · [State](#state) · [Sessions](#sessions) · [Flows](#flows) · [Runs](#runs) · [Gates](#gates) · [Check state](#check-state) · [Step execution](#step-execution) · [Artifact revision](#artifact-revision) · [Review evidence](#review-evidence) · [Review source](#review-source-and-working-tree-diff) · [Review workspace](#review-workspace) · [Parallel alternatives](#parallel-alternatives) · [MCP](#mcp) · [Agents](#agents) · [Boards](#boards) · [Repos and worktrees](#repos-and-worktrees) · [LLM, digest and alerts](#llm-digest-and-alerts) · [Hooks](#hooks) · [Usage accounting](#usage-accounting) · [Run archive](#run-archive) · [Objects](#objects)
+[Conventions](#conventions) · [Endpoint index](#endpoint-index) · [Live updates](#live-updates) · [State](#state) · [Sessions](#sessions) · [Flows](#flows) · [Runs](#runs) · [Gates](#gates) · [Check state](#check-state) · [Step execution](#step-execution) · [Artifact revision](#artifact-revision) · [Review evidence](#review-evidence) · [Review source](#review-source-and-working-tree-diff) · [Review workspace](#review-workspace) · [Parallel alternatives](#parallel-alternatives) · [Cooperative experiments](#cooperative-experiments) · [MCP](#mcp) · [Agents](#agents) · [Boards](#boards) · [Repos and worktrees](#repos-and-worktrees) · [LLM, digest and alerts](#llm-digest-and-alerts) · [Hooks](#hooks) · [Usage accounting](#usage-accounting) · [Run archive](#run-archive) · [Objects](#objects)
 
 ## Conventions
 
@@ -253,7 +253,7 @@ After a reconnect, refetch `/api/state`, and use `GET /api/runs/:id/summaries` t
 | `hub.archivePending` | Rows waiting to reach the archive. Above zero, a warn alert is raised too. |
 | `hub.liveStreams` | Open `/events` connections |
 | `sessions` | Helper threads and threads Codex archived are left out, also from `/events`. They stay readable at `/api/sessions/:id`. |
-| `runs` | Newest first, without the flow snapshot, except comparison runs and their children |
+| `runs` | Newest first, without the flow snapshot, except comparison/cooperative runs and their children |
 | `alerts` | Unacknowledged first |
 
 ## Sessions
@@ -324,7 +324,7 @@ The definition format is in [Flow authoring](flow-authoring.md).
 | `GET /api/flows` | `[Flow]`. Each has `builtin`. |
 | `GET /api/flows/:id` | `Flow`, or 404 |
 | `PUT /api/flows/:id` | Validates and saves to `<AGENTHUB_HOME>/flows/<id>.json`, and returns the flow. 400 lists the problems. |
-| `DELETE /api/flows/:id` | `{ ok }`. Built-in and unknown flows answer 500. |
+| `DELETE /api/flows/:id` | `{ ok }`. Built-in flows return 409 `builtin_flow`; unknown flows return 404 `unknown_flow`. |
 
 ## Runs
 
@@ -415,7 +415,7 @@ CLI providers include `effortLevels`, the allowed reasoning effort values for la
 
 | Route | Result |
 | --- | --- |
-| `GET /api/runs` | `[Run]`, without the flow snapshot, except comparison runs and their children |
+| `GET /api/runs` | `[Run]`, without the flow snapshot, except comparison/cooperative runs and their children |
 | `GET /api/runs/:id` | [Run](#run), plus `flow`, `bindingHistory` and `archive: { messages }`. 404 once deleted. |
 | `GET /api/runs/:id/messages?before=&after=&limit=` | `{ items: [ArchivedMessage], hasMore, total, sessions, run: { id, status, deleted } }`. Works after forgetting and deleting. |
 | `GET /api/runs/:id/transcript?before=&after=&limit=&includeMatched=1` | The same envelope with [TranscriptCacheEntry](#transcriptcacheentry) items. With `after`, `hidden` lists Stop copies that a newer entry stands in for. |
@@ -915,6 +915,58 @@ Stages: `brief`, `workers`, `compare`, `choice`, `done`. Each worker is a child 
 - `advance` and `swap` on the parent are 409 `comparison`.
 - `workers` entries have at most 20,000 characters of `instructions`.
 
+## Cooperative experiments
+
+`cooperative-coordinator` and `cooperative-board` are selectable experimental flows with `collaboration: { mode: "coordinator" | "board" }`.
+Both split one implementation across 2–12 workers in **one shared working directory**. `POST /api/runs` takes the same `workers: [{ label?,
+instructions? }]` roster as comparisons, plus `artifacts: "mcp"`. Bind or launch `planner`, `worker1`, `worker2`, etc.; coordinator mode
+also needs `coordinator`. Every role needs a distinct session. Mixed Claude/Codex roles use the existing per-role launch settings.
+
+Use `workspace.mode: "shared-worktree"` with all fresh sessions, or bind/launch every role in the same existing folder. Separate worktrees,
+mixed fresh/bound sessions with a newly provisioned worktree, disabled boards and message-only handoffs are rejected before creating a run.
+All roles must keep that directory for the run. A copied MCP bridge must be reinstalled (`agenthub mcp install`) and client tool lists
+refreshed to expose `collaboration-plan.v1` (bridge 0.12.0).
+
+1. The planner reads the repository and reuses/adapts an existing plan when appropriate. It publishes `collaboration-plan.v1`, a `plan`
+   artifact with 1–32 tasks. Each has explicit repository-relative files/directories, verification and acyclic dependencies. A small task
+   still needs this shared task list.
+2. In coordinator mode, the coordinator publishes the full plan with `assignee: "workerN"` on every task. It assigns work before the worker
+   phase and returns for final verification; it is **not** an active supervisor during worker turns in this first experiment. Board mode
+   leaves selection to the workers.
+3. The hub publishes the plan and task posts idempotently to `run:<parentId>`, then starts concurrent child runs. Each child has its own
+   enrollment and execution and can use its current handle on that parent board. Other child runs, including comparison children, do not
+   gain this access. Parent artifacts and execution APIs remain isolated.
+4. Workers list/read the board and claim a ready task before editing. The claim transaction rejects a wrong assignment, unfinished
+   dependencies or paths overlapping another held task. Paths use exact/prefix matching; these are cooperative ownership rules, **not
+   filesystem access controls**. Workers edit only their claimed paths and avoid shared-index operations (stage, commit, reset, checkout,
+   stash). Results referencing a held task finish it atomically. A child ending releases unfinished claims.
+5. When a round ends, the hub starts another only if tasks remain and at least one more task finished. `maxWorkerRounds` defaults to 8,
+   accepts integers 1–32, and bounds this retry. No progress, a failed/stopped child, a dropped/missing task, or exhausting the limit leaves
+   the parent failed with the unfinished task list. Task state survives restart; publication and child dispatch reuse durable ids.
+6. Once every planned task is done **and all worker turns have ended**, the coordinator (coordinator mode) or worker 1 (board mode) runs a
+   separate final integration child. It can repair the shared checkout without other workers editing. Success needs both a `review.v1`
+   approval and a passing final shell check. Failed checks route to at most two repair turns before failure. `testCommand` overrides
+   auto-detection; if no command can be found, verification fails rather than silently skipping it.
+
+`run.collaboration` exposes mode, round, managed tasks (post ids, paths, dependencies, assignment, claim owner and state), workers and the
+final verification child id. The run view shows this status and links to child runs. Children retain `parentRunId`, `parentRole`,
+`collaborationRound` and `collaborationStage`. The engine observes managed tasks for run status updates; boards themselves remain pull-only
+and no post wakes an agent.
+
+`advance` and `swap` on the parent return 409 `collaboration`. Stop cancels active children. An incomplete run preserves its shared edits
+for inspection; it does not roll back files or automatically commit/merge. There is no selective retry/reassignment UI yet: inspect the
+partial work and start a new run with updated context. Role sessions and native runtime subagents otherwise retain their existing behavior.
+These flows orchestrate hub child runs, not native runtime subagents.
+
+Managed task claim failures return HTTP 409:
+
+| Code | Meaning |
+| --- | --- |
+| `managed_tasks` | Only active cooperative worker children can claim planned tasks |
+| `task_assignment` | The task belongs to another worker role |
+| `task_dependencies` | One or more task dependencies are unfinished |
+| `path_claimed` | Another claimed task owns overlapping paths; `postId` identifies it |
+
 ## MCP
 
 The tools themselves are in [MCP tools](mcp-tools.md), and installation is in [Installation](installation.md#mcp-server). This section covers the routes behind them.
@@ -956,7 +1008,7 @@ Every role binding gets a one-use token, `agenthub-enroll:<id>.<secret>`, stored
 | Bound session | A startup handoff (`meta.type: "enroll"`) | `AGENTHUB_ENROLL_SECONDS` (900) |
 | Launched role | Inside its READY prompt | Its startup window plus ten minutes |
 
-`POST /api/runs/:id/enroll` `{ role }` (owner) reissues it: the old token and handles are revoked and a new handoff goes out. Returns the Run. 409 `not_mcp`, `run_ended` or `registration_pending`, and 409 `child_enrollment` for a comparison worker, whose token comes from its child run. A swap re-enrolls both roles, and the run's end revokes everything.
+`POST /api/runs/:id/enroll` `{ role }` (owner) reissues it: the old token and handles are revoked and a new handoff goes out. Returns the Run. 409 `not_mcp`, `run_ended` or `registration_pending`, and 409 `child_enrollment` for a comparison/cooperative worker, whose token comes from its child run. A swap re-enrolls both roles, and the run's end revokes everything.
 
 ### Connect
 
@@ -1443,6 +1495,7 @@ The definition format is in [Flow authoring](flow-authoring.md). The API adds `b
 | `transport`, `enrollment`, `capabilities`, `awaiting` | [MCP runs](#mcp-runs) |
 | `usage` | [Usage](#usage-accounting) |
 | `parentRunId`, `parentRole`, `comparison` | [Parallel alternatives](#parallel-alternatives) |
+| `collaboration`, `collaborationRound`, `collaborationStage` | [Cooperative experiments](#cooperative-experiments) |
 
 **`launch.<role>`**
 
@@ -1637,4 +1690,4 @@ The usual handle errors also apply. See [Authentication](#authentication).
 
 Migration 12 creates `board_posts`, `board_post_repos`, `board_votes`, `board_confirmations` and `board_repo_checks`. Writes use their own transactions. Confirmation history is durable; cache rows are disposable.
 
-Bridge 0.11.0 has 25 tools, including `agenthub_board_post`, `agenthub_board_list`, `agenthub_board_get`, `agenthub_board_retract`, `agenthub_board_claim` and `agenthub_board_rate`. All six are part of the 17-tool headless grant audit. Reinstall copied bridges with `agenthub mcp install`.
+Bridge 0.12.0 has 25 tools, including `agenthub_board_post`, `agenthub_board_list`, `agenthub_board_get`, `agenthub_board_retract`, `agenthub_board_claim` and `agenthub_board_rate`. All six are part of the 17-tool headless grant audit. Reinstall copied bridges with `agenthub mcp install`.

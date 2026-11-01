@@ -31,14 +31,23 @@ function writeRollout(home, id, { cwd, originator, ageMs, text, source = 'vscode
 test('recent Codex threads are discovered from ~/.codex, named from the index, pushable, and taken over by hooks', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-discovery-'));
   const fakeHome = path.join(home, 'HOME');
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-discovery-cwd-'));
+  const cwd = path.join(home, 'workspace'); fs.mkdirSync(cwd);
   writeRollout(fakeHome, RECENT, { cwd, originator: 'Codex Desktop', ageMs: 60_000, text: 'the recent answer' });
   writeRollout(fakeHome, OLD, { cwd, originator: 'codex_exec', ageMs: 2 * 86_400_000, text: 'old answer' });
   fs.writeFileSync(path.join(fakeHome, '.codex', 'session_index.jsonl'), [
     JSON.stringify({ id: RECENT, thread_name: 'Older name', updated_at: new Date(Date.now() - 120_000).toISOString() }),
     JSON.stringify({ id: RECENT, thread_name: 'Recent thread', updated_at: new Date(Date.now() - 60_000).toISOString() }),
   ].join('\n') + '\n');
-  const H = await startHub({ home });
+  // This test covers queue success as well as fallback. Opt into a deterministic
+  // queue implementation rather than relying on an installed Codex CLI.
+  const bin = path.join(home, 'queue-bin'), queued = path.join(home, 'queued.json');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'codex'), `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] !== 'queue' || !args.includes(${JSON.stringify(`--thread=${RECENT}`)})) process.exit(1);
+require('node:fs').writeFileSync(${JSON.stringify(queued)}, JSON.stringify(args));
+`, { mode: 0o755 });
+  const H = await startHub({ home, env: { PATH: `${bin}${path.delimiter}${process.env.PATH || ''}` } });
   try {
     const st = await H.until((s) => s.sessions.some((x) => x.id === `codex:${RECENT}`) && s.sessions.some((x) => x.id === `codex:${OLD}`), 8000);
     const recent = st.sessions.find((x) => x.id === `codex:${RECENT}`);
@@ -49,9 +58,10 @@ test('recent Codex threads are discovered from ~/.codex, named from the index, p
     // the transcript comes from the rollout
     const tr = (await H.api(`/api/sessions/codex:${RECENT}/transcript`)).body;
     assert.ok(JSON.stringify(tr).includes('the recent answer'), 'transcript readable');
-    // a message for a discovered thread goes into Codex's own per-thread queue (codex keeps it until the thread runs again)
+    // A discovered thread uses the configured queue transport with its raw thread ID.
     const sent = await H.api(`/api/sessions/codex:${RECENT}/send`, { text: 'hub says hi' });
     assert.equal(sent.body.transport, 'codex-queue', JSON.stringify(sent.body));
+    assert.deepEqual(JSON.parse(fs.readFileSync(queued, 'utf8')), ['queue', `--thread=${RECENT}`, '--message=hub says hi']);
     assert.ok((await H.api(`/api/sessions/codex:${RECENT}`)).body.messages.some((m) => m.kind === 'hub' && m.transport === 'codex-queue'));
     // a thread Codex does not know (hooks only, no rollout) falls back to the hub's outbox with an alert that says how to reach it
     await H.hook('codex', 'no-rollout-1', 'SessionStart', { source: 'startup', cwd });
@@ -68,7 +78,7 @@ test('recent Codex threads are discovered from ~/.codex, named from the index, p
     // the second sync pass changes nothing
     await sleep(200);
     assert.equal((await H.api('/api/state')).body.sessions.filter((x) => x.agent === 'codex').length, 3);
-  } finally { await H.stop(); }
+  } finally { await H.stop(); fs.rmSync(home, { recursive: true, force: true }); }
 });
 
 test('discovery can be switched off', async () => {

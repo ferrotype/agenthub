@@ -1,0 +1,105 @@
+{
+  "id": "cooperative-board",
+  "name": "Plan → board-led workers (experimental)",
+  "description": "One shared worktree, claimed tasks and file ownership. Workers choose ready tasks from the run board; worker 1 performs final integration. Requires boards and MCP. Bounded rounds stop on failure or no progress. Claims coordinate cooperating agents; they do not sandbox filesystem writes.",
+  "collaboration": {
+    "mode": "board"
+  },
+  "roles": {
+    "planner": {
+      "label": "Planner",
+      "hint": "Reads the repository and creates or adapts a task plan"
+    }
+  },
+  "params": {
+    "task": {
+      "type": "text",
+      "label": "Task",
+      "required": true
+    },
+    "design": {
+      "type": "text",
+      "label": "Existing plan or context",
+      "default": ""
+    },
+    "testCommand": {
+      "type": "text",
+      "label": "Final test command (auto-detected when empty)",
+      "default": ""
+    },
+    "maxWorkerRounds": {
+      "type": "number",
+      "label": "Maximum worker rounds (1–32)",
+      "default": 8
+    }
+  },
+  "hold": false,
+  "checks": {
+    "plan-schema": {
+      "type": "schema",
+      "label": "Task plan and ownership",
+      "schema": "collaboration-plan.v1"
+    }
+  },
+  "steps": [
+    {
+      "id": "plan",
+      "role": "planner",
+      "label": "Plan shared work",
+      "prompt": "[agent-hub] Task:\n{{params.task}}\n\nExisting plan/context:\n{{params.design}}\n\nWorkers:\n{{collaboration.roster}}\n\nPublish a collaboration-plan.v1 artifact: {\"schema\":\"collaboration-plan.v1\",\"title\":\"...\",\"goal\":\"...\",\"steps\":[{\"id\":\"task-1\",\"title\":\"...\",\"files\":[{\"path\":\"src/example.js\",\"change\":\"...\"}],\"details\":\"...\",\"verify\":\"...\",\"dependsOn\":[]}],\"verification\":[\"...\"]}. Use at most 32 tasks, each with explicit repository-relative file or directory ownership (no globs, dot segments or .git), dependencies and concrete verification. A file may appear in several tasks: their claims serialize edits. Dependencies must be acyclic. Keep task descriptions concise. Read existing plans and adapt them when sufficient; do not create an unnecessary second design. This artifact is required even for a small task so workers have a common task list. Do not edit project files.",
+      "checks": [
+        "plan-schema"
+      ],
+      "route": {
+        "checks": {
+          "any_fail": "plan-format"
+        },
+        "default": "workers"
+      }
+    },
+    {
+      "id": "plan-format",
+      "role": "planner",
+      "label": "Repair task plan",
+      "prompt": "[agent-hub] Fix these plan problems:\n{{checks}}\n\nPublish a collaboration-plan.v1 artifact: {\"schema\":\"collaboration-plan.v1\",\"title\":\"...\",\"goal\":\"...\",\"steps\":[{\"id\":\"task-1\",\"title\":\"...\",\"files\":[{\"path\":\"src/example.js\",\"change\":\"...\"}],\"details\":\"...\",\"verify\":\"...\",\"dependsOn\":[]}],\"verification\":[\"...\"]}. Use at most 32 tasks, each with explicit repository-relative file or directory ownership (no globs, dot segments or .git), dependencies and concrete verification. A file may appear in several tasks: their claims serialize edits. Dependencies must be acyclic. Keep task descriptions concise. Read existing plans and adapt them when sufficient; do not create an unnecessary second design. This artifact is required even for a small task so workers have a common task list. Do not edit project files.",
+      "checks": [
+        "plan-schema"
+      ],
+      "route": {
+        "checks": {
+          "any_fail": "plan-format"
+        },
+        "default": "workers"
+      },
+      "maxVisits": 2,
+      "onExhausted": "failed"
+    },
+    {
+      "id": "workers",
+      "role": "planner",
+      "label": "Claim and implement tasks",
+      "parallel": true,
+      "next": "verify"
+    },
+    {
+      "id": "verify",
+      "role": "planner",
+      "label": "Integrate and verify",
+      "parallel": true,
+      "next": "done"
+    },
+    {
+      "id": "done",
+      "role": "planner",
+      "label": "Shared implementation complete",
+      "terminal": true
+    },
+    {
+      "id": "failed",
+      "role": "planner",
+      "label": "Needs attention",
+      "terminal": true,
+      "outcome": "failed"
+    }
+  ]
+}

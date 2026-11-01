@@ -219,7 +219,9 @@ const flows = new Map(fs.readdirSync(path.join(ROOT, 'flows')).filter((f) => f.e
   for (const [id, flow] of flows) {
     note('flows');
     if (!rows.has(id)) { bad('README.md', `flow ${id} is not in the table`); continue; }
-    const want = flow.comparison ? 'coordinator, 2–12 workers' : Object.keys(flow.roles).join(', ');
+    const want = flow.comparison ? 'coordinator, 2–12 workers'
+      : flow.collaboration ? `${Object.keys(flow.roles).join(', ')}, 2–12 workers`
+        : Object.keys(flow.roles).join(', ');
     if (rows.get(id) !== want) bad('README.md', `flow ${id} roles: doc says "${rows.get(id)}", code says "${want}"`);
     if (!running.includes(`\`${id}\``) && !new RegExp(`^### .*${id}`, 'm').test(running)) bad('docs/running-flows.md', `flow ${id} is not described`);
     const section = running.split(new RegExp(`^### ${id}$`, 'm'))[1]?.split(/^### /m)[0];

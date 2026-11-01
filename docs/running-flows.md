@@ -97,6 +97,30 @@ Each session's final message reaches the other as context at its next turn. If s
 
 See [Parallel alternatives](#parallel-alternatives).
 
+### cooperative-coordinator and cooperative-board (experimental)
+
+Both flows split an implementation across 2–12 workers in one shared folder or
+shared worktree. A planner creates or adapts a structured task list with file
+ownership, dependencies and verification. Boards and MCP bridge 0.12.0 are required.
+
+In `cooperative-coordinator`, a coordinator assigns tasks before the workers start
+and returns for final integration. It does not supervise workers during their turns.
+In `cooperative-board`, workers choose ready tasks from the private run board;
+worker 1 performs final integration after all worker turns finish.
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `task` | required | Shared implementation task |
+| `design` | empty | Existing plan or context for the planner |
+| `testCommand` | auto-detected | Required final shell check; verification fails if no command can be found |
+| `maxWorkerRounds` | `8` | Worker rounds, from 1 to 32; no progress stops the run early |
+
+Workers must claim a ready task before editing. Claims reject conflicting file
+ownership, unfinished dependencies and wrong assignments. These rules coordinate
+cooperating agents; they do not prevent filesystem writes. Final approval requires
+a structured review and passing tests. See [Cooperative experiments](api.md#cooperative-experiments)
+for failure handling, recovery and current limits.
+
 **How the test command is detected.** When `testCommand` is empty, the hub looks in the role's folder:
 
 | Found | Command |
@@ -109,7 +133,7 @@ See [Parallel alternatives](#parallel-alternatives).
 | `Gemfile` with `spec` or `test` | `bundle exec rspec` or `bundle exec rake test` |
 | `Makefile` with a `test:` target | `make test` |
 
-If nothing matches, the check is skipped.
+If nothing matches, the check is skipped, except in cooperative flows, whose final verification fails.
 
 ## Start a run
 
@@ -154,9 +178,16 @@ as **Requested reasoning effort** in the role's **Launch details**.
 
 **Desktop roles.** A role registers only if the app's hooks are installed and allowed. The hub cannot stop the app's thread, even when startup fails.
 
-The startup prompt names the requested working folder. If the app opens a scratch workspace instead, select that folder manually before starting the task.
+The startup prompt tells the role to set its working folder to the requested path
+in its first turn, before replying READY. If the app cannot switch from its scratch
+workspace, select the requested folder manually and use the workspace check below
+to continue the paused run.
 
-If the app opens a different folder, the run pauses. After Claude switches folders at the end of a turn, AgentHub picks up the new folder from its live session registry; another prompt is not required. **Retry workspace check** rereads that registry immediately and continues with the same sessions when the folders match. If they still differ, the pause shows the latest reported folders.
+If the app opens a different folder, the run pauses. After Claude switches folders
+at the end of a turn, AgentHub picks up the new folder from its live session registry;
+another prompt is not required. **Retry workspace check** rereads that registry
+immediately and continues with the same sessions when the folders match. If they
+still differ, the pause shows the latest reported folders.
 
 **How startup works**
 
@@ -250,7 +281,11 @@ If input is already queued when a role finishes its turn, its Stop hook delivers
 
 **Rules**
 
-- In `implement-review` and `plan-implement-review`, failed implementation tests return to the same implementer with the command, folder, exit status and output tail. **Fix tests** has a three-visit retry budget: reaching that limit with tests still failing ends the run as **Tests need help**. A pass on the last attempt still proceeds to review. Test repairs do not consume review rounds.
+- In `implement-review` and `plan-implement-review`, failed implementation tests return
+  to the same implementer with the command, folder, exit status and output tail.
+  **Fix tests** has a three-visit retry budget: reaching that limit with tests still
+  failing ends the run as **Tests need help**. A pass on the last attempt still
+  proceeds to review. Test repairs do not consume review rounds.
 - `parallel-implementation` already repairs each worker's failed tests independently (two repair visits), before its result is ready for comparison. `review-only` has no implementer: a failing check holds approval for the user to resolve, without asking its reviewer to edit.
 - Built-in changes apply to new runs. Existing runs keep their frozen flow definition; custom flows retain their own check routes.
 - A failure stays open until a later pass of the same check, in the same folder with the same command, or a waiver.

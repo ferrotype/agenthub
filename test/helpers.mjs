@@ -20,9 +20,14 @@ export async function startHub({ env = {}, home, noHomeEnv = false, port: fixedP
   const fakeHome = path.join(tmp, 'HOME');
   fs.mkdirSync(path.join(fakeHome, '.claude', 'sessions'), { recursive: true });
   fs.mkdirSync(path.join(fakeHome, '.codex'), { recursive: true });
+  // Synthetic session IDs must never reach the installed CLI. Tests exercising a
+  // runtime provide their own env.PATH, which overrides this default below.
+  const bin = path.join(tmp, 'test-bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'codex'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const childEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('AGENT_HUB_') && !k.startsWith('AGENTHUB_')));
   const child = spawn(process.execPath, [path.join(ROOT, 'server', 'core', 'hub.mjs'), `test${port}`], {
-    env: { ...childEnv, HOME: fakeHome, AGENTHUB_PORT: String(port), ...(noHomeEnv ? {} : { AGENTHUB_HOME: path.join(tmp, 'hub') }), AGENTHUB_MODEL: 'faux/none', ...env },
+    env: { ...childEnv, PATH: `${bin}${path.delimiter}${childEnv.PATH || ''}`, HOME: fakeHome, AGENTHUB_PORT: String(port), ...(noHomeEnv ? {} : { AGENTHUB_HOME: path.join(tmp, 'hub') }), AGENTHUB_MODEL: 'faux/none', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';

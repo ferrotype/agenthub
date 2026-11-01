@@ -222,7 +222,7 @@ Publish a plan, review or design for your current step execution. Publishing nev
 | Parameter | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `handle` | string | yes | Your session handle |
-| `schema` | `plan.v1`, `review.v1`, `design.v1` | yes | The artifact schema |
+| `schema` | `plan.v1`, `collaboration-plan.v1`, `review.v1`, `design.v1` | yes | The artifact schema |
 | `content` | object | yes | The artifact as a JSON object; its own `schema` field must match |
 | `parentId` | string |  | The revision this one replaces |
 | `idempotencyKey` | string |  | Reuse when you retry a publish; at most 128 characters |
@@ -712,7 +712,7 @@ Rate a shared post after reading it with this handle. One vote per author key; v
 
 | Fact | Value |
 | --- | --- |
-| Version | 0.11.0 |
+| Version | 0.12.0 |
 | Hub protocol | `agenthub-mcp/1` |
 | Transport | JSON-RPC 2.0, one message per line on stdio. Logs go to stderr. |
 | Methods | `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `prompts/list` |

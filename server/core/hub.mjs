@@ -23,7 +23,7 @@ import { deliveryText } from './delivery.mjs';
 import { readInstructionPage } from './instructions.mjs';
 import { FlowEngine, SCHEMAS } from '../flows/engine.mjs';
 import { Artifacts } from '../flows/artifacts.mjs';
-import { RoleIdentity, PROTOCOL as MCP_PROTOCOL, OPERATIONS as MCP_OPERATIONS, fail as apiFail } from './identity.mjs';
+import { RoleIdentity, PROTOCOL as MCP_PROTOCOL, fail as apiFail } from './identity.mjs';
 import { Agents } from './delegation.mjs';
 import { AgentBootstrap } from './agent-bootstrap.mjs';
 import { Board, BOARD_SENTENCE } from './board.mjs';
@@ -1386,7 +1386,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ...page, sessions, run: { id, status: row.status, deleted: !!row.deleted_at } });
     }
     // ---- MCP role identity (docs/api.md: MCP)
-    if (p === '/api/mcp/whoami' && req.method === 'GET') return send(res, 200, { auth, client: auth === 'client', hub: { version: VERSION }, protocol: MCP_PROTOCOL, operations: MCP_OPERATIONS, principal: !principal ? null : principal.agentId ? { agentId: principal.agentId, attemptId: principal.attemptId, role: principal.agent.role, sessionId: principal.sessionId } : { runId: principal.runId, role: principal.role, sessionId: principal.sessionId } });
+    if (p === '/api/mcp/whoami' && req.method === 'GET') return send(res, 200, { auth, client: auth === 'client', hub: { version: VERSION }, protocol: MCP_PROTOCOL, operations: hub.mcp.operations, principal: !principal ? null : principal.agentId ? { agentId: principal.agentId, attemptId: principal.attemptId, role: principal.agent.role, sessionId: principal.sessionId } : { runId: principal.runId, role: principal.role, sessionId: principal.sessionId } });
     if (p === '/api/mcp/connect' && req.method === 'POST') { const body = await json(req); const r = hub.mcp.connect({ token: body.token, requestId: body.requestId, capabilities: body.capabilities }); return send(res, 200, { ...r.receipt, replayed: r.replayed }); }
     if (p === '/api/mcp/agent-enroll' && req.method === 'POST') { const body = await json(req); const r = hub.bootstrap.enroll(body); return send(res, 200, { ...r.receipt, replayed: r.replayed }); }
     if (p === '/api/mcp/probe' && req.method === 'POST') {

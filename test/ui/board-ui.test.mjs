@@ -53,6 +53,11 @@ async function openPost(page, title) { await cards(page).getByRole('link', { nam
 
 test('board filters preserve contextual statuses, replacement history and private scopes; reads stay pull-only', options, async () => mockFixture(async (page, base) => {
   assert.ok((await titles(page)).includes('Path changed on main, feature still matches'));
+  await page.keyboard.press('Meta+k');
+  const palette = page.getByRole('dialog', { name: 'Jump to' }); await palette.waitFor();
+  assert.equal(await palette.locator('.pal-title').getByText('Boards', { exact: true }).count(), 1);
+  assert.match(await palette.locator('.pal-foot').innerText(), /1–8 views/);
+  await page.keyboard.press('Escape');
   assert.ok(!(await titles(page)).includes('Old retry rounding rule'));
   assert.ok(!(await titles(page)).includes('Unused advice expires'));
   assert.match(await cards(page).first().innerText(), /Unknown/);
@@ -322,6 +327,14 @@ test('disabled boards hide navigation and do not fetch board APIs even on a save
     await page.getByRole('link', { name: 'Overview', exact: true }).click();
     await page.keyboard.press('8');
     assert.match(page.url(), /#\/overview$/);
+    await page.keyboard.press('Meta+k');
+    const palette = page.getByRole('dialog', { name: 'Jump to' }); await palette.waitFor();
+    assert.equal(await palette.locator('.pal-title').getByText('Boards', { exact: true }).count(), 0);
+    assert.match(await palette.locator('.pal-foot').innerText(), /1–7 views/);
+    await palette.getByRole('combobox').fill('Boards');
+    await page.waitForFunction(() => !!document.querySelector('.palette .pal-tag, .palette .pal-empty'));
+    assert.equal(await palette.locator('.pal-title').getByText('Boards', { exact: true }).count(), 0, 'search cannot reveal the disabled view');
+    await page.keyboard.press('Escape');
     assert.deepEqual(requests, []); assert.deepEqual(errors, []);
   } finally { await context.close(); await H.stop(); fs.rmSync(home, { recursive: true, force: true }); }
 });

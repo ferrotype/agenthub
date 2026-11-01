@@ -11,7 +11,7 @@ import * as F from './lib/format.js';
 import { st, invalidate, setRenderer, setPath, savePref, saveTheme, dismissToast, runById } from './lib/store.js';
 import { token } from './lib/api.js';
 import { loadState, loadLog, loadLlm, loadSession, loadRun, loadRunArchive, ensureTaskSummary, connectLive, releaseLive, liveVisibilityChanged, clearUnread, isOpenConversation } from './lib/ops.js';
-import { VIEWS, parseRoute, navView } from './views/nav.js';
+import { visibleViews, parseRoute, navView } from './views/nav.js';
 import { lamp } from './views/components.js';
 import { renderOverview, overviewActions, attentionItems } from './views/overview.js';
 import { renderSessions, sessionsActions, persistSessionFilters } from './views/sessions.js';
@@ -106,7 +106,7 @@ function rail() {
       <a class="brand" href="#/overview" aria-label="agent hub overview" title="agent hub">${brandMark()}<span class="brand-name">agent hub</span></a>
       <button type="button" class="btn btn-ghost btn-icon btn-sm rail-toggle" data-act="rail-toggle" aria-expanded="${mini ? 'false' : 'true'}" aria-controls="rail-nav" aria-label="${mini ? 'Expand sidebar' : 'Collapse sidebar'}" title="${`${mini ? 'Expand' : 'Collapse'} sidebar ([)`}">${icon('sidebar', 16)}</button>
     </div>
-    <ul class="nav" id="rail-nav">${VIEWS.filter(v => v.id !== 'board' || st.hub.features?.boards !== false).map((v, i) => html`<li><a class="${cls('nav-item', cur === v.id && 'is-on')}" href="${v.href}"${cur === v.id ? raw(' aria-current="page"') : ''} title="${`${v.label} (${i + 1})`}" aria-label="${v.label}" aria-keyshortcuts="${String(i + 1)}">${icon(v.icon, 18)}<span class="nav-label">${v.label}</span>${navBadge(v.id)}<kbd class="nav-kbd">${i + 1}</kbd></a></li>`)}</ul>
+    <ul class="nav" id="rail-nav">${visibleViews(st.hub.features).map((v, i) => html`<li><a class="${cls('nav-item', cur === v.id && 'is-on')}" href="${v.href}"${cur === v.id ? raw(' aria-current="page"') : ''} title="${`${v.label} (${i + 1})`}" aria-label="${v.label}" aria-keyshortcuts="${String(i + 1)}">${icon(v.icon, 18)}<span class="nav-label">${v.label}</span>${navBadge(v.id)}<kbd class="nav-kbd">${i + 1}</kbd></a></li>`)}</ul>
     <div class="rail-foot">
       <button type="button" class="btn btn-primary rail-spawn" data-act="open-spawn" title="Spawn an agent" aria-label="Spawn agent">${icon('terminal')}<span>Spawn agent</span></button>
       <p class="rail-meta mono" title="${st.hub.home || ''}">${st.hub.version ? `hub ${st.hub.version}` : 'hub'}</p>
@@ -396,9 +396,10 @@ document.addEventListener('keydown', (e) => {
   }
   const typing = e.target.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
   if (typing || mod || e.altKey) return;
-  if (/^[1-9]$/.test(k) && VIEWS[Number(k) - 1] && (VIEWS[Number(k) - 1].id !== 'board' || st.hub.features?.boards !== false)) {
+  const view = /^[1-9]$/.test(k) ? visibleViews(st.hub.features)[Number(k) - 1] : null;
+  if (view) {
     e.preventDefault();
-    location.hash = VIEWS[Number(k) - 1].href;
+    location.hash = view.href;
     return;
   }
   if (k === '[') { e.preventDefault(); toggleRail(); return; }

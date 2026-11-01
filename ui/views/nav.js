@@ -10,6 +10,9 @@ export const VIEWS = [
   { id: 'board', label: 'Boards', icon: 'file', href: '#/board', desc: 'Shared learnings and private run or delegation boards' },
 ];
 
+/** One feature-filtered list for the rail, palette and numbered keyboard shortcuts. */
+export const visibleViews = (features = {}) => VIEWS.filter(v => v.id !== 'board' || features.boards !== false);
+
 export const ROUTES = new Set(VIEWS.map((v) => v.id));
 
 export function parseRoute(hash) {

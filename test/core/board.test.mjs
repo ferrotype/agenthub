@@ -388,6 +388,17 @@ test('boards switch removes discovery and access, preserves posts through restar
   const fixture = await hubWithCredential();
   const { home, hubHome, client, done } = fixture;
   let H = fixture.H, mcp;
+  const checkOperations = async (enabled, handle) => {
+    const expected = (await H.api('/api/mcp/status')).body.operations;
+    assert.equal(expected.filter(op => op.startsWith('board_')).length, enabled ? 6 : 0);
+    assert.ok(expected.includes('agent_spawn'));
+    for (const response of [await H.api('/api/mcp/whoami'), await client('/api/mcp/whoami'), await client('/api/mcp/whoami', null, 'GET', handle)]) {
+      assert.equal(response.status, 200);
+      assert.deepEqual(response.body.operations, expected, 'whoami agrees with status for owner, client and session handle');
+    }
+    const probe = await client('/api/mcp/probe', {}, 'POST', handle);
+    assert.equal(probe.status, 200); assert.deepEqual(probe.body.verified.operations, expected);
+  };
   const connectBridge = async () => {
     const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'mcp/agenthub-mcp.mjs'), '--home', hubHome], env: { ...process.env, AGENTHUB_URL: H.base }, stderr: 'pipe' });
     mcp = new Client({ name: 'boards-switch', version: '1' });
@@ -397,6 +408,7 @@ test('boards switch removes discovery and access, preserves posts through restar
     const cwd = makeRepo(path.join(home, 'repo'));
     const C = await enrollTicket(H, client, { sid: 'switch-coord', cwd });
     assert.match(C.context, /AgentHub also keeps boards/);
+    await checkOperations(true, C.handle);
     const p = await post(client, C.handle, { scope: 'shared' }); assert.equal(p.status, 200);
     const original = p.body.post;
     await connectBridge();
@@ -411,6 +423,7 @@ test('boards switch removes discovery and access, preserves posts through restar
     assert.doesNotMatch(mcp.getInstructions(), /agenthub_board_/);
     const D = await enrollTicket(H, client, { sid: 'switch-disabled', cwd });
     assert.doesNotMatch(D.context, /AgentHub also keeps boards/);
+    await checkOperations(false, D.handle);
     assert.doesNotMatch(D.receipt.instructions, /agenthub_board_/);
     assert.ok(!D.receipt.operations.some(op => op.startsWith('board_')));
     for (const [method, url, body] of [
@@ -438,6 +451,7 @@ test('boards switch removes discovery and access, preserves posts through restar
     H = await startHub({ home, port: H.port, env: ENV });
     assert.equal((await H.api('/healthz')).body.features.boards, true);
     assert.equal((await mcp.listTools()).tools.filter(t => t.name.startsWith('agenthub_board_')).length, 6);
+    await checkOperations(true, D.handle);
     const restored = await H.api(`/api/board/${original.id}`);
     assert.equal(restored.status, 200); assert.equal(restored.body.body, original.body);
     assert.equal(restored.body.createdAt, original.createdAt);

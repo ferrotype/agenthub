@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { startHub, makeRepo } from '../helpers.mjs';
 import { openFailures } from '../../server/flows/checks.mjs';
@@ -12,8 +13,14 @@ const command = "sleep 0.1; test -f pass.flag || { seq 1 70; echo 'Missing pass.
 const review = (verdict, items = []) => JSON.stringify({ schema: 'review.v1', subject: 'code', verdict, summary: 'Review complete', items, notes: null });
 
 async function setup(t, flowId, testCommand = command) {
-  const h = await startHub();
-  t.after(async () => { await h.stop(); fs.rmSync(h.tmp, { recursive: true, force: true }); });
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-test-repair-'));
+  const bin = path.join(home, 'bin'); fs.mkdirSync(bin);
+  // These session ids belong to the fixture, not to a real Codex process. Keep delivery in the
+  // outbox: the installed CLI's queue command can outlive the hub and write into HOME during removal.
+  fs.writeFileSync(path.join(bin, 'codex'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const h = await startHub({ home, env: { PATH: `${bin}${path.delimiter}${process.env.PATH || ''}` } });
+  fs.writeFileSync(path.join(home, 'inventory.json'), JSON.stringify({ task: 'flow-test-repair', root: home, ownedPids: [h.child.pid], sessions: ['codex:i', 'claude:r', 'claude:i', 'codex:r', 'codex:p'], liveHubUsed: false, cleanup: 'Stop fixture hub, then remove this exact root.' }));
+  t.after(async () => { await h.stop(); fs.rmSync(h.tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
   const cwd = makeRepo(path.join(h.tmp, 'workspace'));
   // Cover both directions: the live run uses a Codex implementer and Claude reviewer.
   const bindings = flowId === 'implement-review'

@@ -2,7 +2,7 @@ import { runUsage, usageCompact } from './usage.js';
 /**
  * Runs: the list (search, active / finished, each run's agents beneath it) and one run: a compact
  * header (status, step, actions, one line per role with its model and state, and only actionable
- * alerts), then tabs: Messages, Roles, Task, Parameters, History, Flow.
+ * alerts), then tabs: Flow, Messages, Task, Checks, History, Usage, Parameters, Roles.
  */
 import { html, raw, cls } from '../lib/html.js';
 import { icon } from '../lib/icons.js';
@@ -28,7 +28,7 @@ const PROVIDER = { 'claude-cli': 'Claude CLI', 'codex-cli': 'Codex CLI', 'codex-
 const ACTIVE = new Set(['starting', 'running', 'paused']);
 const FINISHED = new Set(['done', 'failed', 'stopped']);
 export const isActiveRun = (r) => ACTIVE.has(r?.status);
-const TABS = [['messages', 'Messages', 'conversations'], ['roles', 'Roles', 'user'], ['usage', 'Usage', 'activity'], ['task', 'Task', 'file'], ['checks', 'Checks', 'check'], ['params', 'Parameters', 'code'], ['history', 'History', 'clock'], ['flow', 'Flow', 'flows']];
+const TABS = [['flow', 'Flow', 'flows'], ['messages', 'Messages', 'conversations'], ['task', 'Task', 'file'], ['checks', 'Checks', 'check'], ['history', 'History', 'clock'], ['usage', 'Usage', 'activity'], ['params', 'Parameters', 'code'], ['roles', 'Roles', 'user']];
 const TAB_IDS = TABS.map(([v]) => v);
 const domId = (...parts) => parts.join('-').replace(/[^\w-]/g, '_');
 
@@ -560,6 +560,7 @@ function launchDetails(v) {
     if (L.pid) rows.push(['Process', html`<span class="mono">pid ${L.pid}</span>${L.exit ? html` <span class="dim">exited ${L.exit.code ?? L.exit.signal ?? ''}${L.killed ? ` (${L.killed.why})` : ''}</span>` : ''}`]);
     if (L.sandbox || L.permissionMode) rows.push(['Permissions', html`${L.sandbox ? html`sandbox <span class="mono">${L.sandbox}</span> ` : ''}${L.permissionMode ? html`mode <span class="mono">${L.permissionMode}</span>` : ''}`]);
     if (L.model) rows.push(['Requested model', html`<span class="mono">${L.model}</span>`]);
+    if (L.effort) rows.push(['Requested reasoning effort', html`<span class="mono">${L.effort}</span>`]);
     if (L.cwd) rows.push([folderDiffers(v) ? 'Requested folder' : 'Folder', html`<span class="mono path">${L.cwd}</span>`]);
     if (folderDiffers(v)) rows.push(['App reports', html`<span class="mono path">${s.cwd}</span>`]);
     if (L.logFile) rows.push(['Log', html`<span class="mono path">${L.logFile}</span>`]);

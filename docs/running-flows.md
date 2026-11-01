@@ -134,6 +134,12 @@ Each role is either started fresh or bound to a session you have.
 | `claude-desktop` | `claude://code/new?folder=…&q=…` on the run page; you press Send | The app's own settings and model; it asks you to confirm the folder |
 
 The model picker offers your configured default, models known on this machine, or any model id.
+Each fresh CLI role also has a **Reasoning effort** picker: `low`, `medium`, `high`,
+or `xhigh`, plus `max` for Claude. **Default — CLI setting** leaves the CLI's effort
+setting unchanged. Choices are kept separately for each role and provider while
+the wizard is open. The selected model must support the requested effort.
+Desktop and existing sessions keep their own settings. Explicit choices appear
+as **Requested reasoning effort** in the role's **Launch details**.
 
 **Claude permission modes**
 

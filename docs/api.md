@@ -324,7 +324,7 @@ The definition format is in [Flow authoring](flow-authoring.md).
 | `GET /api/flows` | `[Flow]`. Each has `builtin`. |
 | `GET /api/flows/:id` | `Flow`, or 404 |
 | `PUT /api/flows/:id` | Validates and saves to `<AGENTHUB_HOME>/flows/<id>.json`, and returns the flow. 400 lists the problems. |
-| `DELETE /api/flows/:id` | `{ ok }`. Built-in and unknown flows answer 500. |
+| `DELETE /api/flows/:id` | `{ ok }`. Built-in flows return 409 `builtin_flow`; unknown flows return 404 `unknown_flow`. |
 
 ## Runs
 
@@ -917,20 +917,55 @@ Stages: `brief`, `workers`, `compare`, `choice`, `done`. Each worker is a child 
 
 ## Cooperative experiments
 
-`cooperative-coordinator` and `cooperative-board` are selectable experimental flows with `collaboration: { mode: "coordinator" | "board" }`. Both split one implementation across 2–12 workers in **one shared working directory**. `POST /api/runs` takes the same `workers: [{ label?, instructions? }]` roster as comparisons, plus `artifacts: "mcp"`. Bind or launch `planner`, `worker1`, `worker2`, etc.; coordinator mode also needs `coordinator`. Every role needs a distinct session. Mixed Claude/Codex roles use the existing per-role launch settings.
+`cooperative-coordinator` and `cooperative-board` are selectable experimental flows with `collaboration: { mode: "coordinator" | "board" }`.
+Both split one implementation across 2–12 workers in **one shared working directory**. `POST /api/runs` takes the same `workers: [{ label?,
+instructions? }]` roster as comparisons, plus `artifacts: "mcp"`. Bind or launch `planner`, `worker1`, `worker2`, etc.; coordinator mode
+also needs `coordinator`. Every role needs a distinct session. Mixed Claude/Codex roles use the existing per-role launch settings.
 
-Use `workspace.mode: "shared-worktree"` with all fresh sessions, or bind/launch every role in the same existing folder. Separate worktrees, mixed fresh/bound sessions with a newly provisioned worktree, disabled boards and message-only handoffs are rejected before creating a run. All roles must keep that directory for the run. A copied MCP bridge must be reinstalled (`agenthub mcp install`) and client tool lists refreshed to expose `collaboration-plan.v1` (bridge 0.12.0).
+Use `workspace.mode: "shared-worktree"` with all fresh sessions, or bind/launch every role in the same existing folder. Separate worktrees,
+mixed fresh/bound sessions with a newly provisioned worktree, disabled boards and message-only handoffs are rejected before creating a run.
+All roles must keep that directory for the run. A copied MCP bridge must be reinstalled (`agenthub mcp install`) and client tool lists
+refreshed to expose `collaboration-plan.v1` (bridge 0.12.0).
 
-1. The planner reads the repository and reuses/adapts an existing plan when appropriate. It publishes `collaboration-plan.v1`, a `plan` artifact with 1–32 tasks. Each has explicit repository-relative files/directories, verification and acyclic dependencies. A small task still needs this shared task list.
-2. In coordinator mode, the coordinator publishes the full plan with `assignee: "workerN"` on every task. It assigns work before the worker phase and returns for final verification; it is **not** an active supervisor during worker turns in this first experiment. Board mode leaves selection to the workers.
-3. The hub publishes the plan and task posts idempotently to `run:<parentId>`, then starts concurrent child runs. Each child has its own enrollment and execution and can use its current handle on that parent board. Other child runs, including comparison children, do not gain this access. Parent artifacts and execution APIs remain isolated.
-4. Workers list/read the board and claim a ready task before editing. The claim transaction rejects a wrong assignment, unfinished dependencies or paths overlapping another held task. Paths use exact/prefix matching; these are cooperative ownership rules, **not filesystem access controls**. Workers edit only their claimed paths and avoid shared-index operations (stage, commit, reset, checkout, stash). Results referencing a held task finish it atomically. A child ending releases unfinished claims.
-5. When a round ends, the hub starts another only if tasks remain and at least one more task finished. `maxWorkerRounds` defaults to 8, accepts integers 1–32, and bounds this retry. No progress, a failed/stopped child, a dropped/missing task, or exhausting the limit leaves the parent failed with the unfinished task list. Task state survives restart; publication and child dispatch reuse durable ids.
-6. Once every planned task is done **and all worker turns have ended**, the coordinator (coordinator mode) or worker 1 (board mode) runs a separate final integration child. It can repair the shared checkout without other workers editing. Success needs both a `review.v1` approval and a passing final shell check. Failed checks route to at most two repair turns before failure. `testCommand` overrides auto-detection; if no command can be found, verification fails rather than silently skipping it.
+1. The planner reads the repository and reuses/adapts an existing plan when appropriate. It publishes `collaboration-plan.v1`, a `plan`
+   artifact with 1–32 tasks. Each has explicit repository-relative files/directories, verification and acyclic dependencies. A small task
+   still needs this shared task list.
+2. In coordinator mode, the coordinator publishes the full plan with `assignee: "workerN"` on every task. It assigns work before the worker
+   phase and returns for final verification; it is **not** an active supervisor during worker turns in this first experiment. Board mode
+   leaves selection to the workers.
+3. The hub publishes the plan and task posts idempotently to `run:<parentId>`, then starts concurrent child runs. Each child has its own
+   enrollment and execution and can use its current handle on that parent board. Other child runs, including comparison children, do not
+   gain this access. Parent artifacts and execution APIs remain isolated.
+4. Workers list/read the board and claim a ready task before editing. The claim transaction rejects a wrong assignment, unfinished
+   dependencies or paths overlapping another held task. Paths use exact/prefix matching; these are cooperative ownership rules, **not
+   filesystem access controls**. Workers edit only their claimed paths and avoid shared-index operations (stage, commit, reset, checkout,
+   stash). Results referencing a held task finish it atomically. A child ending releases unfinished claims.
+5. When a round ends, the hub starts another only if tasks remain and at least one more task finished. `maxWorkerRounds` defaults to 8,
+   accepts integers 1–32, and bounds this retry. No progress, a failed/stopped child, a dropped/missing task, or exhausting the limit leaves
+   the parent failed with the unfinished task list. Task state survives restart; publication and child dispatch reuse durable ids.
+6. Once every planned task is done **and all worker turns have ended**, the coordinator (coordinator mode) or worker 1 (board mode) runs a
+   separate final integration child. It can repair the shared checkout without other workers editing. Success needs both a `review.v1`
+   approval and a passing final shell check. Failed checks route to at most two repair turns before failure. `testCommand` overrides
+   auto-detection; if no command can be found, verification fails rather than silently skipping it.
 
-`run.collaboration` exposes mode, round, managed tasks (post ids, paths, dependencies, assignment, claim owner and state), workers and the final verification child id. The run view shows this status and links to child runs. Children retain `parentRunId`, `parentRole`, `collaborationRound` and `collaborationStage`. The engine observes managed tasks for run status updates; boards themselves remain pull-only and no post wakes an agent.
+`run.collaboration` exposes mode, round, managed tasks (post ids, paths, dependencies, assignment, claim owner and state), workers and the
+final verification child id. The run view shows this status and links to child runs. Children retain `parentRunId`, `parentRole`,
+`collaborationRound` and `collaborationStage`. The engine observes managed tasks for run status updates; boards themselves remain pull-only
+and no post wakes an agent.
 
-`advance` and `swap` on the parent return 409 `collaboration`. Stop cancels active children. An incomplete run preserves its shared edits for inspection; it does not roll back files or automatically commit/merge. There is no selective retry/reassignment UI yet: inspect the partial work and start a new run with updated context. Role sessions and native runtime subagents otherwise retain their existing behavior. These flows orchestrate hub child runs, not native runtime subagents.
+`advance` and `swap` on the parent return 409 `collaboration`. Stop cancels active children. An incomplete run preserves its shared edits
+for inspection; it does not roll back files or automatically commit/merge. There is no selective retry/reassignment UI yet: inspect the
+partial work and start a new run with updated context. Role sessions and native runtime subagents otherwise retain their existing behavior.
+These flows orchestrate hub child runs, not native runtime subagents.
+
+Managed task claim failures return HTTP 409:
+
+| Code | Meaning |
+| --- | --- |
+| `managed_tasks` | Only active cooperative worker children can claim planned tasks |
+| `task_assignment` | The task belongs to another worker role |
+| `task_dependencies` | One or more task dependencies are unfinished |
+| `path_claimed` | Another claimed task owns overlapping paths; `postId` identifies it |
 
 ## MCP
 

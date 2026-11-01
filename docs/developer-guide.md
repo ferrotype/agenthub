@@ -114,6 +114,7 @@ server/
     artifacts.mjs        immutable revisions
     checks.mjs           check state, shared with the UI's mock
     comparisons.mjs      parallel alternatives
+    collaborations.mjs   cooperative task plans, worker rounds and final integration
     evidence/
       snapshots.mjs      baselines and review snapshots
       blobs.mjs          content-addressed blob store
@@ -145,7 +146,7 @@ hooks/
 install.mjs              hook installer and uninstaller
 flows/
   *.json                 built-in flows
-  schemas/               plan.v1, review.v1, design.v1
+  schemas/               plan.v1, review.v1, design.v1, collaboration-plan.v1
   blueprints/            format guides injected into prompts; *.mcp.md for MCP runs
 ui/
   index.html, app.js     shell, routing, keyboard

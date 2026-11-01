@@ -111,12 +111,15 @@ A flow is a runbook: steps bound to roles, with checks after each step and routi
 | `relay` | a, b | Forward final messages as context, with no waiting |
 | `parallel-research` | coordinator, 2–12 workers | Compare independent research |
 | `parallel-implementation` | coordinator, 2–12 workers | Compare independent implementations |
-| `cooperative-coordinator` (experimental) | planner, coordinator, 2–12 workers | Divide a plan into assigned tasks in one shared worktree |
-| `cooperative-board` (experimental) | planner, 2–12 workers | Let workers claim ready tasks from the run board in one shared worktree |
+| `cooperative-coordinator` | planner, coordinator, 2–12 workers | Experimental: divide a plan into assigned tasks in one shared worktree |
+| `cooperative-board` | planner, 2–12 workers | Experimental: let workers claim ready tasks from the run board in one shared worktree |
 
 ![The implement-review flow: implement, review, then approve, fix or hand to a human](docs/assets/flow-implement-review.svg)
 
-The cooperative experiments require boards and MCP bridge 0.12.0 or later. Workers claim task/file ownership before editing; the coordinator (or worker 1 in board mode) integrates and verifies after worker turns finish. Claims coordinate cooperating agents; they do not sandbox filesystem writes. See [Cooperative experiments](docs/api.md#cooperative-experiments) for limits and failure behavior.
+The cooperative experiments require boards and MCP bridge 0.12.0 or later.
+Workers claim task/file ownership before editing; the coordinator (or worker 1 in board mode) integrates and verifies after worker turns finish.
+Claims coordinate cooperating agents; they do not sandbox filesystem writes.
+See [Cooperative experiments](docs/api.md#cooperative-experiments) for limits and failure behavior.
 
 **Who plays a role**
 

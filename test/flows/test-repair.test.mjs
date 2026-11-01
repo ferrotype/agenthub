@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { startHub, makeRepo } from '../helpers.mjs';
@@ -18,6 +19,8 @@ async function setup(t, flowId, testCommand = command) {
   fs.writeFileSync(path.join(home, 'inventory.json'), JSON.stringify({ task: 'flow-test-repair', root: home, ownedPids: [h.child.pid], sessions: ['codex:i', 'claude:r', 'claude:i', 'codex:r', 'codex:p'], liveHubUsed: false, cleanup: 'Stop fixture hub, then remove this exact root.' }));
   t.after(async () => { await h.stop(); fs.rmSync(h.tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
   const cwd = makeRepo(path.join(h.tmp, 'workspace'));
+  execFileSync('git', ['switch', '-c', 'feature/test-repair'], { cwd, stdio: 'pipe' });
+  const git = { cwd, branch: 'feature/test-repair', base: 'main', commit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim() };
   // Cover both directions: the live run uses a Codex implementer and Claude reviewer.
   const bindings = flowId === 'implement-review'
     ? { implementer: 'codex:i', reviewer: 'claude:r' }
@@ -26,7 +29,7 @@ async function setup(t, flowId, testCommand = command) {
     const [agent, raw] = sid.split(':');
     await h.hook(agent, raw, 'SessionStart', { cwd });
   }
-  const created = await h.api('/api/runs', { flowId, bindings, params: { task: flowId === 'implement-review' ? '' : 'Implement the agreed feature', testCommand, maxRounds: 3, humanReview: 'off' } });
+  const created = await h.api('/api/runs', { flowId, bindings, params: { branch: git.branch, base: git.base, task: flowId === 'implement-review' ? '' : 'Implement the agreed feature', testCommand, maxRounds: 3, humanReview: 'off' } });
   assert.equal(created.status, 200, JSON.stringify(created.body));
   const id = created.body.id;
   // Planning/schema routing is covered separately; start this fixture at the code stage.
@@ -38,9 +41,9 @@ async function setup(t, flowId, testCommand = command) {
     const previous = await run();
     const [agent, raw] = bindings[role].split(':');
     await h.hook(agent, raw, 'UserPromptSubmit', { cwd, prompt: `test turn ${++turnId}` });
-    const stopped = await h.hook(agent, raw, 'Stop', { cwd, last_assistant_message: text });
-    const recipient = next === 'review' ? bindings.reviewer : next === 'fix' ? bindings.implementer : null;
-    const terminal = ['finish', 'tests-failed'].includes(next);
+    const stopped = await h.hook(agent, raw, 'Stop', { cwd, last_assistant_message: text + (role === 'implementer' ? '\n```git-handoff\n' + JSON.stringify(git) + '\n```' : '') });
+    const recipient = next === 'review' ? bindings.reviewer : next === 'implement' ? bindings.implementer : null;
+    const terminal = ['finish', 'exhausted'].includes(next);
     const settled = r => r?.step === next && (terminal ? r.status === 'done' :
       r.execution?.id !== previous.execution?.id && r.history.some(e => e.event === 'delivered' && e.execution === r.execution.id));
     const state = await h.until(s => settled(s.runs.find(r => r.id === id)) && (!recipient || s.sessions.some(x => x.id === recipient && x.pendingCount > 0)), 10000);
@@ -57,7 +60,7 @@ async function setup(t, flowId, testCommand = command) {
 for (const flowId of ['implement-review', 'plan-implement-review']) {
   test(`${flowId}: failed tests go to the implementer before review, including review fixes`, async t => {
     const f = await setup(t, flowId);
-    const first = await f.turn('implementer', 'Feature implemented', 'fix-tests');
+    const first = await f.turn('implementer', 'Feature implemented', 'implement');
     const implementer = await f.session('implementer');
     const feedback = first.stopped.body.reason || implementer.outbox.find(m => m.text.includes('The automated tests failed.'))?.text;
     assert.ok(feedback, 'the repair reaches the same implementer, either through Stop or its mailbox after the checks finish');
@@ -76,11 +79,11 @@ for (const flowId of ['implement-review', 'plan-implement-review']) {
     assert.ok((await f.session('reviewer')).outbox.some(m => m.text.includes('Complete feature summary, tests now pass')));
 
     const finding = { id: 'r1', severity: 'major', kind: 'bug', file: 'README.md', lines: [1], step: null, title: 'Preserve the empty-input guard', detail: 'Empty input must not crash.', suggestion: 'Keep the guard and cover it with a test.' };
-    await f.turn('reviewer', review('changes_requested', [finding]), 'fix');
+    await f.turn('reviewer', review('changes_requested', [finding]), 'implement');
     const delivered = await f.session('implementer');
     assert.ok(delivered.outbox.some(m => m.text.includes(finding.title)), 'the review findings reach the same implementer');
     f.fail();
-    ({ run } = await f.turn('implementer', 'Added guard, but tests need repair', 'fix-tests'));
+    ({ run } = await f.turn('implementer', 'Added guard, but tests need repair', 'implement'));
     assert.equal(run.visits.review, 1, 'failed review fixes do not start another review');
     assert.equal(run.artifacts.reviews.at(-1).value.items[0].title, finding.title, 'the review remains available during test repair');
     f.pass();
@@ -95,12 +98,12 @@ for (const flowId of ['implement-review', 'plan-implement-review']) {
   for (const passLast of [true, false]) {
     test(`${flowId}: ${passLast ? 'a pass on the last test-repair visit proceeds' : 'repeated failures stop without asking for review'}`, async t => {
       const f = await setup(t, flowId);
-      await f.turn('implementer', 'First implementation', 'fix-tests');
-      await f.turn('implementer', 'First repair still fails', 'fix-tests');
-      await f.turn('implementer', 'Second repair still fails', 'fix-tests');
+      await f.turn('implementer', 'First implementation', 'implement');
+      await f.turn('implementer', 'First repair still fails', 'implement');
+      await f.turn('implementer', 'Second repair still fails', 'implement');
       if (passLast) f.pass();
-      const { run } = await f.turn('implementer', 'Third repair completed', passLast ? 'review' : 'tests-failed');
-      assert.equal(run.visits['fix-tests'], 3);
+      const { run } = await f.turn('implementer', 'Third repair completed', passLast ? 'review' : 'exhausted');
+      assert.equal(run.retries.implement.tests, passLast ? 0 : 3);
       if (passLast) {
         assert.equal(run.visits.review, 1);
         assert.equal(openFailures(run.checkState).length, 0);
@@ -117,8 +120,8 @@ for (const flowId of ['implement-review', 'plan-implement-review']) {
   test(`${flowId}: no configured or detected test command still allows review`, async t => {
     const f = await setup(t, flowId, '');
     const { run } = await f.turn('implementer', 'Ready for review without a test command', 'review');
-    assert.equal(run.lastChecks[0].skipped, true);
-    assert.equal(run.visits['fix-tests'], undefined);
+    assert.equal(run.lastChecks.find(c => c.id === 'tests').skipped, true);
+    assert.equal(run.visits.implement, 1);
   });
 }
 
@@ -135,8 +138,10 @@ test('failed shell feedback retains command, cwd and exit status when output is 
 test('review-only keeps a failed test at a check gate without asking its reviewer to edit', async t => {
   const h = await startHub();
   t.after(async () => { await h.stop(); fs.rmSync(h.tmp, { recursive: true, force: true }); });
-  await h.hook('claude', 'r', 'SessionStart');
-  const created = await h.api('/api/runs', { flowId: 'review-only', bindings: { reviewer: 'claude:r' }, params: { base: 'HEAD', testCommand: 'exit 1' } });
+  const cwd = makeRepo(path.join(h.tmp, 'review-only'));
+  execFileSync('git', ['switch', '-c', 'feature/review'], { cwd, stdio: 'pipe' });
+  await h.hook('claude', 'r', 'SessionStart', { cwd });
+  const created = await h.api('/api/runs', { flowId: 'review-only', bindings: { reviewer: 'claude:r' }, params: { cwd, base: 'main', branch: 'feature/review', testCommand: 'exit 1' } });
   assert.equal(created.status, 200);
   await h.hook('claude', 'r', 'UserPromptSubmit', { prompt: 'Review now' });
   await h.hook('claude', 'r', 'Stop', { last_assistant_message: 'APPROVED' });

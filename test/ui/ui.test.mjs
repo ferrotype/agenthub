@@ -1,3 +1,4 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // Browser tests for the UI, driven with playwright-core against the mock API and a real empty hub.
 // Skipped (not failed) when playwright-core or its cached Chromium is unavailable.
 import { test, before, after } from 'node:test';
@@ -7,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { freePort, sleep, startHub } from '../helpers.mjs';
+import { freePort, sleep, } from '../helpers.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 let chromium = null;
@@ -342,7 +343,7 @@ test('field routes show up in the flow diagram and the route text on a real hub'
       assert.match(text, /verdict = blocked/, 'the blocked edge is labelled');
       const routes = await page.locator('.routes-text').textContent();
       assert.match(routes, /Review design[\s\S]*→ Approved[\s\S]*verdict = approve/, 'route text lists design-review → approved');
-      assert.match(routes, /→ Not agreed[\s\S]*verdict = blocked/, 'route text lists design-review → stuck');
+      assert.match(routes, /→ Design blocked[\s\S]*verdict = blocked/, 'route text lists design-review → stuck');
     });
   } finally { await H.stop(); }
 });

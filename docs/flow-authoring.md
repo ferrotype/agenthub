@@ -2,7 +2,7 @@
 
 How to write your own flow. To run one, see [Running flows](running-flows.md).
 
-[Quick example](#quick-example) · [Where flows live](#where-flows-live) · [Flow fields](#flow-fields) · [Steps](#steps) · [Routing](#routing) · [Checks](#checks) · [Templates](#templates) · [Artifacts](#artifacts) · [Gates and evidence](#gates-and-evidence) · [Comparison flows](#comparison-flows)
+[Quick example](#quick-example) · [Where flows live](#where-flows-live) · [Flow fields](#flow-fields) · [Steps](#steps) · [Routing](#routing) · [Checks](#checks) · [Templates](#templates) · [Artifacts](#artifacts) · [Git handoffs and human stages](#git-handoffs-retries-and-human-stages) · [Comparison flows](#comparison-flows)
 
 ## Quick example
 
@@ -114,8 +114,10 @@ A number parameter must be a non-negative number.
 | `listen` | Roles whose turn ends answer this step; default is the step's own role |
 | `passive` | Queue the prompt instead of waking the session. A held Stop hook still delivers it. |
 | `skipPromptIfEmpty` | Send no prompt when this template path is empty |
-| `gate` | See [Gates and evidence](#gates-and-evidence) |
-| `evidence` | See [Gates and evidence](#gates-and-evidence) |
+| `gate` | See [Git handoffs and human stages](#git-handoffs-retries-and-human-stages) |
+| `git` | `commit`, `review` or `prepare`: use the Git handoff |
+| `retry` | Same-step feedback prompts and separate retry limits |
+| `human` | A visible human stage with no agent role |
 | `parallel`, `userChoice` | Comparison flows only |
 
 Every step needs a `next`, a route target or `terminal`. A terminal step with a `prompt` delivers it as a final message.
@@ -176,7 +178,7 @@ Every check also takes a `label`. `command`, `cwd` and `prompt` are templates. W
 | `step.{id,label}` | This step |
 | `flow.{id,name}` | This flow |
 | `execution.id` | The open step execution |
-| `snapshot.{id,state,summary}` | The review snapshot of a step with `evidence` |
+| `git.{cwd,branch,base,commit,baseCommit}` | The selected or validated Git handoff |
 | `artifacts.{plan,design,review}` | Latest artifacts, rendered. In an MCP run, compact references. |
 | `artifacts.{planId,designId,reviewId}` | Their revision ids |
 | `artifact`, `artifactId` | This turn's artifact and its id |
@@ -201,46 +203,64 @@ A `schema` check takes the final fenced `json` block of the message. An untagged
 - Review verdicts are `approve`, `changes_requested` and `blocked`. Route on them with `route.field`.
 - A flow naming an unknown schema fails validation.
 
-**A format-repair loop.** The built-in flows send a malformed block back to the same role:
+**Format repairs** repeat the same logical step through `retry.format`, described
+below. Older saved flows can still use separate repair steps and `budgetOf`;
+new built-in flows no longer expose those extra nodes.
+
+## Git handoffs, retries and human stages
+
+Opt code flows in explicitly:
+
+```json
+{ "git": { "mode": "implementation", "role": "implementer" } }
+```
+
+Use `mode: "review"` for existing branch review. A step's `git` is `commit` (validate
+its completion before tests), `review` (pass recorded branch/base/commit), or
+`prepare` (create the shared cooperative branch before workers). Research, plan
+and design flows need no Git capability. Declare text parameters `branch` and
+`base` when you want users to select them. `params.branch` names a feature branch
+(new or existing); empty generates a new name. `params.base` selects its target.
+For a PR, select its head branch and target branch as these values. Workspace
+provisioning supplies the branch when a new worktree was requested.
+
+Add same-step repair prompts without graph nodes:
 
 ```json
 {
-  "id": "review-format",
-  "role": "reviewer",
-  "label": "Fix review format",
-  "prompt": "Your review block has problems:\n\n{{checks}}\n\nResend it.",
-  "checks": ["review-schema"],
-  "route": {
-    "field": { "path": "verdict", "map": { "approve": "finish", "changes_requested": "fix" } },
-    "checks": { "any_fail": "review-format" },
-    "default": "fix"
+  "retry": {
+    "tests": { "max": 3, "prompt": "Fix the failed tests: {{checks}}" },
+    "format": { "max": 3, "prompt": "Correct the output: {{checks}}" },
+    "handoff": { "max": 3, "prompt": "Correct the Git handoff: {{checks}}" },
+    "findings": { "prompt": "Address the review: {{artifacts.review}}" }
   },
-  "maxVisits": 3,
-  "onExhausted": "exhausted",
-  "progress": ["fix"],
-  "budgetOf": "review"
+  "onExhausted": "blocked"
 }
 ```
 
-## Gates and evidence
+The max is repeats after the original attempt. Tests, schema and handoff failures
+have separate counters; successful checks reset that counter. Test/format/handoff
+repeats do not spend substantive review rounds. `findings` uses the ordinary route
+and review-round budget. The execution keeps its reason, feedback and parent.
+A lenient schema check can set `fallbackPattern` to require a clear plain verdict
+when JSON is absent; malformed JSON always fails.
 
-**`gate`** pauses after a valid structured review.
+`gate` pauses after a valid structured review. `true` always pauses;
+`{ "param": "humanReview", "values": ["findings", "all"], "step": "your-review" }`
+selects the modes and an explicit `{ "id": "your-review", "human": true }` graph
+stage. The human stage has no agent role. A findings mode bypasses clean approvals;
+blocked results and exhausted retries do not become ordinary human review pauses.
+Existing keep/drop/edit/pass/approve/return actions and history remain.
 
-| Form | When it pauses |
-| --- | --- |
-| `true` | Always |
-| `{ "param": "humanReview" }` | When the parameter is `true`, `on`, `all`, `yes` or `findings` |
-| `{ "param": "humanReview", "values": ["findings", "all"] }` | When the parameter is one of the values |
+Source `evidence` capture is retired. To audit saved flows without changing them:
 
-A value ending in `findings` pauses only for a non-approval or a non-empty item list. A plain-text answer has no review gate.
-
-**`evidence`** snapshots a role's workspace when the step is entered, before its role is prompted. It is compared with the workspace when the review completes.
-
-```json
-{ "evidence": { "role": "implementer", "exclude": ["**/*.generated"] } }
+```sh
+node cli/preview-git-flow-upgrade.mjs /path/to/saved/flows
 ```
 
-Name the snapshot in the prompt with `{{snapshot.id}}` and `{{snapshot.summary}}`.
+This prints opt-in proposals for familiar old code-review patterns. Compare custom
+prompts/checks/routes before saving through the normal flow editor/API. Active
+runs retain their saved definitions; no user flow is rewritten automatically.
 
 ## Comparison flows
 

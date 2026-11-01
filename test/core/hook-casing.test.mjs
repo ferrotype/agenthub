@@ -1,3 +1,4 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // Hook event names are matched case-insensitively (some senders spell them `sessionEnd`); the hub keeps
 // the spelling it was sent, answers with canonical hookEventName values, and repairs sessions that an
 // older hub left idle after a camelCase SessionEnd.
@@ -8,7 +9,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { startHub, sleep } from '../helpers.mjs';
+import { sleep } from '../helpers.mjs';
 
 const session = async (H, id) => (await H.api(`/api/sessions/${id}`)).body;
 const waitFor = async (pred, ms = 5000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await pred()) return true; await sleep(50); } return !!(await pred()); };

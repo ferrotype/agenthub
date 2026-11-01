@@ -40,6 +40,7 @@ export function flowEdges(flow, run = null) {
     e.kinds.add(kind);
   };
   steps.forEach((s, i) => {
+    if (s.gate?.step) add(i, s.gate.step, 'your review (optional)', 'human');
     if (typeof s.next === 'string') add(i, s.next, '', 'next');
     for (const [k, v] of Object.entries(F.obj(s.route))) {
       if (k === 'default') { if (typeof v === 'string') add(i, v, 'otherwise', 'default'); continue; }
@@ -211,10 +212,10 @@ export function flowDiagram(flow, { run = null, key = 'flow' } = {}) {
     const isCur = !!run && run.step === s.id;
     const visits = Number(run?.visits?.[s.id] || 0);
     const bound = run?.bindings?.[s.role] ? sessionById(run.bindings[s.role]) : null;
-    const roleText = bound ? F.sessionTitle(bound) : roleLabel(flow, s.role);
+    const roleText = s.human ? 'You' : run?.checkActivity?.step === s.id ? 'Hub tests' : bound ? F.sessionTitle(bound) : roleLabel(flow, s.role);
     const checks = F.arr(s.checks);
     const failed = s.terminal && s.outcome === 'failed';
-    const foot = checks.length ? `checks: ${checks.join(', ')}` : s.terminal ? (failed ? 'end · fails the run' : 'end of the run') : '';
+    const foot = run?.checkActivity?.step === s.id ? 'Testing' : s.human ? 'optional review pause' : checks.length ? `checks: ${checks.join(', ')}` : s.terminal ? (failed ? 'end · fails the run' : 'end of the run') : '';
     const live = isCur && run?.status === 'running';
     return html`<g class="${cls('dg-step', isCur && 'is-cur', live && 'is-live', visits > 0 && 'is-visited', s.terminal && 'is-term', failed && 'is-fail', bound && `ag-${F.agentKey(bound.agent)}`)}" transform="${`translate(${x0} ${yTop})`}">
       <title>${s.label || s.id} (step "${s.id}", role ${roleLabel(flow, s.role)}${bound ? `: ${F.sessionTitle(bound)}` : ''})${s.terminal ? ', ends the run' : ''}${visits ? `, ${F.plural(visits, 'visit')}` : ''}</title>

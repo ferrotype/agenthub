@@ -16,7 +16,7 @@
     "base": {
       "type": "text",
       "label": "Base ref to diff against",
-      "default": "origin/main"
+      "default": ""
     },
     "focus": {
       "type": "text",
@@ -26,6 +26,11 @@
     "testCommand": {
       "type": "text",
       "label": "Shell check before the review (auto-detected from the repo when empty)",
+      "default": ""
+    },
+    "branch": {
+      "type": "text",
+      "label": "Branch to review (current branch when empty)",
       "default": ""
     }
   },
@@ -45,7 +50,7 @@
       "id": "review",
       "role": "reviewer",
       "label": "Review",
-      "prompt": "[agent-hub] Review the changes in {{params.cwd|roles.reviewer.cwd}} against {{params.base}} (`git diff {{params.base}}...HEAD`, `git log {{params.base}}..HEAD`). Focus: {{params.focus}}. Do not modify files. End your turn with the review; first line exactly APPROVED or CHANGES REQUESTED, then numbered findings with file:line and how to fix.",
+      "prompt": "[agent-hub] Review the existing Git branch supplied below. Focus: {{params.focus}}. Do not implement changes or create a branch. Inspect the committed changes against the base and any local changes you consider relevant. End your review with APPROVED or CHANGES REQUESTED and concrete file:line findings.",
       "checks": [
         "tests"
       ],
@@ -57,7 +62,8 @@
           }
         ],
         "default": "changes"
-      }
+      },
+      "git": "review"
     },
     {
       "id": "approved",
@@ -73,5 +79,9 @@
       "terminal": true,
       "outcome": "changes-requested"
     }
-  ]
+  ],
+  "git": {
+    "mode": "review",
+    "role": "reviewer"
+  }
 }

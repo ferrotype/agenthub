@@ -377,7 +377,7 @@ export async function workingDiff(cwd, { file = null } = {}) {
     statTruncated: stat.truncated, filesTruncated, untrackedTruncated: others.truncated };
 }
 
-// ---------------------------------------------------------------- review evidence plumbing (server/flows/evidence/snapshots.mjs)
+// ---------------------------------------------------------------- bounded Git inspection
 /**
  * A Git command's output as bytes, bounded at `limit` (`truncated` past it; the command is stopped then). Rejects
  * on a timeout or an exit code outside `okCodes`, with Git's stderr. Missing promisor objects must fail
@@ -447,9 +447,6 @@ export function normalizeRemote(url) {
   return parts.join('/');
 }
 
-/** The empty tree's id in this repository's object format (every repository can resolve it). */
-export async function emptyTreeOf(cwd) { return (await gitText(['hash-object', '-t', 'tree', '/dev/null'], cwd, { timeoutMs: 10_000 })).trim(); }
-
 /**
  * What repository a folder is in: { root: the checkout's top level, prefix: the folder inside it ("pkg/" or ""),
  * main: the main worktree's root (worktrees share it), objectFormat }; null outside a Git working tree.
@@ -487,59 +484,10 @@ export async function changesSince(cwd, ref, { head = null, limit = 4 << 20 } = 
   return { entries: parseNameStatusZ(r.bytes), truncated: r.truncated };
 }
 
-/** `git status --porcelain=v1 -z` entries with paths made relative to `prefix` (the workspace inside the checkout). */
-export function parseStatusZ(buf, prefix = '') {
-  const fields = buf.toString('utf8').split('\0');
-  if (fields.at(-1) === '') fields.pop();
-  const rel = (p) => (prefix && p.startsWith(prefix) ? p.slice(prefix.length) : p);
-  const out = [];
-  for (let i = 0; i < fields.length;) {
-    const f = fields[i];
-    if (f.length < 4) { i += 1; continue; }
-    const xy = f.slice(0, 2); const p = f.slice(3);
-    const rename = xy[0] === 'R' || xy[0] === 'C' || xy[1] === 'R' || xy[1] === 'C';
-    if (rename) { if (i + 1 >= fields.length) break; out.push({ xy, path: rel(p), oldPath: rel(fields[i + 1]), outside: !!prefix && !(p.startsWith(prefix) && fields[i + 1].startsWith(prefix)) }); i += 2; }
-    else { out.push({ xy, path: rel(p), oldPath: null, outside: !!prefix && !p.startsWith(prefix) }); i += 1; }
-  }
-  return out;
-}
-
-/** The working tree's status scoped to the workspace: staged / unstaged / untracked entries (every untracked file listed, ignored files not). */
-export async function workspaceStatus(cwd, prefix = '', { limit = 4 << 20 } = {}) {
-  const r = await gitBytes(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--', '.'], cwd, { limit });
-  return { entries: parseStatusZ(r.bytes, prefix), truncated: r.truncated };
-}
-
-/** The tree entries of `ref` at repository-relative `paths`: Map(path → { mode, type, object }); paths absent from the tree are not in the map. */
-export async function treeEntries(cwd, ref, paths) {
-  const map = new Map();
-  for (let i = 0; i < paths.length; i += 200) {
-    const chunk = paths.slice(i, i + 200);
-    const r = await gitBytes(['ls-tree', '-z', '--full-tree', ref, '--', ...chunk], cwd, { limit: 16 << 20 });
-    for (const line of r.bytes.toString('utf8').split('\0')) {
-      const m = line.match(/^(\d{6}) (\w+) ([0-9a-f]+)\t([\s\S]*)$/);
-      if (m) map.set(m[4], { mode: m[1], type: m[2], object: m[3] });
-    }
-  }
-  return map;
-}
-
 /** The content of `repoPath` at `ref` (bounded); null when the path is not in that tree. */
 export async function blobAt(cwd, ref, repoPath, { limit = 8 << 20 } = {}) {
   try { const r = await gitBytes(['cat-file', 'blob', `${ref}:${repoPath}`], cwd, { limit }); return { bytes: r.bytes, truncated: r.truncated }; }
   catch (err) { if (err.exit === 128 && /does not exist in|not a valid object name|Not a valid object|invalid object/i.test(err.message)) return null; throw err; }
-}
-
-/** The patch of one file (or the two paths of a rename) between `ref` and the working tree, scoped to the workspace. */
-export async function filePatch(cwd, ref, paths, { limit = 4 << 20 } = {}) {
-  const r = await gitBytes(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '-M', '--relative', ref, '--', ...paths.map((p) => `:(literal)${p}`)], cwd, { limit });
-  return { text: r.bytes.toString('utf8'), truncated: r.truncated };
-}
-
-/** The patch that adds an untracked file (git diff --no-index against /dev/null; exit 1 means "differences", as expected). */
-export async function untrackedPatch(cwd, relPath, { limit = 4 << 20 } = {}) {
-  const r = await gitBytes(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--no-index', '--', '/dev/null', relPath], cwd, { limit, okCodes: [0, 1] });
-  return { text: r.bytes.toString('utf8'), truncated: r.truncated };
 }
 
 /** True only when both commits resolve and baseline is an ancestor of the captured head. */

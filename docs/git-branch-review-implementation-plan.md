@@ -1,7 +1,24 @@
 # Implementation plan: Git branch reviews and simpler flow steps
 
-Status: proposed; this PR contains the plan only. Runtime implementation follows
-review of this document.
+Status: implemented on `codex/git-branch-review-plan`; PR #34 remains a draft
+pending the small real-session dogfood. The live hub has not been deployed.
+
+Validation completed on 2026-11-01:
+
+- Full automated suite: 651 passed, zero failures or skips.
+- Follow-up browser/execution checks after viewer cleanup: 53 passed; Git reader
+  and review browser checks after restoring diff line counts: 16 passed.
+- Maintained documentation checker and Git whitespace check passed.
+- Isolated browser verification showed active tests in the header, run list and
+  Checks tab, and a separate human findings stage with Git source/diffs.
+- Disposable fixtures exercised both handoff transports, generated parallel and
+  cooperative flows, shared checkout/optional worktree targeting, retries,
+  stop/restart recovery, legacy-gate retirement and source-only cleanup.
+
+The real-session dogfood is still pending the owner's choice of sessions/models;
+no real workers or live runs were started for this implementation. PR continuation
+uses its head and target names in the Branch and Base fields; there is no automatic
+GitHub PR lookup.
 
 Baseline: `main` after PR #33 (`13bdc88`).
 
@@ -115,7 +132,7 @@ copies will no longer be browsable in the app; this is the explicit tradeoff.
 Include scoped cleanup for the old `workspace_snapshots`/`blob_refs` data and
 `artifacts/blobs` files. Preserve unrelated flow definitions, messages and artifact
 revisions. Cleanup must identify exactly what is purged and is separate from
-removing the feature; this plan PR deletes no stored data. Do not add another
+removing the feature; implementation does not automatically delete stored data. Do not add another
 automatic change-detection gate in place of snapshots. The reviewer decides how
 to respond to dirty files, moved branches or unavailable commits.
 
@@ -280,5 +297,6 @@ implicit migration. Old snapshot fields must not keep the removed subsystem aliv
 
 Development fixtures use a task-specific temporary directory and `AGENTHUB_HOME`,
 an inventory of owned runs/processes, and scoped cleanup. Record retained history
-and soft deletion accurately. This plan PR starts no hub, launches no agents,
-changes no live database, and contains no runtime implementation.
+and soft deletion accurately. Automated validation used disposable hubs with fake
+sessions. It changed no live database. Source-copy cleanup remains an explicit,
+previewable owner action.

@@ -1,3 +1,4 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -5,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { startHub, sleep } from '../helpers.mjs';
+import { sleep } from '../helpers.mjs';
 
 test('long Unicode deliveries survive mailbox, held Stop, queued batches and archive write failure', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "delivery-' quoted-"));

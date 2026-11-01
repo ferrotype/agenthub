@@ -1289,9 +1289,6 @@ a.rkid-name:hover .rkid-sess { text-decoration: underline; }
 .gate-drop{margin-left:auto;display:flex;gap:.3rem;align-items:center}
 .gate-tools{display:flex;gap:.8rem;align-items:center;margin:.3rem 0 .6rem}
 .gate-actions{margin-top:.6rem}
-.gate-evidence{border-left-color:#c0392b}
-.evidence-changes{list-style:none;padding:0;margin:.3rem 0 .6rem;display:grid;gap:.15rem}
-.evidence-changes li{display:flex;gap:.5rem;align-items:baseline;flex-wrap:wrap}
 
 /* run archive: summaries carry the agent's colour; originals the same colour, much softer; no labels */
 .hubsum { padding: 6px 10px; }
@@ -1531,3 +1528,9 @@ a.rkid-name:hover .rkid-sess { text-decoration: underline; }
 .board-actions { margin-top: 12px; }
 @media (max-width: 1000px) { .board-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .board-columns { grid-template-columns: 1fr; } }
 @media (max-width: 600px) { .board-filter-grid { grid-template-columns: 1fr; } .board-heading > .btn { width: 100%; justify-content: center; } .board-filter-foot .btn { margin-left: 0; } }
+
+.run-git,.chk-active{border:1px solid var(--line);border-radius:8px;padding:.5rem .7rem;margin:.5rem 0 1rem;overflow-wrap:anywhere}
+.run-git summary,.chk-active summary{cursor:pointer;display:flex;align-items:center;gap:.35rem;flex-wrap:wrap}
+.run-git dl,.chk-active dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.4rem .8rem;margin:.7rem 0 0}
+.run-git dd,.chk-active dd{margin:0;overflow-wrap:anywhere}
+.run-testing{display:inline-flex;align-items:center;gap:.3rem;flex-wrap:wrap}

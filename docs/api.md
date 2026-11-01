@@ -2,7 +2,7 @@
 
 Reference for the hub's HTTP API, at `http://127.0.0.1:4777`. Responses are JSON unless noted.
 
-[Conventions](#conventions) · [Endpoint index](#endpoint-index) · [Live updates](#live-updates) · [State](#state) · [Sessions](#sessions) · [Flows](#flows) · [Runs](#runs) · [Gates](#gates) · [Check state](#check-state) · [Step execution](#step-execution) · [Artifact revision](#artifact-revision) · [Review evidence](#review-evidence) · [Review source](#review-source-and-working-tree-diff) · [Review workspace](#review-workspace) · [Parallel alternatives](#parallel-alternatives) · [Cooperative experiments](#cooperative-experiments) · [MCP](#mcp) · [Agents](#agents) · [Boards](#boards) · [Repos and worktrees](#repos-and-worktrees) · [LLM, digest and alerts](#llm-digest-and-alerts) · [Hooks](#hooks) · [Usage accounting](#usage-accounting) · [Run archive](#run-archive) · [Objects](#objects)
+[Conventions](#conventions) · [Endpoint index](#endpoint-index) · [Live updates](#live-updates) · [State](#state) · [Sessions](#sessions) · [Flows](#flows) · [Runs](#runs) · [Gates](#gates) · [Check state](#check-state) · [Step execution](#step-execution) · [Artifact revision](#artifact-revision) · [Git review handoffs](#git-review-handoffs) · [Review source](#review-source-and-working-tree-diff) · [Review workspace](#review-workspace) · [Parallel alternatives](#parallel-alternatives) · [Cooperative experiments](#cooperative-experiments) · [MCP](#mcp) · [Agents](#agents) · [Boards](#boards) · [Repos and worktrees](#repos-and-worktrees) · [LLM, digest and alerts](#llm-digest-and-alerts) · [Hooks](#hooks) · [Usage accounting](#usage-accounting) · [Run archive](#run-archive) · [Objects](#objects)
 
 ## Conventions
 
@@ -39,7 +39,7 @@ Errors are `{ error, code?, … }`. `code` is machine-readable and stable. Extra
 | Style | Parameters | Used by |
 | --- | --- | --- |
 | By message or entry id | `before`, `after`, `limit` (default 100, at most 500) | Messages, transcripts. Without `before` or `after`: the newest page. |
-| By item id | `after`, `limit` | Findings, snapshot files. The inbox takes `after` only. |
+| By item id | `after`, `limit` | Findings. The inbox takes `after` only. |
 | By line | `from`, `limit` | Snapshot diffs |
 | By offset | `offset`, `limit` | Instructions |
 | By cursor | `since`, `sinceId`, `limit` | Hub summaries |
@@ -128,7 +128,6 @@ Errors are `{ error, code?, … }`. `code` is machine-readable and stable. Extra
 | GET | `/api/runs/:id/executions/:xid` | [One execution](#step-execution) |
 | POST | `/api/runs/:id/executions/:xid/complete` | [Complete a step](#step-execution) |
 | GET | `/api/runs/:id/artifacts` | [Revisions of a run](#artifact-revision) |
-| GET | `/api/runs/:id/snapshots` | [Snapshots of a run](#review-evidence) |
 | GET | `/api/runs/:id/code` | [Live source excerpt](#review-source-and-working-tree-diff) |
 | GET | `/api/runs/:id/diff` | [Live diff](#review-source-and-working-tree-diff) |
 | GET, PUT | `/api/runs/:id/review-draft` | [The owner's draft](#review-workspace) |
@@ -136,7 +135,7 @@ Errors are `{ error, code?, … }`. `code` is machine-readable and stable. Extra
 | POST | `/api/runs/:id/comparison/retry` | [Retry a worker](#parallel-alternatives) |
 | POST | `/api/runs/:id/enroll` | [Reissue a role's token](#enrollment) |
 
-**Artifacts and snapshots**
+**Artifacts and review source**
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -144,9 +143,6 @@ Errors are `{ error, code?, … }`. `code` is machine-readable and stable. Extra
 | GET | `/api/artifacts/:id` | [Read a revision](#artifact-revision) |
 | GET | `/api/artifacts/:id/findings` | [Page its items](#artifact-revision) |
 | GET | `/api/artifacts/:id/findings/:itemId` | [One item](#artifact-revision) |
-| GET | `/api/snapshots/:id` | [Snapshot manifest](#review-evidence) |
-| GET | `/api/snapshots/:id/source` | [File lines at the snapshot](#review-evidence) |
-| GET | `/api/snapshots/:id/diff` | [Patch at the snapshot](#review-evidence) |
 
 **Boards**
 
@@ -235,7 +231,6 @@ After a reconnect, refetch `/api/state`, and use `GET /api/runs/:id/summaries` t
     "hookClient": "~/.agenthub/hooks/hook-client.mjs",
     "llm": { "enabled": true, "model": "…", "reason": null, "calls": 0, "errors": 0, "cost": 0 },
     "mcp": { "configured": true, "fingerprint": "…", "file": "…" },
-    "evidence": { "dir": "…", "limits": {}, "usage": { "count": 0, "bytes": 0 }, "sweptAt": 0 },
     "usage": {}
   },
   "sessions": [],
@@ -434,7 +429,7 @@ CLI providers include `effortLevels`, the allowed reasoning effort values for la
 | `POST /api/runs/:id/advance` | `{ stepId }` | Run | 400 unknown step; 409 not active, checks running, or 409 `comparison` |
 | `POST /api/runs/:id/swap` | `{ a, b }` | Run. Recorded in `bindingHistory`. | 400 unknown role; 409 not running, or 409 `comparison` |
 | `POST /api/runs/:id/message` | `{ role, text }` | `{ transport }` | 400 unknown role |
-| `POST /api/runs/:id/delete` | | `{ ok }`. Soft delete: row, snapshot, drafts and archive stay. `/messages` and `/transcript` keep working. | 404 |
+| `POST /api/runs/:id/delete` | | `{ ok }`. Soft delete: row, saved flow definition, drafts and archive stay. `/messages` and `/transcript` keep working. | 404 |
 
 If input is queued when a role finishes its turn, its Stop hook delivers that input and the run stays on the same step. Routing waits for the role's next answer.
 
@@ -486,8 +481,8 @@ A gate pauses a run: `status: "paused"`, `expecting: null`, nothing delivered, b
 | `gate.kind` | Raised by | Actions |
 | --- | --- | --- |
 | absent (review) | A step with `gate`, after a valid structured review | `pass`, `approve`, `return` |
+| `check-interrupted` | A hub restart during command checks | `continue` after retry |
 | `checks` | A successful end with unresolved failed checks | `continue` |
-| `evidence` | A review that no longer matches its snapshot | `accept`, `re-review` |
 | `workspace` | A desktop role reporting a folder outside its launch folder | `continue` |
 
 **Review gate**
@@ -520,14 +515,12 @@ A gate pauses a run: `status: "paused"`, `expecting: null`, nothing delivered, b
 
 `continue` enters `to` once nothing is unresolved. 409 lists what is open; review actions are 400. `to: null` means the run ends as `done`. Advancing to another successful end while failures are open only changes `to`. Continuing, advancing elsewhere or stopping ends the gate and resolves its alert.
 
-**Evidence gate**
+**Interrupted check gate**
 
-`"gate": { "kind": "evidence", "step", "since", "sessionId", "role", "executionId", "snapshotId", "verification", "route", "message", "checks", "checksText", "artifact" }`
-
-| Action | Effect |
-| --- | --- |
-| `accept` `{ note?, since }` | Continues with the review as submitted, then the review gate if on, else the route already decided |
-| `re-review` `{ note? }` | Takes a new snapshot and enters the step again (`kind: "rereview"`). At the last permitted round it is 409. |
+`gate.kind: "check-interrupted"` keeps the current step active with its recorded
+completion. Retry every interrupted check in Checks, then `continue`; 409 means
+some interrupted result is still unknown. A failed retry follows the normal
+same-step test repair policy. No instruction goes to the reviewer before that.
 
 **Workspace gate**
 
@@ -686,7 +679,7 @@ On a row from `GET /api/runs/:id/executions`, two of these are objects:
 {
   "run": { "id": "…", "flowId": "…", "name": "…", "status": "running", "step": "review", "transport": "message", "expecting": { "step": "review", "sessionId": "…" } },
   "role": "reviewer", "sessionId": "codex:…",
-  "execution": { "id": "x…", "step": "review", "label": "Review", "round": 1, "kind": "visit", "startedAt": 0, "expects": [{ "schema": "review.v1", "strict": false }], "evidence": null },
+  "execution": { "id": "x…", "step": "review", "label": "Review", "round": 1, "kind": "visit", "startedAt": 0, "expects": [{ "schema": "review.v1", "strict": false }], "git": null },
   "inputs": { "plan": null, "design": null, "review": null }
 }
 ```
@@ -740,99 +733,51 @@ Every validated plan, review or design is an immutable revision. A resent plan o
 
 **Reading.** 404 `unknown_artifact`. For a handle, 403 `wrong_run` on another run's artifact. Paging: 400 `unknown_item` for an `after` not in the document, 400 `not_itemised` for a design, 404 `unknown_item` for one item.
 
-**On the run.** `run.artifacts` is `{ plan, design, reviews: [] }`; plans and designs replace, and reviews accumulate up to 50. Each entry carries `revisionId`, `hash`, `bytes`, `executionId`, `kind`, `step`, `role`, `sessionId`, `round`, `ts` and `value`. Reviews add `subject`, `verdict`, `items`, `snapshotId` and `evidenceState`. `run.lastArtifact` is this turn's.
+**On the run.** `run.artifacts` is `{ plan, design, reviews: [] }`; plans and designs replace, and reviews accumulate up to 50. Each entry carries `revisionId`, `hash`, `bytes`, `executionId`, `kind`, `step`, `role`, `sessionId`, `round`, `ts` and `value`. Reviews add `subject`, `verdict`, `items`, `git` and optional `reviewedCommit`. `run.lastArtifact` is this turn's.
 
 The content format is in [Flow authoring](flow-authoring.md#artifacts).
 
-## Review evidence
+## Git review handoffs
 
-A code review is checked against the code it was given, not whatever the workspace holds later.
+A code flow opts in with `git: { mode: "implementation" | "review", role }`.
+`gitPlan` records its selected repository, checkout, branch and base before launch.
+A `git: "commit"` step completes with `{ cwd, branch, base, commit }`, through the
+completion API's `git` object or a fenced `git-handoff` final-message JSON block.
+Invalid launch metadata returns 400 `git_handoff`. Git must resolve the declared branch and HEAD in that checkout. The hub records
+`baseCommit` too and runs checks there. Missing metadata repeats the same step with
+actionable feedback. No non-Git fallback, source copies or post-test drift gate.
 
-**Baselines.** `run.workspaces` records each workspace the first time the run hands a role an instruction there.
+`git: "review"` steps retain the Git handoff in execution `effects.git`; the public
+execution, gate and review entry expose `git`. Format retries and returned reviews
+keep the same handoff. `review.v1.reviewedCommit` optionally records the commit the
+reviewer actually inspected, separately from the supplied implementation commit.
+Review-only resolves an existing branch; it does not create it. Cooperative planning
+uses `git: "prepare"`; workers avoid commits, then the integrator commits.
 
-| Field | Meaning |
+| Route | Result |
 | --- | --- |
-| `path`, `kind` | Canonical path; `git`, `files` or `unknown` |
-| `repo` | `{ root, prefix, main, objectFormat }` |
-| `base` | `{ kind, commit, ref, source, at }` |
-| `head`, `initial` | `HEAD` when first seen; changes already there, never attributed to the run: `{ dirty, entries: [{ xy, path, oldPath? }], truncated }` |
-| `members` | `[{ role, sessionId, from, to }]` |
-| `error`, `coverage` | Why a baseline failed; files compared by size and time alone |
+| `GET /api/runs/:id/review-files?execution=` | Git metadata and changed `files` with status/path/oldPath, binary flag, added/removed line counts and truncation |
+| `GET /api/runs/:id/review-source?execution=&path=&side=&from=&to=` | Recorded Git source as numbered `lines`; `side` is `before` or `after` |
+| `GET /api/runs/:id/review-diff?execution=&path=&from=&limit=` | Numbered patch lines, `total`, `hasMore`, `truncatedPatch` |
 
-| `base.kind` | Meaning |
-| --- | --- |
-| `commit` | `source` is `worktree-plan`, `explicit` or `head-at-start` |
-| `empty-tree` | An unborn branch |
-| `file-manifest` | Not a Git repository. Regular files are hashed up to the limits; excluded and oversized ones are kept by size and time. No before-content and no committed view. |
-| `unknown` | An explicit ref naming no commit, or an unreadable folder. The baseline stays unknown; a snapshot measures from `HEAD` at capture and is `incomplete`, with reason `no baseline`. |
+`execution` selects that run's recorded handoff; omitting it selects the latest run
+handoff. Diffs use the merge base of recorded `baseCommit` and `commit`. A rename's
+before-source uses its old path. Source is bounded at 2 MB, 240 lines and 100,000
+characters. Patches are bounded at 2 MB, paged at 600 lines by default (maximum
+1000). Invalid paths/ranges/sides return 400 `invalid_path`, `invalid_range` or `invalid_side`; unavailable historical source returns 404
+`source_unavailable`, missing files 404 `missing_file`, oversized source 413
+`too_large`, binary source 415 `binary_file`, and a range beyond EOF 416
+`range_outside_file`. No current-file fallback.
 
-**Snapshots.** A step with `evidence` takes one when entered, before its role is prompted. Prompt templates get `{{snapshot.id}}` and `{{snapshot.summary}}`. The execution carries `evidence: { role, sessionId, workspaceId, snapshotId, state, files, bytes, incomplete, error, inherited, verification, accepted }`.
-
-- The working tree is only read.
-- The listing is taken before and after reading contents. Three disagreeing passes record a failure: `workspace changed during capture`.
-- One capture runs at a time. A run stopped or swapped during a capture sends no prompt.
-- A format repair, a returned review and a role swap inherit the parent's snapshot and its acceptance.
-- Snapshots stay when a run is deleted or its sessions are forgotten.
-- Blobs live under `<AGENTHUB_HOME>/artifacts/blobs`. Blobs nothing references are removed a day after writing, at startup and every six hours.
-
-```json
-{
-  "id": "sn…", "runId": "…", "executionId": "x…", "role": "implementer", "sessionId": "claude:…", "workspaceId": "w…",
-  "path": "/real/path", "kind": "git", "state": "complete", "createdAt": 0,
-  "base": {}, "scope": { "ref": "…", "truncated": false }, "head": { "commit": "…", "branch": "…", "detached": false },
-  "capturedAt": 0, "durationMs": 0, "passes": 1,
-  "files": [
-    { "path": "src/a.js", "oldPath": null, "status": "modified", "committed": true, "staged": false, "unstaged": true, "untracked": false,
-      "preexisting": false, "binary": false, "before": {}, "after": {}, "patch": {}, "lines": { "added": 1, "removed": 0 }, "omitted": null }
-  ],
-  "omitted": [], "exclusions": [], "limits": {}, "coverage": null, "totals": {}, "incomplete": null,
-  "total": 12, "hasMore": false, "next": null
-}
-```
-
-| Field | Values |
-| --- | --- |
-| `state` | `complete`, `incomplete`, `failed` |
-| `files[].status` | `added`, `modified`, `deleted`, `renamed`, `typechange`, `unmerged` |
-| `files[].omitted.reason` | `excluded`, `oversized`, `symlink`, `device`, `missing`, `unreadable`, `limit`. A binary file is not omitted: it has `binary: true` and its hash, with no content or patch. |
-| `exclusions[].source` | `default`, `config`, `step`, `hub`, `home` |
-| `incomplete` | null, or `{ reason, detail }`. `reason` is `no baseline`, `listing truncated`, `limits`, `workspace changed during capture` or `capture failed`. |
-| `files[].before` | `{ hash, bytes, mode, object }`, `{ mode, object, omitted: "oversized" }` or null |
-| `files[].after` | `{ hash, bytes }`, `{ bytes }`, `{ symlink }` or null |
-| `files[].patch` | `{ hash, bytes, lines, truncated }`, `{ omitted: "limit", bytes, lines }` or null |
-| `base` | `{ kind, commit, ref, source }` |
-| `limits` | `{ fileBytes, totalBytes, maxFiles }` |
-| `totals` | `{ files, captured, bytes, blobs, added, removed }` |
-| `coverage` | null, or `{ unhashed, paths }` |
-| `omitted[]` | `{ path, reason, detail }` |
-| `exclusions[]` | `{ pattern, reason, source }`. `reason` is `credential`, `runtime`, `config` or `step`. |
-
-Default exclusions and limits are in [Running flows](running-flows.md#review-snapshots) and [Configuration](configuration.md#review-evidence).
-
-| Route | Result | Errors |
-| --- | --- | --- |
-| `GET /api/snapshots/:id?after=&limit=` | The snapshot with a page of `files` sorted by path | 400 `unknown_path`, 404 `unknown_snapshot` |
-| `GET /api/snapshots/:id/source?path=&side=&from=&to=&context=` | `{ snapshotId, runId, path, side, workspace, base, head, hash, bytes, from, to, start, end, total, lines, truncated }` | 400 `invalid_path`, `invalid_side`, `invalid_range`; 404 `not_in_snapshot`, `no_content`; 410 `blob_missing`; 415 `binary_file`; 416 `range_outside_file`; 422 `omitted`; 500 `blob_corrupt` |
-| `GET /api/snapshots/:id/diff?path=&from=&limit=` | With `path`: `{ …, path, oldPath, status, counts, truncatedPatch, from, total, lines, hasMore }`. Without: `{ …, diff, truncated, files, totals, incomplete }`, up to 200,000 characters. | 415 `binary_file`, 416 `range_outside_file`, 422 `omitted` |
-| `GET /api/runs/:id/snapshots` | `{ items, workspaces }` | |
-
-`source` is bounded like [`/code`](#review-source-and-working-tree-diff): 240 lines, 100,000 characters, `context` 0–60. `diff` returns at most 2000 lines per page. For a handle, another run's snapshot is 403 `wrong_run`.
-
-**At completion.** After its checks, once the turn is a review and not a format failure, the workspace is listed again from the same base and compared.
-
-`evidence.verification` is `{ state, at, changed: [{ path, change }], error, head: { commit, moved } }`.
-
-| `state` | Meaning | Next |
-| --- | --- | --- |
-| `verified` | Files match; a commit that leaves them as reviewed is not drift | Continues |
-| `drift` | A difference is still present | [Evidence gate](#gates) |
-| `unverifiable` | Workspace gone or unreadable, no snapshot, or too many files | [Evidence gate](#gates) |
-
-`change` is `added`, `modified`, `deleted` or `reverted`.
+The old snapshot routes and MCP reader are removed. Legacy source gates resume
+using their submitted review and saved human-review setting, without inventing an
+approval or replacing roles. Historical text, findings and flow definitions stay.
+See [scoped source cleanup](configuration.md#legacy-source-cleanup) to preview and
+purge the legacy source data separately.
 
 ## Review source and working-tree diff
 
-These routes read a role's **current** workspace. They are the live view, never the evidence.
+These routes read a role's **current** workspace. They are the explicitly selected live view, separate from recorded Git source.
 
 | Route | Query |
 | --- | --- |
@@ -980,8 +925,8 @@ The hub re-reads `client.token` when the file changes. The client credential rea
 | Health | `/healthz` |
 | MCP | `/api/mcp/connect`, `/api/mcp/agent-enroll`, `/api/mcp/probe`, `/api/mcp/whoami`, `/api/mcp/instructions` |
 | Artifacts | `/api/artifacts`, `/api/artifacts/:id`, `/api/artifacts/:id/findings`, `/api/artifacts/:id/findings/:itemId` |
-| Snapshots | `/api/snapshots/:id`, `/api/snapshots/:id/source`, `/api/snapshots/:id/diff` |
-| Runs | `/api/runs/:id/context`, `/api/runs/:id/artifacts`, `/api/runs/:id/snapshots`, `/api/runs/:id/executions`, `/api/runs/:id/executions/:xid`, `/api/runs/:id/executions/:xid/complete` |
+| Review source | `/api/runs/:id/review-files`, `/api/runs/:id/review-source`, `/api/runs/:id/review-diff` |
+| Runs | `/api/runs/:id/context`, `/api/runs/:id/artifacts`, `/api/runs/:id/executions`, `/api/runs/:id/executions/:xid`, `/api/runs/:id/executions/:xid/complete` |
 | Agents | `/api/agents/spawn`, `/api/agents/peers`, `/api/agents/deliveries`, `/api/agents/inbox`, `/api/agents/:id`, `/api/agents/:id/cancel`, `/api/agents/tasks/:id/complete`, `/api/agents/deliveries/:id/acknowledge` |
 | Boards | `/api/board`, `/api/board/:id`, `/api/board/:id/claim`, `/api/board/:id/rate`, `/api/board/:id/retract` |
 
@@ -1490,7 +1435,10 @@ The definition format is in [Flow authoring](flow-authoring.md). The API adds `b
 | `artifacts`, `lastArtifact` | [Artifact revision](#artifact-revision) |
 | `execution` | [Step execution](#step-execution) |
 | `gate` | [Gates](#gates) |
-| `workspaces`, `workspace` | [Baselines](#review-evidence); the planned worktrees |
+| `workspace` | Optional planned worktrees |
+| `gitPlan`, `git` | Selected branch/base; validated completion handoff |
+| `rounds`, `retries` | Logical review rounds and consecutive same-step repair counters |
+| `checkActivity` | Active check: step, id, label, command, cwd, startedAt, attempt, executionId, retry and commit; null when idle |
 | `launch` | Launched roles, below |
 | `transport`, `enrollment`, `capabilities`, `awaiting` | [MCP runs](#mcp-runs) |
 | `usage` | [Usage](#usage-accounting) |
@@ -1510,7 +1458,7 @@ The definition format is in [Flow authoring](flow-authoring.md). The API adds `b
 
 **`workspace`** is `{ mode, root, repoName, base, baseCommit, branch, trees: [{ roles, branch, path, state, createdAt, error, residue }] }`. A tree's `state` is `planned`, `created`, `failed` or `not-created`. `residue` is `{ branch, path, registered }`: what a failed tree left behind.
 
-**History events** include `started`, `starting`, `entered`, `message`, `checks`, `routed`, `delivered`, `waiting`, `artifact`, `paused`, `resumed`, `returned`, `baseline`, `snapshot`, `evidence`, `evidence-accepted`, `evidence-rereview`, `mcp-connected`, `mcp-verified`, `enrollment-issued`, `awaiting-connect`, `released`, `not-routed`, `launch-failed`, `bound-inactive`, `check-waived`, `renamed` and `manual-message`.
+**History events** include `started`, `starting`, `entered`, `message`, `checks`, `routed`, `delivered`, `waiting`, `artifact`, `paused`, `resumed`, `returned`, `git-handoff`, `source-gate-retired`, `mcp-connected`, `mcp-verified`, `enrollment-issued`, `awaiting-connect`, `released`, `not-routed`, `launch-failed`, `bound-inactive`, `check-waived`, `renamed` and `manual-message`.
 
 `route.by` is `speaker`, `field`, `verdict`, `checks`, `llm`, `default`, `exhausted`, `owner` or `manual`.
 
@@ -1580,7 +1528,7 @@ Posts carry a fixed `[agenthub board]` wrapper saying they are data with no user
 | `tags` | | At most eight lowercase tags; 40 characters each; letters, digits, `.`, `_`, `-` |
 | `paths` | | At most 32 repository-relative files or folders, without parent traversal |
 | `repos` | | At most eight absolute checkout paths or remote URLs; default the session's working directory's repository |
-| `evidence` | | At most 16 `{ type, id?, url? }` references; types `artifact`, `snapshot`, `message`, `delivery`, `post`, `url` |
+| `evidence` | | At most 16 `{ type, id?, url? }` references; types `artifact`, `message`, `delivery`, `post`, `url` |
 | `supersedes` | | Earlier post being corrected, in exactly the same scope |
 | `pinned` | | Shared only: bypass age expiry, not disputes or Git drift |
 

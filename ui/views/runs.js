@@ -107,7 +107,7 @@ function roleView(run, role) {
   const sid = run.bindings?.[role] || null;
   const L = launchFor(run, role);
   const s = sid ? sessionById(sid) : null;
-  const expecting = !!(sid && run.expecting?.sessionId === sid);
+  const expecting = !!(sid && !run.checkActivity && run.expecting?.sessionId === sid && run.execution?.state !== 'completed');
   let state;
   if (L && L.state !== 'registered') { const [label, kind] = LAUNCH_CHIP[L.state] || [L.state || 'unknown', 'muted']; state = { label, kind, title: L.state === 'awaiting-user' ? 'Open the link and press Send; the role joins once its startup prompt reaches the hub' : null }; }
   else if (sid && !s) state = { label: 'session missing', kind: 'attn', title: `The hub no longer lists session ${sid} (forgotten or removed)` };
@@ -167,7 +167,7 @@ export function runItem(r, selected, { ctx = 'rl' } = {}) {
       <a class="${cls('ritem', selected && 'is-active', `rs-${r.status}`)}" href="${runHref(r.id)}"${selected ? raw(' aria-current="page"') : ''}>
         <span class="ritem-top">${lamp(RUN_LAMP[r.status] || 'idle')}<span class="ritem-name" title="${title}">${title}</span><span class="mono dim">${r.id}</span><span class="grow"></span>${statusChip(r)}</span>
         ${task ? html`<span class="ritem-task" title="${F.clip(task, 600)}">${F.clip(task, 110)}</span>` : ''}
-        <span class="ritem-sub"><span class="ritem-flow" title="Flow">${flow?.name || r.flowId}</span>${repo ? html`<span class="ritem-repo" title="${repo.path || ''}">${icon('repos', 12)}${repo.name}</span>` : ''}<span>${r.status === 'starting' ? 'launching sessions' : r.status === 'paused' ? `paused at ${step?.label || r.step || '?'}` : r.status === 'running' ? `at ${step?.label || r.step || '?'}` : r.step ? `ended at ${step?.label || r.step}` : 'ended before its first step'}</span><span class="ritem-cast">${Object.values(F.obj(r.bindings)).map((sid) => agentMark(sessionById(sid)?.agent))}</span><span class="grow"></span><time title="${F.stamp(r.createdAt)}">${F.clock(r.createdAt)} · ${F.rel(r.createdAt)}</time></span>
+        <span class="ritem-sub"><span class="ritem-flow" title="Flow">${flow?.name || r.flowId}</span>${repo ? html`<span class="ritem-repo" title="${repo.path || ''}">${icon('repos', 12)}${repo.name}</span>` : ''}<span>${r.checkActivity ? checkActivityLine(r) : r.status === 'starting' ? 'launching sessions' : r.status === 'paused' ? `paused at ${step?.label || r.step || '?'}` : r.status === 'running' ? `at ${step?.label || r.step || '?'}` : r.step ? `ended at ${step?.label || r.step}` : 'ended before its first step'}</span><span class="ritem-cast">${Object.values(F.obj(r.bindings)).map((sid) => agentMark(sessionById(sid)?.agent))}</span><span class="grow"></span><time title="${F.stamp(r.createdAt)}">${F.clock(r.createdAt)} · ${F.rel(r.createdAt)}</time></span>
       </a>
     </div>
     <ul class="ritem-kids" id="${kidsId}" aria-label="${`Agents of run ${r.id}`}"${open ? '' : raw(' hidden')}>${open ? (roles.length ? roles.map((role) => runKid(r, flow, role)) : html`<li class="rkid dim">No roles.</li>`) : ''}</ul>
@@ -186,6 +186,24 @@ export function filteredRuns() {
     const hay = [r.id, r.flowId, flow?.name, runTitle(r), r.status, r.outcome, runTask(r), runRepo(r)?.name, runRepo(r)?.path, ...Object.values(F.obj(r.bindings)).map((sid) => { const s = sessionById(sid); return s ? `${F.sessionTitle(s)} ${s.topic?.label || ''}` : sid; })].filter(Boolean).join(' ').toLowerCase();
     return words.every((w) => hay.includes(w));
   });
+}
+
+const elapsedCheck = startedAt => {
+  const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+};
+function checkActivityLine(run) {
+  const a = run.checkActivity;
+  return a ? html`<span class="run-testing" role="status">${icon('refresh', 14, 'spin')} <strong>Running tests</strong> · <span class="mono" title="${a.command}">${F.clip(a.command, 90)}</span> · <time data-check-start="${a.startedAt}">${elapsedCheck(a.startedAt)}</time></span>` : '';
+}
+function checkActivityDetails(run) {
+  const a = run.checkActivity;
+  return a ? html`<details class="chk-active"><summary>${checkActivityLine(run)}</summary><dl><dt>Command</dt><dd class="mono">${a.command}</dd><dt>Folder</dt><dd class="mono">${a.cwd}</dd>${a.commit ? html`<dt>Commit</dt><dd class="mono">${a.commit}</dd>` : ''}</dl></details>` : '';
+}
+function gitHandoffLine(run) {
+  const g = run.git || run.gitPlan;
+  if (!g) return '';
+  return html`<details class="run-git"><summary>${icon('repos', 14)} <span class="mono">${g.branch}</span> → <span class="mono">${g.base}</span>${g.commit ? html` · <span class="mono">${g.commit.slice(0, 8)}</span>` : ''}</summary><dl><dt>Checkout</dt><dd class="mono">${g.cwd}</dd>${g.commit ? html`<dt>Commit</dt><dd class="mono">${g.commit}</dd>` : ''}</dl></details>`;
 }
 
 // ------------------------------------------------------------------ detail parts
@@ -281,26 +299,6 @@ function checkGateSection(run, flow) {
   </section>`;
 }
 
-/** Paused at a review whose evidence does not stand: files changed during the review, or the workspace could not be compared. */
-function evidenceGateSection(run, flow) {
-  const g = run.gate; const v = g.verification || {}; const drift = v.state === 'drift';
-  const step = F.arr(flow?.steps).find((s) => s.id === g.step);
-  const changed = F.arr(v.changed);
-  const note = st.ui.runs.evidence?.[run.id] || '';
-  return html`<section class="gate gate-evidence" aria-labelledby="egate-h">
-    ${secHead(drift ? 'Files changed during review' : 'Could not check for file changes', { id: 'egate-h', level: 3, meta: html`${sessionChip(g.sessionId)} on <strong>${step?.label || g.step}</strong> · ${timeAgo(g.since)}` })}
-    <p class="gate-lead">${drift
-      ? html`The reviewer was given snapshot <span class="mono">${g.snapshotId}</span>, but ${F.plural(changed.length, 'file')} in the workspace ${changed.length === 1 ? 'differs' : 'differ'} from it now. The review and its snapshot are kept exactly as submitted. Accept to continue with the review as it stands, or ask for a re-review on a fresh snapshot.`
-      : html`The review could not be compared with its snapshot${g.snapshotId ? html` <span class="mono">${g.snapshotId}</span>` : ''}: ${v.error || 'unknown reason'}. The review is kept as submitted. Accept to continue with it as it stands, or ask for a re-review on a fresh snapshot.`}</p>
-    ${changed.length ? html`<ul class="evidence-changes">${changed.map((c) => html`<li>${g.snapshotId ? html`<button type="button" class="linkbtn mono" data-act="rv-open-snapshot" data-id="${run.id}" data-snapshot="${g.snapshotId}" data-path="${c.path}" title="Open the snapshot at this file">${c.path}</button>` : html`<span class="mono">${c.path}</span>`} <span class="dim">${c.change}</span></li>`)}</ul>` : ''}
-    ${g.snapshotId ? html`<p class="dim">${btn('Open the reviewed snapshot', { act: 'rv-open-snapshot', data: { id: run.id, snapshot: g.snapshotId }, size: 'sm', variant: 'ghost', ic: 'code' })} <span>what the reviewer was given, with the review's findings</span></p>` : ''}
-    <label class="field"><span class="field-label">Note (optional)</span><textarea class="input" rows="2" aria-label="Note (optional)" maxlength="4000" data-bind="${`ui.runs.evidence.${run.id}`}">${note}</textarea></label>
-    <div class="run-actions gate-actions">
-      ${btn('Accept and continue', { act: 'gate-accept', data: { id: run.id }, variant: 'primary', size: 'sm', busyKey: `gate:${run.id}`, title: 'Continue with the review as submitted; the warning and the snapshot stay in the run' })}
-      ${btn('Re-review', { act: 'gate-rereview', data: { id: run.id }, size: 'sm', busyKey: `gate:${run.id}`, title: 'Take a new snapshot and ask the reviewer again (counts as a review round)' })}
-    </div>
-  </section>${reviewOpenSection(run)}`;
-}
 
 const sevChip = (s) => html`<span class="${cls('chip', `chip-sev-${s || 'nit'}`)}">${s || '?'}</span>`;
 const whereOf = (it) => (it.file ? `${it.file}${Array.isArray(it.lines) && it.lines.length ? `:${it.lines.join('-')}` : ''}` : it.step ? `step ${it.step}` : '');
@@ -356,8 +354,8 @@ function gateSection(run, flow) {
     <ul>${run.gate.mismatches.map((m) => html`<li><strong>${roleLabel(flow, m.role)}</strong><dl><dt>Requested</dt><dd class="mono path">${m.requested}</dd><dt>App reports</dt><dd class="mono path">${m.reported}</dd></dl></li>`)}</ul>
     ${btn('Retry workspace check', { act: 'gate-continue', data: { id: run.id }, variant: 'primary', busyKey: `gate:${run.id}` })}
   </section>`;
+  if (run.gate.kind === 'check-interrupted') return html`<section class="gate"><h3>Check interrupted</h3><p>The hub restarted during a check. Retry it in Checks, then continue. A failed retry returns to the implementer.</p>${btn('Continue after retry', { act: 'gate-continue', data: { id: run.id }, busyKey: `gate:${run.id}` })}</section>`;
   if (run.gate.kind === 'checks') return checkGateSection(run, flow);
-  if (run.gate.kind === 'evidence') return evidenceGateSection(run, flow);
   const g = run.gate; const d = gateDraft(run); if (!d) return;
   const step = F.arr(flow?.steps).find((s) => s.id === g.step);
   const map = step?.route?.field?.map || {};
@@ -369,6 +367,7 @@ function gateSection(run, flow) {
   const blocked = d.conflict ? 'Resolve the draft conflict (Use theirs / Keep mine) first' : d.loadError ? `The saved draft could not be loaded (${d.loadError}); retry before deciding` : !d.loaded ? 'Loading the saved draft…' : null;
   return html`<section class="gate" data-ws="gate">
     ${secHead('Your review', { level: 3, meta: html`${sessionChip(g.sessionId)} said <strong>${verdict}</strong> on <strong>${step?.label || g.step}</strong> · ${timeAgo(g.since)} ${tip.button}${tip.text}` })}
+    ${reviewedCommitLine(g.review)}
     <label class="field"><span class="field-label">Summary</span><textarea class="input" rows="2" aria-label="Summary" data-bind="${`${b}.summary`}">${d.summary}</textarea></label>
     <div class="review-workspace"><div class="review-findings">
     ${findingsToolbar(run, d)}
@@ -406,16 +405,19 @@ function gateSection(run, flow) {
 }
 
 /** The stored revision behind an artifact entry: its id, schema, hash and a download of the exact JSON (nothing when the entry predates revisions). */
-/** Open a recorded review in the read-only workspace: on its snapshot when one was captured, else the live folder with a "historical source unavailable" note. */
+/** Open a recorded review in the read-only workspace: on its recorded Git commit; missing source is reported explicitly. */
 function openReviewButton(run, e) {
   if (!e || e.kind !== 'review') return '';
-  return btn(e.snapshotId ? 'Open review' : 'Open review (historical source unavailable)', { act: 'rv-open-review', data: { id: run.id, rev: String(e.revisionId || e.ts) }, ic: 'code', size: 'sm', variant: 'ghost', title: e.snapshotId ? `The code as reviewed: snapshot ${e.snapshotId}` : 'No snapshot was captured for this review; only the live folder can be shown' });
+  return btn(e.git ? 'Open review' : 'Open review (historical source unavailable)', { act: 'rv-open-review', data: { id: run.id, rev: String(e.revisionId || e.ts) }, ic: 'code', size: 'sm', variant: 'ghost', title: e.git ? `Git branch ${e.git.branch} at ${e.git.commit}` : 'No Git handoff was recorded for this review' });
+}
+function reviewedCommitLine(value) {
+  return value?.reviewedCommit ? html`<p class="dim">Reviewer reported commit <span class="mono" title="${value.reviewedCommit}">${String(value.reviewedCommit).slice(0, 12)}</span></p>` : '';
 }
 function revisionLine(e) {
   if (!e?.revisionId) return html`<p class="art-rev dim">Recorded before artifact revisions existed: no stored revision.</p>`;
   const href = `/api/artifacts/${enc(e.revisionId)}?download=1${apiToken ? `&token=${enc(apiToken)}` : ''}`;
   const size = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
-  return html`<p class="art-rev dim"><span class="mono" title="artifact revision id">${e.revisionId}</span> · <span class="mono">${e.value?.schema || e.kind}</span>${e.hash ? html` · <span class="mono" title="SHA-256 of the canonical JSON">${String(e.hash).slice(0, 12)}</span>` : ''}${e.bytes ? html` · ${size(e.bytes)}` : ''}${e.executionId ? html` · <span class="mono" title="step execution">${e.executionId}</span>` : ''}${e.editedBy ? html` · ${chip(`edited by ${e.editedBy}`, 'muted')}` : ''} · <a href="${href}" download>JSON</a></p>`;
+  return html`<p class="art-rev dim"><span class="mono" title="artifact revision id">${e.revisionId}</span> · <span class="mono">${e.value?.schema || e.kind}</span>${e.hash ? html` · <span class="mono" title="SHA-256 of the canonical JSON">${String(e.hash).slice(0, 12)}</span>` : ''}${e.bytes ? html` · ${size(e.bytes)}` : ''}${e.executionId ? html` · <span class="mono" title="step execution">${e.executionId}</span>` : ''}${e.editedBy ? html` · ${chip(`edited by ${e.editedBy}`, 'muted')}` : ''} · <a href="${href}" download>JSON</a></p>${reviewedCommitLine(e.value)}`;
 }
 
 /** Structured artifacts (plan, design, latest review) when the flow uses schema checks: each card shows its stored revision. */
@@ -428,8 +430,8 @@ function artifactsSection(run) {
     ${secHead('Artifacts', { level: 3, meta: reviews.length ? F.plural(reviews.length, 'review') : null })}
     ${a.design?.value ? html`<details class="art" open><summary>Design: ${a.design.value.title || ''}</summary>${revisionLine(a.design)}${designView(a.design.value)}</details>` : ''}
     ${a.plan?.value ? html`<details class="art" open><summary>Plan: ${a.plan.value.title || ''} <span class="dim">(${F.plural(F.arr(a.plan.value.steps).length, 'step')})</span></summary>${revisionLine(a.plan)}${planView(a.plan.value)}</details>` : ''}
-    ${last?.value ? html`<details class="art" open><summary>Review${last.subject ? ` of the ${last.subject}` : ''} round ${last.round}: <strong>${String(last.verdict || '').replace('_', ' ')}</strong> <span class="dim">(${F.plural(F.arr(last.value.items).length, 'item')})</span></summary>${revisionLine(last)}${last.subject === 'code' || last.snapshotId ? html`<p class="art-open">${openReviewButton(run, last)}${reviews.length > 1 ? html` <span class="dim">Earlier rounds: ${reviews.slice(0, -1).map((r) => html`${openReviewButton(run, r) ? html`<button type="button" class="linkbtn" data-act="rv-open-review" data-id="${run.id}" data-rev="${String(r.revisionId || r.ts)}">round ${r.round}${r.snapshotId ? '' : ' (no snapshot)'}</button> ` : ''}`)}</span>` : ''}</p>` : ''}<p>${last.value.summary || ''}</p>${reviewItems(last.value.items)}</details>` : ''}
-  </section>${run.gate?.kind === 'evidence' ? '' : reviewOpenSection(run)}`;
+    ${last?.value ? html`<details class="art" open><summary>Review${last.subject ? ` of the ${last.subject}` : ''} round ${last.round}: <strong>${String(last.verdict || '').replace('_', ' ')}</strong> <span class="dim">(${F.plural(F.arr(last.value.items).length, 'item')})</span></summary>${revisionLine(last)}${last.subject === 'code' || last.git ? html`<p class="art-open">${openReviewButton(run, last)}${reviews.length > 1 ? html` <span class="dim">Earlier rounds: ${reviews.slice(0, -1).map((r) => html`${openReviewButton(run, r) ? html`<button type="button" class="linkbtn" data-act="rv-open-review" data-id="${run.id}" data-rev="${String(r.revisionId || r.ts)}">round ${r.round}${r.git ? '' : ' (source unavailable)'}</button> ` : ''}`)}</span>` : ''}</p>` : ''}<p>${last.value.summary || ''}</p>${reviewItems(last.value.items)}</details>` : ''}
+  </section>${reviewOpenSection(run)}`;
 }
 
 /** One recorded check round (a turn's checks, or a retry) as a collapsed line with its counts; expanded, every result with its fate. */
@@ -474,7 +476,7 @@ function checksPanel(run, flow) {
   return html`<section class="run-checks">
     <section class="chk-now" aria-labelledby="chk-now-h">
       ${secHead('Now', { id: 'chk-now-h', level: 3, meta: open.length ? html`<span class="err-text">${F.plural(open.length, 'unresolved failure')}</span>` : 'nothing unresolved' })}
-      ${isBusy(`retry:${run.id}`) ? html`<p class="hubsum hubsum-state dim" role="status">${icon('refresh', 14, 'spin')} Running checks again…</p>` : ''}
+      ${run.checkActivity ? checkActivityDetails(run) : isBusy(`retry:${run.id}`) ? html`<p class="hubsum hubsum-state dim" role="status">${icon('refresh', 14, 'spin')} Running checks again…</p>` : ''}
       ${open.length ? (gated ? html`<p class="chkopen-title">${icon('alert', 14)} These failures hold the run: retry or waive them above.</p><ul class="dlg-list">${open.map((f) => html`<li><strong>${f.label}</strong> on ${stepName(flow, f.step)} ${timeAgo(f.ts)}</li>`)}</ul>` : openChecksList(run, flow, open)) : html`<p class="dim">No failed check is unresolved${run.step && !finished ? html`; the run is at <strong>${stepName(flow, run.step)}</strong>` : ''}.</p>`}
     </section>
     <section class="chk-history" aria-labelledby="chk-hist-h">
@@ -782,7 +784,7 @@ function runActions(run, flow) {
   if (run.status === 'starting') return html`<div class="run-actions">${btn('Stop run', { act: 'run-stop', data: { id: run.id }, ic: 'stop', size: 'sm', variant: 'danger', busyKey: `stop:${run.id}`, title: 'Stops the run and the sessions it launched' })}</div>`;
   if (run.status !== 'running' && run.status !== 'paused') return '';
   const roles = Object.keys(F.obj(run.bindings));
-  const steps = F.arr(flow?.steps);
+  const steps = F.arr(flow?.steps).filter(s => !s.human);
   const u = st.ui.runs;
   const advanceTo = steps.some((s) => s.id === u.advanceTo) ? u.advanceTo : '';
   return html`<div class="run-actions">
@@ -877,6 +879,8 @@ function taskLine(run) {
 }
 
 function statusLine(run, flow) {
+  if (run.checkActivity) return checkActivityLine(run);
+  if (run.gate?.kind === 'check-interrupted') return html`Check interrupted · awaiting retry in Checks`;
   if (run.collaboration && run.status === 'running' && ['workers','verify'].includes(run.step)) return html`${run.collaboration.tasks.filter(t => t.state === 'done').length} of ${run.collaboration.tasks.length} tasks done · ${run.step === 'verify' ? 'final integration and verification' : `worker round ${run.collaboration.round || 1}`}.`;
   if (run.comparison && run.status === 'paused' && run.step === 'choice') return html`Compare the results below and choose an alternative.`;
   if (run.comparison && run.status === 'running' && run.step === 'workers') { const workers = F.arr(run.comparison.workers); return html`${workers.filter(w => ['done','failed','stopped'].includes(w.status)).length} of ${workers.length} alternatives finished. The coordinator compares them when every worker has finished or stopped.`; }
@@ -886,7 +890,6 @@ function statusLine(run, flow) {
   if (run.status === 'starting') return html`Launching ${F.plural(Object.keys(F.obj(run.launch)).length, 'fresh session')}: ${Object.values(F.obj(run.launch)).filter((L) => L.state === 'registered').length} registered so far. The first step starts once every role has registered.`;
   if (run.status === 'paused' && run.gate?.kind === 'workspace') return html`Paused at <strong>${step?.label || run.step}</strong>: desktop folder mismatch`;
   if (run.status === 'paused' && run.gate?.kind === 'checks') return html`Paused before <strong>${stepName(flow, run.gate.to)}</strong> ${timeAgo(run.gate.since)}: ${F.plural(openChecks(run).length, 'failed check')} to retry or waive first`;
-  if (run.status === 'paused' && run.gate?.kind === 'evidence') return html`Paused at <strong>${step?.label || run.step}</strong> ${timeAgo(run.gate.since)}: ${run.gate.verification?.state === 'drift' ? 'files changed during the review' : 'the review could not be checked against its snapshot'}`;
   if (run.status === 'paused') return html`Paused at <strong>${step?.label || run.step || '?'}</strong>, waiting for your review ${timeAgo(run.gate?.since)}`;
   if (run.status === 'running') return html`At <strong>${step?.label || run.step || '?'}</strong>${run.expecting?.sessionId ? html`, waiting on ${sessionChip(run.expecting.sessionId, { showStatus: false })}` : ''}. Started ${timeAgo(run.createdAt)}${Date.now() - (F.toMs(run.createdAt) || Date.now()) > 60e3 ? `, running for ${F.since(run.createdAt)}` : ''}.`;
   return html`${run.step ? html`Ended at <strong>${step?.label || run.step}</strong>` : 'Ended before its first step'}${run.outcome ? html` with outcome <strong>${run.outcome}</strong>` : ''}${ended ? html` ${timeAgo(ended)} after ${F.duration(ended - (F.toMs(run.createdAt) || ended))}` : ''}.`;
@@ -1037,6 +1040,7 @@ function runDetail(run) {
       ${runActions(run, flow)}
     </header>
     <p class="detail-desc">${statusLine(run, flow)}</p>
+    ${gitHandoffLine(run)}
     ${startFailed ? startFailedBanner(run, flow) : ''}
     ${runAlerts(run, flow, { startFailed })}
     ${gateSection(run, flow)}
@@ -1337,18 +1341,6 @@ export const runsActions = {
     if (!reason) return;
     const r = await attempt('Waive check', () => api(`/api/runs/${enc(id)}/waive-check`, { method: 'POST', body: { attempt: a, reason } }), { busy: `waive:${id}:${a}`, ok: 'Failure waived; the reason is recorded in the run' });
     if (r.ok) { delete st.ui.runs.waive[waiveKey(id, a)]; loadRun(id); refreshSoon(); invalidate(); }
-  },
-  'gate-accept': async (el) => {
-    const id = el.dataset.id; const run = runById(id);
-    const note = String(st.ui.runs.evidence?.[id] || '').trim();
-    const r = await attempt('Accept', () => api(`/api/runs/${enc(id)}/gate`, { method: 'POST', body: { action: 'accept', note, since: run?.gate?.since ?? null } }), { busy: `gate:${id}`, ok: 'Accepted; the review continues as submitted' });
-    if (r.ok) { if (st.ui.runs.evidence) delete st.ui.runs.evidence[id]; if (r.value?.id === id) { const cur = st.runDetails[id] || (st.runDetails[id] = { data: null, loading: false, error: null }); cur.data = { ...(cur.data || {}), ...r.value }; } loadRun(id); refreshSoon(); invalidate(); }
-  },
-  'gate-rereview': async (el) => {
-    const id = el.dataset.id; const run = runById(id);
-    const note = String(st.ui.runs.evidence?.[id] || '').trim();
-    const r = await attempt('Re-review', () => api(`/api/runs/${enc(id)}/gate`, { method: 'POST', body: { action: 're-review', note, since: run?.gate?.since ?? null } }), { busy: `gate:${id}`, ok: 'A new snapshot was taken; the reviewer reviews again' });
-    if (r.ok) { if (st.ui.runs.evidence) delete st.ui.runs.evidence[id]; if (r.value?.id === id) { const cur = st.runDetails[id] || (st.runDetails[id] = { data: null, loading: false, error: null }); cur.data = { ...(cur.data || {}), ...r.value }; } loadRun(id); refreshSoon(); invalidate(); }
   },
   'gate-continue': async (el) => {
     const id = el.dataset.id;

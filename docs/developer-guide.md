@@ -110,14 +110,14 @@ server/
     models.mjs           session models, local launch model choices
   flows/
     engine.mjs           steps, checks, routing, gates, launched roles, executions
+    git-handoff.mjs      validate and describe the branch passed between roles
     schema.mjs           artifact validation and rendering
     artifacts.mjs        immutable revisions
     checks.mjs           check state, shared with the UI's mock
     comparisons.mjs      parallel alternatives
     collaborations.mjs   cooperative task plans, worker rounds and final integration
     evidence/
-      snapshots.mjs      baselines and review snapshots
-      blobs.mjs          content-addressed blob store
+      git-context.mjs    committed review source
       review-context.mjs live source and diff readers
       review-drafts.mjs  the owner's review drafts
   brain/
@@ -137,6 +137,8 @@ cli/
   mcp-install.mjs        client adapters, manifest, status, doctor
   headless-grants.mjs    read-only tool grant audit
   artifact.mjs           artifact publish from a file
+  cleanup-source-snapshots.mjs preview or purge legacy source copies
+  preview-git-flow-upgrade.mjs read-only saved-flow upgrade proposals
   instruction.mjs        instruction read
 mcp/
   agenthub-mcp.mjs       stdio MCP bridge, copied to <AGENTHUB_HOME>/mcp
@@ -210,7 +212,7 @@ npm test
 | --- | --- |
 | `test/core` | Hub, hooks, persistence, MCP, agents, recovery, usage |
 | `test/transport` | Discovery, launch, hook scripts |
-| `test/flows` | Engine, checks, gates, artifacts, snapshots, comparisons |
+| `test/flows` | Engine, checks, gates, artifacts, Git handoffs, comparisons |
 | `test/brain` | Summaries, titles, gateway |
 | `test/cli` | Installers, launcher, grant audit |
 | `test/ui` | The browser through `playwright-core`, on the mock and on real hubs; also diff and highlighting units |
@@ -231,7 +233,6 @@ Most browser tests skip when `playwright-core` or its Chromium is unavailable. `
 | Variable | Purpose |
 | --- | --- |
 | `AGENTHUB_TEST_LLM=<file.json>` | Canned replies instead of a model: `{ rules: [{ match, reply, error, delayMs }], default, log }` |
-| `AGENTHUB_TEST_SNAPSHOT_DELAY_MS` | Slows a snapshot capture |
 
 **Simulations against a running hub.** These drive sessions through the hook endpoints. Use a disposable hub and a throwaway repository, because they write files into `SIM_CWD`. Pass the hub's URL as the first argument.
 
@@ -257,7 +258,7 @@ State lives in `<AGENTHUB_HOME>/state.db`, through `node:sqlite`, in WAL mode wi
 | `step_executions` | Every visit of a step, with its receipt and effects |
 | `artifact_revisions` | Immutable by trigger |
 | `enrollments`, `role_handles`, `preflight_probes` | MCP identity; token and handle columns are hashed |
-| `workspace_snapshots`, `blob_refs` | Review evidence; snapshots are immutable by trigger |
+| `workspace_snapshots`, `blob_refs` | Legacy source rows, retained until explicit scoped cleanup |
 | `review_drafts` | The owner's working copies |
 | `usage_events`, `usage_cursors` | Usage ledger and read positions |
 | `agents`, `agent_tasks`, `agent_attempts`, `agent_deliveries` | Delegation |

@@ -1,3 +1,4 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // Codex thread discovery from ~/.codex (rollouts + session index).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -5,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { startHub, sleep } from '../helpers.mjs';
+import { sleep } from '../helpers.mjs';
 
 const RECENT = '01a1aaaa-0000-7000-8000-000000000001';
 const OLD = '01a1bbbb-0000-7000-8000-000000000002';

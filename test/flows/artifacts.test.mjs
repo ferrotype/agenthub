@@ -1,7 +1,8 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // Structured artifacts: schema checks, field routing, the rewritten plan flow and the design-review flow.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { startHub } from '../helpers.mjs';
+import { } from '../helpers.mjs';
 import { loadSchemas, validate, consistency, extractJson, renderArtifact } from '../../server/flows/schema.mjs';
 
 const S = loadSchemas();
@@ -56,7 +57,7 @@ test('plan-implement-review: structured plan, reviewer verdicts route by field, 
     assert.match(ctxOf(r), /plan\.v1/, 'the planner gets the blueprint');
     // prose instead of the block → format step with the reason
     let stop = await H.hook('claude', P, 'Stop', { last_assistant_message: 'Here is my plan in prose: do A, then B, then test.' });
-    assert.match(await followUp(H, run.id, 'claude', P, stop, 'plan-format', 'p2'), /no ```json block found/);
+    assert.match(await followUp(H, run.id, 'claude', P, stop, 'plan', 'p2'), /no ```json block found/);
     // a valid plan → plan review; the reviewer sees the rendered plan and the review blueprint
     await H.hook('claude', P, 'Stop', { last_assistant_message: block(plan('Rate limit')) });
     let st = await reach(H, run.id, 'plan-review', `codex:${R}`);
@@ -65,9 +66,9 @@ test('plan-implement-review: structured plan, reviewer verdicts route by field, 
     assert.match(ctxOf(r), /s1 — Step 1 Rate limit/); assert.match(ctxOf(r), /review\.v1/);
     // changes requested on the plan → replan, routed by the verdict field, items in the planner's prompt
     await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('changes_requested', 'plan', [item('r1', 'major', { step: 's2' })]), 'Some thoughts first.') });
-    st = await reach(H, run.id, 'replan', `claude:${P}`);
+    st = await reach(H, run.id, 'plan', `claude:${P}`);
     const routed = runOf(st, run.id).history.filter((h) => h.event === 'routed').at(-1);
-    assert.equal(routed.route.by, 'field'); assert.equal(routed.route.to, 'replan');
+    assert.equal(routed.route.by, 'field'); assert.equal(routed.route.to, 'plan');
     r = await H.hook('claude', P, 'UserPromptSubmit', { prompt: 'p3' });
     assert.match(ctxOf(r), /plan step s2 — Finding r1/); assert.match(ctxOf(r), /Plan: Rate limit/);
     await H.hook('claude', P, 'Stop', { last_assistant_message: block(plan('Rate limit v2', 3)) });
@@ -85,7 +86,7 @@ test('plan-implement-review: structured plan, reviewer verdicts route by field, 
     assert.match(ctxOf(r), /Implemented all three steps/);
     // an invalid review (approve with a blocker) → review-format with the rule in the prompt
     stop = await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('approve', 'code', [item('c0', 'blocker', { file: 'src/f1.js', lines: [1] })])) });
-    assert.match(await followUp(H, run.id, 'codex', R, stop, 'review-format', 'r4'), /approve cannot carry a blocker/);
+    assert.match(await followUp(H, run.id, 'codex', R, stop, 'review', 'r4'), /approve cannot carry a blocker/);
     await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('approve', 'code', [item('c1', 'nit', { file: 'src/f1.js', lines: [10, 12] })])) });
     st = await finished(H, run.id, `claude:${I}`);
     const R0 = runOf(st, run.id);
@@ -108,7 +109,7 @@ test('design-review: structured design, one revision, approval stores the design
     let st = await reach(H, run.id, 'design-review', `codex:${R}`);
     r = await H.hook('codex', R, 'UserPromptSubmit', { prompt: 'r1' }); assert.match(ctxOf(r), /Design: Queue it/); assert.match(ctxOf(r), /\*\*queue\*\* — simplest/);
     await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('changes_requested', 'design', [item('d1', 'major', { step: 'components' })])) });
-    st = await reach(H, run.id, 'redesign', `claude:${A}`);
+    st = await reach(H, run.id, 'design', `claude:${A}`);
     r = await H.hook('claude', A, 'UserPromptSubmit', { prompt: 'a2' }); assert.match(ctxOf(r), /Finding d1/);
     await H.hook('claude', A, 'Stop', { last_assistant_message: block(design('Queue it, revised')) });
     st = await reach(H, run.id, 'design-review', `codex:${R}`);
@@ -131,7 +132,7 @@ test('implement-review: a structured review routes by field; a plain verdict lin
     await reach(H, run.id, 'review', `codex:${R}`);
     let r = await H.hook('codex', R, 'UserPromptSubmit', { prompt: 'r1' }); assert.match(ctxOf(r), /review\.v1/);
     await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('changes_requested', 'code', [item('r1', 'major', { file: 'src/a.js', lines: [7] })])) });
-    let st = await reach(H, run.id, 'fix', `claude:${I}`);
+    let st = await reach(H, run.id, 'implement', `claude:${I}`);
     assert.equal(runOf(st, run.id).history.filter((h) => h.event === 'routed').at(-1).route.by, 'field');
     r = await H.hook('claude', I, 'UserPromptSubmit', { prompt: 'i2' }); assert.match(ctxOf(r), /src\/a\.js:7 — Finding r1/);
     await H.hook('claude', I, 'Stop', { last_assistant_message: 'fixed r1' });
@@ -156,19 +157,19 @@ test('review findings: invalid artifact never approves through the regex; stale 
     let r = await H.hook('codex', R, 'UserPromptSubmit', { prompt: 'r1' });
     // P1: "APPROVED" plus an invalid artifact (approve with a blocker) must go to format repair, not to finish
     let stop = await H.hook('codex', R, 'Stop', { last_assistant_message: `APPROVED\n${block(review('approve', 'code', [item('x1', 'blocker', { file: 'a.js', lines: [1] })]))}` });
-    const repair = await followUp(H, run.id, 'codex', R, stop, 'review-format', 'r2');
+    const repair = await followUp(H, run.id, 'codex', R, stop, 'review', 'r2');
     assert.match(repair, /approve cannot carry a blocker/);
-    let st = (await H.api('/api/state')).body; assert.equal(runOf(st, run.id).status, 'running'); assert.equal(runOf(st, run.id).step, 'review-format');
+    let st = (await H.api('/api/state')).body; assert.equal(runOf(st, run.id).status, 'running'); assert.equal(runOf(st, run.id).step, 'review');
     // a structured changes_requested (OLD) → fix
     await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('changes_requested', 'code', [item('old1', 'major', { title: 'OLD finding' })])) });
-    st = await reach(H, run.id, 'fix', `claude:${I}`);
+    st = await reach(H, run.id, 'implement', `claude:${I}`);
     r = await H.hook('claude', I, 'UserPromptSubmit', { prompt: 'i2' }); assert.match(ctxOf(r), /OLD finding/);
     await H.hook('claude', I, 'Stop', { last_assistant_message: 'fixed OLD' });
     await reach(H, run.id, 'review', `codex:${R}`);
     r = await H.hook('codex', R, 'UserPromptSubmit', { prompt: 'r3' });
     // P2: a plain-text review now: the fix prompt must carry it, not the earlier structured one
     await H.hook('codex', R, 'Stop', { last_assistant_message: 'CHANGES REQUESTED\n1. NEW finding in b.js:3' });
-    st = await reach(H, run.id, 'fix', `claude:${I}`);
+    st = await reach(H, run.id, 'implement', `claude:${I}`);
     r = await H.hook('claude', I, 'UserPromptSubmit', { prompt: 'i3' });
     assert.match(ctxOf(r), /NEW finding in b\.js:3/); assert.doesNotMatch(ctxOf(r), /OLD finding/);
     await H.api(`/api/runs/${run.id}/stop`, {});
@@ -188,9 +189,9 @@ test('review findings: invalid artifact never approves through the regex; stale 
     await reach(H, run2.id, 'plan-review', `codex:${R2}`);
     await H.hook('codex', R2, 'UserPromptSubmit', { prompt: 'q2' });
     stop = await H.hook('codex', R2, 'Stop', { last_assistant_message: 'Looks fine to me, go ahead.' });
-    const fix = await followUp(H, run2.id, 'codex', R2, stop, 'plan-review-format', 'q3');
+    const fix = await followUp(H, run2.id, 'codex', R2, stop, 'plan-review', 'q3');
     assert.match(fix, /no ```json block found/);
-    assert.equal(runOf((await H.api('/api/state')).body, run2.id).step, 'plan-review-format');
+    assert.equal(runOf((await H.api('/api/state')).body, run2.id).step, 'plan-review');
   } finally { await H.stop(); }
 });
 
@@ -224,7 +225,7 @@ test('review round two: an unclosed final fence is an error; the repair step\'s 
     await reach(H, run.id, 'review', `codex:${R}`);
     await H.hook('codex', R, 'UserPromptSubmit', { prompt: 'r1' });
     let stop = await H.hook('codex', R, 'Stop', { last_assistant_message: 'APPROVED\n```json\n{"schema":"review.v1","verdict":"approve","summary":"unclosed"' });
-    assert.match(await followUp(H, run.id, 'codex', R, stop, 'review-format', 'r2'), /not closed/, 'the unclosed block fails the check instead of vanishing');
+    assert.match(await followUp(H, run.id, 'codex', R, stop, 'review', 'r2'), /not closed/, 'the unclosed block fails the check instead of vanishing');
     await H.hook('codex', R, 'Stop', { last_assistant_message: 'APPROVED — fine as is.' });
     let st = await finished(H, run.id, `claude:${I}`);
     assert.equal(runOf(st, run.id).outcome, 'approved', 'the repair step\'s plain verdict routes to finish');
@@ -238,7 +239,7 @@ test('review round two: an unclosed final fence is an error; the repair step\'s 
     await reach(H, run2.id, 'review', `codex:${R2}`);
     await H.hook('codex', R2, 'UserPromptSubmit', { prompt: 'q1' });
     stop = await H.hook('codex', R2, 'Stop', { last_assistant_message: block(review('approve', 'code', [item('b1', 'blocker', { file: 'a.js', lines: [1] })])) });
-    await followUp(H, run2.id, 'codex', R2, stop, 'review-format', 'q2');
+    await followUp(H, run2.id, 'codex', R2, stop, 'review', 'q2');
     await H.hook('codex', R2, 'Stop', { last_assistant_message: block(review('changes_requested', 'code', [item('b1', 'major', { file: 'a.js', lines: [1] })])) });
     st = await finished(H, run2.id, `claude:${I2}`);
     const R2run = runOf(st, run2.id);
@@ -250,12 +251,12 @@ test('review round two: an unclosed final fence is an error; the repair step\'s 
     const run3 = (await H.api('/api/runs', { flowId: 'plan-implement-review', bindings: { planner: `claude:${P}`, implementer: `claude:${I3}`, reviewer: `codex:${R3}` }, params: { task: 'T3' } })).body;
     await H.hook('claude', P, 'UserPromptSubmit', { prompt: 'p1' });
     stop = await H.hook('claude', P, 'Stop', { last_assistant_message: 'prose plan one' });
-    await followUp(H, run3.id, 'claude', P, stop, 'plan-format', 'p2');
+    await followUp(H, run3.id, 'claude', P, stop, 'plan', 'p2');
     stop = await H.hook('claude', P, 'Stop', { last_assistant_message: 'prose plan two' });
-    await followUp(H, run3.id, 'claude', P, stop, 'plan-format', 'p3');
+    await followUp(H, run3.id, 'claude', P, stop, 'plan', 'p3');
     stop = await H.hook('claude', P, 'Stop', { last_assistant_message: 'prose plan three' });
-    await followUp(H, run3.id, 'claude', P, stop, 'plan-format', 'p4');
-    assert.equal(runOf((await H.api('/api/state')).body, run3.id).visits['plan-format'], 3);
+    await followUp(H, run3.id, 'claude', P, stop, 'plan', 'p4');
+    assert.equal(runOf((await H.api('/api/state')).body, run3.id).visits['plan'], 4);
     await H.hook('claude', P, 'Stop', { last_assistant_message: block(plan('Finally valid')) });
     st = await reach(H, run3.id, 'plan-review', `codex:${R3}`);
     assert.equal(runOf(st, run3.id).status, 'running');

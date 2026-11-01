@@ -1,9 +1,10 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { startHub, makeRepo } from '../helpers.mjs';
+import { makeRepo } from '../helpers.mjs';
 import { canonicalPath } from '../../server/integrations/git.mjs';
 
 test('launched roles keep checks, prompt paths and review context in their launch workspace after shell cd', async () => {

@@ -1,8 +1,10 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { startHub, makeRepo, sleep } from '../helpers.mjs';
+import os from 'node:os';
+import { makeRepo, sleep } from '../helpers.mjs';
 
 let H;
 before(async () => { H = await startHub({ env: { AGENTHUB_HOLD_SECONDS: '2', AGENTHUB_STALE_MINUTES: '0.25' } }); });
@@ -347,7 +349,8 @@ test('repos: add, worktree create/remove, spawn validation', async () => {
   let r = await H.api('/api/repos', { root: repo.replace('/private/var/', '/var/') }); // symlinked spelling on macOS
   const added = r.body;
   assert.equal(r.status, 200); assert.equal(r.body.name, 'repo1'); assert.equal(r.body.defaultBranch, 'main'); assert.equal(r.body.worktrees.length, 1);
-  assert.equal((await H.api('/api/repos', { root: H.tmp })).status, 400);
+  const nonRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-nonrepo-'));
+  try { assert.equal((await H.api('/api/repos', { root: nonRepo })).status, 400); } finally { fs.rmSync(nonRepo, { recursive: true }); }
   r = await H.api('/api/repos/worktrees', { root: repo, branch: 'feat/x', base: 'main' });
   assert.equal(r.status, 200); assert.ok(fs.existsSync(path.join(r.body.path, 'README.md')));
   const info = (await H.api('/api/repos')).body.find((x) => x.root === repo);
@@ -459,7 +462,7 @@ test('Claude desktop folder changes after Stop refresh the session and unblock w
   assert.equal(resumed.body.bindings.reviewer, `claude:${sid}`, 'the same desktop session remains bound');
   state = await H.until(s => s.sessions.find(x => x.id === `claude:${sid}`)?.repoRoot === canonicalRepo);
   const moved = state.sessions.find(x => x.id === `claude:${sid}`);
-  assert.equal(moved.cwd, repo); assert.equal(moved.repoRoot, canonicalRepo); assert.equal(moved.branch, 'main');
+  assert.equal(moved.cwd, repo); assert.equal(moved.repoRoot, canonicalRepo); assert.equal(moved.branch, created.body.gitPlan.branch);
   assert.equal(moved.launchWorkspace.matches, true);
   assert.equal(moved.lastEventAt, before.lastEventAt, 'registry move does not fabricate a hook');
   assert.equal(moved.status, 'idle');

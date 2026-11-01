@@ -1,3 +1,4 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // Run titles (server/run-titles.mjs): every run starts with a deterministic fallback, the hub's LLM
 // (a canned fake here) names it once in the background, the owner can rename it at any time with a
 // revision check, and a manual title is never overwritten by a generation, a summary or a restart.
@@ -7,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { startHub, sleep } from '../helpers.mjs';
+import { sleep } from '../helpers.mjs';
 import { RunTitles, cleanTitle, initialTitle } from '../../server/brain/run-titles.mjs';
 import { normalizeTitle, fallbackTitle, clipWords, TITLE_MAX } from '../../ui/lib/task.js';
 

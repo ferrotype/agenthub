@@ -72,30 +72,20 @@
       ],
       "route": {
         "checks": {
-          "any_fail": "design-format"
-        },
-        "default": "design-review"
-      }
-    },
-    {
-      "id": "design-format",
-      "role": "architect",
-      "label": "Fix design format",
-      "prompt": "[agent-hub] Your design did not pass the format check:\n{{checks}}\n\nResend the complete design, fixing exactly these points.\n\n{{blueprint.design}}",
-      "checks": [
-        "design-schema"
-      ],
-      "route": {
-        "checks": {
-          "any_fail": "design-format"
+          "any_fail": "design"
         },
         "default": "design-review"
       },
-      "maxVisits": 3,
-      "onExhausted": "stuck",
-      "progress": [
-        "design-review"
-      ]
+      "retry": {
+        "format": {
+          "max": 3,
+          "prompt": "[agent-hub] Your design did not pass the format check:\n{{checks}}\n\nResend the complete design, fixing exactly these points.\n\n{{blueprint.design}}"
+        },
+        "findings": {
+          "prompt": "[agent-hub] The reviewer ({{roles.reviewer.agent}}) requested changes (round {{run.fromRound}}):\n\n{{artifacts.review}}\n\nYour current design:\n\n{{artifacts.design}}\n\nAddress every item (adopt it, or record in open questions why not) and resend the complete, updated design.\n\n{{blueprint.design}}"
+        }
+      },
+      "onExhausted": "stuck"
     },
     {
       "id": "design-review",
@@ -110,77 +100,50 @@
           "path": "verdict",
           "map": {
             "approve": "approved",
-            "changes_requested": "redesign",
+            "changes_requested": "design",
             "blocked": "stuck"
           }
         },
         "checks": {
-          "any_fail": "design-review-format"
+          "any_fail": "design-review"
         },
-        "default": "redesign"
+        "default": "design"
       },
       "maxVisits": "{{params.maxRounds}}",
       "onExhausted": "exhausted",
-      "progress": [
-        "design-review-format"
-      ],
+      "progress": [],
       "gate": {
         "param": "humanReview",
         "values": [
           "findings",
           "all"
-        ]
+        ],
+        "step": "design-review-human"
+      },
+      "retry": {
+        "format": {
+          "max": 3,
+          "prompt": "[agent-hub] Your review did not pass the format check:\n{{checks}}\n\nResend the complete review, fixing exactly these points.\n\n{{blueprint.review}}"
+        }
       }
     },
     {
-      "id": "design-review-format",
-      "role": "reviewer",
-      "label": "Fix review format",
-      "prompt": "[agent-hub] Your review did not pass the format check:\n{{checks}}\n\nResend the complete review, fixing exactly these points.\n\n{{blueprint.review}}",
-      "checks": [
-        "review-schema"
-      ],
+      "id": "design-review-human",
+      "label": "Your design review",
+      "human": true,
       "route": {
         "field": {
           "path": "verdict",
           "map": {
             "approve": "approved",
-            "changes_requested": "redesign",
+            "changes_requested": "design",
             "blocked": "stuck"
           }
         },
         "checks": {
-          "any_fail": "design-review-format"
+          "any_fail": "design-review"
         },
-        "default": "redesign"
-      },
-      "maxVisits": 3,
-      "onExhausted": "exhausted",
-      "progress": [
-        "redesign"
-      ],
-      "budgetOf": "design-review",
-      "gate": {
-        "param": "humanReview",
-        "values": [
-          "findings",
-          "all"
-        ]
-      }
-    },
-    {
-      "id": "redesign",
-      "role": "architect",
-      "label": "Revise design",
-      "prompt": "[agent-hub] The reviewer ({{roles.reviewer.agent}}) requested changes (round {{run.fromRound}}):\n\n{{artifacts.review}}\n\nYour current design:\n\n{{artifacts.design}}\n\nAddress every item (adopt it, or record in open questions why not) and resend the complete, updated design.\n\n{{blueprint.design}}",
-      "checks": [
-        "design-schema"
-      ],
-      "route": {
-        "checks": {
-          "any_fail": "design-format"
-        },
-        "default": "design-review"
+        "default": "design"
       }
     },
     {
@@ -194,7 +157,7 @@
     {
       "id": "exhausted",
       "role": "architect",
-      "label": "Needs a human",
+      "label": "Blocked",
       "terminal": true,
       "outcome": "failed",
       "prompt": "[agent-hub] The design review stopped without approval after {{run.fromRound}} rounds. Last review:\n\n{{artifacts.review|message}}\n\nSummarise the open disagreement for a human."
@@ -202,7 +165,7 @@
     {
       "id": "stuck",
       "role": "architect",
-      "label": "Not agreed",
+      "label": "Design blocked",
       "terminal": true,
       "outcome": "failed",
       "prompt": "[agent-hub] The design could not be agreed or formatted within the allowed rounds. Last review:\n\n{{artifacts.review|message}}\n\nSummarise where it stands for a human."

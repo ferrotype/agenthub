@@ -20,6 +20,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 
 const [agent, ...argv] = process.argv.slice(2);
 if (argv[0] === '--help') {
@@ -115,7 +116,15 @@ if (cfg.mode === 'silent') {
     die('after-prompt');
     if (resume && cfg.resumeDelayMs) await new Promise(resolve => setTimeout(resolve, cfg.resumeDelayMs));
     line('user', prompt);
-    const reply = /reply with the single word READY/.test(prompt) ? 'READY' : `${cfg.reply || 'done'} (turn ${turn})`;
+    let reply = /reply with the single word READY/.test(prompt) ? 'READY' : `${cfg.reply || 'done'} (turn ${turn})`;
+    const contract = prompt.match(/```git-handoff\s*\n([\s\S]*?)\n```/);
+    if (reply !== 'READY' && contract) {
+      const value = JSON.parse(contract[1]);
+      const git = (...args) => execFileSync('git', args, { cwd: value.cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+      if (git('branch', '--show-current') !== value.branch) git('switch', '-c', value.branch, value.base);
+      value.commit = git('rev-parse', 'HEAD');
+      reply += `\n\`\`\`git-handoff\n${JSON.stringify(value)}\n\`\`\``;
+    }
     if (!cfg.flushLate) line('assistant', reply);
     const answer = hook('Stop', { last_assistant_message: reply, stop_hook_active: turn > 0 });
     if (cfg.flushLate) setTimeout(() => line('assistant', reply), 300); // the final message reaches the file after Stop fired

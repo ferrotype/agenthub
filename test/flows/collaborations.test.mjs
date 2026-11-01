@@ -56,7 +56,7 @@ test('coordinator assigns disjoint work and performs final verification; invalid
   const f = await cooperativeFixture(t); let run = await f.start('coordinator');
   const planner = await f.connect(run, 'planner'), coordinator = await f.connect(run, 'coordinator');
   await f.complete(run, planner, plan()); await f.wait(run.id, r => r?.step === 'assign');
-  await f.complete(run, coordinator, plan()); await f.wait(run.id, r => r?.step === 'assign-format');
+  await f.complete(run, coordinator, plan()); await f.wait(run.id, r => r?.step === 'assign');
   await f.complete(run, coordinator, plan([task('a', 'a.txt', [], 'worker1'), task('b', 'b.txt', [], 'worker2')]));
   const ws = await f.workers(run.id); run = await f.read(run.id);
   for (const w of ws) assert.equal((await f.claim(w.handle, run.collaboration.tasks.find(t => t.assignee !== w.run.parentRole).postId)).body.code, 'task_assignment');
@@ -142,7 +142,7 @@ test('final verification failures are repaired after workers stop', async t => {
   await f.complete(run, p, plan()); const ws = await f.workers(run.id), tasks = (await f.read(run.id)).collaboration.tasks;
   for (const [i,w] of ws.entries()) { assert.equal((await f.claim(w.handle, tasks[i].postId)).status, 200); await f.result(w.handle, tasks[i].postId); await f.complete(w.run, w.handle); }
   const [v] = await f.workers(run.id, 'verify'); await f.complete(v.run, v.handle);
-  const failed = await f.wait(v.run.id, r => r?.step === 'fix'); assert.equal(failed.lastChecks.find(c => c.id === 'tests').pass, false);
+  const failed = await f.wait(v.run.id, r => r?.step === 'work' && r.execution?.state === 'open' && r.visits.work === 2); assert.equal(failed.lastChecks.find(c => c.id === 'tests').pass, false);
   assert.equal((await f.read(run.id)).status, 'running');
   fs.writeFileSync(path.join(f.repo, 'verified.txt'), 'verified'); await f.complete(v.run, v.handle);
   await f.wait(run.id, r => r?.status === 'done');
@@ -163,7 +163,7 @@ test('an empty final test command is a failure, not a skipped successful check',
   await f.complete(run, p, plan()); const ws = await f.workers(run.id), tasks = (await f.read(run.id)).collaboration.tasks;
   for (const [i,w] of ws.entries()) { await f.claim(w.handle, tasks[i].postId); await f.result(w.handle, tasks[i].postId); await f.complete(w.run, w.handle); }
   const [v] = await f.workers(run.id, 'verify'); await f.complete(v.run, v.handle);
-  const repair = await f.wait(v.run.id, r => r?.step === 'fix'); const check = repair.lastChecks.find(c => c.id === 'tests');
+  const repair = await f.wait(v.run.id, r => r?.step === 'work' && r.execution?.state === 'open' && r.visits.work === 2); const check = repair.lastChecks.find(c => c.id === 'tests');
   assert.equal(check.pass, false); assert.equal(check.skipped, false); assert.match(check.detail, /verification command is required/);
   await f.h.api(`/api/runs/${run.id}/stop`, {});
   assert.equal((await f.read(v.run.id)).status, 'stopped');

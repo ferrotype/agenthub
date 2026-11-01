@@ -24,6 +24,24 @@ function setupEngine({ db = null } = {}) {
 const sessionOf = (hub, sid) => hub.sessions[sid];
 const until = async (pred, ms = 5000) => { const t0 = Date.now(); while (!pred() && Date.now() - t0 < ms) await new Promise((r) => setTimeout(r, 20)); return pred(); };
 
+test('stopping a check terminates its command and never starts later commands in the round', async () => {
+  const E = setupEngine();
+  try {
+    E.eng.save(flow('cancel-checks', ['slow', 'later'], {
+      slow: { type: 'shell', command: 'sleep 30', timeoutSec: 40 },
+      later: { type: 'shell', command: 'touch should-not-run' },
+    }));
+    const run = await E.eng.start({ flowId: 'cancel-checks', bindings: { implementer: 'claude:i', reviewer: 'codex:r' } });
+    const turn = E.eng.onStop(E.hub.sessions['claude:i'], 'Implementation finished');
+    assert.ok(await until(() => run.checkActivity?.id === 'slow'));
+    E.eng.stop(run.id);
+    await turn;
+    assert.equal(run.status, 'stopped'); assert.equal(run.checkActivity, null);
+    assert.equal(fs.existsSync(path.join(E.tmp, 'should-not-run')), false);
+    assert.equal(E.eng.checkControllers.size, 0);
+  } finally { E.done(); }
+});
+
 test('workspace retry refreshes the folder before deciding and updates a remaining mismatch', async () => {
   const E = setupEngine();
   try {

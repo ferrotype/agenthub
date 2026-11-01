@@ -1,3 +1,4 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // Cross-runtime delegation (docs/api.md: Agents): a hand-started coordinator enrolled by the owner, workers the hub
 // launches (test/fake-agent.mjs behind wrapper scripts on PATH) and labels, messages both ways with their three
 // delivery states, exactly-once completion and acknowledgement, attempt-bound identity, supersede and relaunch,
@@ -14,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { startHub, sleep } from '../helpers.mjs';
+import { sleep } from '../helpers.mjs';
 import { MIGRATION_SQL, SCHEMA_VERSION } from '../../server/core/db.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');

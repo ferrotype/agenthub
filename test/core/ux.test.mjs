@@ -1,3 +1,4 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // UX upgrade backend: run membership + repository identity for grouping, stable topics, observed vs
 // requested models and the launch model list, run workspaces (shared / per-role worktrees), and hub
 // summaries of run messages. The hub's LLM is a canned fake (AGENTHUB_TEST_LLM) so every reply and
@@ -9,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { startHub, sleep, makeRepo } from '../helpers.mjs';
+import { sleep, makeRepo } from '../helpers.mjs';
 import { Db } from '../../server/core/db.mjs';
 import { observedModel } from '../../server/transport/models.mjs';
 import { MessageSummaries } from '../../server/brain/summaries.mjs';
@@ -536,7 +537,7 @@ test('topics: a fresh flow role (driven by hub instructions, not typed prompts) 
     const sid = st.runs.find((r) => r.id === run.id).bindings.reviewer;
     assert.equal(st.sessions.find((x) => x.id === sid).topic.label, 'Rate limiter middleware');
     const prompt = llm.calls(/Name the topic/).at(-1).prompt;
-    assert.match(prompt, /Review the changes in/, 'the step instruction the hub delivered'); assert.doesNotMatch(prompt, /reply with the single word READY/);
+    assert.match(prompt, /Review the existing Git branch/, 'the step instruction the hub delivered'); assert.doesNotMatch(prompt, /reply with the single word READY/);
     await H.api(`/api/runs/${run.id}/stop`, {});
   } finally { await H.stop(); }
 });

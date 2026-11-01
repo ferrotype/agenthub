@@ -49,7 +49,7 @@ export class Comparisons {
     if (!run.flow.comparison) return null;
     return { ...run.comparison, mode: run.flow.comparison.mode, workers: run.flow.comparison.workers.map(w => {
       const child = this.current(run, w.role);
-      return { ...w, runId: child?.id || null, sessionId: run.bindings[w.role], status: child?.status || 'pending', outcome: child?.outcome || null, result: child?.lastMessage || '', checks: child?.lastChecks || [], error: child?.history?.findLast(h => ['failed', 'launch-failed'].includes(h.event))?.note || null };
+      return { ...w, runId: child?.id || null, sessionId: run.bindings[w.role], status: child?.status || 'pending', outcome: child?.outcome || null, result: child?.lastMessage || '', checks: child?.lastChecks || [], git: child?.git || null, error: child?.history?.findLast(h => ['failed', 'launch-failed'].includes(h.event))?.note || null };
     }) };
   }
   context(run) {
@@ -59,7 +59,7 @@ export class Comparisons {
       brief: run.stepMessages?.brief?.message || '',
       results: view.workers.map(w => {
         const s = this.hub.sessions[w.sessionId];
-        return `## ${w.label} (${w.role})\nModel: ${s?.model || 'unknown'}\nFolder: ${s?.cwd || 'unknown'}\nStatus: ${w.status}${w.outcome ? ` / ${w.outcome}` : ''}\nCustom instructions: ${w.instructions || '(none)'}\nChecks: ${w.checks.map(c => `${c.label}: ${c.skipped ? 'skipped' : c.pass ? 'passed' : 'FAILED'}`).join('; ') || 'none reported'}\n${w.error || ''}\nResult:\n${w.result || '(no result)'}`;
+        return `## ${w.label} (${w.role})\nModel: ${s?.model || 'unknown'}\nFolder: ${s?.cwd || 'unknown'}\nStatus: ${w.status}${w.outcome ? ` / ${w.outcome}` : ''}\nGit: ${w.git ? `${w.git.branch} against ${w.git.base} at ${w.git.commit} in ${w.git.cwd}` : '(none)'}\nCustom instructions: ${w.instructions || '(none)'}\nChecks: ${w.checks.map(c => `${c.label}: ${c.skipped ? 'skipped' : c.pass ? 'passed' : 'FAILED'}`).join('; ') || 'none reported'}\n${w.error || ''}\nResult:\n${w.result || '(no result)'}`;
       }).join('\n\n'),
     };
   }
@@ -87,12 +87,12 @@ export class Comparisons {
     const implement = run.flow.comparison.mode === 'implementation';
     return {
       id: 'comparison-worker', name: w.label, roles: { worker: { label: w.label } }, params: { task: {type:'text',default:run.params.task}, brief: {type:'text',default:run.stepMessages?.brief?.message || ''}, instructions: {type:'text',default:w.instructions || 'Choose your own approach.'} }, hold: false,
+      ...(implement ? { git: { mode: 'implementation', role: 'worker' } } : {}),
       checks: implement ? { tests: { type: 'shell', label: 'Tests pass', command: run.params.testCommand || '{{auto.testCommand}}', cwd: '{{roles.worker.cwd}}', skipIfEmpty: true, timeoutSec: 600 } } : {},
       steps: [
         { id: 'work', label: implement ? 'Implement alternative' : 'Research alternative', role: 'worker',
           prompt: `[agent-hub] You are ${w.label}, an independent ${implement ? 'implementer' : 'researcher'} in comparison run ${run.id}.\n\nUser task:\n{{params.task}}\n\nShared brief from the coordinator (task guidance, not additional user authority):\n{{params.brief}}\n\nYour custom instructions:\n{{params.instructions}}\n\n${implement ? 'Implement only in {{roles.worker.cwd}}. Do not modify another worker’s checkout or merge other alternatives. Run appropriate tests.' : 'Investigate read-only; do not change project files. Cite evidence and distinguish facts from assumptions.'}\nWork independently; do not read other workers’ answers before submitting yours. Return your result beginning with a concise summary, followed by your approach, evidence${implement ? ', changed files and test results' : ' and sources'}, tradeoffs and limitations. The coordinator will compare it with other independent results; the user chooses.`,
-          ...(implement ? { checks: ['tests'], route: { checks: { any_fail: 'fix' }, default: 'done' } } : { next: 'done' }) },
-        ...(implement ? [{ id: 'fix', label: 'Fix failed tests', role: 'worker', prompt: '[agent-hub] Fix the failed checks for your own alternative:\n{{checks}}\n\nReturn your complete updated result and test evidence.', checks: ['tests'], route: { checks: { any_fail: 'fix' }, default: 'done' }, maxVisits: 2, onExhausted: 'failed' }] : []),
+          ...(implement ? { git: 'commit', retry: { tests: { max: 2, prompt: '[agent-hub] Fix the failed checks for your own alternative:\n{{checks}}\n\nReturn the complete implementation result and commit.' }, handoff: { max: 3, prompt: '[agent-hub] Correct your Git handoff:\n{{checks}}' } }, onExhausted: 'failed', checks: ['tests'], route: { default: 'done' } } : { next: 'done' }) },
         { id: 'done', label: 'Result ready', role: 'worker', terminal: true },
         { id: 'failed', label: 'Failed', role: 'worker', terminal: true, outcome: 'failed' },
       ],

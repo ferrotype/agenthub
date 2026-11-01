@@ -119,6 +119,11 @@
         "string",
         "null"
       ]
+    },
+    "reviewedCommit": {
+      "type": "string",
+      "pattern": "^[a-fA-F0-9]{7,64}$",
+      "description": "Git commit the reviewer actually reviewed; later commits are not implicitly approved."
     }
   }
 }

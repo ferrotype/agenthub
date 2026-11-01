@@ -137,7 +137,7 @@ export function normalizeLaunch(role, spec, { home = os.homedir(), plannedCwd = 
 
 export function readyPrompt({ run, role, label, cwd, token = null, enroll = null }) {
   const folder = cwd ? `\n\nRequested working folder: ${JSON.stringify(cwd)}\n\n` : ' ';
-  return `[agenthub] You were started by AgentHub for flow run ${run.id} ("${run.flow?.name || run.flowId}") as the ${String(label || role).toUpperCase()}.${folder}Do not start any work yet: reply with the single word READY and end your turn. The hub sends your first instruction next; later instructions arrive prefixed with [agent-hub].${enroll ? `\n\n${enroll}` : ''}${token ? `\n\n(${token})` : ''}`;
+  return `[agenthub] You were started by AgentHub for flow run ${run.id} ("${run.flow?.name || run.flowId}") as the ${String(label || role).toUpperCase()}.${folder}When ready, reply with the single word READY and end your turn. The hub sends your first instruction next; later instructions arrive prefixed with [agent-hub].${enroll ? `\n\n${enroll}` : ''}${token ? `\n\n(${token})` : ''}`;
 }
 
 /**

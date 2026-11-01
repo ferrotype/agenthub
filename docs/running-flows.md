@@ -160,7 +160,7 @@ If the app opens a different folder, the run pauses. After Claude switches folde
 
 **How startup works**
 
-- The run shows `starting` until every launched role has registered. Its first turn only replies READY and is never routed.
+- The run shows `starting` until every launched role has registered. Its first turn ends with READY and is never routed.
 - A process that cannot start, exits early or stays silent fails the run, and everything the run launched is stopped.
 - The limits are `AGENTHUB_LAUNCH_TIMEOUT_SECONDS` (120) and, with a desktop role, `AGENTHUB_ASSISTED_LAUNCH_TIMEOUT_SECONDS` (900).
 - A role's log file, pid and resume command are under *Launch details* on the **Roles** tab.

@@ -26,34 +26,32 @@ Tests are an activity within Implement. Test repairs repeat Implement; malformed
 reviews repeat Review. Your review is an explicit human stage, separate from a
 blocked run or exhausted retry limit.
 
-## 1. One Git target for implementation, tests and review
+## 1. Pass the implementation branch to the reviewer
 
-Add a small run-level code target, separate from the agent session's starting
-folder. Proposed fields are `repository`, `worktree`, `branch`, and `baseRef`.
-Each completed implementation handoff records `headCommit`, resolved
-`baseCommit`, and `mergeBase` alongside the existing execution. Store Git
-references and SHAs, not copies of source files.
+The handoff contains the checkout directory, feature branch, base branch and
+implementation commit, plus the implementation summary and test results. Add
+these fields to the existing completion handoff/history and resolve them with
+Git. This is information passed between steps, not a new “code target” settings
+feature or an editor for changing running workflows.
+
+**A separate worktree is optional.** The implementer can use a feature branch in
+the shared checkout. If the user selected a separate worktree, it can use that
+checkout instead. Tests run in whichever checkout contains the implementation.
 
 - Default a new task to a new `codex/<flow-id>-<run-id>` branch. The implementer
   creates it before editing. If AgentHub provisioned a new worktree/branch for
   this run, use that branch instead of asking the agent to create another one.
 - An explicitly selected existing feature branch/PR is a supported continuation.
   Preserve it and its commit history. A PR supplies its head and target branches;
-  a new task uses the selected repository base. Show the resolved target in the
-  start dialog and run. Never silently substitute the run-start HEAD for a PR base.
-- Use the configured worktree throughout. It may be the shared checkout or a Git
-  worktree; worktrees are optional. Existing desktop/CLI sessions can keep their
-  identity. An agent's command-level working directory is not enough to update
-  the run target.
-- Provide an explicit **Edit code target** action/API on an existing run. It can
-  update the workspace/branch/base without replacing sessions or starting another
-  run. Validate that the directory is a Git checkout and the branch exists there.
-  Apply it between executions; if a review already started, explicitly return to
-  Implement for a new handoff and checks rather than relabeling an old result.
-- Before tests, verify that the configured feature branch is checked out in the
-  configured worktree and resolve its actual HEAD. A wrong directory, detached
-  HEAD, missing branch, or work on the target branch returns actionable setup
-  feedback to Implement. Never test a fallback directory.
+  a new task uses the selected repository base. Show the branch/base with the
+  handoff. Never silently substitute the run-start HEAD for a PR base.
+- The implementer reports the checkout it actually used with its branch and
+  commit. Do not infer that directory solely from the chat's starting folder.
+  Use the same handoff for tests and review; do not create a separate worktree
+  unless requested through the existing workspace options.
+- Before tests, resolve the reported branch and commit in that checkout. A
+  missing or inconsistent Git handoff returns actionable feedback to Implement.
+  Never test a fallback directory or silently switch a shared checkout's branch.
 - Prompt the implementer to commit all changes belonging to the task, including
   subsequent test/review fixes. Stage only its changes; do not stage other work,
   reset, stash, switch another checkout, amend published commits, or force-push.
@@ -62,47 +60,64 @@ references and SHAs, not copies of source files.
 - Non-Git folders cannot use the code implementation/review contract. Report this
   before launch; do not silently initialize a repository.
 
-Both MCP completion and ordinary Stop-hook completion use this same target
-resolution. The final prose is a summary, not the authority for deciding which
-directory to test. If the agent needs a different worktree, it must arrange an
-explicit target update instead of moving work without telling the run.
+Both MCP completion and ordinary Stop-hook completion carry the same compact Git
+handoff fields; the latter includes them in its final message. Validate the
+reported directory, branch and commit against Git instead of guessing them from
+free-form prose. Missing metadata is corrected within Implement, using its
+existing session. No run replacement, new reviewer, or target-editing UI is needed.
 
-Tests run in the selected worktree after the implementation commit. Record their
-command, working directory, start/end times and handoff commit. These remain
-working-tree checks, not a claim of hermetic testing of a commit. Do not add tree
-fingerprints, post-test file comparisons, or gates for concurrent edits.
+Tests run in the implementation checkout after its commit. Record the command,
+directory, start/end times and handoff commit. Do not add filesystem fingerprints,
+post-test comparisons, forced cleanliness checks, or gates for concurrent edits.
+These are ordinary checkout tests, not a claim of hermetic testing of a commit.
 
-## 2. Review Git changes; remove snapshots from new code reviews
+## 2. Remove the source-snapshot subsystem; review the Git branch
 
-The review instruction names the repository/worktree, feature branch, target
-branch, resolved head and base commits, implementation summary, and test results.
-The reviewer reads the committed branch diff, equivalent to
-`git diff <baseCommit>...<headCommit>`, and reads source at `headCommit` when exact
-line content matters. This includes feature commits made before the run started.
-It does not require the reviewer to check out the branch or share the
-implementer's session folder. Only the implementer edits the implementation.
+Give the reviewer the branch, base, checkout path, commit, summary and test
+results. It reviews the feature against its base, including commits made before
+the run started. Git supplies the branch diff and source; the reviewer may also
+inspect local uncommitted changes and decide what they mean for its review.
+AgentHub does not pause because files or a branch changed during review. Record
+the commit the reviewer reports reviewing without asserting that later commits
+were approved too. Keep the existing separation of implementer and reviewer roles.
 
-Replace the new-review snapshot source in the review UI with Git-backed file
-lists, patches and excerpts for those commits. Findings refer to paths and lines
-at that head. Display branch/base and a short commit in the run; technical paths
-and full SHAs remain expandable.
+The current source-snapshot subsystem is used for:
 
-- Stop creating custom source snapshots for the updated code-review flows.
-- Remove snapshot MCP instructions and the snapshot/file-drift gate from those
-  flows. A branch can move while a review runs; the response records the commit
-  reviewed and is not described as approval of later commits. Do not add a new
-  automatic drift gate to replace the old one.
-- After implementation fixes, create the next Git handoff and review the updated
-  branch. Review-format retries keep the original commit references.
-- Keep historical snapshot readers available for old recorded runs. Existing
-  blobs, reviews and findings remain readable; no automatic deletion or database
-  backup is part of this change. Document scoped cleanup separately.
-- If a referenced Git commit is no longer available, show that fact and permit
-  an explicit fetch/review retry; never substitute current files as historical
-  evidence. Git history rewriting is not a recovery mechanism.
+- Capturing copied source files/patches and workspace baselines.
+- Serving those files to the reviewer through `agenthub_snapshot_get` and to the
+  review UI's file/diff/excerpt viewer, including historical reviews.
+- Comparing the checkout against the snapshot and pausing on changes or failed
+  comparisons. Baseline collection currently runs when any role receives its
+  first instruction, even though source capture is used by the two built-in
+  implementation/review flows.
 
-Structured plan/review artifacts remain useful and stay supported. Removing
-source snapshots does not remove those artifacts or the findings editor.
+Remove that subsystem, including capture, baseline manifests, source blob storage,
+comparison logic, evidence gates, snapshot MCP/API readers, UI caches/controls and
+snapshot-only configuration. Replace the review viewer's source with Git diffs
+and excerpts; do not maintain a second legacy source-snapshot reader. Display the
+branch/base and short commit; paths/full SHAs remain expandable. Format retries
+reuse their review handoff, and implementation fixes pass the updated branch.
+
+Two different kinds of saved data stay:
+
+- **Flow definitions saved on runs** (`flow_snapshot`): the workflow configuration
+  used by that run. This prevents later flow edits from changing a running flow;
+  it contains no copied source files.
+- Messages/transcripts, token usage, board posts, execution/check history, and
+  structured plan/review artifact revisions. None depends on source snapshots.
+
+Historical reviews retain their text, findings and recorded Git references. When
+Git can provide their source, show it; otherwise say historical source is
+unavailable. Do not substitute current files or manufacture a commit for old
+uncommitted content. Removing the legacy reader means old uncommitted source
+copies will no longer be browsable in the app; this is the explicit tradeoff.
+
+Include scoped cleanup for the old `workspace_snapshots`/`blob_refs` data and
+`artifacts/blobs` files. Preserve unrelated flow definitions, messages and artifact
+revisions. Cleanup must identify exactly what is purged and is separate from
+removing the feature; this plan PR deletes no stored data. Do not add another
+automatic change-detection gate in place of snapshots. The reviewer decides how
+to respond to dirty files, moved branches or unavailable commits.
 
 ## 3. Re-enter the same logical step with the relevant feedback
 
@@ -116,7 +131,7 @@ on each repeat execution and select its prompt accordingly.
 | --- | --- |
 | Implement completes its commit | Keep Implement active while the hub runs tests |
 | Tests fail | Re-enter Implement with command, cwd, exit status and failure output |
-| Tests pass | Enter Review with the Git target and test results |
+| Tests pass | Enter Review with the implementation branch and test results |
 | No test command is configured | Show “No tests configured”; preserve the flow's explicit optional/required-check policy |
 | Review format is invalid | Re-enter Review with format diagnostics and its original review target |
 | Valid review has findings | Enter Your review if enabled; otherwise re-enter Implement with the findings |
@@ -195,17 +210,18 @@ user definitions silently.
 
 ## 7. Implementation sequence and files
 
-1. **Git target and commit handoff.** Extend the run contract and Git helpers in
+1. **Branch and commit handoff.** Extend completion/history fields and Git helpers in
    `server/integrations/git.mjs`, `server/flows/engine.mjs`, the run API in
-   `server/core/hub.mjs`, and `ui/views/dialogs.js`. Add explicit target editing
-   and show it in `ui/views/runs.js`. Make session selection independent of the
-   code target. Preserve the branch after each round and on stop/failure.
+   `server/core/hub.mjs`, and the existing workspace options in
+   `ui/views/dialogs.js`. Show the branch handoff in `ui/views/runs.js`. Preserve
+   the branch after each round and on stop/failure; no target-editing feature.
 2. **Git-backed review.** Update `flows/implement-review.json`,
    `flows/plan-implement-review.json`, `flows/review-only.json`,
    `server/flows/evidence/review-context.mjs`, `ui/views/review-workspace.js`,
-   related API/MCP context and source readers. Keep historical snapshot access in
-   `server/flows/evidence/snapshots.mjs`; remove its invocation from new code
-   review handoffs. Pass the same target to tests and review.
+   related API/MCP context and source readers. Remove
+   `server/flows/evidence/snapshots.mjs`, its dedicated blob storage and associated
+   lifecycle/read APIs after replacing the viewer with Git. Test in the checkout
+   reported in the branch handoff; pass that same branch to the reviewer.
 3. **Logical steps and human review.** Refactor retries/gates in
    `server/flows/engine.mjs` and `server/flows/checks.mjs`, then simplify the
    built-in definitions and `ui/views/diagram.js`. Preserve execution lineage,
@@ -221,10 +237,11 @@ user definitions silently.
    transactional and exercised on disposable fixtures. This plan does not reserve
    a migration number or prescribe a new database/table.
 
-Old active runs retain their frozen definitions and recorded review semantics.
-New runs use the revised definitions. Historical run rendering supports both.
-Upgrading an old active run, if offered, must be explicit and preserve sessions;
-never stop it and start a different workflow as an implicit migration.
+Retain saved flow definitions and recorded history. Handle legacy snapshot fields
+and active evidence gates during upgrade: retire the obsolete gate without
+fabricating approval, losing the submitted review, or replacing sessions. Resume
+normal review/human routing explicitly; never start a different workflow as an
+implicit migration. Old snapshot fields must not keep the removed subsystem alive.
 
 ## 8. Acceptance and validation
 
@@ -233,8 +250,8 @@ never stop it and start a different workflow as an implicit migration.
 - A feature committed before run creation is fully included in review against
   its target. Shared-checkout and separate-worktree cases use the same contract.
 - Reproduce the PR #33 mismatch: a session rooted in checkout A with work in B
-  cannot silently test/review A. An explicit target update to B retains both
-  existing sessions and subsequently tests/reviews B.
+  cannot silently test/review A. Its handoff must name B and the feature branch;
+  both tests and review use that handoff with the existing role sessions.
 - A failed test returns diagnostics to Implement and sends nothing to Review.
   Passing the repair resolves the earlier failure and allows Review exactly once.
 - A malformed review returns to Review on the same Git commits without spending
@@ -245,9 +262,13 @@ never stop it and start a different workflow as an implicit migration.
 - A deliberately slow shell check immediately appears in two browser clients,
   including the run list and Checks tab, while the implementer session is idle.
   Result, stop and hub-restart paths never leave a false running indicator.
-- New code reviews create no source snapshot blobs and cannot pause on snapshot
-  drift. Historical snapshots still render. A moved branch does not rewrite which
-  commit an earlier review covered.
+- No code review creates source snapshots or pauses on file/branch drift. The
+  Git-backed viewer works in the shared checkout and an optional separate
+  worktree. Historical reviews retain their findings; unavailable source is shown
+  honestly. A moved branch does not rewrite an earlier review's commit record.
+- Removing source-snapshot storage/readers leaves flow-definition copies, message
+  archives, plan/review artifacts, usage and boards intact. The cleanup command
+  reports and removes only source-snapshot data, tested on disposable fixtures.
 - Exercise both MCP and Stop-hook handoffs, mixed Claude/Codex sessions, and the
   generated parallel/cooperative implementation flows with fake runtimes first.
   Extend existing flow, check, execution, Git and browser tests rather than

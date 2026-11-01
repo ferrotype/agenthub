@@ -1140,7 +1140,7 @@ Each route's error codes are listed with its tool in [MCP tools](mcp-tools.md#de
 
 Agent status reports `requestedEffort` from the saved launch spec, plus `oldestPendingAt` and `oldestPendingAgeMs` (null with no pending deliveries). Effort is forwarded to the CLI; it is not proof of the runtime's effective setting.
 
-A completed task retains its original result. `latestUpdate` points to its newest non-dropped worker-to-coordinator message after completion; detailed status includes that message's text. This reports a later follow-up, not a replacement completion verdict.
+A completed task retains its original result. `latestUpdate` points to its newest non-dropped worker-to-coordinator message inserted after its completion result delivery (including timestamp ties); detailed status includes that message's text. This reports a later follow-up, not a replacement completion verdict.
 
 **Handle checks.** A handle is checked again after the body is parsed, so revoked credentials cannot start a mutation. Work already accepted may finish. A coordinator is fenced before its children are stopped.
 
@@ -1561,7 +1561,8 @@ Without a cursor, rows are newest first. Unknown or pending freshness stays visi
 
 `GET /api/board/:id` returns the full post, repositories, votes, freshness, Git context, `rendered`, and `closed` (null, or why its board is read-only). The same scope rules apply. An optional owner `checkout` query selects the Git context. A handle's read is remembered for rating; handle rotation requires another read.
 
-`GET /api/board/checkouts` is owner-only and returns `{ checkouts: [{ root, remote, head, branch }] }`. Roots come from known session working directories and configured repositories; reads and the background check keep the inventory current, and a request captures at most a few directories it has not seen. Select one to see freshness for that checkout.
+`GET /api/board/checkouts` is owner-only and returns `{ checkouts: [{ root, remote, head, branch }] }`. Roots come from active session working directories and known repositories, including their registered worktrees even after sessions end.
+Reads and the background check keep the inventory current, and a request captures at most a few directories it has not seen. Select one to see freshness for that checkout.
 
 The post's `git` is `{ state, reason, repos }`; each repository view includes `remote`, `checkoutRoot`, `headCommit`, `state`, `reason`, `drift`, and available `checkedAt`, `baselineCommit`, `baselineAt`. Private posts have no Git freshness view.
 

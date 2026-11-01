@@ -328,3 +328,30 @@ test('status distinguishes pending age and later follow-ups from the original co
   assert.equal(status.task.result, 'Initial QA failed');
   assert.equal(status.task.latestUpdate.text, 'Follow-up QA passed', 'acknowledgement and restart do not hide the newer report');
 });
+
+test('follow-ups use completion delivery order across timestamp ties, clock reversal, acknowledgement and restart', async t => {
+  const at = Date.now(); t.mock.timers.enable({ apis: ['Date'], now: at });
+  const f = fixture(t), c = f.coordinator(), worker = await f.spawn(c, 'tied-updates');
+  const who = () => f.who(worker.agentId);
+  const status = () => f.agents.publicAgent(f.agents.agent(worker.agentId), { detail: true }).task;
+  await f.agents.send(who(), { requestId: 'before', to: c.id, text: 'Before completion' });
+  const completion = await f.agents.complete(who(), worker.taskId, { requestId: 'complete', result: 'Original result' });
+  assert.equal(status().latestUpdate, null);
+  const first = await f.agents.send(who(), { requestId: 'after-1', to: c.id, text: 'First follow-up' });
+  const second = await f.agents.send(who(), { requestId: 'after-2', to: c.id, text: 'Second follow-up' });
+  assert.equal(status().completedAt, f.db.delivery(second.deliveryId).acceptedAt, 'same millisecond');
+  assert.equal(status().latestUpdate.deliveryId, second.deliveryId);
+  t.mock.timers.setTime(at - 1000);
+  const reversed = await f.agents.send(who(), { requestId: 'after-clock-reversal', to: c.id, text: 'Newest by insertion order' });
+  assert.equal(status().latestUpdate.deliveryId, reversed.deliveryId);
+  await f.agents.acknowledge(f.who(c.id), reversed.deliveryId, { text: renderDelivery(f.db.delivery(reversed.deliveryId)) });
+  f.restart();
+  assert.equal(status().latestUpdate.deliveryId, reversed.deliveryId);
+  assert.equal(status().result, 'Original result');
+  const replay = await f.agents.complete(who(), worker.taskId, { requestId: 'complete', result: 'Original result' });
+  assert.equal(replay.receipt.deliveryId, completion.receipt.deliveryId);
+  for (const [delivery, expected] of [[reversed, second.deliveryId], [second, first.deliveryId], [first, null]]) {
+    f.db.updateDelivery(delivery.deliveryId, { droppedAt: Date.now() });
+    assert.equal(status().latestUpdate?.deliveryId || null, expected, 'dropped follow-ups are skipped; pre-completion messages never qualify');
+  }
+});

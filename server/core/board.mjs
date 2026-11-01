@@ -288,13 +288,25 @@ export class Board {
     const explicit = parseScope(query.scope), sc = explicit || this.defaultScope(who);
     this.authorize(who, sc);
     const ctx = await this.freshness.context(who, query.checkout);
-    if (who) who = this.identity.revalidate(who);
-    this.authorize(who, sc); this.cleanupClaims(sc);
     const str = (k, max = 400) => { const v = query[k]; return typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : null; };
     const repoKeys = [];
     let repo = str('repo', 1000);
     if (!repo && !explicit && who && sc.scope === 'shared' && !str('workspace')) repo = ctx?.remote || null;
-    if (repo) { repoKeys.push(repo); if (path.isAbsolute(repo)) { try { repoKeys.push(canonicalPath(repo)); } catch { /* unreadable */ } } else { const norm = normalizeRemote(repo); if (norm) repoKeys.push(norm); } }
+    if (repo) {
+      repoKeys.push(repo);
+      if (path.isAbsolute(repo)) {
+        // Match the repository across clones/worktrees; retain stored paths when the checkout is unavailable.
+        repoKeys.push(canonicalPath(repo));
+        const id = await this.git.repoIdentity(repo).catch(() => null);
+        if (id) {
+          const origin = await this.git.remoteOf(id.root).catch(() => null);
+          repoKeys.push(id.root, id.main, normalizeRemote(origin) || `local:${id.main}`);
+        }
+      } else { const norm = normalizeRemote(repo); if (norm) repoKeys.push(norm); }
+    }
+    // Resolving a filter may await Git too: revalidate after all asynchronous lookups.
+    if (who) who = this.identity.revalidate(who);
+    this.authorize(who, sc); this.cleanupClaims(sc);
     const now = this.now(), limit = Math.max(1, Math.min(LIST_MAX, Math.floor(Number(query.limit) || LIST_DEFAULT)));
     const requestedPath = str('path') ? path.posix.normalize(str('path')) : null;
     const wantedFreshness = str('freshness', 20);

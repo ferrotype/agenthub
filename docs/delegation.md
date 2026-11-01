@@ -333,8 +333,10 @@ inbox). These measure unacknowledged delivery age at the time of the response;
 they do not promise interruption or prove when the model first read a message.
 
 A completed task keeps its original result. `latestUpdate` identifies the most
-recent non-dropped worker-to-coordinator message after completion, with its text
-in detailed status. It is a follow-up message, not a revised completion verdict.
+recent non-dropped worker-to-coordinator message inserted after its completion
+result delivery, with its text in detailed status. Delivery order, rather than
+wall-clock timestamps, determines which report is newer. It is a follow-up
+message, not a revised completion verdict.
 Coordinators should inspect it before treating the original result as current.
 
 Managed Claude launches provide lifecycle hooks and a mailbox, and mark their

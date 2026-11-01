@@ -443,3 +443,25 @@ test('boards switch removes discovery and access, preserves posts through restar
     assert.equal(restored.body.createdAt, original.createdAt);
   } finally { await mcp?.close(); await H.stop(); await done(); }
 });
+
+test('known worktrees remain selectable after session end and disappear when removed from the repository', async () => {
+  const { H, home, done } = await hubWithCredential();
+  try {
+    const repo = makeRepo(path.join(home, 'main'));
+    const feature = path.join(home, 'external-feature');
+    git(repo, ['worktree', 'add', '-qb', 'feature', feature]);
+    assert.equal((await H.api('/api/repos', { root: repo })).status, 200);
+    const checkouts = async () => (await H.api('/api/board/checkouts')).body.checkouts.map(c => c.root);
+    assert.ok((await checkouts()).includes(feature), 'watched worktrees are known even without a session');
+    await H.hook('claude', 'worktree-picker', 'SessionStart', { cwd: feature });
+    assert.equal((await H.api(`/api/board?scope=shared&checkout=${encodeURIComponent(feature)}`)).status, 200);
+    await H.hook('claude', 'worktree-picker', 'SessionEnd', { cwd: feature });
+    assert.ok((await H.api('/api/repos')).body.some(r => r.worktrees.some(w => w.path === feature)));
+    assert.ok((await checkouts()).includes(feature));
+    assert.equal((await H.api(`/api/board?scope=shared&checkout=${encodeURIComponent(feature)}`)).status, 200);
+    git(repo, ['worktree', 'remove', feature]);
+    await H.api('/api/repos/refresh', { root: repo });
+    assert.ok(!(await checkouts()).includes(feature), 'removed worktrees do not linger through the ended session or picker cache');
+    assert.equal((await H.api(`/api/board?scope=shared&checkout=${encodeURIComponent(feature)}`)).status, 400);
+  } finally { await done(); }
+});

@@ -124,6 +124,12 @@ test('same-origin clone default listing uses remote identity without borrowing a
   const clone = path.join(f.root, 'clone'); git(f.root, 'clone', '-q', f.repo, clone); git(clone, 'remote', 'set-url', 'origin', 'ssh://git@example.test/team/repo.git');
   const who = f.user('clone', clone); f.known.push(clone);
   assert.deepEqual((await f.board.list(who)).items.map(p => p.id), [p.id]);
+  const nested = path.join(clone, 'nested'); fs.mkdirSync(nested);
+  const alias = path.join(f.root, 'clone-alias'); fs.symlinkSync(clone, alias);
+  for (const repo of [clone, nested, alias, 'git@example.test:team/repo.git']) {
+    assert.deepEqual((await f.board.list(who, { repo })).items.map(p => p.id), [p.id], repo);
+    assert.deepEqual((await f.board.list(null, { scope: 'shared', repo })).items.map(p => p.id), [p.id], `owner: ${repo}`);
+  }
   assert.equal((await f.checked(p.id, who)).freshness, 'fresh');
   assert.equal((await f.board.get(null, p.id)).freshness, 'unknown', 'owner must select its checkout');
   f.commit(clone); assert.equal((await f.checked(p.id, who)).freshness, 'drifted');
@@ -219,4 +225,22 @@ test('dot segments and repository-root paths cannot hide committed changes, incl
   assert.equal((await f.checked(dotted.id)).freshness, 'drifted'); assert.equal((await f.checked(root.id)).freshness, 'drifted');
   const page = await f.board.list(null, { path: './README.md', checkout: f.repo, includeFaded: true });
   assert.deepEqual(new Set(page.items.map(p => p.id)), new Set([dotted.id, root.id]));
+});
+
+test('checkout-path filters retain local repository identity without an origin', async t => {
+  const f = fixture(t); git(f.repo, 'remote', 'remove', 'origin');
+  const p = (await f.post()).post;
+  const feature = path.join(f.root, 'feature'); git(f.repo, 'worktree', 'add', '-qb', 'feature', feature);
+  const other = makeRepo(path.join(f.root, 'other'));
+  for (const repo of [f.repo, feature]) assert.deepEqual((await f.board.list(null, { repo })).items.map(p => p.id), [p.id]);
+  assert.deepEqual((await f.board.list(null, { repo: other })).items, []);
+  fs.renameSync(f.repo, path.join(f.root, 'moved'));
+  assert.deepEqual((await f.board.list(null, { repo: f.repo })).items.map(p => p.id), [p.id], 'unavailable old paths still match stored provenance');
+});
+
+test('a handle revoked during checkout-path filter resolution cannot read the board', async t => {
+  const f = fixture(t), who = f.user('reader'); await f.post();
+  const original = f.board.git.repoIdentity;
+  f.board.git.repoIdentity = async cwd => { const id = await original(cwd); f.revoke(); return id; };
+  await assert.rejects(f.board.list(who, { repo: f.repo }), { code: 'handle_revoked' });
 });

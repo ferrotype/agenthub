@@ -425,6 +425,44 @@ test('Claude live registry: discovery, naming, process gone; codex stale rule', 
   assert.match(st.sessions.find((y) => y.id === 'codex:stale-1').endReason, /stale/);
 });
 
+test('Claude desktop folder changes after Stop refresh the session and unblock workspace retry', async (t) => {
+  const sid = 'desktop-relocated';
+  const registryFile = path.join(H.fakeHome, '.claude', 'sessions', `${process.pid}.json`);
+  const scratch = path.join(H.tmp, 'desktop-scratch'); fs.mkdirSync(scratch);
+  const repo = makeRepo(path.join(H.tmp, 'desktop-project'));
+  t.after(() => fs.rmSync(registryFile, { force: true }));
+  const created = await H.api('/api/runs', { flowId: 'review-only', params: { base: 'HEAD' }, launch: { reviewer: { provider: 'claude-desktop', cwd: repo } } });
+  assert.equal(created.status, 200);
+  const runId = created.body.id;
+  t.after(() => H.api(`/api/runs/${runId}/stop`, {}));
+  const prompt = new URL(created.body.launch.reviewer.url).searchParams.get('q');
+  await H.hook('claude', sid, 'UserPromptSubmit', { cwd: scratch, prompt });
+  await H.hook('claude', sid, 'Stop', { cwd: scratch, last_assistant_message: 'READY' });
+  assert.equal((await H.api(`/api/runs/${runId}`)).body.gate.kind, 'workspace');
+  const before = (await H.api(`/api/sessions/claude:${sid}`)).body;
+  // An older record pointing at the desired folder must not bypass a newer scratch-folder hook.
+  const record = { pid: process.pid, sessionId: sid, cwd: repo, status: 'idle', entrypoint: 'claude-desktop', name: 'Old folder record', updatedAt: before.lastEventAt - 1000 };
+  fs.writeFileSync(registryFile, JSON.stringify(record));
+  let state = await H.until(s => s.sessions.find(x => x.id === `claude:${sid}`)?.name === record.name);
+  assert.equal(state.sessions.find(x => x.id === `claude:${sid}`).name, record.name, 'registry pass occurred');
+  assert.equal(state.sessions.find(x => x.id === `claude:${sid}`).cwd, scratch);
+  assert.equal((await H.api(`/api/runs/${runId}/gate`, { action: 'continue' })).status, 409);
+  // The app changes its real directory after Stop. No more prompt/tool/Stop hooks occur.
+  record.updatedAt = Date.now();
+  fs.writeFileSync(registryFile, JSON.stringify(record));
+  state = await H.until(s => s.sessions.find(x => x.id === `claude:${sid}`)?.repoRoot === repo);
+  const moved = state.sessions.find(x => x.id === `claude:${sid}`);
+  assert.equal(moved.cwd, repo); assert.equal(moved.repoRoot, repo); assert.equal(moved.branch, 'main');
+  assert.equal(moved.launchWorkspace.matches, true);
+  assert.equal(moved.lastEventAt, before.lastEventAt, 'registry move does not fabricate a hook');
+  assert.equal(moved.status, 'idle');
+  assert.equal((await H.api(`/api/runs/${runId}`)).body.status, 'paused', 'folder sync does not auto-resume the run');
+  const resumed = await H.api(`/api/runs/${runId}/gate`, { action: 'continue' });
+  assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
+  assert.equal(resumed.body.status, 'running');
+  assert.equal(resumed.body.bindings.reviewer, `claude:${sid}`, 'the same desktop session remains bound');
+});
+
 test('alerts: ack, ack-all, clear; names; llm disabled degrades', async () => {
   let st = (await H.api('/api/state')).body;
   assert.equal(st.hub.llm.enabled, false);

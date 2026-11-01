@@ -1008,7 +1008,14 @@ class Hub {
       const id = `claude:${r.sessionId}`; seen.add(id);
       let s = this.sessions[id];
       if (!s) { s = this.upsert('claude', { session_id: r.sessionId, cwd: r.cwd }, { fromRegistry: true }); changed = true; }
-      const before = JSON.stringify([s.status, s.name, s.pid, s.registryStatus]);
+      const before = JSON.stringify([s.status, s.name, s.pid, s.registryStatus, s.cwd]);
+      // Desktop applies change_directory after Stop, so its new folder can reach the registry
+      // without another hook. Don't let an older registry entry undo a newer hook's directory.
+      if (typeof r.cwd === 'string' && r.cwd && r.cwd !== s.cwd &&
+          (!s.hookSeen || !s.cwd || (Number.isFinite(r.updatedAt) && r.updatedAt >= s.lastEventAt))) {
+        s.cwd = r.cwd;
+        this.enrich(s);
+      }
       s.pid = r.pid; s.sock = r.sock; s.entrypoint = r.entrypoint || s.entrypoint; s.hostSessionId = r.hostSessionId || s.hostSessionId;
       s.registryStatus = r.status; s.alive = true;
       if (r.name && s.nameSource !== 'user') s.name = r.name;
@@ -1018,7 +1025,7 @@ class Hub {
       // The registry reports "busy" while async hooks (the mailbox poller) run, so it must never flip idle→working.
       if (!s.hookSeen) s.status = r.status === 'busy' ? 'working' : 'idle';
       else if (s.status === 'working' && r.status === 'idle' && now() - s.lastEventAt > 15000 && !this.holds.has(id) && !this.stopping.has(id)) { s.status = 'idle'; this.flushOutbox(s).catch(() => {}); }
-      if (before !== JSON.stringify([s.status, s.name, s.pid, s.registryStatus])) changed = true;
+      if (before !== JSON.stringify([s.status, s.name, s.pid, s.registryStatus, s.cwd])) changed = true;
     }
     for (const s of Object.values(this.sessions)) {
       if (s.agent === 'claude' && s.alive && !seen.has(s.id)) {

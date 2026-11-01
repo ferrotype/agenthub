@@ -1053,7 +1053,8 @@ function runDetail(run) {
 export function runTabsKey(e) {
   const tabEl = e.target.closest?.('.run-tabs [role=tab]');
   if (!tabEl || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return false;
-  const i = TAB_IDS.indexOf(tabEl.dataset.v);
+  // Selection changes synchronously; DOM focus can still be awaiting a render.
+  const i = TAB_IDS.indexOf(TAB_IDS.includes(st.ui.runs.tab) ? st.ui.runs.tab : tabEl.dataset.v);
   const next = e.key === 'Home' ? 0 : e.key === 'End' ? TAB_IDS.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + TAB_IDS.length) % TAB_IDS.length;
   e.preventDefault();
   selectRunTab(TAB_IDS[next], { focus: true });

@@ -6,6 +6,39 @@ import { chromium } from 'playwright-core';
 import { cooperativeFixture, plan } from '../flows/cooperative-helpers.mjs';
 
 const available = fs.existsSync(chromium.executablePath());
+test('browser: leaving either cooperative flow restores ordinary defaults without an MCP installation', { skip: !available }, async t => {
+  const f = await cooperativeFixture(t, { mcp: false });
+  await f.h.hook('claude', 'reviewer', 'SessionStart', { cwd: f.repo });
+  const browser = await chromium.launch({ headless: true }); t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1050 } });
+  await page.goto(f.h.base + '/#/runs');
+  for (const mode of ['cooperative-board', 'cooperative-coordinator']) {
+    await page.getByRole('button', { name: 'Start a run', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    const choose = id => dialog.locator('.flowpick').filter({ has: page.locator(`input[value="${id}"]`) }).click();
+    await choose(mode);
+    await page.waitForFunction(() => document.querySelector('#ws-shared-worktree')?.checked);
+    await choose('parallel-implementation');
+    await page.waitForFunction(() => document.querySelector('#ws-role-worktrees')?.checked);
+    assert.equal(await dialog.locator('#run-artifacts').inputValue(), 'message');
+    await choose(mode);
+    await page.waitForFunction(() => document.querySelector('#ws-shared-worktree')?.checked);
+    await choose('review-only');
+    await page.waitForFunction(() => document.querySelector('#ws-folder')?.checked);
+    assert.equal(await dialog.locator('#run-artifacts').inputValue(), 'message');
+    assert.equal(await dialog.locator('#run-artifacts option[value=mcp]').isDisabled(), true);
+    await dialog.locator('#rm-reviewer-existing').check({ force: true });
+    await dialog.locator('#rb-reviewer').selectOption('claude:reviewer');
+    await page.waitForFunction(() => !document.querySelector('[role=dialog] button[type=submit]')?.disabled);
+    await dialog.getByRole('button', { name: 'Start run', exact: true }).click();
+    await page.waitForURL(/#\/runs\/[a-f0-9]+$/);
+    const id = page.url().split('/').at(-1), run = await f.read(id);
+    assert.equal(run.flowId, 'review-only'); assert.equal(run.transport, 'message');
+    assert.equal(run.workspace?.mode || 'folder', 'folder');
+    await f.h.api(`/api/runs/${id}/stop`, {});
+  }
+});
+
 test('browser: select both cooperative modes, configure a shared pool, and inspect task ownership', { skip: !available }, async t => {
   const f = await cooperativeFixture(t);
   for (const sid of ['p','c','a','b']) await f.h.hook('claude', sid, 'SessionStart', { cwd: f.repo });

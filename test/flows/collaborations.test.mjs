@@ -68,6 +68,33 @@ test('coordinator assigns disjoint work and performs final verification; invalid
   await f.complete(v.run, v.handle); run = await f.wait(run.id, r => r?.status === 'done'); assert.equal(run.outcome, 'done');
 });
 
+test('Stop hooks alone finish mixed-runtime worker rounds and release final verification', async t => {
+  const f = await cooperativeFixture(t); let run = await f.start();
+  await f.complete(run, await f.connect(run, 'planner'), plan([task('a', 'a.txt'), task('b', 'b.txt', ['a'])]));
+  for (const round of [1, 2]) {
+    const ws = await f.workers(run.id, 'workers', round);
+    run = await f.read(run.id);
+    for (const w of ws) {
+      const [runtime, sid] = w.run.bindings.worker.split(':');
+      await f.h.hook(runtime, sid, 'UserPromptSubmit', { cwd: f.repo, prompt: `Worker round ${round}` });
+    }
+    const worker = ws.find(w => w.run.parentRole === (round === 1 ? 'worker1' : 'worker2'));
+    const post = run.collaboration.tasks[round - 1].postId;
+    assert.equal((await f.claim(worker.handle, post)).status, 200);
+    await f.result(worker.handle, post);
+    for (const w of ws) {
+      const [runtime, sid] = w.run.bindings.worker.split(':');
+      await f.h.hook(runtime, sid, 'Stop', { cwd: f.repo, last_assistant_message: `${runtime} round ${round}: claimed work verified, turn complete.` });
+      await f.wait(w.run.id, r => r?.status === 'done');
+    }
+  }
+  const [verifier] = await f.workers(run.id, 'verify', 2);
+  assert.equal(verifier.run.parentRole, 'worker1');
+  await f.complete(verifier.run, verifier.handle);
+  run = await f.wait(run.id, r => r?.status === 'done');
+  assert.ok(run.collaboration.tasks.every(t => t.state === 'done'));
+});
+
 test('unfinished tasks schedule another bounded round; no progress cannot report success', async t => {
   const f = await cooperativeFixture(t); let run = await f.start(); const p = await f.connect(run, 'planner');
   await f.complete(run, p, plan([task('a', 'a.txt'), task('b', 'b.txt', ['a'])]));

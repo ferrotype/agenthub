@@ -8,11 +8,11 @@ import { startHub, makeRepo, sleep } from '../helpers.mjs';
 export const plan = (steps = [task('a', 'a.txt'), task('b', 'b.txt')]) => ({ schema: 'collaboration-plan.v1', title: 'Shared implementation', goal: 'Implement and test the shared task.', steps, verification: ['Check every task and run the final tests.'] });
 export const task = (id, file, dependsOn = [], assignee) => ({ id, title: `Implement ${id}`, files: [{ path: file, change: 'Implement this part' }], details: 'Make the required change.', verify: 'Check the resulting file.', dependsOn, ...(assignee ? { assignee } : {}) });
 
-export async function cooperativeFixture(t, { env = {} } = {}) {
+export async function cooperativeFixture(t, { env = {}, mcp = true } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cooperative-flow-'));
   const credential = crypto.randomBytes(32).toString('hex');
   fs.mkdirSync(path.join(home, 'hub', 'mcp'), { recursive: true });
-  fs.writeFileSync(path.join(home, 'hub', 'mcp', 'client.token'), credential, { mode: 0o600 });
+  if (mcp) fs.writeFileSync(path.join(home, 'hub', 'mcp', 'client.token'), credential, { mode: 0o600 });
   const repo = makeRepo(path.join(home, 'repo'));
   let h = await startHub({ home, env });
   fs.writeFileSync(path.join(home, 'inventory.json'), JSON.stringify({ task: 'cooperative-flow-tests', home, repo, ownedPids: [h.child.pid], liveHubUsed: false, cleanup: 'Stop fixture hub and remove this exact home; test teardown does both.' }));

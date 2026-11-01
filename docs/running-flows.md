@@ -178,7 +178,10 @@ as **Requested reasoning effort** in the role's **Launch details**.
 
 **Desktop roles.** A role registers only if the app's hooks are installed and allowed. The hub cannot stop the app's thread, even when startup fails.
 
-The startup prompt names the requested working folder. If the app opens a scratch workspace instead, select that folder manually before starting the task.
+The startup prompt tells the role to set its working folder to the requested path
+in its first turn, before replying READY. If the app cannot switch from its scratch
+workspace, select the requested folder manually and use the workspace check below
+to continue the paused run.
 
 If the app opens a different folder, the run pauses. After Claude switches folders
 at the end of a turn, AgentHub picks up the new folder from its live session registry;

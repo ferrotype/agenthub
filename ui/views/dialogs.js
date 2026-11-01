@@ -723,6 +723,10 @@ export const dialogActions = {
     if (!d) return;
     const flow = flowById(el.dataset.id);
     if (!flow || d.form.flowId === flow.id) return;
+    if (flowById(d.form.flowId)?.collaboration && !flow.collaboration) {
+      d.form.artifacts = 'message';
+      d.form.ws.mode = 'folder';
+    }
     d.form.flowId = flow.id;
     d.form.params = defaultParams(flow);
     d.form.hold = flow.hold === true;

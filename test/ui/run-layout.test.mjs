@@ -84,6 +84,37 @@ test('global run action replaces duplicate flow/run headers and preserves the se
   await page.locator('.topbar [data-act=open-start-run]').waitFor();
 }));
 
+test('run tabs apply rapid keyboard sequences before DOM focus catches up', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
+  await page.locator('#runtab-messages').click();
+  await page.waitForFunction(() => document.querySelector('#runtab-messages')?.getAttribute('aria-selected') === 'true');
+  for (const [keys, expected] of [
+    [['Home', 'ArrowRight'], 'messages'],
+    [['End', 'ArrowRight'], 'flow'],
+    [['Home', 'ArrowRight', 'ArrowRight', 'ArrowLeft'], 'messages'],
+  ]) {
+    await page.locator('.run-tabs [aria-selected=true]').focus();
+    // Hold rendering so real key events exercise selection while focus is stale.
+    await page.evaluate(() => {
+      window.tabFrames = []; window.tabRAF = window.requestAnimationFrame;
+      window.requestAnimationFrame = callback => window.tabFrames.push(callback);
+    });
+    for (const key of keys) await page.keyboard.press(key);
+    await page.waitForFunction(() => window.tabFrames.length > 0);
+    await page.evaluate(() => new Promise(resolve => {
+      window.requestAnimationFrame = window.tabRAF;
+      for (const callback of window.tabFrames) requestAnimationFrame(callback);
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+      delete window.tabFrames; delete window.tabRAF;
+    }));
+    assert.equal(await selectedTab(page), expected, keys.join(' → '));
+    const focus = await page.locator(`#runtab-${expected}`).evaluate(el => ({
+      active: document.activeElement === el, keyboard: el.matches(':focus-visible'),
+      width: getComputedStyle(el).outlineWidth, offset: getComputedStyle(el).outlineOffset,
+    }));
+    assert.deepEqual(focus, { active: true, keyboard: true, width: '2px', offset: '-3px' });
+  }
+}));
+
 test('navigation: badges fit 1, 12 and 99+ in both rail modes; all eight tabs keep an unclipped keyboard ring', { skip: skipNote }, async () => withPage(mockBase, '#/runs/r1', async (page) => {
   await page.locator('.run-detail .detail-title').waitFor();
   for (const width of [1440, 1024, 390]) {
@@ -112,8 +143,7 @@ test('navigation: badges fit 1, 12 and 99+ in both rail modes; all eight tabs ke
       if (width === 390 && !collapsed) continue;
       assert.equal(await page.locator('.run-tabs [role=tab] > svg').count(), 8);
       await page.locator('#runtab-messages').focus(); await page.keyboard.press('Home');
-      // Tab focus moves after the scheduled render. Sending ArrowRight before Home settles
-      // computes the next tab from the old focused Messages tab and can skip it entirely.
+      // Wait for each render to inspect its focus ring; rapid key sequences are covered below.
       await page.waitForFunction(() => document.activeElement?.id === 'runtab-flow' && document.activeElement.getAttribute('aria-selected') === 'true');
       for (const id of ['messages', 'task', 'checks', 'history', 'usage', 'params', 'roles', 'flow']) {
         await page.keyboard.press('ArrowRight');

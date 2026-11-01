@@ -52,6 +52,10 @@ test('assisted desktop role: deep link with a startup token; registers from the 
   assert.ok(L.url.startsWith(`codex://threads/new?path=${encodeURIComponent(dir)}&prompt=`), L.url);
   const prompt = decodeURIComponent(L.url.split('&prompt=')[1]);
   assert.ok(prompt.includes(`Requested working folder: ${JSON.stringify(dir)}`));
+  assert.match(prompt, /Before replying READY, check your actual session working folder/);
+  assert.match(prompt, /use the app's session\/workspace-switch tool/);
+  assert.match(prompt, /If setup is blocked, explain the blocker instead/);
+  assert.doesNotMatch(prompt, /Do not start any work yet: reply/);
   assert.ok(prompt.includes(L.token) && /^agenthub-launch:[0-9a-f]+$/.test(L.token), 'the prefilled prompt carries the startup token');
   assert.ok((await H.api('/api/state')).body.alerts.some((a) => a.runId === res.body.id && /press Send/.test(a.title)), 'the user is told to act');
   // a desktop prompt without the token does not register; the one with it does

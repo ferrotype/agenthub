@@ -30,12 +30,17 @@ test('launched roles keep checks, prompt paths and review context in their launc
     const run = launched.body, sid = 'codex:launched-workspace';
     const prompt = new URL(run.launch.implementer.url).searchParams.get('prompt');
     await H.hook('codex', 'launched-workspace', 'UserPromptSubmit', { prompt, cwd: other });
-    await H.hook('codex', 'launched-workspace', 'Stop', { last_assistant_message: 'READY', cwd: other, turn_id: 'ready' });
+    const blocker = `Workspace setup blocked: actual folder ${other}; requested ${repo}. Select the requested folder in the app, then retry the workspace check.`;
+    await H.hook('codex', 'launched-workspace', 'Stop', { last_assistant_message: blocker, cwd: other, turn_id: 'startup-blocked' });
     await H.until(s => s.runs.find(r => r.id === run.id)?.status === 'paused');
     const paused = (await H.api(`/api/runs/${run.id}`)).body;
     assert.equal(paused.gate.kind, 'workspace');
     assert.equal(paused.visits.work, undefined, 'an initial mismatch does not spend the step budget');
     assert.equal(paused.history.filter(h => h.event === 'checks').length, 0);
+    assert.ok(!paused.history.some(h => h.event === 'message' && h.message === blocker), 'a startup blocker is not task output');
+    const startup = (await H.api(`/api/sessions/${sid}`)).body;
+    assert.ok(startup.messages.some(m => m.text === blocker && m.meta?.launchReady), 'the visible startup explanation is retained');
+    assert.equal(startup.outbox.length, 0, 'task instructions wait for the correct workspace');
     assert.equal((await H.api(`/api/runs/${run.id}/gate`, { action: 'continue' })).status, 409);
     assert.equal((await H.api(`/api/runs/${run.id}/advance`, { stepId: 'review' })).body.status, 'paused');
     assert.equal((await H.api(`/api/runs/${run.id}/code?path=source.js`)).body.code, 'workspace_mismatch');

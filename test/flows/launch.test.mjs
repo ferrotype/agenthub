@@ -48,6 +48,7 @@ test('assisted desktop role: deep link with a startup token; registers from the 
   assert.equal(L.state, 'awaiting-user'); assert.equal(L.hold, false, 'the app keeps its own thread open; no held hook');
   assert.ok(L.url.startsWith(`codex://threads/new?path=${encodeURIComponent(dir)}&prompt=`), L.url);
   const prompt = decodeURIComponent(L.url.split('&prompt=')[1]);
+  assert.ok(prompt.includes(`Requested working folder: ${JSON.stringify(dir)}`));
   assert.ok(prompt.includes(L.token) && /^agenthub-launch:[0-9a-f]+$/.test(L.token), 'the prefilled prompt carries the startup token');
   assert.ok((await H.api('/api/state')).body.alerts.some((a) => a.runId === res.body.id && /press Send/.test(a.title)), 'the user is told to act');
   // a desktop prompt without the token does not register; the one with it does
@@ -75,6 +76,7 @@ test('assisted desktop role: deep link with a startup token; registers from the 
   // Claude desktop gets its documented link too
   const c = (await H.api('/api/runs', { flowId: 'review-only', launch: { reviewer: { provider: 'claude-desktop', cwd: dir } } })).body;
   assert.ok(c.launch.reviewer.url.startsWith(`claude://code/new?folder=${encodeURIComponent(dir)}&q=`));
+  assert.ok(new URL(c.launch.reviewer.url).searchParams.get('q').includes(`Requested working folder: ${JSON.stringify(dir)}`));
   await H.api(`/api/runs/${c.id}/stop`, {});
 });
 
@@ -132,6 +134,7 @@ test('fresh Claude + Codex roles: registered from their first hook, READY not ro
   assert.match(R.bindings.implementer, /^claude:/); assert.match(R.bindings.reviewer, /^codex:/);
   // command lines: explicit, policy-respecting flags
   const cl = argsOf(dir, 'claude'); const cx = argsOf(dir, 'codex');
+  for (const args of [cl, cx]) assert.ok(args.argv.at(-1).includes(`Requested working folder: ${JSON.stringify(dir)}`));
   assert.equal(`claude:${cl.sessionId}`, R.bindings.implementer, 'Claude got the hub-chosen session id');
   assert.ok(cl.argv.includes('-p') && cl.argv.join(' ').includes('--permission-mode auto'), 'Claude defaults to auto (classifier-reviewed), not acceptEdits');
   assert.ok(cx.argv.join(' ').includes('--sandbox workspace-write'), 'codex exec gets workspace-write when the config sets no sandbox');

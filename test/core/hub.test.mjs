@@ -429,7 +429,9 @@ test('Claude desktop folder changes after Stop refresh the session and unblock w
   const sid = 'desktop-relocated';
   const registryFile = path.join(H.fakeHome, '.claude', 'sessions', `${process.pid}.json`);
   const scratch = path.join(H.tmp, 'desktop-scratch'); fs.mkdirSync(scratch);
-  const repo = makeRepo(path.join(H.tmp, 'desktop-project'));
+  const canonicalRepo = fs.realpathSync(makeRepo(path.join(H.tmp, 'desktop-project')));
+  const repo = path.join(H.tmp, 'desktop-project-link');
+  fs.symlinkSync(canonicalRepo, repo, 'dir');
   t.after(() => fs.rmSync(registryFile, { force: true }));
   const created = await H.api('/api/runs', { flowId: 'review-only', params: { base: 'HEAD' }, launch: { reviewer: { provider: 'claude-desktop', cwd: repo } } });
   assert.equal(created.status, 200);
@@ -455,9 +457,9 @@ test('Claude desktop folder changes after Stop refresh the session and unblock w
   assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
   assert.equal(resumed.body.status, 'running');
   assert.equal(resumed.body.bindings.reviewer, `claude:${sid}`, 'the same desktop session remains bound');
-  state = await H.until(s => s.sessions.find(x => x.id === `claude:${sid}`)?.repoRoot === repo);
+  state = await H.until(s => s.sessions.find(x => x.id === `claude:${sid}`)?.repoRoot === canonicalRepo);
   const moved = state.sessions.find(x => x.id === `claude:${sid}`);
-  assert.equal(moved.cwd, repo); assert.equal(moved.repoRoot, repo); assert.equal(moved.branch, 'main');
+  assert.equal(moved.cwd, repo); assert.equal(moved.repoRoot, canonicalRepo); assert.equal(moved.branch, 'main');
   assert.equal(moved.launchWorkspace.matches, true);
   assert.equal(moved.lastEventAt, before.lastEventAt, 'registry move does not fabricate a hook');
   assert.equal(moved.status, 'idle');

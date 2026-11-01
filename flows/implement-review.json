@@ -1,7 +1,7 @@
 {
   "id": "implement-review",
   "name": "Implement → review loop",
-  "description": "The implementer works on a task; when it ends a turn the reviewer reviews the actual diff. CHANGES REQUESTED goes back as the implementer's next instruction; APPROVED finishes. Optional shell check (tests) runs after every implementer turn.",
+  "description": "The implementer works on a task. Automated tests must pass before the reviewer reviews the actual diff; failures return to the implementer for repair. CHANGES REQUESTED goes back to the implementer; APPROVED finishes. Test repairs and review rounds have separate limits.",
   "roles": {
     "implementer": {
       "label": "Implementer (main)",
@@ -80,7 +80,12 @@
       "checks": [
         "tests"
       ],
-      "next": "review"
+      "route": {
+        "checks": {
+          "any_fail": "fix-tests"
+        },
+        "default": "review"
+      }
     },
     {
       "id": "review",
@@ -191,7 +196,32 @@
       "checks": [
         "tests"
       ],
-      "next": "review"
+      "route": {
+        "checks": {
+          "any_fail": "fix-tests"
+        },
+        "default": "review"
+      }
+    },
+    {
+      "id": "fix-tests",
+      "role": "implementer",
+      "label": "Fix tests",
+      "prompt": "[agent-hub] The automated tests failed. Fix them in {{roles.implementer.cwd}} before the reviewer is asked to review.\n\n{{checks}}\n\nContinue the original task and any reviewer findings already delivered to this session. Do not discard earlier implementation or review fixes. Diagnose the failure, make the required repair, and run the test command again. End your turn with a complete summary of the implementation and any review fixes, plus the test evidence; the hub reruns the checks and sends the work to review only when they pass.",
+      "checks": [
+        "tests"
+      ],
+      "route": {
+        "checks": {
+          "any_fail": "fix-tests"
+        },
+        "default": "review"
+      },
+      "maxVisits": 3,
+      "onExhausted": "tests-failed",
+      "progress": [
+        "review"
+      ]
     },
     {
       "id": "finish",
@@ -208,6 +238,14 @@
       "terminal": true,
       "outcome": "failed",
       "prompt": "[agent-hub] The review loop stopped after {{run.fromRound}} rounds without approval. Last review:\n---\n{{artifacts.review|message}}\n---\nEnd your turn with a summary of the remaining open findings so a human can decide."
+    },
+    {
+      "id": "tests-failed",
+      "role": "implementer",
+      "label": "Tests need help",
+      "terminal": true,
+      "outcome": "failed",
+      "prompt": "[agent-hub] The test-repair limit was reached with tests still failing. The run has stopped without approval.\n\n{{checks}}\n\nEnd your turn with a concise summary of the remaining test failures and any outstanding reviewer findings so the user can decide what to do next."
     }
   ]
 }

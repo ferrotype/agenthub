@@ -82,9 +82,19 @@ export function formatChecks(checks) {
   return checks.map((c) => {
     const verdict = c.skipped ? 'SKIPPED' : c.pass ? 'PASS' : 'FAIL';
     if (c.pass || c.skipped) return `- ${c.label}: ${verdict}${c.ms ? ` (${(c.ms / 1000).toFixed(1)}s)` : ''}${c.skipped && c.detail ? ` — ${c.detail.split('\n')[0].slice(0, 200)}` : ''}`;
-    const lines = (c.detail || '').split('\n').filter((l) => l.trim());
+    let detail = c.detail || '';
+    const header = [];
+    if (c.type === 'shell' && c.context?.command) {
+      if (c.context.cwd) header.push(`cwd: ${c.context.cwd}`);
+      const command = `$ ${c.context.command}`;
+      header.push(command);
+      if (detail.startsWith(`${command}\n`)) detail = detail.slice(command.length + 1);
+      const exit = detail.match(/^exit -?\d+[^\n]*(?:\n|$)/);
+      if (exit) { header.push(exit[0].trimEnd()); detail = detail.slice(exit[0].length); }
+    }
+    const lines = detail.split('\n').filter((l) => l.trim());
     const tail = lines.slice(-20).join('\n').slice(-1500);
-    return `- ${c.label}: ${verdict}${c.ms ? ` (${(c.ms / 1000).toFixed(1)}s)` : ''}\n${tail.split('\n').map((l) => `    ${l}`).join('\n')}`;
+    return `- ${c.label}: ${verdict}${c.ms ? ` (${(c.ms / 1000).toFixed(1)}s)` : ''}\n${[...header, tail].filter(Boolean).join('\n').split('\n').map((l) => `    ${l}`).join('\n')}`;
   }).join('\n');
 }
 
@@ -398,7 +408,7 @@ export class FlowEngine {
     if (L.assisted) {
       // Desktop app: build the documented deep link with the READY prompt and its startup token; the user opens it and presses Send.
       L.token = launchToken(L.launchId);
-      L.url = desktopLink(L.provider, { cwd: L.cwd, prompt: readyPrompt({ run, role, label: run.flow.roles?.[role]?.label, token: L.token, enroll }) });
+      L.url = desktopLink(L.provider, { cwd: L.cwd, prompt: readyPrompt({ run, role, label: run.flow.roles?.[role]?.label, cwd: L.cwd, token: L.token, enroll }) });
       L.state = 'awaiting-user'; L.startedAt = Date.now();
       this.history(run, { event: 'launch-link', role, note: `${L.provider}: open the link on the run page, then press Send in the app (the role registers when its prompt reaches the hub)` });
       this.hub.log(`run ${run.id}: ${role} waits for the user to send the prefilled ${L.provider} prompt`);
@@ -406,7 +416,7 @@ export class FlowEngine {
       this.touch(run);
       return;
     }
-    const prompt = readyPrompt({ run, role, label: run.flow.roles?.[role]?.label, enroll });
+    const prompt = readyPrompt({ run, role, label: run.flow.roles?.[role]?.label, cwd: L.cwd, enroll });
     const cmd = launchCommand(L, { hookClient: this.launchOpts.hookClient, hubUrl: this.launchOpts.hubUrl, launchId: L.launchId, sessionUuid: L.sessionUuid, prompt });
     L.state = 'launching'; L.startedAt = Date.now();
     const p = await startProcess(cmd, { cwd: L.cwd, logDir: this.launchOpts.logDir, label: `run-${run.id}-${role}`, onExit: (x) => this.onLaunchExit(run.id, role, x) });
@@ -1501,8 +1511,13 @@ export class FlowEngine {
     this.notRetrying(run);
     if (run.gate.kind === 'workspace') {
       if (action !== 'continue') throw badRequest('correct the desktop workspace, then continue');
+      this.hub.syncRegistry?.(); // Retry reads the app's current folder, without waiting for a hook or polling tick.
       const mismatches = this.workspaceMismatches(run);
-      if (mismatches.length) throw conflict(this.workspaceMismatchText(mismatches));
+      if (mismatches.length) {
+        run.gate.mismatches = mismatches;
+        this.touch(run);
+        throw conflict(this.workspaceMismatchText(mismatches));
+      }
       const g = run.gate;
       run.gate = null; run.status = 'running'; this.bump(run);
       this.history(run, { step: g.step, event: 'resumed', kind: 'workspace', note: 'desktop workspaces now match their requested folders' });
@@ -1708,7 +1723,7 @@ export class FlowEngine {
   }
 
   workspaceMismatchText(mismatches) {
-    return `Desktop workspace mismatch: ${mismatches.map((m) => `${m.role} requested ${m.requested}, app reports ${m.reported}`).join('; ')}. Open the requested folder and send a prompt there, then continue.`;
+    return `Desktop workspace mismatch: ${mismatches.map((m) => `${m.role} requested ${m.requested}, app reports ${m.reported}`).join('; ')}. Open the requested folder in each affected app, then retry the workspace check.`;
   }
 
   pauseWorkspace(run, step, extra = {}) {

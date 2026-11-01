@@ -24,6 +24,30 @@ function setupEngine({ db = null } = {}) {
 const sessionOf = (hub, sid) => hub.sessions[sid];
 const until = async (pred, ms = 5000) => { const t0 = Date.now(); while (!pred() && Date.now() - t0 < ms) await new Promise((r) => setTimeout(r, 20)); return pred(); };
 
+test('workspace retry refreshes the folder before deciding and updates a remaining mismatch', async () => {
+  const E = setupEngine();
+  try {
+    const requested = path.join(E.tmp, 'requested'), scratch = path.join(E.tmp, 'scratch'), other = path.join(E.tmp, 'other');
+    for (const dir of [requested, scratch, other]) fs.mkdirSync(dir);
+    const f = flow('workspace-retry-refresh', [], {}); E.eng.save(f);
+    const run = await E.eng.start({ flowId: f.id, bindings: { implementer: 'claude:i', reviewer: 'codex:r' } });
+    run.launch = { implementer: { state: 'registered', assisted: true, cwd: requested, sessionId: 'claude:i' } };
+    E.hub.sessions['claude:i'].cwd = scratch;
+    E.eng.pauseWorkspace(run, E.eng.stepOf(run, 'implement'));
+    let current = other, refreshes = 0;
+    E.hub.syncRegistry = () => { refreshes++; E.hub.sessions['claude:i'].cwd = current; };
+    const delivered = E.hub.delivered.length;
+    await assert.rejects(E.eng.resolveGate(run.id, { action: 'continue' }), err => err.status === 409 && err.message.includes(other));
+    assert.equal(refreshes, 1); assert.equal(run.status, 'paused');
+    assert.equal(run.gate.mismatches[0].reported, other, 'the pause displays the fresh mismatch');
+    assert.equal(E.hub.delivered.length, delivered, 'a mismatched folder never releases work');
+    current = requested;
+    await E.eng.resolveGate(run.id, { action: 'continue' });
+    assert.equal(refreshes, 2); assert.equal(run.status, 'running'); assert.equal(run.gate, null);
+    assert.equal(E.hub.delivered.length, delivered + 1);
+  } finally { E.done(); }
+});
+
 test('workspace drift during a check round skips unrun commands and pauses without a failed verdict', async () => {
   const E = setupEngine();
   try {

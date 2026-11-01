@@ -21,7 +21,7 @@ How to start a flow, follow it, and review what it produced. To write your own f
 
 ### implement-review
 
-The implementer works; the reviewer reviews the real diff until it approves.
+The implementer works; automated tests pass before the reviewer reviews the real diff. Failed tests go straight back to the implementer in **Fix tests**, including after review fixes. The reviewer is only asked to review once the checks pass (or no test command is configured).
 
 ![The implement-review flow](assets/flow-implement-review.svg)
 
@@ -37,7 +37,7 @@ The reviewer can answer in plain text starting with `APPROVED`, `LGTM` or `CHANG
 
 ### plan-implement-review
 
-Agree a structured plan first, then implement it with reviewed increments.
+Agree a structured plan first, then implement it with reviewed increments. Implementation and review fixes use the same **Fix tests** loop as `implement-review` before code review.
 
 ![The plan-implement-review flow](assets/flow-plan-implement-review.svg)
 
@@ -154,6 +154,10 @@ as **Requested reasoning effort** in the role's **Launch details**.
 
 **Desktop roles.** A role registers only if the app's hooks are installed and allowed. The hub cannot stop the app's thread, even when startup fails.
 
+The startup prompt names the requested working folder. If the app opens a scratch workspace instead, select that folder manually before starting the task.
+
+If the app opens a different folder, the run pauses. After Claude switches folders at the end of a turn, AgentHub picks up the new folder from its live session registry; another prompt is not required. **Retry workspace check** rereads that registry immediately and continues with the same sessions when the folders match. If they still differ, the pause shows the latest reported folders.
+
 **How startup works**
 
 - The run shows `starting` until every launched role has registered. Its first turn only replies READY and is never routed.
@@ -246,6 +250,9 @@ If input is already queued when a role finishes its turn, its Stop hook delivers
 
 **Rules**
 
+- In `implement-review` and `plan-implement-review`, failed implementation tests return to the same implementer with the command, folder, exit status and output tail. **Fix tests** has a three-visit retry budget: reaching that limit with tests still failing ends the run as **Tests need help**. A pass on the last attempt still proceeds to review. Test repairs do not consume review rounds.
+- `parallel-implementation` already repairs each worker's failed tests independently (two repair visits), before its result is ready for comparison. `review-only` has no implementer: a failing check holds approval for the user to resolve, without asking its reviewer to edit.
+- Built-in changes apply to new runs. Existing runs keep their frozen flow definition; custom flows retain their own check routes.
 - A failure stays open until a later pass of the same check, in the same folder with the same command, or a waiver.
 - An optional schema check (`strict: false`) that finds no block also closes that role's format failure, as `accepted`.
 - A format failure offers no Retry: the role has to send a corrected block.

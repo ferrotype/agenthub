@@ -398,15 +398,15 @@ export function claudeUdsSend(sock, frame) {
  * are installed globally. `hookClient` is the absolute path of hooks/hook-client.mjs; `hubUrl` is
  * where it should post (the hook reads AGENT_HUB_URL, which we also set in the environment).
  */
-export function inlineHooks(agent, hookClient, mailboxScript = null) {
-  const cmd = `"${process.execPath}" "${hookClient}" ${agent}`;
+export function inlineHooks(agent, hookClient, mailboxScript = null, { managed = false } = {}) {
+  const cmd = `"${process.execPath}" "${hookClient}" ${agent}${managed ? " --managed" : ""}`;
   const h = (extra = {}) => ({ type: 'command', command: cmd, ...extra });
   const events = agent === 'claude'
     ? { SessionStart: h({ timeout: 10 }), UserPromptSubmit: h({ timeout: 10 }), PostToolUse: h({ timeout: 10, async: true }), Stop: h({ timeout: 3600 }), SessionEnd: h({ timeout: 5 }) }
     : { SessionStart: h({ timeout: 10 }), UserPromptSubmit: h({ timeout: 10 }), PostToolUse: h({ timeout: 10, async: true }), Stop: h({ timeout: 3600 }), Interrupt: h({ timeout: 3 }), SessionEnd: h({ timeout: 3 }) };
   const out = Object.fromEntries(Object.entries(events).map(([ev, hook]) => [ev, [{ hooks: [hook] }]]));
   if (agent === 'claude' && mailboxScript) {
-    const mb = { type: 'command', command: `"${process.execPath}" "${mailboxScript}" claude`, async: true, asyncRewake: true, timeout: 86400 };
+    const mb = { type: 'command', command: `"${process.execPath}" "${mailboxScript}" claude${managed ? " --managed" : ""}`, async: true, asyncRewake: true, timeout: 86400 };
     out.SessionStart[0].hooks.push(mb); out.Stop[0].hooks.push(mb);
   }
   return out;

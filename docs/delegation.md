@@ -151,6 +151,20 @@ An agent with pending deliveries, no live process, no held Stop and no mailbox p
 
 A stopped agent is never resumed. A hub restart keeps the records, and CLI resume restores a stopped session; it does not reattach to a running one.
 
+## Private task boards
+
+Use `agenthub_board_post` to add tasks to `tree:<coordinatorId>`. Workers list that board, claim one with `agenthub_board_claim`, and publish progress when useful. No board write sends a message or wakes a session.
+
+- Claiming is atomic: one worker wins; another gets 409 `already_claimed`.
+- The holder finishes with `done: true`, or by posting a `result` whose evidence names the task post.
+- A result from another participant does not finish the task.
+- A claim survives a runtime resume. Ending or cancelling its agent releases it.
+- Flow roles use their run board; their claims survive handle rotation and release on role reassignment or run end.
+- To find released work, list `state=open` without `after`: the insertion cursor does not track task updates.
+- Board tasks do not complete the hub's delegated assignment. Workers still call `agenthub_agent_complete` when that assignment is done.
+
+See [Boards](api.md#boards) for shared learnings, ratings and checkout-specific freshness.
+
 ## Headless permissions
 
 Installing the MCP server registers its command. It does not grant tool approval, so an unattended worker may be unable to call the tools.
@@ -166,7 +180,7 @@ Add `--json` for the per-tool assessment and source paths.
 
 | Exit | Meaning |
 | --- | --- |
-| `0` | Connectivity checks passed and all eleven grants were found |
+| `0` | Connectivity checks passed and all 17 grants were found |
 | `1` | A check failed, or a grant is missing or restricted |
 | `2` | The audit is unknown or not applicable |
 
@@ -195,7 +209,16 @@ Add `--json` for the per-tool assessment and source paths.
 
 `assessment` is `grants-configured`, `needs-attention`, `unknown` or `not-applicable`. `permission` is `grant`, `ask`, `deny`, `missing` or `unknown`.
 
-**The eleven tools** are `agenthub_session_connect`, `agenthub_instruction_read`, `agenthub_agent_enroll`, `agenthub_agent_spawn`, `agenthub_agent_cancel`, `agenthub_agent_peers`, `agenthub_agent_send`, `agenthub_agent_receive`, `agenthub_agent_complete`, `agenthub_agent_acknowledge` and `agenthub_agent_status`.
+**The 17 tools** are `agenthub_session_connect`, `agenthub_instruction_read`, `agenthub_agent_enroll`, `agenthub_agent_spawn`, `agenthub_agent_cancel`, `agenthub_agent_peers`, `agenthub_agent_send`, `agenthub_agent_receive`, `agenthub_agent_complete`, `agenthub_agent_acknowledge` and `agenthub_agent_status`, plus the six board tools below.
+
+| Board grant | Purpose |
+| --- | --- |
+| `agenthub_board_post` | Publish a post |
+| `agenthub_board_list` | List a board |
+| `agenthub_board_get` | Read one post |
+| `agenthub_board_retract` | Retract your own post |
+| `agenthub_board_claim` | Claim, release or finish a private task |
+| `agenthub_board_rate` | Rate a shared post after reading it |
 
 **Codex.** `codex exec` normally defaults to approval policy `never`, so without an applicable policy a worker needs explicit approval. Add to your Codex configuration:
 
@@ -222,6 +245,18 @@ approval_mode = "approve"
 approval_mode = "approve"
 [mcp_servers.agenthub.tools.agenthub_agent_status]
 approval_mode = "approve"
+[mcp_servers.agenthub.tools.agenthub_board_post]
+approval_mode = "approve"
+[mcp_servers.agenthub.tools.agenthub_board_list]
+approval_mode = "approve"
+[mcp_servers.agenthub.tools.agenthub_board_get]
+approval_mode = "approve"
+[mcp_servers.agenthub.tools.agenthub_board_retract]
+approval_mode = "approve"
+[mcp_servers.agenthub.tools.agenthub_board_claim]
+approval_mode = "approve"
+[mcp_servers.agenthub.tools.agenthub_board_rate]
+approval_mode = "approve"
 ```
 
 **Claude Code.** Workers default to `auto` permission mode, so a tool call can depend on its permission decision. For predictable unattended use, allow each tool in `permissions.allow` with the `mcp__agenthub__` prefix:
@@ -240,7 +275,13 @@ approval_mode = "approve"
       "mcp__agenthub__agenthub_agent_receive",
       "mcp__agenthub__agenthub_agent_complete",
       "mcp__agenthub__agenthub_agent_acknowledge",
-      "mcp__agenthub__agenthub_agent_status"
+      "mcp__agenthub__agenthub_agent_status",
+      "mcp__agenthub__agenthub_board_post",
+      "mcp__agenthub__agenthub_board_list",
+      "mcp__agenthub__agenthub_board_get",
+      "mcp__agenthub__agenthub_board_retract",
+      "mcp__agenthub__agenthub_board_claim",
+      "mcp__agenthub__agenthub_board_rate"
     ]
   }
 }
@@ -278,3 +319,29 @@ These settings authorize the named operations, including worker launches. AgentH
 | 409 `delivery_mismatch` | Acknowledge with the exact text; `agenthub_agent_receive` returns it verbatim. |
 | 403 `attempt_superseded` | A newer attempt replaced this one. Use its token. |
 | 502 `launch_failed` | The runtime's binary could not start. Check that it is on the hub's PATH. |
+
+## Launch controls and follow-up visibility
+
+`agenthub_agent_spawn` accepts optional `effort`: `low`, `medium`, `high`, `xhigh`,
+or Claude-only `max`. Claude receives `--effort`; Codex receives
+`model_reasoning_effort`. Omission preserves the runtime default. Agent status
+reports `requestedEffort`; this is the launch request, not runtime attestation.
+Recovery of a managed worker retains its stored launch specification.
+
+Agent status includes `oldestPendingAt` and `oldestPendingAgeMs` (null for an empty
+inbox). These measure unacknowledged delivery age at the time of the response;
+they do not promise interruption or prove when the model first read a message.
+
+A completed task keeps its original result. `latestUpdate` identifies the most
+recent non-dropped worker-to-coordinator message inserted after its completion
+result delivery, with its text in detailed status. Delivery order, rather than
+wall-clock timestamps, determines which report is newer. It is a follow-up
+message, not a revised completion verdict.
+Coordinators should inspect it before treating the original result as current.
+
+Managed Claude launches provide lifecycle hooks and a mailbox, and mark their
+exact runtime session with `AGENTHUB_MANAGED_HOOK_SESSION`. Updated installed
+AgentHub hooks defer to those launch hooks for that session; unrelated hooks,
+notifications and other runtime sessions remain enabled. After upgrading, run
+`node install.mjs --claude` to refresh copied hook scripts and
+`agenthub mcp install --client <client>` to refresh the bridge.

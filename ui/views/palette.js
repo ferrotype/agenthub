@@ -4,7 +4,7 @@ import { icon } from '../lib/icons.js';
 import * as F from '../lib/format.js';
 import { st, invalidate, flowForRun, runTitle } from '../lib/store.js';
 import { enc } from '../lib/api.js';
-import { VIEWS } from './nav.js';
+import { visibleViews } from './nav.js';
 import { agentMark, lamp } from './components.js';
 import { runTask, runRepo } from './runs.js';
 
@@ -27,7 +27,7 @@ export function closePalette({ restore = true } = {}) {
 
 function allItems() {
   const out = [];
-  VIEWS.forEach((v, i) => out.push({ key: `v:${v.id}`, group: 'Views', title: v.label, sub: v.desc, ic: v.icon, kbd: String(i + 1), href: v.href }));
+  visibleViews(st.hub.features).forEach((v, i) => out.push({ key: `v:${v.id}`, group: 'Views', title: v.label, sub: v.desc, ic: v.icon, kbd: String(i + 1), href: v.href }));
   const dark = (st.ui.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')) === 'dark';
   out.push(
     { key: 'a:spawn', group: 'Actions', title: 'Spawn an agent…', sub: 'claude -p, claude --bg or codex exec', ic: 'terminal', act: 'open-spawn' },
@@ -115,7 +115,7 @@ export function renderPalette() {
     <div class="palette" role="dialog" aria-modal="true" aria-label="Jump to">
       <div class="pal-input-wrap">${icon('search', 18)}<input class="pal-input" type="text" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-activedescendant="${items.length ? `pal-${idx}` : ''}" aria-autocomplete="list" placeholder="Jump to a session, run, flow, view or action" data-bind="ui.palette.q" data-rerender data-palette-input value="${p.q}" autocomplete="off" spellcheck="false"><kbd>esc</kbd></div>
       <ul class="pal-list" id="pal-list" role="listbox" aria-label="Results">${items.length ? rows : html`<li class="pal-empty">Nothing matches “${p.q}”.</li>`}</ul>
-      <p class="pal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> open</span><span><kbd>1</kbd>–<kbd>${VIEWS.length}</kbd> views, <kbd>[</kbd> sidebar, outside text fields</span></p>
+      <p class="pal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> open</span><span><kbd>1</kbd>–<kbd>${visibleViews(st.hub.features).length}</kbd> views, <kbd>[</kbd> sidebar, outside text fields</span></p>
     </div>
   </div>`;
 }

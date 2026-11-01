@@ -1,4 +1,4 @@
-/** The seven top-level views (rail order = keyboard shortcuts 1-7). */
+/** The top-level views (rail order = keyboard shortcuts 1-8). */
 export const VIEWS = [
   { id: 'overview', label: 'Overview', icon: 'overview', href: '#/overview', desc: 'Digest, what needs you, live sessions' },
   { id: 'sessions', label: 'Sessions', icon: 'sessions', href: '#/sessions', desc: 'Every session, grouped and filterable' },
@@ -7,7 +7,11 @@ export const VIEWS = [
   { id: 'flows', label: 'Flows', icon: 'flows', href: '#/flows', desc: 'Flow definitions' },
   { id: 'repos', label: 'Repos', icon: 'repos', href: '#/repos', desc: 'Worktrees, PRs, commits' },
   { id: 'activity', label: 'Activity', icon: 'activity', href: '#/activity', desc: 'Hub log, LLM, ask the hub' },
+  { id: 'board', label: 'Boards', icon: 'file', href: '#/board', desc: 'Shared learnings and private run or delegation boards' },
 ];
+
+/** One feature-filtered list for the rail, palette and numbered keyboard shortcuts. */
+export const visibleViews = (features = {}) => VIEWS.filter(v => v.id !== 'board' || features.boards !== false);
 
 export const ROUTES = new Set(VIEWS.map((v) => v.id));
 

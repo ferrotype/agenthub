@@ -32,6 +32,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { inlineHooks } from './adapters.mjs';
 
 export const CLAUDE_PERMISSION_MODES = ['auto', 'acceptEdits', 'plan', 'dontAsk', 'manual'];
+export const EFFORT_LEVELS = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], codex: ['low', 'medium', 'high', 'xhigh'] };
 export const CODEX_SANDBOXES = ['workspace-write', 'read-only'];
 
 export function which(cmd, envPath = process.env.PATH || '') {
@@ -103,6 +104,11 @@ export function normalizeLaunch(role, spec, { home = os.homedir(), plannedCwd = 
   const model = typeof spec.model === 'string' && spec.model.trim() ? spec.model.trim() : null;
   if (model && !/^[\w.:/@[\]-]{1,120}$/.test(model)) throw bad('model name has unexpected characters');
   const out = { provider: p.id, agent: p.agent, cwd, model };
+  if (spec.effort != null) {
+    if (p.assisted) throw bad('effort is controlled by the desktop app');
+    if (!EFFORT_LEVELS[p.agent].includes(spec.effort)) throw bad(`effort must be one of ${EFFORT_LEVELS[p.agent].join(', ')}`);
+    out.effort = spec.effort;
+  }
   if (p.assisted) {
     // The app owns the session: no model, sandbox or permission flags, no held Stop hook (the thread stays open by itself).
     return { ...out, model: null, assisted: true, hold: false };
@@ -149,8 +155,9 @@ export function launchCommand(spec, { hookClient, hubUrl, launchId, sessionUuid,
     args = ['-p', ...(resume ? ['--resume', resume.sessionId] : ['--session-id', sessionUuid]), '--output-format', 'stream-json', '--verbose', '--permission-mode', spec.permissionMode];
     if (name) args.push('--name', name);
     if (spec.model) args.push('--model', spec.model);
+    if (spec.effort) args.push('--effort', spec.effort);
     if (budget?.maxBudgetUsd != null) args.push('--max-budget-usd', String(budget.maxBudgetUsd));
-    if (hookClient) args.push('--settings', JSON.stringify({ hooks: inlineHooks('claude', hookClient) }));
+    if (hookClient) args.push('--settings', JSON.stringify({ hooks: inlineHooks('claude', hookClient, path.join(path.dirname(hookClient), 'mailbox.mjs'), { managed: true }) }));
     args.push('--', ...(stdinPrompt ? [] : [prompt]));
   } else {
     cmd = 'codex';
@@ -158,6 +165,7 @@ export function launchCommand(spec, { hookClient, hubUrl, launchId, sessionUuid,
     if (!CODEX_SANDBOXES.includes(spec.sandbox)) throw new Error(`refusing to launch codex with sandbox ${spec.sandbox}`);
     args.push('--sandbox', spec.sandbox);
     if (spec.model) args.push('-m', spec.model);
+    if (spec.effort) args.push('-c', `model_reasoning_effort=${JSON.stringify(spec.effort)}`);
     if (hookClient) {
       for (const [ev, groups] of Object.entries(inlineHooks('codex', hookClient))) {
         const inner = groups[0].hooks.map((h) => `{type="command",command=${JSON.stringify(h.command)},timeout=${h.timeout}${h.async ? ',async=true' : ''}}`).join(',');
@@ -169,6 +177,8 @@ export function launchCommand(spec, { hookClient, hubUrl, launchId, sessionUuid,
   }
   const env = { ...process.env, AGENTHUB_LAUNCH_ID: launchId };
   if (spec.model) env.AGENTHUB_REQUESTED_MODEL = spec.model; else delete env.AGENTHUB_REQUESTED_MODEL;
+  delete env.AGENTHUB_MANAGED_HOOK_SESSION;
+  if (spec.agent === 'claude' && hookClient) env.AGENTHUB_MANAGED_HOOK_SESSION = resume?.sessionId || sessionUuid;
   delete env.CLAUDECODE; // allow starting claude from inside a claude session
   if (hubUrl) { env.AGENTHUB_URL = hubUrl; env.AGENT_HUB_URL = hubUrl; }
   return { cmd, args, env, ...(stdinPrompt ? { stdin: prompt } : {}) };

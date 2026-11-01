@@ -1,0 +1,455 @@
+{
+  "startedAt": "2026-10-31T11:49:21.586Z",
+  "scope": "Production hub/bridge/hooks and real Claude/Codex workers. Coordinator is an HTTP fixture with its own hook ticket and handle. No live hub or user config edits.",
+  "pass": true,
+  "transitions": [
+    {
+      "at": 1793447362250,
+      "tasks": [
+        {
+          "id": "bpe6554dd2a5",
+          "state": "open",
+          "claimed_by": null,
+          "done_by": null,
+          "done_owner": null,
+          "done_at": null
+        },
+        {
+          "id": "bp7f8a1dbf03",
+          "state": "open",
+          "claimed_by": null,
+          "done_by": null,
+          "done_owner": null,
+          "done_at": null
+        },
+        {
+          "id": "bp0015619446",
+          "state": "open",
+          "claimed_by": null,
+          "done_by": null,
+          "done_owner": null,
+          "done_at": null
+        },
+        {
+          "id": "bpc26f17ebb8",
+          "state": "open",
+          "claimed_by": null,
+          "done_by": null,
+          "done_owner": null,
+          "done_at": null
+        }
+      ]
+    },
+    {
+      "at": 1793447369827,
+      "tasks": [
+        {
+          "id": "bpe6554dd2a5",
+          "state": "claimed",
+          "claimed_by": "[\"agent\",\"agb792ecdf\"]",
+          "done_by": null,
+          "done_owner": null,
+          "done_at": null
+        },
+        {
+          "id": "bp7f8a1dbf03",
+          "state": "open",
+          "claimed_by": null,
+          "done_by": null,
+          "done_owner": null,
+          "done_at": null
+        },
+        {
+          "id": "bp0015619446",
+          "state": "open",
+          "claimed_by": null,
+          "done_by": null,
+          "done_owner": null,
+          "done_at": null
+        },
+        {
+          "id": "bpc26f17ebb8",
+          "state": "open",
+          "claimed_by": null,
+          "done_by": null,
+          "done_owner": null,
+          "done_at": null
+        }
+      ]
+    },
+    {
+      "at": 1793447375862,
+      "tasks": [
+        {
+          "id": "bpe6554dd2a5",
+          "state": "done",
+          "claimed_by": null,
+          "done_by": "[\"agent\",\"agb792ecdf\"]",
+          "done_owner": "{\"kind\":\"agent\",\"agentId\":\"agb792ecdf\"}",
+          "done_at": 1793447375661
+        },
+        {
+          "id": "bp7f8a1dbf03",
+          "state": "open",
+          "claimed_by": null,
+          "done_by": null,
+          "done_owner": null,
+          "done_at": null
+        },
+        {
+          "id": "bp0015619446",
+          "state": "open",
+          "claimed_by": null,
+          "done_by": null,
+          "done_owner": null,
+          "done_at": null
+        },
+        {
+          "id": "bpc26f17ebb8",
+          "state": "open",
+          "claimed_by": null,
+          "done_by": null,
+          "done_owner": null,
+          "done_at": null
+        }
+      ]
+    },
+    {
+      "at": 1793447378877,
+      "tasks": [
+        {
+          "id": "bpe6554dd2a5",
+          "state": "done",
+          "claimed_by": null,
+          "done_by": "[\"agent\",\"agb792ecdf\"]",
+          "done_owner": "{\"kind\":\"agent\",\"agentId\":\"agb792ecdf\"}",
+          "done_at": 1793447375661
+        },
+        {
+          "id": "bp7f8a1dbf03",
+          "state": "claimed",
+          "claimed_by": "[\"agent\",\"agb792ecdf\"]",
+          "done_by": null,
+          "done_owner": null,
+          "done_at": null
+        },
+        {
+          "id": "bp0015619446",
+          "state": "open",
+          "claimed_by": null,
+          "done_by": null,
+          "done_owner": null,
+          "done_at": null
+        },
+        {
+          "id": "bpc26f17ebb8",
+          "state": "open",
+          "claimed_by": null,
+          "done_by": null,
+          "done_owner": null,
+          "done_at": null
+        }
+      ]
+    },
+    {
+      "at": 1793447383903,
+      "tasks": [
+        {
+          "id": "bpe6554dd2a5",
+          "state": "done",
+          "claimed_by": null,
+          "done_by": "[\"agent\",\"agb792ecdf\"]",
+          "done_owner": "{\"kind\":\"agent\",\"agentId\":\"agb792ecdf\"}",
+          "done_at": 1793447375661
+        },
+        {
+          "id": "bp7f8a1dbf03",
+          "state": "done",
+          "claimed_by": null,
+          "done_by": "[\"agent\",\"agb792ecdf\"]",
+          "done_owner": "{\"kind\":\"agent\",\"agentId\":\"agb792ecdf\"}",
+          "done_at": 1793447383613
+        },
+        {
+          "id": "bp0015619446",
+          "state": "open",
+          "claimed_by": null,
+          "done_by": null,
+          "done_owner": null,
+          "done_at": null
+        },
+        {
+          "id": "bpc26f17ebb8",
+          "state": "claimed",
+          "claimed_by": "[\"agent\",\"agf89ac776\"]",
+          "done_by": null,
+          "done_owner": null,
+          "done_at": null
+        }
+      ]
+    },
+    {
+      "at": 1793447390942,
+      "tasks": [
+        {
+          "id": "bpe6554dd2a5",
+          "state": "done",
+          "claimed_by": null,
+          "done_by": "[\"agent\",\"agb792ecdf\"]",
+          "done_owner": "{\"kind\":\"agent\",\"agentId\":\"agb792ecdf\"}",
+          "done_at": 1793447375661
+        },
+        {
+          "id": "bp7f8a1dbf03",
+          "state": "done",
+          "claimed_by": null,
+          "done_by": "[\"agent\",\"agb792ecdf\"]",
+          "done_owner": "{\"kind\":\"agent\",\"agentId\":\"agb792ecdf\"}",
+          "done_at": 1793447383613
+        },
+        {
+          "id": "bp0015619446",
+          "state": "open",
+          "claimed_by": null,
+          "done_by": null,
+          "done_owner": null,
+          "done_at": null
+        },
+        {
+          "id": "bpc26f17ebb8",
+          "state": "done",
+          "claimed_by": null,
+          "done_by": "[\"agent\",\"agf89ac776\"]",
+          "done_owner": "{\"kind\":\"agent\",\"agentId\":\"agf89ac776\"}",
+          "done_at": 1793447390675
+        }
+      ]
+    },
+    {
+      "at": 1793447396476,
+      "tasks": [
+        {
+          "id": "bpe6554dd2a5",
+          "state": "done",
+          "claimed_by": null,
+          "done_by": "[\"agent\",\"agb792ecdf\"]",
+          "done_owner": "{\"kind\":\"agent\",\"agentId\":\"agb792ecdf\"}",
+          "done_at": 1793447375661
+        },
+        {
+          "id": "bp7f8a1dbf03",
+          "state": "done",
+          "claimed_by": null,
+          "done_by": "[\"agent\",\"agb792ecdf\"]",
+          "done_owner": "{\"kind\":\"agent\",\"agentId\":\"agb792ecdf\"}",
+          "done_at": 1793447383613
+        },
+        {
+          "id": "bp0015619446",
+          "state": "claimed",
+          "claimed_by": "[\"agent\",\"agf89ac776\"]",
+          "done_by": null,
+          "done_owner": null,
+          "done_at": null
+        },
+        {
+          "id": "bpc26f17ebb8",
+          "state": "done",
+          "claimed_by": null,
+          "done_by": "[\"agent\",\"agf89ac776\"]",
+          "done_owner": "{\"kind\":\"agent\",\"agentId\":\"agf89ac776\"}",
+          "done_at": 1793447390675
+        }
+      ]
+    },
+    {
+      "at": 1793447401000,
+      "tasks": [
+        {
+          "id": "bpe6554dd2a5",
+          "state": "done",
+          "claimed_by": null,
+          "done_by": "[\"agent\",\"agb792ecdf\"]",
+          "done_owner": "{\"kind\":\"agent\",\"agentId\":\"agb792ecdf\"}",
+          "done_at": 1793447375661
+        },
+        {
+          "id": "bp7f8a1dbf03",
+          "state": "done",
+          "claimed_by": null,
+          "done_by": "[\"agent\",\"agb792ecdf\"]",
+          "done_owner": "{\"kind\":\"agent\",\"agentId\":\"agb792ecdf\"}",
+          "done_at": 1793447383613
+        },
+        {
+          "id": "bp0015619446",
+          "state": "done",
+          "claimed_by": null,
+          "done_by": "[\"agent\",\"agf89ac776\"]",
+          "done_owner": "{\"kind\":\"agent\",\"agentId\":\"agf89ac776\"}",
+          "done_at": 1793447400875
+        },
+        {
+          "id": "bpc26f17ebb8",
+          "state": "done",
+          "claimed_by": null,
+          "done_by": "[\"agent\",\"agf89ac776\"]",
+          "done_owner": "{\"kind\":\"agent\",\"agentId\":\"agf89ac776\"}",
+          "done_at": 1793447390675
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "sourceSha256": {
+    "server/core/board.mjs": "c9bc40ebfdd695b0f658dc1f1d64a20bf97a07b7312c5c7b67565ffd51e03ed0",
+    "server/core/board-tasks.mjs": "2364b19c3408b6bf3269b1107a0edc70b10ca5c4150123cd3dbaa2e6a7690b05",
+    "server/core/db.mjs": "b03cc221b63c71d1b9860aedab797648a655c56a5c31609b6e92c92e3ff79b63",
+    "server/core/delegation.mjs": "bc4894d089f3d1829019a6cd89eb229ad64c4e2602efa2f6a2580cf87f0bb948",
+    "server/core/hub.mjs": "3096801f088240491fd094c9784c4c95a29a394f90eeaaddfabb90cb7a93022a",
+    "mcp/agenthub-mcp.mjs": "66547fa3ba51cd29beea5a7d3724369657a3cf1e32e9fc65dd77be83aa7acc63"
+  },
+  "versions": {
+    "node": "v24.22.1",
+    "codex": "codex-cli 0.163.0",
+    "claude": "2.1.311 (Claude Code)"
+  },
+  "authentication": "Isolated Codex auth copy; Claude access token only in child environment. No credential in retained evidence.",
+  "coordinator": {
+    "id": "ag23f72a02",
+    "sessionId": "codex:a58c93a7-f0f0-44fa-9f90-717b93c33c09",
+    "enrollment": "hook-ticket"
+  },
+  "workers": [
+    {
+      "id": "agb792ecdf",
+      "runtime": "claude",
+      "model": "opus",
+      "sessionId": "claude:8544afbe-ae11-4ef6-98e4-5c2fd0b7ce36",
+      "taskId": "t2cf94c75b5",
+      "taskState": "completed",
+      "createdAt": 1793447362245,
+      "completedAt": 1793447393259,
+      "startedAt": 1793447362246
+    },
+    {
+      "id": "agf89ac776",
+      "runtime": "codex",
+      "model": "gpt-6-astra",
+      "sessionId": "codex:01a191ca-ff9e-7350-8fca-627fc9321cc0",
+      "taskId": "t4885fe9946",
+      "taskState": "completed",
+      "createdAt": 1793447362247,
+      "completedAt": 1793447413934,
+      "startedAt": 1793447362248
+    }
+  ],
+  "tasks": [
+    {
+      "id": "bpe6554dd2a5",
+      "state": "done",
+      "doneOwner": {
+        "kind": "agent",
+        "agentId": "agb792ecdf"
+      },
+      "doneAt": 1793447375661
+    },
+    {
+      "id": "bp7f8a1dbf03",
+      "state": "done",
+      "doneOwner": {
+        "kind": "agent",
+        "agentId": "agb792ecdf"
+      },
+      "doneAt": 1793447383613
+    },
+    {
+      "id": "bp0015619446",
+      "state": "done",
+      "doneOwner": {
+        "kind": "agent",
+        "agentId": "agf89ac776"
+      },
+      "doneAt": 1793447400875
+    },
+    {
+      "id": "bpc26f17ebb8",
+      "state": "done",
+      "doneOwner": {
+        "kind": "agent",
+        "agentId": "agf89ac776"
+      },
+      "doneAt": 1793447390675
+    }
+  ],
+  "resultDeliveries": [
+    {
+      "id": "d79ffea2870",
+      "from": "agb792ecdf",
+      "state": "consumed"
+    },
+    {
+      "id": "ddbd76bec48",
+      "from": "agf89ac776",
+      "state": "consumed"
+    }
+  ],
+  "concurrent": true,
+  "toolCalls": [
+    {
+      "runtime": "claude",
+      "tools": [
+        "mcp__agenthub__agenthub_session_connect",
+        "mcp__agenthub__agenthub_board_list",
+        "mcp__agenthub__agenthub_board_claim",
+        "mcp__agenthub__agenthub_board_get",
+        "mcp__agenthub__agenthub_board_post",
+        "mcp__agenthub__agenthub_board_list",
+        "mcp__agenthub__agenthub_board_claim",
+        "mcp__agenthub__agenthub_board_get",
+        "mcp__agenthub__agenthub_board_claim",
+        "mcp__agenthub__agenthub_board_post",
+        "mcp__agenthub__agenthub_board_get",
+        "mcp__agenthub__agenthub_board_get",
+        "mcp__agenthub__agenthub_agent_complete"
+      ]
+    },
+    {
+      "runtime": "codex",
+      "tools": [
+        "agenthub_session_connect",
+        "agenthub_agent_peers",
+        "agenthub_board_list",
+        "agenthub_board_claim",
+        "agenthub_board_get",
+        "agenthub_board_post",
+        "agenthub_board_list",
+        "agenthub_board_claim",
+        "agenthub_board_get",
+        "agenthub_board_claim",
+        "agenthub_board_post",
+        "agenthub_board_get",
+        "agenthub_board_get",
+        "agenthub_agent_complete"
+      ]
+    }
+  ],
+  "cleanup": {
+    "ownedGroupsAbsent": true,
+    "liveHubUsed": false
+  },
+  "finishedAt": "2026-10-31T11:50:14.269Z",
+  "claimCalls": [
+    {
+      "runtime": "claude",
+      "count": 3
+    },
+    {
+      "runtime": "codex",
+      "count": 3
+    }
+  ],
+  "claimCollisionCount": 0,
+  "collisionEvidence": "Both runtimes made exactly three claim calls: two successful acquisitions and one explicit done. No failed claim/retry was observed. Deterministic collision rejection is covered by the in-process race tests.",
+  "durationMs": 52683
+}

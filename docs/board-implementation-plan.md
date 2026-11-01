@@ -3,7 +3,10 @@
 Status: Draft by an Opus subagent for Claude's design in docs/board-design.md, 2026-10-31.
 Updated after Codex review with checkout-specific freshness, typed claim ownership and atomic
 supersession. This remains a proposal; the acceptance cases below are implementation requirements,
-not claims that board code or tests already exist.
+not claims that a requirement passed merely because it appears in the plan.
+
+Implementation status: slices 1–4 are implemented in PR #30. See the
+[review and validation notes](board-implementation-astra-notes.md) for observed results and limits.
 
 Written against pull request 28 at eedbdad, on top of `origin/main` 51f593f; line references are to eedbdad. It changes
 no runtime behaviour. Where the code forces a shape other than the design's, the slice names the mismatch (M1-M18).
@@ -397,7 +400,7 @@ SessionStart hook in it):
 | read first | `rate` before `get` gets 409 `not_read`; after `get`, 200. |
 | one vote | Voting twice under one author key leaves one row, and the counts follow the last verdict. |
 | reason | `inaccurate` without a reason gets 400 `reason`; a 301-character reason gets 413 `too_large`. |
-| disputed | Two `inaccurate` votes and no `helpful` make the post `disputed`. The pure `freshnessOf` covers the 7-day rule with an injected `now`. |
+| disputed | Two `inaccurate` votes outnumbering `helpful` make the post `disputed`. At 7 days, an unanswered complaint also disputes it: earlier helpful votes do not answer it, but a helpful vote at or after it does, including a late reply. Test boundaries and list visibility with an injected clock. |
 | drift | A commit that touches a post's path makes it `drifted`, with `drift` listing that path. A commit elsewhere keeps it `fresh`. |
 | confirm | A `helpful` vote at the new `HEAD` appends a confirmation; this reader's selected baseline moves there and the next check reports `fresh`. Earlier branch confirmations are retained. |
 | worktrees/clones | Post from an unchanged feature worktree while main has another HEAD: feature remains fresh; main's distinct drift/unknown result never globally fades it. Repeat with two clones of the same remote. |

@@ -112,9 +112,9 @@ export class Agents {
     const task = this.taskFor(a);
     const pending = this.db.pendingDeliveries(a.id);
     const out = {
-      id: a.id, runtime: a.runtime, role: a.role, label: a.label, name: a.name || null, state: a.state, ownerId: a.ownerId, delegatedBy: a.delegatedBy, sessionId: a.sessionId, cwd: a.cwd, model: a.model,
+      id: a.id, runtime: a.runtime, role: a.role, label: a.label, name: a.name || null, state: a.state, ownerId: a.ownerId, delegatedBy: a.delegatedBy, sessionId: a.sessionId, cwd: a.cwd, model: a.model, requestedEffort: a.spec?.effort || null,
       createdAt: a.createdAt, endedAt: a.endedAt, endReason: a.endReason || null, budget: a.budget || null, codexLabel: a.codexLabel || null, liveness: a.liveness || null, recovery: a.recovery || null, relaunches: a.relaunches || 0,
-      attempt: attempt ? this.publicAttempt(attempt) : null, task: task ? this.publicTask(task, { result: detail }) : null, pending: pending.length,
+      attempt: attempt ? this.publicAttempt(attempt) : null, task: task ? this.publicTask(task, { result: detail }) : null, pending: pending.length, oldestPendingAt: pending[0]?.acceptedAt ?? null, oldestPendingAgeMs: pending.length ? Math.max(0, now() - pending[0].acceptedAt) : null,
     };
     if (a.role === 'coordinator') {
       out.tasks = this.tasksOf(a).map(t => this.publicTask(t));
@@ -125,7 +125,9 @@ export class Agents {
   }
   publicAttempt(x) { return { id: x.id, kind: x.kind, state: x.state, launchId: x.launchId, pid: x.pid, logFile: x.logFile, reservedAt: x.reservedAt, startedAt: x.startedAt, registeredAt: x.registeredAt, exitedAt: x.exitedAt, exit: x.exit }; }
   /** The result (up to 100000 characters) only in the detail view: the state view lists every agent. */
-  publicTask(t, { result = false } = {}) { return { id: t.id, state: t.state, workerId: t.workerId, coordinatorId: t.coordinatorId, requestId: t.requestId, createdAt: t.createdAt, completedAt: t.completedAt, ...(result ? { result: t.result } : { resultChars: t.result ? t.result.length : null }) }; }
+  publicTask(t, { result = false } = {}) {
+    const update = t.completedAt ? this.db.latestTaskUpdate(t) : null;
+    return { id: t.id, state: t.state, workerId: t.workerId, coordinatorId: t.coordinatorId, requestId: t.requestId, createdAt: t.createdAt, completedAt: t.completedAt, latestUpdate: update ? { deliveryId: update.id, at: update.acceptedAt, ...(result ? { text: update.text } : {}) } : null, ...(result ? { result: t.result } : { resultChars: t.result ? t.result.length : null }) }; }
   publicDelivery(d) { return { id: d.id, kind: d.kind, from: d.fromAgentId, to: d.toAgentId, taskId: d.taskId, text: d.text, rendered: renderDelivery(d), state: d.droppedAt ? 'dropped' : d.consumedAt ? 'consumed' : d.injectedAt ? 'injected' : 'accepted', acceptedAt: d.acceptedAt, injectedAt: d.injectedAt, consumedAt: d.consumedAt, droppedAt: d.droppedAt, attempts: d.attempts, messageId: d.messageId }; }
   /** The receipt a spawn returns, the same for the first answer and every replay. */
   spawnReceipt(task) { const w = this.agent(task.workerId); return { agentId: task.workerId, taskId: task.id, label: w?.label || null, name: w?.name || null, state: w?.state || null, runtime: w?.runtime || null, sessionId: w?.sessionId || null, task: { state: task.state } }; }
@@ -160,7 +162,7 @@ export class Agents {
     });
     this.agents.set(a.id, a);
     s.agentId = a.id;
-    const text = agentEnrollmentText({ agent: a, token: en.token, expiresAt: en.expiresAt });
+    const text = agentEnrollmentText({ boardsEnabled: this.hub.boardsEnabled, agent: a, token: en.token, expiresAt: en.expiresAt });
     const transport = await this.hub.deliver(s.id, { kind: 'hub', text, meta: { type: 'agent-enroll', agentId: a.id } });
     this.db.tx(() => { this.history(a, { event: 'enrollment-delivered', note: `enrollment ${en.id} via ${transport}` }); this.save(a); });
     this.log(`agent ${a.id}: coordinator enrollment ${en.id} for ${s.id} via ${transport}`);
@@ -185,7 +187,7 @@ export class Agents {
     const session = coord.sessionId ? this.hub.sessions[coord.sessionId] : null;
     const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : (session?.cwd || coord.cwd);
     let spec;
-    try { spec = normalizeLaunch('worker', { agent: body.runtime, cwd, model: body.model }, { home: this.launchOpts.home }); }
+    try { spec = normalizeLaunch('worker', { agent: body.runtime, cwd, model: body.model, effort: body.effort }, { home: this.launchOpts.home }); }
     catch (err) { throw fail(400, 'launch', err.message.replace(/^role worker: /, '')); }
     const budgetUsd = body.maxBudgetUsd === undefined || body.maxBudgetUsd === null ? DEFAULT_BUDGET_USD : Number(body.maxBudgetUsd);
     if (!Number.isFinite(budgetUsd) || budgetUsd <= 0 || budgetUsd > 1000) throw fail(400, 'budget', 'maxBudgetUsd must be a positive number (at most 1000)');
@@ -220,7 +222,7 @@ export class Agents {
   }
 
   workerPrompt(worker, task, en) {
-    return `${agentEnrollmentText({ agent: worker, token: en.token, expiresAt: en.expiresAt, task })}\n\n[agenthub] Task ${task.id} from coordinator agent ${task.coordinatorId}:\n${task.prompt}`;
+    return `${agentEnrollmentText({ boardsEnabled: this.hub.boardsEnabled, agent: worker, token: en.token, expiresAt: en.expiresAt, task })}\n\n[agenthub] At natural checkpoints, especially before starting another group of edits or a long test, use agenthub_agent_receive to check for coordinator updates. Acknowledge messages you have read; receiving them alone is not acknowledgement.\n\n[agenthub] Task ${task.id} from coordinator agent ${task.coordinatorId}:\n${task.prompt}`;
   }
 
   /** The recovery prompt of a resume: fixed text, then the pending deliveries in their wrapper. */
@@ -415,7 +417,7 @@ export class Agents {
     });
     this.hub.resolveAlerts(al => al.key === `agent-recovery:${a.id}`, { by: 'session continued by hand' });
     this.clearExternalLivenessAlert(a, 'session continued by hand');
-    const text = agentEnrollmentText({ agent: a, token: en.token, expiresAt: en.expiresAt, task: a.role === 'worker' ? this.taskFor(a) : null });
+    const text = agentEnrollmentText({ boardsEnabled: this.hub.boardsEnabled, agent: a, token: en.token, expiresAt: en.expiresAt, task: a.role === 'worker' ? this.taskFor(a) : null });
     const message = this.hub.addMessage(s, { kind: 'hub', direction: 'in', text, meta: { type: 'agent-enroll', agentId: a.id, attemptId: attempt.id } });
     s.outbox.push({ id: message.id, text, type: 'agent-enroll', transport: 'outbox-next-prompt' });
     s.agentId = a.id; this.hub.save(); this.emit(a);
@@ -611,7 +613,7 @@ export class Agents {
         // A coordinator stands for the owner's session across resumes: it stays idle until the owner stops it. A worker
         // lives for its task: idle while the task is open or a delivery pends (the reconcile pass resumes it when one waits), ended otherwise.
         if (a.role === 'coordinator' || pending.length || task) a.state = 'idle';
-        else { a.state = 'ended'; a.endedAt = t; a.endReason = `process exited (${code ?? signal ?? reason ?? 'gone'})`; }
+        else { a.state = 'ended'; a.endedAt = t; a.endReason = `process exited (${code ?? signal ?? reason ?? 'gone'})`; this.hub.board?.releaseClaimsOfAgent(a.id, a.endReason); }
       }
       this.history(a, { event: 'process-exited', note: `${x.kind} attempt ${x.id} (pid ${x.pid ?? '?'}) exited with ${code ?? signal ?? reason ?? '?'} after ${(ms / 1000).toFixed(1)} s` });
       this.save(a);
@@ -883,6 +885,7 @@ export class Agents {
       for (const d of pending) this.db.updateDelivery(d.id, { droppedAt: t, attempts: [...d.attempts, { attemptId: a.attemptId, at: t, transport: 'dropped', reason }] });
       if (a.sessionId) this.hub.bootstrap?.invalidate(a.sessionId, reason);
       this.hub.mcp.revokeAgent(a, reason);
+      this.hub.board?.releaseClaimsOfAgent(a.id, reason);
       this.history(updated, { event: 'stopped', note: `${reason}${tasks.length ? `; tasks ${tasks.map(t => t.id).join(', ')} cancelled` : ''}${pending.length ? `; ${pending.length} pending deliver${pending.length === 1 ? 'y' : 'ies'} dropped` : ''}` });
       this.save(updated);
       this.db.onCommit(() => Object.assign(a, updated));
@@ -916,6 +919,7 @@ export class Agents {
       for (const task of tasks) this.db.updateTask(task.id, { state: 'cancelled', completedAt: t });
       if (a.sessionId) this.hub.bootstrap?.invalidate(a.sessionId, reason);
       this.hub.mcp.revokeAgent(a, 'failed');
+      this.hub.board?.releaseClaimsOfAgent(a.id, reason);
       this.history(updated, { event: 'failed', note: reason });
       this.save(updated);
       this.db.onCommit(() => Object.assign(a, updated));

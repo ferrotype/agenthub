@@ -16,6 +16,7 @@ export function normalizeState(raw) {
     hub,
     sessions: arr(s.sessions).filter((x) => x && x.id),
     runs: arr(s.runs).filter((x) => x && x.id),
+    agents: arr(s.agents).filter((x) => x && x.id),
     flows: arr(s.flows).filter((x) => x && x.id),
     repos: arr(s.repos).filter((x) => x && x.root),
     digest: s.digest && typeof s.digest === 'object' && s.digest.text ? s.digest : null,
@@ -451,6 +452,12 @@ function attentionToast(sessionId, text, title) {
   toast(text, { kind: 'attn', title, href: sessionId ? `#/conversations/${enc(sessionId)}` : null });
 }
 
+function onAgent(agent) {
+  if (!agent?.id) return;
+  upsert(st.agents, agent);
+  invalidate();
+}
+
 function onSession(s) {
   if (!s?.id) return;
   const prev = sessionById(s.id);
@@ -582,7 +589,7 @@ function resync() {
 // SharedWorker (or crypto.subtle to name a token's group, or EventSource inside workers) a tab opens
 // its own EventSource and releases it while hidden, resyncing when shown again.
 const LIVE_EVENTS = {
-  session: onSession, message: onMessage, run: onRun, archive: onArchive, summary: onSummary, repo: onRepo,
+  agent: onAgent, session: onSession, message: onMessage, run: onRun, archive: onArchive, summary: onSummary, repo: onRepo,
   digest: onDigest, alert: onAlert, log: onLog, state: () => refreshSoon(), pair: () => refreshSoon(),
 };
 const WORKER_URL = new URL('./live-worker.js?v=1', import.meta.url); // bump v when the port protocol changes

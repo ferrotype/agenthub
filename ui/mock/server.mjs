@@ -18,6 +18,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { selectTask, fallbackTitle, normalizeTitle } from '../lib/task.js';
+import { createBoardMock } from './board.mjs';
 import { emptyCheckState, applyChecks, checkKey, waiveCheck, openFailures } from '../../server/flows/checks.mjs';
 
 // ------------------------------------------------------------------ options
@@ -628,6 +629,7 @@ function stateView() {
   const order = { running: 0, failed: 1, stopped: 2, done: 3 };
   return {
     hub: hubInfo(),
+    agents: boardMock.agents,
     sessions: [...sessions.values()].map(sessionView).sort((a, b) => b.lastEventAt - a.lastEventAt),
     runs: [...runs.values()].sort((a, b) => b.createdAt - a.createdAt || (order[a.status] ?? 9) - (order[b.status] ?? 9)).map(runSummaryView),
     flows: [...flows.values()],
@@ -1043,11 +1045,14 @@ const getRun = (raw) => {
   return r;
 };
 
+const boardMock = createBoardMock({ repos, runs, send, readJson });
+
 // ------------------------------------------------------------------ routes
 async function route(req, res, url) {
   const p = url.pathname;
   const M = req.method;
   let m;
+  if (await boardMock.route(req, res, url)) return;
 
   if (p === '/api/state' && M === 'GET') return send(res, 200, stateView());
   if (p === '/api/log' && M === 'GET') return send(res, 200, logs.slice(-300));
@@ -1555,7 +1560,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (!PROXY) {
-  seed(); seedRuns(); seedEdgeRuns(); seedRepos(); seedAlerts(); seedLog();
+  seed(); seedRuns(); seedEdgeRuns(); seedRepos(); seedAlerts(); seedLog(); boardMock.seed();
   for (const r of runs.values()) if (!r.checkState) for (const h of r.history) if (h.event === 'checks') trackChecks(r, h);
   digest = makeDigest();
   digest.ts = ago(2);

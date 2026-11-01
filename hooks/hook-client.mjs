@@ -35,6 +35,12 @@ try { raw = fs.readFileSync(0, 'utf8'); } catch { raw = ''; }
 let input = {};
 try { input = raw.trim() ? JSON.parse(raw) : {}; } catch { input = { raw }; }
 
+// Managed launches own these hooks only for their exact runtime session. Other sessions
+// (including a nested manual CLI) keep their installed hooks. Never suppress Notification.
+if (agent === 'claude' && process.env.AGENTHUB_MANAGED_HOOK_SESSION
+    && process.env.AGENTHUB_MANAGED_HOOK_SESSION === input.session_id
+    && input.hook_event_name !== 'Notification' && !process.argv.includes('--managed')) process.exit(0);
+
 // A few environment facts the hooks' JSON does not carry.
 const env = {};
 // AGENTHUB_LAUNCH_ID: set by the hub on sessions it launched for a flow role (it identifies the launch).

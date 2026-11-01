@@ -380,12 +380,13 @@ export async function workingDiff(cwd, { file = null } = {}) {
 // ---------------------------------------------------------------- review evidence plumbing (server/flows/evidence/snapshots.mjs)
 /**
  * A Git command's output as bytes, bounded at `limit` (`truncated` past it; the command is stopped then). Rejects
- * on a timeout or an exit code outside `okCodes`, with Git's stderr. Nothing here writes to the repository.
+ * on a timeout or an exit code outside `okCodes`, with Git's stderr. Missing promisor objects must fail
+ * instead of triggering a lazy fetch: these inspection helpers never write to the repository.
  */
 export function gitBytes(args, cwd, { limit = 8 << 20, timeoutMs = 60_000, okCodes = [0] } = {}) {
   return new Promise((resolve, reject) => {
     let child;
-    try { child = spawn('git', args, { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    try { child = spawn('git', args, { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' }, stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (err) { return reject(err); }
     const chunks = []; let size = 0, truncated = false, stderr = '', timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill(); }, timeoutMs);
@@ -418,6 +419,32 @@ export async function headOf(cwd) {
   let branch = null;
   try { branch = (await gitText(['symbolic-ref', '--quiet', '--short', 'HEAD'], cwd, { timeoutMs: 10_000 })).trim() || null; } catch { branch = null; }
   return { commit, branch, detached: !branch };
+}
+
+/** The `origin` URL of a checkout, or null when it has no such remote. */
+export async function remoteOf(cwd) {
+  try { return (await gitText(['remote', 'get-url', 'origin'], cwd, { timeoutMs: 10_000 })).trim() || null; } catch { return null; }
+}
+
+/**
+ * A remote URL as a stable repository identity: `host/owner/name`, lower-case host, no scheme, user, port or `.git`.
+ * `git@h:o/n.git`, `ssh://git@h/o/n`, `https://h/o/n.git` and `h/o/n` all give `h/o/n`; null when nothing usable remains.
+ */
+export function normalizeRemote(url) {
+  if (typeof url !== 'string') return null;
+  let s = url.trim();
+  if (!s || /\s/.test(s)) return null;
+  let m = s.match(/^[\w.-]+@([^:/]+):(.+)$/); // scp-like: git@host:owner/name.git
+  if (m) s = `${m[1]}/${m[2]}`;
+  else {
+    m = s.match(/^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+)$/i); // scheme://user@host:port/owner/name
+    if (m) s = `${m[1]}/${m[2]}`;
+  }
+  s = s.replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '').replace(/\/+$/, '');
+  const parts = s.split('/').filter(Boolean);
+  if (parts.length < 2) return null;
+  parts[0] = parts[0].toLowerCase();
+  return parts.join('/');
 }
 
 /** The empty tree's id in this repository's object format (every repository can resolve it). */
@@ -513,4 +540,31 @@ export async function filePatch(cwd, ref, paths, { limit = 4 << 20 } = {}) {
 export async function untrackedPatch(cwd, relPath, { limit = 4 << 20 } = {}) {
   const r = await gitBytes(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--no-index', '--', '/dev/null', relPath], cwd, { limit, okCodes: [0, 1] });
   return { text: r.bytes.toString('utf8'), truncated: r.truncated };
+}
+
+/** True only when both commits resolve and baseline is an ancestor of the captured head. */
+export async function isAncestor(cwd, commit, head) {
+  const result = await gitBytes(['merge-base', '--is-ancestor', commit, head], cwd, { okCodes: [0, 1], timeoutMs: 10_000 });
+  if (result.truncated) throw new Error('ancestry output truncated');
+  return result.code === 0;
+}
+
+/**
+ * Of these commits, the ones no other commit in the list reaches (`git merge-base --independent`): the tips among
+ * them, in one subprocess instead of one ancestry test per pair. Every id must be a commit hash.
+ */
+export async function independentCommits(cwd, commits) {
+  if (!commits.length) return [];
+  if (commits.some((c) => typeof c !== 'string' || !/^[0-9a-f]{4,64}$/i.test(c))) throw new Error('independentCommits takes commit hashes');
+  const result = await gitBytes(['merge-base', '--independent', ...commits], cwd, { timeoutMs: 10_000 });
+  if (result.truncated) throw new Error('merge-base output truncated');
+  return result.bytes.toString('utf8').split('\n').map((s) => s.trim()).filter(Boolean);
+}
+
+/** Shallow ancestry cannot prove that a known baseline is unreachable. */
+export async function isShallow(cwd) {
+  const result = await gitBytes(['rev-parse', '--is-shallow-repository'], cwd, { timeoutMs: 10_000 });
+  const value = result.bytes.toString('utf8').trim();
+  if (result.truncated || !['true', 'false'].includes(value)) throw new Error('unknown shallow-history state');
+  return value === 'true';
 }

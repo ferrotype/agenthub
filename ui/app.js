@@ -11,7 +11,7 @@ import * as F from './lib/format.js';
 import { st, invalidate, setRenderer, setPath, savePref, saveTheme, dismissToast, runById } from './lib/store.js';
 import { token } from './lib/api.js';
 import { loadState, loadLog, loadLlm, loadSession, loadRun, loadRunArchive, ensureTaskSummary, connectLive, releaseLive, liveVisibilityChanged, clearUnread, isOpenConversation } from './lib/ops.js';
-import { VIEWS, parseRoute, navView } from './views/nav.js';
+import { visibleViews, parseRoute, navView } from './views/nav.js';
 import { lamp } from './views/components.js';
 import { renderOverview, overviewActions, attentionItems } from './views/overview.js';
 import { renderSessions, sessionsActions, persistSessionFilters } from './views/sessions.js';
@@ -21,6 +21,7 @@ import { renderRuns, runsActions, filteredRuns, isActiveRun, runTabsKey, runPick
 import { toolActions } from './views/tools.js';
 import { renderRepos, reposActions } from './views/repos.js';
 import { renderActivity, activityActions } from './views/activity.js';
+import { renderBoard, boardActions, boardRoute } from './views/board.js';
 import { renderDialog, dialogActions, confirmHandlers, closeDialog } from './views/dialogs.js';
 import { renderPalette, paletteActions, openPalette, closePalette, movePalette, runPaletteItem, setPaletteRunner } from './views/palette.js';
 
@@ -47,6 +48,7 @@ const ACTIONS = {
   ...toolActions,
   ...reposActions,
   ...activityActions,
+  ...boardActions,
   ...dialogActions,
   ...paletteActions,
   'open-session': (el) => { location.hash = `#/conversations/${encodeURIComponent(el.dataset.id)}`; },
@@ -65,7 +67,7 @@ Object.assign(confirmHandlers, ACTIONS);
 setPaletteRunner((name) => ACTIONS[name]?.(document.body, new Event('click')));
 
 // ------------------------------------------------------------------ shell
-const TITLES = { overview: 'Overview', sessions: 'Sessions', conversations: 'Conversations', flows: 'Flow definitions', runs: 'Runs', repos: 'Repos', activity: 'Activity' };
+const TITLES = { overview: 'Overview', sessions: 'Sessions', conversations: 'Conversations', flows: 'Flow definitions', runs: 'Runs', repos: 'Repos', activity: 'Activity', board: 'Boards' };
 
 // ------------------------------------------------------------------ rail (sidebar)
 // Collapsed = icons only. Your choice is saved; until you make one it follows the window width.
@@ -104,7 +106,7 @@ function rail() {
       <a class="brand" href="#/overview" aria-label="agent hub overview" title="agent hub">${brandMark()}<span class="brand-name">agent hub</span></a>
       <button type="button" class="btn btn-ghost btn-icon btn-sm rail-toggle" data-act="rail-toggle" aria-expanded="${mini ? 'false' : 'true'}" aria-controls="rail-nav" aria-label="${mini ? 'Expand sidebar' : 'Collapse sidebar'}" title="${`${mini ? 'Expand' : 'Collapse'} sidebar ([)`}">${icon('sidebar', 16)}</button>
     </div>
-    <ul class="nav" id="rail-nav">${VIEWS.map((v, i) => html`<li><a class="${cls('nav-item', cur === v.id && 'is-on')}" href="${v.href}"${cur === v.id ? raw(' aria-current="page"') : ''} title="${`${v.label} (${i + 1})`}" aria-label="${v.label}" aria-keyshortcuts="${String(i + 1)}">${icon(v.icon, 18)}<span class="nav-label">${v.label}</span>${navBadge(v.id)}<kbd class="nav-kbd">${i + 1}</kbd></a></li>`)}</ul>
+    <ul class="nav" id="rail-nav">${visibleViews(st.hub.features).map((v, i) => html`<li><a class="${cls('nav-item', cur === v.id && 'is-on')}" href="${v.href}"${cur === v.id ? raw(' aria-current="page"') : ''} title="${`${v.label} (${i + 1})`}" aria-label="${v.label}" aria-keyshortcuts="${String(i + 1)}">${icon(v.icon, 18)}<span class="nav-label">${v.label}</span>${navBadge(v.id)}<kbd class="nav-kbd">${i + 1}</kbd></a></li>`)}</ul>
     <div class="rail-foot">
       <button type="button" class="btn btn-primary rail-spawn" data-act="open-spawn" title="Spawn an agent" aria-label="Spawn agent">${icon('terminal')}<span>Spawn agent</span></button>
       <p class="rail-meta mono" title="${st.hub.home || ''}">${st.hub.version ? `hub ${st.hub.version}` : 'hub'}</p>
@@ -164,6 +166,7 @@ function viewContent() {
     case 'runs': return renderRuns();
     case 'repos': return renderRepos();
     case 'activity': return renderActivity();
+    case 'board': return renderBoard();
     default: return renderOverview();
   }
 }
@@ -282,6 +285,7 @@ function onRoute() {
   }
   if (r.view === 'runs' && r.id && (prev.view !== 'runs' || prev.id !== r.id)) { loadRun(r.id); runPicked(); }
   if (r.view === 'activity' && prev.view !== 'activity') loadLlm();
+  if (r.view === 'board') boardRoute({ entered: prev.view !== 'board' });
   if (r.view !== 'conversations' && (navView(prev) !== navView(r) || prev.id !== r.id)) document.getElementById('view')?.scrollTo?.(0, 0);
   invalidate();
 }
@@ -392,9 +396,10 @@ document.addEventListener('keydown', (e) => {
   }
   const typing = e.target.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
   if (typing || mod || e.altKey) return;
-  if (/^[1-9]$/.test(k) && VIEWS[Number(k) - 1]) {
+  const view = /^[1-9]$/.test(k) ? visibleViews(st.hub.features)[Number(k) - 1] : null;
+  if (view) {
     e.preventDefault();
-    location.hash = VIEWS[Number(k) - 1].href;
+    location.hash = view.href;
     return;
   }
   if (k === '[') { e.preventDefault(); toggleRail(); return; }
@@ -427,7 +432,7 @@ if (!location.hash) history.replaceState(null, '', `${location.pathname}${locati
 render();
 onRoute();
 loadState().then(() => {
-  if (st.route.view === 'conversations' && !st.route.id) onRoute();
+  if ((st.route.view === 'conversations' && !st.route.id) || st.route.view === 'board') onRoute();
   invalidate();
 });
 loadLog();

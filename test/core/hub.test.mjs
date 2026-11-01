@@ -510,6 +510,11 @@ test('duplicate hook events within 3s are ignored (hooks installed twice)', asyn
   await H.hook('claude', D, 'Stop', { last_assistant_message: 'different answer', turn_id: 't2' });
   const s = (await H.api(`/api/sessions/claude:${D}`)).body;
   assert.equal(s.messages.filter((m) => m.kind === 'assistant').length, 2);
-  assert.match(H.log(), /duplicate Stop ignored/);
+  assert.match(H.log(), /duplicate Stop ignored \(1 Stop; 1 total across events;/);
+  await H.hook('claude', D, 'UserPromptSubmit', { prompt: 'another' });
+  await H.hook('claude', D, 'UserPromptSubmit', { prompt: 'another' });
+  const counts = (await H.api(`/api/sessions/claude:${D}`)).body;
+  assert.equal(counts.duplicates, 2);
+  assert.deepEqual(counts.duplicatesByEvent, { stop: 1, userpromptsubmit: 1 });
   await H.hook('claude', D, 'SessionEnd', { reason: 'other' });
 });

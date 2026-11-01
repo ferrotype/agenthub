@@ -99,7 +99,7 @@ export class AgentBootstrap {
     if (previous) {
       this.hub.mcp.resolve(previous.receipt.handle); // revocation and attempt fencing outrank replay
       if (previous.requestId !== requestId) throw fail(409, 'already_used', 'this ticket was already used by another enrollment request');
-      return { receipt: previous.receipt, replayed: true };
+      return { receipt: this.hub.mcp.agentReceipt(previous.receipt, a), replayed: true };
     }
     if (this.clock() > p.expiresAt) throw fail(410, 'bootstrap_expired', 'this enrollment ticket expired; submit a new user turn to obtain a fresh hook ticket');
     // A different unused ticket must not recover an already connected session's

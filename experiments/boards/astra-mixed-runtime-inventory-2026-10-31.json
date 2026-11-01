@@ -1,0 +1,58 @@
+{
+  "root": "/private/tmp/agenthub-pr29-pr30-20261031/real-board",
+  "task": "board-slice2-real-cli",
+  "liveHubUsed": false,
+  "processes": [
+    {
+      "pid": 44621,
+      "group": 44621,
+      "label": "hub",
+      "state": "verified-absent"
+    },
+    {
+      "pid": 44655,
+      "group": 44655,
+      "label": "agb792ecdf",
+      "attemptId": "at6c4ae9345e",
+      "state": "verified-absent"
+    },
+    {
+      "pid": 44658,
+      "group": 44658,
+      "label": "agf89ac776",
+      "attemptId": "ate15055ac25",
+      "state": "verified-absent"
+    }
+  ],
+  "sessions": [
+    "codex:a58c93a7-f0f0-44fa-9f90-717b93c33c09",
+    "claude:8544afbe-ae11-4ef6-98e4-5c2fd0b7ce36",
+    "codex:01a191ca-ff9e-7350-8fca-627fc9321cc0"
+  ],
+  "agentIds": [
+    "ag23f72a02",
+    "agb792ecdf",
+    "agf89ac776"
+  ],
+  "taskIds": [
+    "t2cf94c75b5",
+    "t4885fe9946"
+  ],
+  "boardIds": [
+    "bpe6554dd2a5",
+    "bp7f8a1dbf03",
+    "bp0015619446",
+    "bpc26f17ebb8"
+  ],
+  "paths": [
+    "home/",
+    "hub/",
+    "bin/",
+    "logs/",
+    "tmp/",
+    "work/"
+  ],
+  "cleanup": "Stop only recorded groups, verify absence, remove this exact root. Sanitized results and inventory remain in the parent task root.",
+  "retentionReason": "Sanitized acceptance evidence; remove real-board-results.json and real-board-inventory.json when no longer needed.",
+  "temporaryRootRemoved": true
+}

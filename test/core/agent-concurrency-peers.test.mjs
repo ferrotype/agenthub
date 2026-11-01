@@ -294,3 +294,64 @@ test('restart completes child cleanup interrupted after the parent cancellation 
   await f.agents.reconcile('fixture restart');
   assert.ok(workers.every(w => f.agents.agent(w.agentId).state === 'ended'));
 });
+
+test('status distinguishes pending age and later follow-ups from the original completion across restart', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const f = fixture(t), c = f.coordinator();
+  const worker = await f.spawn(c, 'updates', 'claude', { effort: 'xhigh' });
+  const sibling = await f.spawn(c, 'sibling');
+  const a = f.agents.agent(worker.agentId);
+  assert.equal(f.agents.publicAgent(a).oldestPendingAt, null);
+  const sent = await f.agents.send(f.who(c.id), { requestId: 'hold', to: a.id, text: 'Hold before editing' });
+  t.mock.timers.tick(5000);
+  let status = f.agents.publicAgent(a, { detail: true });
+  assert.equal(status.oldestPendingAgeMs, 5000);
+  assert.equal(status.oldestPendingAt, f.db.delivery(sent.deliveryId).acceptedAt);
+  await f.agents.acknowledge(f.who(a.id), sent.deliveryId, { text: renderDelivery(f.db.delivery(sent.deliveryId)) });
+  assert.equal(f.agents.publicAgent(a).oldestPendingAgeMs, null);
+  await f.agents.send(f.who(a.id), { requestId: 'early', to: c.id, text: 'Early report' });
+  await f.agents.complete(f.who(a.id), worker.taskId, { requestId: 'done', result: 'Initial QA failed' });
+  assert.equal(f.agents.publicAgent(a, { detail: true }).task.latestUpdate, null);
+  t.mock.timers.tick(1000);
+  await f.agents.send(f.who(c.id), { requestId: 'recheck', to: a.id, text: 'Please recheck' });
+  assert.equal(f.agents.publicAgent(a, { detail: true }).task.latestUpdate, null, 'incoming instructions are not worker reports');
+  const follow = await f.agents.send(f.who(a.id), { requestId: 'updated', to: c.id, text: 'Follow-up QA passed' });
+  await f.agents.send(f.who(sibling.agentId), { requestId: 'other', to: c.id, text: 'Unrelated report' });
+  status = f.agents.publicAgent(a, { detail: true });
+  assert.equal(status.task.result, 'Initial QA failed');
+  assert.deepEqual(status.task.latestUpdate, { deliveryId: follow.deliveryId, at: Date.now(), text: 'Follow-up QA passed' });
+  assert.equal(f.agents.publicAgent(a).task.latestUpdate.text, undefined, 'summary omits report text');
+  await f.agents.acknowledge(f.who(c.id), follow.deliveryId, { text: renderDelivery(f.db.delivery(follow.deliveryId)) });
+  f.restart();
+  status = f.agents.publicAgent(f.agents.agent(a.id), { detail: true });
+  assert.equal(status.requestedEffort, 'xhigh');
+  assert.equal(status.task.result, 'Initial QA failed');
+  assert.equal(status.task.latestUpdate.text, 'Follow-up QA passed', 'acknowledgement and restart do not hide the newer report');
+});
+
+test('follow-ups use completion delivery order across timestamp ties, clock reversal, acknowledgement and restart', async t => {
+  const at = Date.now(); t.mock.timers.enable({ apis: ['Date'], now: at });
+  const f = fixture(t), c = f.coordinator(), worker = await f.spawn(c, 'tied-updates');
+  const who = () => f.who(worker.agentId);
+  const status = () => f.agents.publicAgent(f.agents.agent(worker.agentId), { detail: true }).task;
+  await f.agents.send(who(), { requestId: 'before', to: c.id, text: 'Before completion' });
+  const completion = await f.agents.complete(who(), worker.taskId, { requestId: 'complete', result: 'Original result' });
+  assert.equal(status().latestUpdate, null);
+  const first = await f.agents.send(who(), { requestId: 'after-1', to: c.id, text: 'First follow-up' });
+  const second = await f.agents.send(who(), { requestId: 'after-2', to: c.id, text: 'Second follow-up' });
+  assert.equal(status().completedAt, f.db.delivery(second.deliveryId).acceptedAt, 'same millisecond');
+  assert.equal(status().latestUpdate.deliveryId, second.deliveryId);
+  t.mock.timers.setTime(at - 1000);
+  const reversed = await f.agents.send(who(), { requestId: 'after-clock-reversal', to: c.id, text: 'Newest by insertion order' });
+  assert.equal(status().latestUpdate.deliveryId, reversed.deliveryId);
+  await f.agents.acknowledge(f.who(c.id), reversed.deliveryId, { text: renderDelivery(f.db.delivery(reversed.deliveryId)) });
+  f.restart();
+  assert.equal(status().latestUpdate.deliveryId, reversed.deliveryId);
+  assert.equal(status().result, 'Original result');
+  const replay = await f.agents.complete(who(), worker.taskId, { requestId: 'complete', result: 'Original result' });
+  assert.equal(replay.receipt.deliveryId, completion.receipt.deliveryId);
+  for (const [delivery, expected] of [[reversed, second.deliveryId], [second, first.deliveryId], [first, null]]) {
+    f.db.updateDelivery(delivery.deliveryId, { droppedAt: Date.now() });
+    assert.equal(status().latestUpdate?.deliveryId || null, expected, 'dropped follow-ups are skipped; pre-completion messages never qualify');
+  }
+});

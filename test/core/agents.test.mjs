@@ -110,7 +110,7 @@ test('agents: the owner enrolls a coordinator; it spawns a labelled worker; mess
     // spawn: validation; reservation then launch; the same requestId returns the same worker; configured capacity
     r = await client('/api/agents/spawn', { requestId: 's0', runtime: 'gemini', prompt: 'x' }, 'POST', hC); assert.equal(r.status, 400); assert.equal(r.body.code, 'runtime');
     r = await client('/api/agents/spawn', { runtime: 'claude', prompt: 'x' }, 'POST', hC); assert.equal(r.status, 400); assert.equal(r.body.code, 'request_id');
-    r = await client('/api/agents/spawn', { requestId: 's1', runtime: 'claude', prompt: 'Say hello to the coordinator.', cwd: dir, maxBudgetUsd: 1.5 }, 'POST', hC);
+    r = await client('/api/agents/spawn', { requestId: 's1', runtime: 'claude', prompt: 'Say hello to the coordinator.', cwd: dir, effort: 'xhigh', maxBudgetUsd: 1.5 }, 'POST', hC);
     assert.equal(r.status, 200, JSON.stringify(r.body)); const W = r.body;
     assert.match(W.agentId, /^ag[0-9a-f]+$/); assert.match(W.taskId, /^t[0-9a-f]+$/); assert.equal(W.label, `agenthub:worker:${W.agentId}`); assert.ok(['launching', 'working'].includes(W.state), W.state); assert.match(W.sessionId, /^claude:[0-9a-f-]{36}$/);
     r = await client('/api/agents/spawn', { requestId: 's1', runtime: 'codex', prompt: 'other' }, 'POST', hC); assert.equal(r.status, 200); assert.equal(r.body.replayed, true); assert.equal(r.body.agentId, W.agentId); assert.equal(r.body.taskId, W.taskId);
@@ -118,9 +118,10 @@ test('agents: the owner enrolls a coordinator; it spawns a labelled worker; mess
     // the worker registers from its first hook: label, preassigned session id, budget flag; the sessions list shows it by label
     let st = await H.until((s) => agentOf(s, W.agentId)?.state === 'working', 15000);
     let w = agentOf(st, W.agentId);
-    assert.equal(w.state, 'working', JSON.stringify(w)); assert.equal(w.delegatedBy, C.id); assert.equal(w.attempt.kind, 'launch'); assert.equal(w.attempt.state, 'registered'); assert.ok(w.attempt.pid); assert.equal(w.task.state, 'open'); assert.equal(w.budget.maxBudgetUsd, 1.5);
+    assert.equal(w.state, 'working', JSON.stringify(w)); assert.equal(w.delegatedBy, C.id); assert.equal(w.attempt.kind, 'launch'); assert.equal(w.attempt.state, 'registered'); assert.ok(w.attempt.pid); assert.equal(w.task.state, 'open'); assert.equal(w.budget.maxBudgetUsd, 1.5); assert.equal(w.requestedEffort, 'xhigh');
     const args = argsOf(dir, 'claude'); assert.ok(args, 'the fake worker started');
     assert.equal(args.name, w.label); assert.equal(`claude:${args.sessionId}`, w.sessionId); assert.equal(args.launchId, w.attempt.launchId); assert.equal(args.resume, null);
+    assert.equal(args.argv[args.argv.indexOf('--effort') + 1], 'xhigh');
     assert.equal(args.argv[args.argv.indexOf('--max-budget-usd') + 1], '1.5'); assert.ok(args.argv.includes('--session-id'));
     assert.match(args.prompt, /Say hello to the coordinator/); assert.match(args.prompt, new RegExp(`Task ${W.taskId} from coordinator agent ${C.id}`)); assert.match(args.prompt, /agenthub_agent_complete/);
     const tW = tokenIn(args.prompt); assert.ok(tW, 'the worker prompt carries its enrollment');
@@ -241,9 +242,9 @@ test('agents: the bridge\'s agent tools round-trip over stdio with a Codex worke
     const call = async (name, args) => { const r = await mcp.callTool({ name, arguments: args }); return { isError: !!r.isError, body: r.structuredContent ?? JSON.parse(r.content[0].text) }; };
     // the coordinator connected through the API already (coordinator()); the same token replays through the bridge
     let r = await call('agenthub_session_connect', { token, requestId: `c-co-b1` }); assert.equal(r.isError, false, JSON.stringify(r.body)); const hC = r.body.handle; assert.equal(r.body.replayed, true);
-    r = await call('agenthub_agent_spawn', { handle: hC, requestId: 'b1', runtime: 'codex', prompt: 'Review the README.', cwd: dir }); assert.equal(r.isError, false, JSON.stringify(r.body)); const W = r.body; assert.equal(W.runtime, 'codex'); assert.ok(W.sessionId === null || /^codex:/.test(W.sessionId), 'a Codex thread id is learned from its first hook');
+    r = await call('agenthub_agent_spawn', { handle: hC, requestId: 'b1', runtime: 'codex', effort: 'xhigh', prompt: 'Review the README.', cwd: dir }); assert.equal(r.isError, false, JSON.stringify(r.body)); const W = r.body; assert.equal(W.runtime, 'codex'); assert.ok(W.sessionId === null || /^codex:/.test(W.sessionId), 'a Codex thread id is learned from its first hook');
     let st = await H.until((s) => agentOf(s, W.agentId)?.state === 'working', 15000); let w = agentOf(st, W.agentId); assert.equal(w.state, 'working', JSON.stringify(w)); assert.match(w.sessionId, /^codex:/);
-    const args = argsOf(dir, 'codex'); assert.equal(`codex:${args.sessionId}`, w.sessionId); assert.equal(args.name, null, 'codex exec has no name flag'); assert.ok(args.argv.includes('--json') && args.argv.includes('exec'));
+    const args = argsOf(dir, 'codex'); assert.ok(args.argv.includes('model_reasoning_effort="xhigh"')); assert.equal(w.requestedEffort, 'xhigh'); assert.equal(`codex:${args.sessionId}`, w.sessionId); assert.equal(args.name, null, 'codex exec has no name flag'); assert.ok(args.argv.includes('--json') && args.argv.includes('exec'));
     w = await waitFor(async () => { const a = agentOf((await H.api('/api/state')).body, W.agentId); return a?.codexLabel?.state && a.codexLabel.state !== 'pending' ? a : null; });
     assert.equal(w.codexLabel.state, 'set', JSON.stringify(w.codexLabel)); assert.equal(fs.readFileSync(path.join(QUEUE_DIR, `named-${args.sessionId}`), 'utf8'), w.label, 'thread/name/set carried the label');
     r = await call('agenthub_agent_status', { handle: hC, agentId: W.agentId }); assert.equal(r.isError, false); assert.equal(r.body.id, W.agentId); assert.equal(r.body.task.state, 'open');

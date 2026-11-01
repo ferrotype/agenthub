@@ -136,8 +136,8 @@ export function normalizeLaunch(role, spec, { home = os.homedir(), plannedCwd = 
 }
 
 export function readyPrompt({ run, role, label, cwd, token = null, enroll = null }) {
-  const folder = cwd ? `\n\nRequested working folder: ${JSON.stringify(cwd)}\nBefore replying READY, check your actual session working folder (resolve symlinks when comparing paths). If it is a scratch workspace or a different folder, use the app's session/workspace-switch tool if available, then verify the effective session folder again. A cd in one shell command is not a session workspace switch. Do not move or copy project files to fix the mismatch. If switching is unavailable, fails, or takes effect only after this turn, report the actual and requested folders and what is needed next; do not reply READY or silently wait in the wrong folder.` : '';
-  return `[agenthub] You were started by AgentHub for flow run ${run.id} ("${run.flow?.name || run.flowId}") as the ${String(label || role).toUpperCase()}.${folder}\n\nPerform startup setup now: folder checks, a workspace switch if needed, and any AgentHub enrollment/probe below are allowed. Do not begin the implementation or review task yet. Only after setup succeeds, reply with the single word READY and end your turn. If setup is blocked, explain the blocker instead. The hub sends your task instruction after startup; later instructions arrive prefixed with [agent-hub].${enroll ? `\n\n${enroll}` : ''}${token ? `\n\n(${token})` : ''}`;
+  const folder = cwd ? `\n\nRequested working folder: ${JSON.stringify(cwd)}\n\n` : ' ';
+  return `[agenthub] You were started by AgentHub for flow run ${run.id} ("${run.flow?.name || run.flowId}") as the ${String(label || role).toUpperCase()}.${folder}When ready, reply with the single word READY and end your turn. The hub sends your first instruction next; later instructions arrive prefixed with [agent-hub].${enroll ? `\n\n${enroll}` : ''}${token ? `\n\n(${token})` : ''}`;
 }
 
 /**

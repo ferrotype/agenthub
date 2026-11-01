@@ -154,13 +154,13 @@ as **Requested reasoning effort** in the role's **Launch details**.
 
 **Desktop roles.** A role registers only if the app's hooks are installed and allowed. The hub cannot stop the app's thread, even when startup fails.
 
-The startup prompt names the requested working folder and asks the role to verify it before replying READY. If the app opens a scratch workspace instead, the role may use the app's workspace-switch tool and recheck the folder. If it cannot switch, or the move is deferred until its turn ends, it reports the mismatch and the required next action instead of silently replying READY. A shell command's `cd` alone does not change the session workspace.
+The startup prompt names the requested working folder. If the app opens a scratch workspace instead, select that folder manually before starting the task.
 
 If the app opens a different folder, the run pauses. After Claude switches folders at the end of a turn, AgentHub picks up the new folder from its live session registry; another prompt is not required. **Retry workspace check** rereads that registry immediately and continues with the same sessions when the folders match. If they still differ, the pause shows the latest reported folders.
 
 **How startup works**
 
-- The run shows `starting` until every launched role has registered. Its first turn checks the workspace and completes any enrollment/probe, then replies READY or reports a setup blocker. That startup turn is never routed as task output; a folder mismatch keeps the run paused.
+- The run shows `starting` until every launched role has registered. Its first turn ends with READY and is never routed.
 - A process that cannot start, exits early or stays silent fails the run, and everything the run launched is stopped.
 - The limits are `AGENTHUB_LAUNCH_TIMEOUT_SECONDS` (120) and, with a desktop role, `AGENTHUB_ASSISTED_LAUNCH_TIMEOUT_SECONDS` (900).
 - A role's log file, pid and resume command are under *Launch details* on the **Roles** tab.

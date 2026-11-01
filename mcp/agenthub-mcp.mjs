@@ -21,7 +21,7 @@ import https from 'node:https';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
-export const BRIDGE_VERSION = '0.11.0';
+export const BRIDGE_VERSION = '0.12.0';
 export const PROTOCOL = 'agenthub-mcp/1';
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 const GET_BUDGET_CHARS = 60_000;
@@ -96,8 +96,8 @@ export const TOOLS = [
   { name: 'agenthub_run_context', description: 'What you are expected to do now: your current step execution (its id, round, and the artifact schema it expects, if any), whether the run waits on you, and exact references to the run\'s latest plan, design and review.',
     inputSchema: obj({ handle: S.handle }, ['handle']),
     call: async (hub, a, who) => hub.request('GET', `/api/runs/${enc(who.runId)}/context`, { handle: a.handle }) },
-  { name: 'agenthub_artifact_publish', description: 'Publish a plan, review or design for your current step execution. Validated against the schema (plan.v1, review.v1, design.v1) and its cross-field rules; returns the immutable artifact id, hash and summary, or the field problems. Publishing never advances the flow: complete the step afterwards.',
-    inputSchema: obj({ handle: S.handle, schema: { type: 'string', enum: ['plan.v1', 'review.v1', 'design.v1'] }, content: { type: 'object', description: 'The artifact as a JSON object (its own "schema" field must match).' }, parentId: { type: 'string', description: 'The revision this one replaces, if any.' }, idempotencyKey: { type: 'string', description: 'Reuse when you retry a publish after a lost answer.' }, executionId: { type: 'string', description: 'Defaults to your current execution.' } }, ['handle', 'schema', 'content']),
+  { name: 'agenthub_artifact_publish', description: 'Publish a plan, review or design for your current step execution. Validated against the schema (plan.v1, collaboration-plan.v1, review.v1, design.v1) and its cross-field rules; returns the immutable artifact id, hash and summary, or the field problems. Publishing never advances the flow: complete the step afterwards.',
+    inputSchema: obj({ handle: S.handle, schema: { type: 'string', enum: ['plan.v1', 'collaboration-plan.v1', 'review.v1', 'design.v1'] }, content: { type: 'object', description: 'The artifact as a JSON object (its own "schema" field must match).' }, parentId: { type: 'string', description: 'The revision this one replaces, if any.' }, idempotencyKey: { type: 'string', description: 'Reuse when you retry a publish after a lost answer.' }, executionId: { type: 'string', description: 'Defaults to your current execution.' } }, ['handle', 'schema', 'content']),
     call: async (hub, a) => hub.request('POST', '/api/artifacts', { handle: a.handle, body: { schema: a.schema, content: a.content, parentId: a.parentId ?? null, idempotencyKey: a.idempotencyKey ?? null, executionId: a.executionId ?? null } }) },
   { name: 'agenthub_artifact_get', description: 'Read one exact revision by id. Returns the whole content when it fits the response budget; otherwise its metadata, item count and the paging tools to use.',
     inputSchema: obj({ handle: S.handle, artifactId: { type: 'string' }, maxChars: { type: 'integer', minimum: 1000, description: `Response budget for the content (default ${GET_BUDGET_CHARS}).` } }, ['handle', 'artifactId']),

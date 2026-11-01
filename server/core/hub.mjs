@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Usage } from './usage.mjs';
 import { expandComparison } from '../flows/comparisons.mjs';
+import { expandCollaboration } from '../flows/collaborations.mjs';
 /**
  * agenthub — local coordination server for Claude Code and Codex CLI sessions (v2).
  *
@@ -1332,6 +1333,7 @@ const server = http.createServer(async (req, res) => {
       const body = await json(req);
       let flow = hub.flows.get(body.flowId);
       if (flow?.comparison) flow = expandComparison(flow, body.workers);
+      if (flow?.collaboration) flow = expandCollaboration(flow, body.workers);
       if (!flow) return send(res, 404, { error: 'unknown flow' });
       const roles = Array.isArray(body.roles) ? body.roles.filter((r) => typeof r === 'string' && Object.hasOwn(flow.roles, r)) : Object.keys(flow.roles);
       return send(res, 200, (await hub.flows.planWorkspace(flow, body.workspace, roles)) || { mode: 'folder', errors: [], trees: [] });
@@ -1628,7 +1630,7 @@ process.on('uncaughtException', (err) => { hub.log(`uncaught exception: ${err?.s
 server.listen(PORT, HOST, async () => {
   hub.log(`agenthub ${VERSION} listening on http://${HOST}:${PORT} (state in ${path.join(HOME, 'state.db')})`);
   hub.reportStartup();
-  setInterval(() => { hub.usage.tick(); for (const r of Object.values(hub.runs)) if (r.flow.comparison) hub.flows.comparisons.reconcile(r); }, 3000).unref();
+  setInterval(() => { hub.usage.tick(); for (const r of Object.values(hub.runs)) if (r.flow.comparison) hub.flows.comparisons.reconcile(r); else if (r.flow.collaboration) hub.flows.collaborations.reconcile(r); }, 3000).unref();
   hub.syncCodexThreads(); // first: it records catalog names, which the registry pass then keeps
   setInterval(() => hub.syncCodexThreads(), 30_000).unref();
   hub.syncRegistry();

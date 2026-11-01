@@ -24,7 +24,7 @@ export async function publishFromFile(args, { stdout = process.stdout, stderr = 
   let content;
   try { content = JSON.parse(fs.readFileSync(abs, 'utf8')); } catch (err) { stderr.write(`agenthub artifact: ${abs} is not valid JSON: ${err.message}\n`); return 2; }
   const schema = v('schema') || (content && typeof content === 'object' ? content.schema : null);
-  if (!schema) { stderr.write('agenthub artifact: the file has no "schema" field; pass --schema plan.v1|review.v1|design.v1\n'); return 2; }
+  if (!schema) { stderr.write('agenthub artifact: the file has no "schema" field; pass --schema plan.v1|collaboration-plan.v1|review.v1|design.v1\n'); return 2; }
   const { loadProfile, HubClient } = await import(path.join(ROOT, 'mcp', 'agenthub-mcp.mjs'));
   const profile = loadProfile({ name: v('profile') || 'local', env });
   const hub = new HubClient(profile);

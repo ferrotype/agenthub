@@ -23,6 +23,7 @@ import { initialTitle } from '../brain/run-titles.mjs';
 import { summaryOf } from './artifacts.mjs';
 import { enrollmentText } from '../core/identity.mjs';
 import { Comparisons, expandComparison } from './comparisons.mjs';
+import { Collaborations, expandCollaboration, collaborationPlanErrors } from './collaborations.mjs';
 
 const CHECK_TYPES = ['shell', 'regex', 'llm', 'git-clean', 'schema'];
 /** Terminal outcomes that are not a success: only the others are held back by an unresolved failed check. */
@@ -111,7 +112,12 @@ export function validateFlow(flow) {
     if (!['research','implementation'].includes(flow.comparison.mode) || !flow.roles?.coordinator) errors.push('comparison needs a coordinator and research or implementation mode');
     for (const id of ['brief','workers','compare','choice','done']) if (!flow.steps?.some(s => s.id === id)) errors.push(`comparison needs the ${id} step`);
   }
-  if (!flow.comparison && flow.steps?.some(s => s.parallel || s.userChoice)) errors.push('parallel and userChoice steps need a comparison flow');
+  if (flow.collaboration) {
+    if (flow.comparison || !['coordinator', 'board'].includes(flow.collaboration.mode) || !flow.roles?.planner || (flow.collaboration.mode === 'coordinator' && !flow.roles?.coordinator)) errors.push('collaboration needs a planner and coordinator or board mode');
+    for (const id of ['plan', 'workers', 'verify', 'done']) if (!flow.steps?.some(s => s.id === id)) errors.push(`collaboration needs the ${id} step`);
+  }
+  if (!flow.comparison && flow.steps?.some(s => s.userChoice)) errors.push('userChoice steps need a comparison flow');
+  if (!flow.comparison && !flow.collaboration && flow.steps?.some(s => s.parallel)) errors.push('parallel steps need a comparison or collaboration flow');
   if (!flow.roles || typeof flow.roles !== 'object' || !Object.keys(flow.roles).length) errors.push('roles required');
   if (!Array.isArray(flow.steps) || !flow.steps.length) errors.push('steps required');
   const ids = new Set();
@@ -130,6 +136,7 @@ export function validateFlow(flow) {
       try { new RegExp(v.pattern, v.flags || 'i'); } catch (e) { errors.push(`step ${s.id}: bad verdict regex /${v.pattern}/: ${e.message}`); }
     }
     if (r.checks !== undefined && (typeof r.checks !== 'object' || Array.isArray(r.checks))) errors.push(`step ${s.id}: route.checks must be an object`);
+    if (r.checksFirst !== undefined && typeof r.checksFirst !== 'boolean') errors.push(`step ${s.id}: route.checksFirst must be a boolean`);
     if (r.bySpeaker !== undefined && (typeof r.bySpeaker !== 'object' || Array.isArray(r.bySpeaker))) errors.push(`step ${s.id}: route.bySpeaker must be an object`);
     if (r.llm !== undefined && (typeof r.llm !== 'object' || typeof r.llm.options !== 'object')) errors.push(`step ${s.id}: route.llm needs an options object`);
     if (r.field !== undefined && (typeof r.field !== 'object' || typeof r.field.path !== 'string' || !r.field.map || typeof r.field.map !== 'object')) errors.push(`step ${s.id}: route.field needs { path, map }`);
@@ -171,6 +178,7 @@ export class FlowEngine {
     this.checkLocks = new Map(); // runId -> tail of its check rounds: a run's rounds (turns and retries) run one at a time
     this.executions = new Map(); // runId -> the live copy of the run's current step execution (its step_executions row)
     this.comparisons = new Comparisons(this);
+    this.collaborations = new Collaborations(this);
     this.loadFlows();
   }
 
@@ -262,7 +270,7 @@ export class FlowEngine {
     this.checkState(run);
     const { flow, taskSummary, title, ...rest } = run;
     const ts = this.hub.taskSummaries?.stateFor(run);
-    const out = { ...rest, usage: this.hub.usage?.run(run), ...(run.parentRunId || flow.comparison ? { flow } : {}), ...(flow.comparison ? { comparison: this.comparisons.view(run) } : {}), title: this.hub.runTitles ? this.hub.runTitles.stateFor(run) : title };
+    const out = { ...rest, usage: this.hub.usage?.run(run), ...(run.parentRunId || flow.comparison || flow.collaboration ? { flow } : {}), ...(flow.comparison ? { comparison: this.comparisons.view(run) } : {}), ...(flow.collaboration ? { collaboration: this.collaborations.view(run) } : {}), title: this.hub.runTitles ? this.hub.runTitles.stateFor(run) : title };
     return ts ? { ...out, taskSummary: ts } : out;
   }
 
@@ -281,6 +289,7 @@ export class FlowEngine {
     let flow = internal.flow || this.get(flowId);
     if (!flow) { const e = new Error(`unknown flow ${flowId}`); e.status = 404; throw e; }
     if (flow.comparison) flow = expandComparison(flow, workers);
+    if (flow.collaboration) flow = expandCollaboration(flow, workers);
     // How roles hand plans, reviews and designs over: in the message (a fenced block, the default) or through the MCP tools.
     const transport = artifacts == null || artifacts === '' || artifacts === 'message' ? 'message' : artifacts === 'mcp' ? 'mcp' : null;
     if (!transport) throw badRequest('artifacts must be "message" (fenced blocks in the turn-final message) or "mcp" (published through the AgentHub MCP server)');
@@ -290,9 +299,10 @@ export class FlowEngine {
     if (typeof launch !== 'object' || Array.isArray(launch)) throw Object.assign(new Error('launch must be an object of role → { provider, cwd, … }'), { status: 400 });
     for (const role of [...Object.keys(bindings), ...Object.keys(launch)]) if (!Object.hasOwn(flow.roles, role)) throw Object.assign(new Error(`unknown role ${role}`), { status: 400 });
     this.comparisons.validate(flow, bindings, launch, workspace);
+    this.collaborations.validate(flow, bindings, launch, workspace, transport, params);
     // Validated before anything is created or launched: a bad workspace is a 400 with nothing left behind.
     const ws = await this.planWorkspace(flow, workspace, Object.keys(flow.roles).filter((r) => launch[r] && !bindings[r]));
-    if (internal.parent && (internal.parent.status !== 'running' || internal.parent.step !== 'workers')) throw Object.assign(new Error('The comparison is no longer dispatching workers'), { status: 409 });
+    if (internal.parent && (internal.parent.status !== 'running' || !this.stepOf(internal.parent, internal.parent.step)?.parallel)) throw Object.assign(new Error('The parent run is no longer dispatching workers'), { status: 409 });
     if (ws?.errors.length) throw Object.assign(new Error(`workspace: ${ws.errors.join('; ')}`), { status: 400, plan: ws });
     // In folder mode an explicit `base` names the commit the run's changes are measured from (docs/api.md: Review evidence); resolved once per workspace when the role starts.
     const explicitBase = workspace && typeof workspace === 'object' && !Array.isArray(workspace) && (workspace.mode == null || workspace.mode === 'folder') && typeof workspace.base === 'string' && workspace.base.trim() ? workspace.base.trim() : null;
@@ -331,7 +341,7 @@ export class FlowEngine {
     let id; do { id = crypto.randomBytes(3).toString('hex'); } while (this.runs[id] || this.hub.db?.runRow(id));
     const { builtin, ...snapshot } = flow;
     const run = {
-      id, flowId, ...(internal.parent ? { parentRunId: internal.parent.id, parentRole: internal.parentRole } : {}), flow: structuredClone(snapshot), status: freshRoles.length ? 'starting' : 'running', outcome: null,
+      id, flowId, ...(internal.parent ? { parentRunId: internal.parent.id, parentRole: internal.parentRole, ...(internal.collaborationStage ? { collaborationRound: internal.collaborationRound, collaborationStage: internal.collaborationStage } : {}) } : {}), flow: structuredClone(snapshot), status: freshRoles.length ? 'starting' : 'running', outcome: null,
       bindings: { ...bindings }, params: p, step: null, expecting: null, visits: {},
       createdAt: Date.now(), endedAt: null, hold: hold ?? flow.hold === true, history: [], lastMessage: '', lastChecks: null, checkState: emptyCheckState(), stepMessages: {},
       artifacts: { plan: null, design: null, reviews: [] }, lastArtifact: null, execution: null,
@@ -491,7 +501,7 @@ export class FlowEngine {
       this.failStartup(run, `${role} (${L.provider}) exited with ${code ?? signal} after ${(ms / 1000).toFixed(1)} s ${when}${tail ? `:\n${tail}` : ' (no output)'}`, role);
       return;
     }
-    const workerRun = run.flow.comparison ? this.comparisons.current(run, role) : null;
+    const workerRun = run.flow.comparison ? this.comparisons.current(run, role) : run.flow.collaboration ? this.collaborations.current(run, role) : null;
     if (workerRun && ['starting','running','paused'].includes(workerRun.status)) this.fail(workerRun, `Worker process exited before completing its alternative (${code ?? signal})`);
     this.history(run, { event: 'process-exited', role, sessionId: L.sessionId, note: `${L.provider} pid ${L.pid} exited with ${code ?? signal}${L.killed ? ` (${L.killed.why})` : ''}` });
     this.touch(run);
@@ -554,7 +564,7 @@ export class FlowEngine {
     }
     const primary = roles.implementer || roles[step.role] || Object.values(roles)[0] || {};
     return {
-      params: run.params, roles, comparison: this.comparisons.context(run),
+      params: run.params, roles, comparison: this.comparisons.context(run), collaboration: this.collaborations.context(run),
       auto: { testCommand: primary.testCommand || Object.values(roles).map((r) => r.testCommand).find(Boolean) || '' },
       run: { id: run.id, round: run.visits[step.id] || 0, fromRound: extra.fromStep ? (run.visits[extra.fromStep] || 0) : 0, exchanges: run.history.filter((h) => h.event === 'message').length, step: step.id },
       step: { id: step.id, label: step.label }, flow: { id: run.flow.id, name: run.flow.name },
@@ -657,7 +667,7 @@ export class FlowEngine {
   async enter(run, stepId, extra = {}) {
     const step = this.stepOf(run, stepId);
     if (!step) return this.fail(run, `step ${stepId} does not exist`);
-    if (step.parallel || step.userChoice) return this.comparisons.enter(run, step);
+    if (step.parallel || step.userChoice) return (run.flow.collaboration ? this.collaborations : this.comparisons).enter(run, step);
     // A successful end needs every failed check resolved (passed again or waived): otherwise the run waits at a check gate.
     // A retry in progress decides first; the run may have been stopped meanwhile.
     const success = step.terminal && !UNSUCCESSFUL.has(step.outcome || 'done');
@@ -717,7 +727,7 @@ export class FlowEngine {
 
   // ------------------------------------------------------------------ MCP handoffs
   // Comparison workers receive a handle for their child run when dispatched.
-  enrollsRole(run, role) { return run.transport === 'mcp' && (!run.flow.comparison || role === 'coordinator'); }
+  enrollsRole(run, role) { return run.transport === 'mcp' && (!run.flow.comparison || role === 'coordinator') && (!run.flow.collaboration || ['planner', 'coordinator'].includes(role)); }
 
   /** Issue the role's enrollment token and deliver it to its session as the startup handoff (an instruction of its own, never superseded by a step). */
   async enroll(run, role, { reason = 'reissued' } = {}) {
@@ -807,6 +817,7 @@ export class FlowEngine {
   finish(run, { release = true } = {}) {
     if (run.parentRunId && ['stopped','failed'].includes(run.status)) { const parent = this.run(run.parentRunId); const L = parent?.launch?.[run.parentRole]; if (L) this.killLaunched({ ...parent, launch: { [run.parentRole]: L } }, 'worker alternative stopped'); }
     if (run.flow.comparison) { this.comparisons.stopChildren(run, 'parent run ended'); if (run.status === 'stopped' || run.status === 'failed') this.killLaunched(run, 'comparison stopped'); }
+    if (run.flow.collaboration) { this.collaborations.stopChildren(run, 'parent run ended'); if (['stopped','failed'].includes(run.status)) this.killLaunched(run, 'cooperative run stopped'); }
     this.closeExecution(run, 'cancelled', `the run ${run.status === 'done' ? 'ended' : run.status}`);
     if (run.transport === 'mcp') { try { this.hub.mcp?.revoke(run, null, `run ${run.status === 'done' ? 'ended' : run.status}`); } catch (err) { this.hub.log(`run ${run.id}: revoking its MCP handles failed: ${err.message}`); } run.awaiting = null; }
     this.hub.snapshots?.closeMemberships(run);
@@ -1804,7 +1815,7 @@ export class FlowEngine {
           const mismatches = this.workspaceMismatches(run).filter((m) => m.sessionId === session?.id);
           if (interrupted) { res.skipped = true; res.interrupted = true; res.detail = interrupted; }
           else if (mismatches.length) { res.skipped = true; res.workspaceMismatch = true; res.detail = this.workspaceMismatchText(mismatches); }
-          else if (!cmd) { res.skipped = true; res.detail = def.skipIfEmpty ? 'no command configured' : 'empty command'; }
+          else if (!cmd) { if (def.required) res.pass = false; else res.skipped = true; res.detail = def.required ? 'A final verification command is required; configure testCommand for this flow.' : def.skipIfEmpty ? 'no command configured' : 'empty command'; }
           else if (!cwd || !fs.existsSync(cwd)) { res.pass = false; res.detail = `cwd missing: ${cwd}`; }
           else { const r = await runShell(cmd, cwd, (def.timeoutSec || 300) * 1000); res.pass = r.code === 0; res.detail = `$ ${cmd}\nexit ${r.code}${r.timedOut ? ' (timed out)' : ''}\n${r.output.slice(-1500)}`; }
         } else if (def.type === 'regex') {
@@ -1828,7 +1839,7 @@ export class FlowEngine {
             if (!rev) { res.pass = false; res.detail = `artifact ${artifactId} is not stored on this hub`; }
             else if (rev.schema !== def.schema) { res.pass = false; res.detail = `artifact ${rev.id} follows ${rev.schema}, not ${def.schema}. Publish a ${def.schema} artifact and complete the step with it.`; }
             else {
-              const errs = [...validateArtifact(schema, rev.content), ...consistency(schema.kind, rev.content)];
+              const errs = [...validateArtifact(schema, rev.content), ...consistency(schema.kind, rev.content), ...collaborationPlanErrors(run, step, rev.content)];
               res.artifact = rev.id;
               if (errs.length) { res.pass = false; res.detail = `${def.schema} (artifact ${rev.id}): ${errs.length} problem(s)\n${errs.map((e) => `${e.path}: ${e.message}`).join('\n')}`; }
               else { res.pass = true; if (!retry) this.recordArtifact(run, step, session, schema.kind, rev.content, rev, { execution }); res.detail = `${def.schema} ok (artifact ${rev.id})${schema.kind === 'review' ? ` — ${rev.content.verdict}, ${(rev.content.items || []).length} item(s)` : schema.kind === 'plan' ? ` — ${(rev.content.steps || []).length} step(s)` : ''}`; }
@@ -1839,7 +1850,7 @@ export class FlowEngine {
           } else if (ex.error) {
             res.pass = false; res.detail = `${ex.error}. Resend the complete ${def.schema} block; it is the final fenced block that counts.`;
           } else {
-            const errs = [...validateArtifact(schema, ex.value), ...consistency(schema.kind, ex.value)];
+            const errs = [...validateArtifact(schema, ex.value), ...consistency(schema.kind, ex.value), ...collaborationPlanErrors(run, step, ex.value)];
             if (errs.length) { res.pass = false; res.detail = `${def.schema}: ${errs.length} problem(s)\n${errs.map((e) => `${e.path}: ${e.message}`).join('\n')}`; }
             else {
               res.pass = true;
@@ -1874,8 +1885,14 @@ export class FlowEngine {
     const maxVisits = Number(render(String(step.maxVisits ?? ''), ctx)) || 0;
     // An artifact was present but invalid: the format must be repaired first; a verdict regex or the LLM must not approve over it.
     const schemaFailed = checks.some((c) => c.type === 'schema' && c.pass === false);
-    let d = null;
-    if (r.bySpeaker) { const role = this.roleOf(run, speaker.id); if (role && r.bySpeaker[role]) d = { to: r.bySpeaker[role], by: 'speaker', reason: `${role} spoke` }; }
+    const checkRoute = () => {
+      const ran = checks.filter(c => !c.skipped), failed = ran.filter(c => c.pass === false);
+      if (failed.length && r.checks?.any_fail) return { to: r.checks.any_fail, by: 'checks', reason: `failed: ${failed.map(c => c.label).join(', ')}` };
+      if (ran.length && !failed.length && r.checks?.all_pass) return { to: r.checks.all_pass, by: 'checks', reason: 'all checks passed' };
+      return null;
+    };
+    let d = r.checksFirst ? checkRoute() : null;
+    if (!d && r.bySpeaker) { const role = this.roleOf(run, speaker.id); if (role && r.bySpeaker[role]) d = { to: r.bySpeaker[role], by: 'speaker', reason: `${role} spoke` }; }
     if (!d && r.field && run.lastArtifact && run.lastArtifact.step === step.id) {
       const v = lookup(run.lastArtifact.value, r.field.path);
       const to = v !== undefined && v !== null ? r.field.map[String(v)] : undefined;
@@ -1884,14 +1901,7 @@ export class FlowEngine {
     if (!d && !schemaFailed && Array.isArray(r.verdict)) {
       for (const v of r.verdict) if (new RegExp(v.pattern, v.flags || 'i').test(text.slice(0, 400))) { d = { to: v.to, by: 'verdict', reason: `matched /${v.pattern}/` }; break; }
     }
-    if (!d && r.checks) {
-      const ran = checks.filter((c) => !c.skipped);
-      if (ran.length) {
-        const failed = ran.filter((c) => c.pass === false);
-        if (failed.length && r.checks.any_fail) d = { to: r.checks.any_fail, by: 'checks', reason: `failed: ${failed.map((c) => c.label).join(', ')}` };
-        else if (!failed.length && r.checks.all_pass) d = { to: r.checks.all_pass, by: 'checks', reason: 'all checks passed' };
-      }
-    }
+    if (!d) d = checkRoute();
     if (!d && !schemaFailed && r.llm && this.brain?.enabled) {
       try {
         const res = await this.brain.route(r.llm.question || 'Which step should run next?', r.llm.options, `Message:\n${text}\n\nChecks:\n${formatChecks(checks) || 'none'}`);
@@ -1933,6 +1943,7 @@ export class FlowEngine {
   }
 
   async advance(id, stepId) {
+    if (this.run(id)?.flow.collaboration) throw apiError(409, 'collaboration', 'Cooperative stages and bindings follow the task graph; stop the run to change them');
     if (this.run(id)?.flow.comparison) throw apiError(409, 'comparison', 'Comparison stages advance from worker results and your explicit choice');
     const run = this.run(id); if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
     if (run.status !== 'running' && run.status !== 'paused') throw Object.assign(new Error('run is not running'), { status: 409 });
@@ -1959,6 +1970,7 @@ export class FlowEngine {
   }
 
   swap(id, a, b) {
+    if (this.run(id)?.flow.collaboration) throw apiError(409, 'collaboration', 'Cooperative stages and bindings follow the task graph; stop the run to change them');
     if (this.run(id)?.flow.comparison) throw apiError(409, 'comparison', 'Comparison roles stay bound to their independent alternatives');
     const run = this.run(id); if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
     if (!Object.hasOwn(run.bindings, a) || !Object.hasOwn(run.bindings, b)) throw Object.assign(new Error('unknown role'), { status: 400 });

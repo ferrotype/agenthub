@@ -77,6 +77,7 @@ A flow with the same id as a built-in replaces it. Built-ins cannot be deleted. 
 | `checks` | | `{ <id>: <check> }` |
 | `hold` | | Default for the run's `hold`. See [Holding between steps](running-flows.md#roles). |
 | `comparison` | | See [Comparison flows](#comparison-flows) |
+| `collaboration` | | Experimental coordinator/board worker modes; see [Cooperative experiments](api.md#cooperative-experiments) |
 
 **Parameters**
 
@@ -140,17 +141,19 @@ On a turn-final message, the first rule that gives a target wins:
 - A turn end that arrives while a step's prompt is still being handed over is routed as that step's answer once the hand-over finishes, unless the run moved on.
 - A turn end while another turn's checks are running is not routed.
 
+Set `route.checksFirst: true` to evaluate the check route before speaker, artifact-field or text-verdict routes. Cooperative final verification uses this so a failing shell check goes to repair even when the verification artifact says approve. Omit it to keep the precedence above.
+
 ## Checks
 
 | Type | Fields | Result |
 | --- | --- | --- |
-| `shell` | `command`, `cwd`, `skipIfEmpty`, `timeoutSec` (default 300) | Exit code 0 |
+| `shell` | `command`, `cwd`, `skipIfEmpty`, `required`, `timeoutSec` (default 300) | Exit code 0 |
 | `regex` | `pattern`, `flags` | Matches the turn-final message |
 | `llm` | `prompt` | The hub's model answers; skipped with the LLM off |
 | `git-clean` | `cwd` | `git status --porcelain` is empty |
 | `schema` | `schema`, `strict` | Final JSON block is valid. With `strict: false`, a message with no block is a skip, not a failure. |
 
-Every check also takes a `label`. `command`, `cwd` and `prompt` are templates. Without `cwd`, a command runs in the session's folder. Shell checks run with `CI=1` and without `AGENTHUB_TOKEN`. An empty command is always a skip; `skipIfEmpty` only changes the note in its result.
+Every check also takes a `label`. `command`, `cwd` and `prompt` are templates. Without `cwd`, a command runs in the session's folder. Shell checks run with `CI=1` and without `AGENTHUB_TOKEN`. An empty command is a skip unless `required: true`, which records a failure; `skipIfEmpty` only changes the skip note.
 
 ## Templates
 
@@ -193,7 +196,7 @@ A `schema` check takes the final fenced `json` block of the message. An untagged
 | `review.v1` | Review | `schema`, `verdict`, `summary`, `items` | `changes_requested` and `blocked` need items; `approve` cannot carry a blocker; item ids unique |
 | `design.v1` | Design | `schema`, `title`, `problem`, `options`, `decision`, `components`, `risks`, `acceptance` | The decision must name an option |
 
-- Schemas: [`plan.v1`](../flows/schemas/plan.v1.json), [`review.v1`](../flows/schemas/review.v1.json), [`design.v1`](../flows/schemas/design.v1.json).
+- Schemas: [`collaboration-plan.v1`](../flows/schemas/collaboration-plan.v1.json) (experimental cooperative ownership plan), [`plan.v1`](../flows/schemas/plan.v1.json), [`review.v1`](../flows/schemas/review.v1.json), [`design.v1`](../flows/schemas/design.v1.json).
 - Format guides: [`flows/blueprints`](../flows/blueprints). Put `{{blueprint.review}}` in a prompt so the role knows the format.
 - Review verdicts are `approve`, `changes_requested` and `blocked`. Route on them with `route.field`.
 - A flow naming an unknown schema fails validation.
@@ -249,7 +252,7 @@ A flow with `comparison` runs independent workers as child runs.
 
 - `mode` is `research` or `implementation`.
 - It needs a `coordinator` role and steps named `brief`, `workers`, `compare`, `choice` and `done`.
-- The `workers` step has `parallel: true`, and the `choice` step has `userChoice: true`. Both fields are refused elsewhere.
+- The `workers` step has `parallel: true`, and the `choice` step has `userChoice: true`. `userChoice` is comparison-only; `parallel` is also used by the cooperative experiments.
 - A run starts with `workers: [{ label?, instructions? }]`, which expand into roles `worker1`, `worker2` and so on.
 
 See [`flows/parallel-research.json`](../flows/parallel-research.json).

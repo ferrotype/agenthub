@@ -3,7 +3,7 @@
  * binding (run, role, session, bound-at), never to a bearer handle or a process: it survives a resume or a credential
  * rotation and ends with the agent or the binding. The hub's own tasks, attempts and deliveries are never changed here.
  */
-import { fail, ACTIVE_RUN } from './board-common.mjs';
+import { fail, ACTIVE_RUN, pathsOverlap } from './board-common.mjs';
 
 export const ownerKey = owner => owner.kind === 'agent'
   ? JSON.stringify(['agent', owner.agentId])
@@ -24,7 +24,7 @@ export function claimOwnerLive(board, owner, sc) {
     const agent = board.agents.agent(owner.agentId);
     return sc.scope === 'tree' && !!agent && board.agents.live(agent) && board.treeRootOf(agent) === sc.scopeId;
   }
-  if (owner.kind !== 'role' || sc.scope !== 'run' || sc.scopeId !== owner.runId) return false;
+  if (owner.kind !== 'role' || sc.scope !== 'run' || !board.canUseRunScope(owner, sc.scopeId)) return false;
   const row = board.db.runRow(owner.runId);
   const run = board.run(owner.runId);
   if (!row || row.deleted_at != null || !ACTIVE_RUN.includes(run?.status || row.status)) return false;
@@ -41,6 +41,23 @@ export function cleanup(board, sc) {
   const stale = board.db.boardClaimedPosts(sc.scope, sc.scopeId).filter((task) => task.retractedAt || !claimOwnerLive(board, task.claimOwner, sc) || task.claimedBy !== ownerKey(task.claimOwner));
   if (!stale.length) return 0;
   return board.db.tx(() => stale.reduce((released, task) => released + Number(board.db.releaseBoardClaim(task.id, task.claimedBy)), 0));
+}
+
+/** Managed experiment tasks add assignment, dependency and path exclusion checks to the atomic claim. */
+function cooperativeClaim(board, who, task) {
+  const run = task.scope === 'run' && board.run(task.scopeId);
+  if (!run?.flow?.collaboration) return;
+  const child = board.run(who?.runId), parent = board.cooperativeParent(who);
+  const tasks = run.collaboration?.tasks || [], meta = tasks.find(t => t.postId === task.id);
+  if (!meta || parent?.id !== run.id || child.collaborationStage !== 'workers') throw fail(409, 'managed_tasks', 'Only active cooperative workers can claim planned tasks');
+  if (meta.assignee && meta.assignee !== child.parentRole) throw fail(409, 'task_assignment', `Task ${meta.id} is assigned to ${meta.assignee}`);
+  const unfinished = meta.dependsOn.filter(id => {
+    const dep = tasks.find(t => t.id === id), post = dep && board.db.boardPost(dep.postId);
+    return !post || post.retractedAt || post.state !== 'done';
+  });
+  if (unfinished.length) throw fail(409, 'task_dependencies', `Finish dependencies first: ${unfinished.join(', ')}`);
+  const conflict = board.db.boardClaimedPosts(task.scope, task.scopeId).find(other => other.id !== task.id && meta.paths.some(p => other.paths.some(q => pathsOverlap(p, q))));
+  if (conflict) throw fail(409, 'path_claimed', `Overlapping files are owned by task ${conflict.id}`, { postId: conflict.id });
 }
 
 /** Atomically claim, release, or finish one task. Only release is available without a handle. */
@@ -74,11 +91,14 @@ export function claim(board, principal, id, body = {}) {
       if (!board.db.releaseBoardClaim(id, task.claimedBy)) throw fail(403, 'not_holder', `task ${id} is not held by this participant`, { postId: id });
     } else if (body.done) {
       if (!board.db.finishBoardClaim(id, key, owner, board.now())) throw fail(403, 'not_holder', `task ${id} is not held by this participant`, { postId: id });
-    } else if (!board.db.claimBoardPost(id, key, owner, board.now())) {
-      task = board.db.boardPost(id);
-      if (task.state === 'claimed' && task.claimedBy === key) replayed = true;
-      else if (task.state === 'claimed') throw fail(409, 'already_claimed', `task ${id} is held by another participant`, { postId: id, claimedBy: task.claimedBy, claimOwner: task.claimOwner });
-      else throw fail(409, 'task_closed', `task ${id} is closed`, { postId: id });
+    } else {
+      cooperativeClaim(board, who, task);
+      if (!board.db.claimBoardPost(id, key, owner, board.now())) {
+        task = board.db.boardPost(id);
+        if (task.state === 'claimed' && task.claimedBy === key) replayed = true;
+        else if (task.state === 'claimed') throw fail(409, 'already_claimed', `task ${id} is held by another participant`, { postId: id, claimedBy: task.claimedBy, claimOwner: task.claimOwner });
+        else throw fail(409, 'task_closed', `task ${id} is closed`, { postId: id });
+      }
     }
   });
   return { post: board.full(board.db.boardPost(id)), replayed };

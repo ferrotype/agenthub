@@ -93,6 +93,17 @@ export class Board {
   // ------------------------------------------------------------------ who, where, which board
   treeRootOf(agent) { return agent.delegatedBy || agent.id; }
 
+  /** Only hub-created cooperative children share their parent's board; comparison children stay isolated. */
+  cooperativeParent(who) {
+    const child = this.run(who?.runId);
+    const parent = child?.parentRunId && this.run(child.parentRunId);
+    if (!parent?.flow?.collaboration || !child.collaborationStage || !ACTIVE_RUN.includes(child.status) || !ACTIVE_RUN.includes(parent.status)) return null;
+    if (child.bindings?.[who.role] !== who.sessionId || parent.bindings?.[child.parentRole] !== who.sessionId) return null;
+    if (child.collaborationRound !== parent.collaboration?.round || child.collaborationStage !== parent.step) return null;
+    return parent;
+  }
+  canUseRunScope(who, scopeId) { return who?.runId === scopeId || this.cooperativeParent(who)?.id === scopeId; }
+
   /** The author key (replay, retraction) and every stamped author and context field, all from the handle. */
   authorOf(who) {
     if (!who) return { authorKey: 'owner', sessionId: null, runtime: null, agentId: null, attemptId: null, label: 'owner', runId: null, role: null, taskId: null, coordinatorId: null, rootCoordinatorId: null };
@@ -105,7 +116,7 @@ export class Board {
   /** A role writes to its run's board, a worker to its tree's, a coordinator to its tree's once it has delegated, the owner and a coordinator without tasks to the shared board. */
   defaultScope(who) {
     if (!who) return { scope: 'shared', scopeId: null };
-    if (who.runId) return { scope: 'run', scopeId: who.runId };
+    if (who.runId) return { scope: 'run', scopeId: this.cooperativeParent(who)?.id || who.runId };
     const a = who.agent;
     if (a.role === 'worker') return { scope: 'tree', scopeId: this.treeRootOf(a) };
     return this.agents.tasksOf(a).length ? { scope: 'tree', scopeId: a.id } : { scope: 'shared', scopeId: null };
@@ -116,7 +127,7 @@ export class Board {
     if (!who || sc.scope === 'shared') return;
     if (sc.scope === 'run') {
       if (!who.runId) throw fail(403, 'wrong_run', `this handle stands for an agent; ${scopeName(sc)} is a flow run's board`);
-      if (who.runId !== sc.scopeId) throw fail(403, 'wrong_run', `this session handle belongs to run ${who.runId}`);
+      if (!this.canUseRunScope(who, sc.scopeId)) throw fail(403, 'wrong_run', `this session handle belongs to run ${who.runId}`);
       return;
     }
     if (!who.agentId) throw fail(403, 'not_agent', 'this handle stands for a flow role, not an agent');
@@ -240,6 +251,7 @@ export class Board {
     const prior = replay();
     if (prior) return prior;
     const v = this.validate(body, sc);
+    if (who && v.kind === 'task' && sc.scope === 'run' && this.run(sc.scopeId)?.flow?.collaboration) throw fail(409, 'managed_tasks', 'The cooperative plan defines the task graph. Post a note or question for unplanned work instead.');
     this.assertOpen(sc);
     if (v.supersedes) this.predecessor(v.supersedes, sc, author);
     const place = await this.placeOf(who, author, v.repos);

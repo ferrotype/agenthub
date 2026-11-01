@@ -609,8 +609,8 @@ function roleCard(run, flow, role) {
 /** An MCP run: where the role's connection stands (enrollment sent, connected, verified, revoked) and the way to send it a new token. */
 function mcpLine(run, flow, role) {
   if (run.transport !== 'mcp') return '';
-  if (run.comparison && role !== 'coordinator') {
-    const worker = run.comparison.workers.find(w => w.role === role);
+  if (run.comparison && role !== 'coordinator' || run.collaboration && role.startsWith('worker')) {
+    const worker = (run.comparison || run.collaboration).workers.find(w => w.role === role);
     return html`<p class="cast-mcp dim">${worker?.runId ? html`MCP connection belongs to <a href="${`#/runs/${worker.runId}`}">this worker's run</a>.` : 'MCP enrollment is sent when this worker starts.'}</p>`;
   }
   const en = F.obj(run.enrollment)[role]; const cap = F.obj(run.capabilities)[role];
@@ -778,7 +778,7 @@ function titleBlock(run, flow) {
 }
 
 function runActions(run, flow) {
-  if (run.comparison && ACTIVE.has(run.status)) return html`<div class="run-actions">${btn('Stop run', { act: 'run-stop', data: { id: run.id }, ic: 'stop', size: 'sm', variant: 'danger' })}</div>`;
+  if ((run.comparison || run.collaboration) && ACTIVE.has(run.status)) return html`<div class="run-actions">${btn('Stop run', { act: 'run-stop', data: { id: run.id }, ic: 'stop', size: 'sm', variant: 'danger' })}</div>`;
   if (run.status === 'starting') return html`<div class="run-actions">${btn('Stop run', { act: 'run-stop', data: { id: run.id }, ic: 'stop', size: 'sm', variant: 'danger', busyKey: `stop:${run.id}`, title: 'Stops the run and the sessions it launched' })}</div>`;
   if (run.status !== 'running' && run.status !== 'paused') return '';
   const roles = Object.keys(F.obj(run.bindings));
@@ -877,6 +877,7 @@ function taskLine(run) {
 }
 
 function statusLine(run, flow) {
+  if (run.collaboration && run.status === 'running' && ['workers','verify'].includes(run.step)) return html`${run.collaboration.tasks.filter(t => t.state === 'done').length} of ${run.collaboration.tasks.length} tasks done · ${run.step === 'verify' ? 'final integration and verification' : `worker round ${run.collaboration.round || 1}`}.`;
   if (run.comparison && run.status === 'paused' && run.step === 'choice') return html`Compare the results below and choose an alternative.`;
   if (run.comparison && run.status === 'running' && run.step === 'workers') { const workers = F.arr(run.comparison.workers); return html`${workers.filter(w => ['done','failed','stopped'].includes(w.status)).length} of ${workers.length} alternatives finished. The coordinator compares them when every worker has finished or stopped.`; }
 
@@ -892,9 +893,23 @@ function statusLine(run, flow) {
 }
 
 // ------------------------------------------------------------------ detail: tab panels
+function collaborationPanel(run) {
+  const c = run.collaboration;
+  if (!c) return '';
+  return html`<section class="comparison-panel"><h3>${c.mode === 'coordinator' ? 'Coordinated workers' : 'Board-led workers'} · experimental</h3>
+    <p class="dim">One shared checkout. Task and file claims coordinate edits; final verification follows all worker rounds.</p>
+    ${c.error ? html`<p class="err-text">${c.error}</p>` : ''}
+    <div class="comparison-options">${c.workers.map(w => html`<article class="comparison-option"><header><strong>${w.label}</strong><span class="chip">${w.status}</span></header>
+      ${w.runId ? html`<a href="${`#/runs/${w.runId}`}">Open worker run</a>` : ''}
+      ${w.result ? html`<details><summary>Worker result</summary><div class="md">${raw(md(w.result))}</div></details>` : ''}</article>`)}</div>
+    ${c.tasks.length ? html`<div class="usage-scroll cooperative-tasks"><table class="usage-table"><thead><tr><th>Task</th><th>State</th><th>Owner / assignment</th><th>Paths</th><th>Dependencies</th></tr></thead><tbody>${c.tasks.map(t => html`<tr><td>${t.id}: ${t.title}</td><td>${t.state}</td><td>${t.claimOwner?.sessionId || t.assignee || 'Any worker'}</td><td>${t.paths.join(', ')}</td><td>${t.dependsOn.join(', ') || 'None'}</td></tr>`)}</tbody></table></div>` : html`<p class="dim">Waiting for the task plan.</p>`}
+    ${c.verifierRunId ? html`<p><a href="${`#/runs/${c.verifierRunId}`}">Final integration and verification</a></p>` : ''}
+  </section>`;
+}
+
 function comparisonPanel(run) {
   const c = run.comparison;
-  if (!c?.workers) return run.parentRunId ? html`<p><a href="${`#/runs/${run.parentRunId}`}">← Parent comparison</a></p>` : '';
+  if (!c?.workers) return run.parentRunId ? html`<p><a href="${`#/runs/${run.parentRunId}`}">← Parent run</a></p>` : '';
   return html`<section class="comparison-panel"><h3>Independent alternatives</h3>${c.error ? html`<p class="err-text">${c.error}</p>` : ''}
     <div class="comparison-options">${c.workers.map(w => html`<article class="comparison-option"><header><strong>${w.label}</strong><span class="chip">${w.status}</span>${c.selected === w.role ? html`<span class="chip">Selected</span>` : ''}</header>
       ${usageCompact(run.usage?.sessions?.find(s => s.role === w.role)?.usage)}
@@ -1026,6 +1041,7 @@ function runDetail(run) {
     ${runAlerts(run, flow, { startFailed })}
     ${gateSection(run, flow)}
     ${roleStrip(run, flow)}
+    ${collaborationPanel(run)}
     ${comparisonPanel(run)}
     ${taskLine(run)}
     <div class="tabs run-tabs" role="tablist" aria-label="Run">${TABS.map(tabBtn)}</div>

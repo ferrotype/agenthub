@@ -1,0 +1,137 @@
+{
+  "$id": "collaboration-plan.v1",
+  "kind": "plan",
+  "title": "Cooperative implementation plan",
+  "type": "object",
+  "required": [
+    "schema",
+    "title",
+    "goal",
+    "steps",
+    "verification"
+  ],
+  "properties": {
+    "schema": {
+      "const": "collaboration-plan.v1"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 200
+    },
+    "goal": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 4000
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "files",
+          "details",
+          "verify"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,32}$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 120
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "change"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 400
+                },
+                "change": {
+                  "type": "string",
+                  "minLength": 3,
+                  "maxLength": 100
+                }
+              }
+            },
+            "minItems": 1,
+            "maxItems": 16
+          },
+          "details": {
+            "type": "string",
+            "maxLength": 4000
+          },
+          "verify": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 1000
+          },
+          "dependsOn": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32
+          },
+          "assignee": {
+            "type": "string",
+            "maxLength": 16
+          }
+        }
+      },
+      "maxItems": 32
+    },
+    "verification": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 300
+      },
+      "maxItems": 16
+    },
+    "risks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "risk"
+        ],
+        "properties": {
+          "risk": {
+            "type": "string"
+          },
+          "mitigation": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "openQuestions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

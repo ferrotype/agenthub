@@ -1,14 +1,16 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // The owner's review drafts (docs/api.md: Review workspace): saved by key and revision, a stale revision is a
 // conflict that returns the current draft (never a silent overwrite), validated and bounded, kept across a hub
-// restart; and the run's review entry records the snapshot it was given.
+// restart; and the run's review entry records the Git handoff it was given.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { startHub, makeRepo } from '../helpers.mjs';
+import { makeRepo } from '../helpers.mjs';
 import { DRAFT_MAX_BYTES } from '../../server/flows/evidence/review-drafts.mjs';
 import { MIGRATION_SQL, SCHEMA_VERSION } from '../../server/core/db.mjs';
 
@@ -20,26 +22,25 @@ const block = (v) => '```json\n' + JSON.stringify(v) + '\n```';
 /** Remove a test folder even while a straggling child (a real `codex` helper) is still writing into it. */
 const rmrf = (p) => { for (let i = 0; ; i += 1) { try { fs.rmSync(p, { recursive: true, force: true }); return; } catch (err) { if (i >= 10) throw err; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); } } };
 
-test('review drafts: first save at rev 0, reads, updates by rev, conflicts return the current draft, an identical retry is not a conflict, validation and size limits, owner only, a deleted run; the draft survives a restart; the review entry names its snapshot on both completion paths', async () => {
+test('review drafts: first save at rev 0, reads, updates by rev, conflicts return the current draft, an identical retry is not a conflict, validation and size limits, owner only, a deleted run; the draft survives a restart; the review entry names its Git handoff on both completion paths', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-drafts-'));
   const credential = crypto.randomBytes(32).toString('hex'); // the MCP bridge's credential: a client, never the owner
   fs.mkdirSync(path.join(home, 'hub', 'mcp'), { recursive: true }); fs.writeFileSync(path.join(home, 'hub', 'mcp', 'client.token'), `${credential}\n`, { mode: 0o600 });
   let H = await startHub({ home });
-  let run, key, snap;
+  let run, key, sha;
   try {
     const repo = makeRepo(path.join(home, 'r'));
     await H.hook('claude', 'dr-i', 'SessionStart', { cwd: repo }); await H.hook('codex', 'dr-r', 'SessionStart');
     run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: 'claude:dr-i', reviewer: 'codex:dr-r' }, params: { task: 'T', maxRounds: 2, humanReview: 'all' } })).body;
-    await H.hook('claude', 'dr-i', 'UserPromptSubmit', { prompt: 'go', cwd: repo }); fs.writeFileSync(path.join(repo, 'a.js'), 'a\n'); await H.hook('claude', 'dr-i', 'Stop', { last_assistant_message: 'Implemented', cwd: repo });
+    await H.hook('claude', 'dr-i', 'UserPromptSubmit', { prompt: 'go', cwd: repo }); fs.writeFileSync(path.join(repo, 'a.js'), 'a\n'); execFileSync('git', ['add', 'a.js'], { cwd: repo }); execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Commit reviewed file'], { cwd: repo }); await H.hook('claude', 'dr-i', 'Stop', { last_assistant_message: 'Implemented', cwd: repo });
     await H.until((s) => runOf(s, run.id)?.step === 'review' && pendingCount(s, 'codex:dr-r') > 0);
-    snap = (await H.api(`/api/runs/${run.id}`)).body.execution.evidence.snapshotId; assert.ok(snap);
+    sha = (await H.api(`/api/runs/${run.id}`)).body.execution.git.commit; assert.ok(sha);
     await H.hook('codex', 'dr-r', 'UserPromptSubmit', { prompt: 'r' }); await H.hook('codex', 'dr-r', 'Stop', { last_assistant_message: block(review([item('r1', 'a.js')])) });
     await H.until((s) => runOf(s, run.id)?.status === 'paused', 20000);
     run = (await H.api(`/api/runs/${run.id}`)).body;
     assert.equal(run.status, 'paused', `paused at the review: ${JSON.stringify(run.history.slice(-6).map((h) => [h.event, h.note || h.route || '']))}`);
-    assert.equal(run.gate.evidence.snapshotId, snap, 'the pause carries the evidence');
-    assert.equal(run.artifacts.reviews.at(-1).snapshotId, snap, 'the recorded review names the snapshot it was given');
-    assert.equal(run.artifacts.reviews.at(-1).evidenceState, 'complete');
+    assert.equal(run.gate.git.commit, sha, 'the pause carries the evidence');
+    assert.equal(run.artifacts.reviews.at(-1).git.commit, sha, 'the recorded review names the Git handoff it was given');
     key = `gate:${run.gate.since}`;
     // nothing yet: rev 0
     let r = await H.api(`/api/runs/${run.id}/review-draft?key=${encodeURIComponent(key)}`);
@@ -89,22 +90,22 @@ test('review drafts: first save at rev 0, reads, updates by rev, conflicts retur
     const R = (await H.api(`/api/runs/${run.id}`)).body; assert.equal(R.status, 'paused'); assert.equal(`gate:${R.gate.since}`, key, 'the pause is the same revision after a restart');
     assert.equal((await H.api(`/api/runs/${run.id}/gate`, { action: 'approve', since: R.gate.since })).status, 200);
     await H.until((s) => runOf(s, run.id)?.status === 'done');
-    assert.equal((await H.api(`/api/runs/${run.id}`)).body.artifacts.reviews.at(-1).snapshotId, snap, 'the owner\'s approval keeps the review on its snapshot');
+    assert.equal((await H.api(`/api/runs/${run.id}`)).body.artifacts.reviews.at(-1).git.commit, sha, 'the owner\'s approval keeps the review on its Git handoff');
     // a deleted run takes no more drafts
     assert.equal((await H.api(`/api/runs/${run.id}/delete`, {})).status, 200);
     r = await H.api(`/api/runs/${run.id}/review-draft?key=${encodeURIComponent(key)}`); assert.equal(r.status, 404);
     r = await H.api(`/api/runs/${run.id}/review-draft`, { key, rev: 3, data: { note: 'into a deleted run' } }, 'PUT'); assert.equal(r.status, 404);
-    // the API completion path records the snapshot on the review too
+    // the API completion path records the Git handoff on the review too
     const repo2 = makeRepo(path.join(home, 'r2'));
     await H.hook('claude', 'da-i', 'SessionStart', { cwd: repo2 }); await H.hook('codex', 'da-r', 'SessionStart');
     let run2 = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: 'claude:da-i', reviewer: 'codex:da-r' }, params: { task: 'T', maxRounds: 2, humanReview: 'all' } })).body;
     await H.hook('claude', 'da-i', 'UserPromptSubmit', { prompt: 'go', cwd: repo2 }); fs.writeFileSync(path.join(repo2, 'b.js'), 'b\n'); await H.hook('claude', 'da-i', 'Stop', { last_assistant_message: 'Implemented', cwd: repo2 });
     await H.until((s) => runOf(s, run2.id)?.step === 'review' && pendingCount(s, 'codex:da-r') > 0, 20000);
-    run2 = (await H.api(`/api/runs/${run2.id}`)).body; const snap2 = run2.execution.evidence.snapshotId; assert.ok(snap2);
+    run2 = (await H.api(`/api/runs/${run2.id}`)).body; const sha2 = run2.execution.git.commit; assert.ok(sha2);
     const pub = await H.api('/api/artifacts', { runId: run2.id, executionId: run2.execution.id, role: 'reviewer', schema: 'review.v1', content: review([item('q1', 'b.js')]) }); assert.equal(pub.status, 201, JSON.stringify(pub.body));
     assert.equal((await H.api(`/api/runs/${run2.id}/executions/${run2.execution.id}/complete`, { requestId: 'c1', role: 'reviewer', artifactId: pub.body.artifact.id })).status, 200);
     await H.until((s) => runOf(s, run2.id)?.status === 'paused', 20000);
-    run2 = (await H.api(`/api/runs/${run2.id}`)).body; assert.equal(run2.status, 'paused'); assert.equal(run2.artifacts.reviews.at(-1).snapshotId, snap2); assert.equal(run2.artifacts.reviews.at(-1).evidenceState, 'complete');
+    run2 = (await H.api(`/api/runs/${run2.id}`)).body; assert.equal(run2.status, 'paused'); assert.equal(run2.artifacts.reviews.at(-1).git.commit, sha2);
   } finally { await H.stop(); rmrf(home); }
 });
 

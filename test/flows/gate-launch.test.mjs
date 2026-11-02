@@ -1,3 +1,4 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // The human gate with launched (one-shot CLI) roles: a held reviewer must survive the pause.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -5,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startHub, sleep } from '../helpers.mjs';
+import { sleep, makeRepo } from '../helpers.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BIN = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-gatebin-'));
@@ -15,11 +16,11 @@ for (const agent of ['claude', 'codex']) {
   fs.chmodSync(f, 0o755);
 }
 const QUEUE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-gatequeue-'));
-// The fake agents write their argv and transcript into the (non-Git) work folder: not evidence, excluded hub-wide.
-const ENV = { PATH: `${BIN}:/usr/bin:/bin`, AGENTHUB_HOLD_SECONDS: '30', AGENTHUB_LAUNCH_TIMEOUT_SECONDS: '30', FAKE_QUEUE_DIR: QUEUE_DIR, AGENTHUB_SNAPSHOT_EXCLUDE: '**/fake-*,**/transcript-*.jsonl' };
+// The fake agents write their argv and transcript into their disposable checkout.
+const ENV = { PATH: `${BIN}:/usr/bin:/bin`, AGENTHUB_HOLD_SECONDS: '30', AGENTHUB_LAUNCH_TIMEOUT_SECONDS: '30', FAKE_QUEUE_DIR: QUEUE_DIR };
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const waitFor = async (pred, ms = 15000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await pred()) return true; await sleep(100); } return !!(await pred()); };
-const workdir = (cfg) => { const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-gaterole-'))); fs.writeFileSync(path.join(d, 'fake-agent.json'), JSON.stringify(cfg)); return d; };
+const workdir = (cfg) => { const d = makeRepo(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-gaterole-')))); fs.writeFileSync(path.join(d, 'fake-agent.json'), JSON.stringify(cfg)); return d; };
 const REVIEW = 'Review follows.\n```json\n' + JSON.stringify({ schema: 'review.v1', subject: 'code', verdict: 'changes_requested', summary: 'One thing to fix.', items: [{ id: 'r1', severity: 'major', kind: 'bug', file: 'src/a.js', lines: [5], step: null, title: 'Null check', detail: 'parse() dereferences null.', suggestion: 'Guard it.' }], notes: null }) + '\n```';
 const runOf = (st, id) => st.runs.find((x) => x.id === id);
 

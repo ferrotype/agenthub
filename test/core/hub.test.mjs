@@ -1,8 +1,10 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { startHub, makeRepo, sleep } from '../helpers.mjs';
+import os from 'node:os';
+import { makeRepo, sleep } from '../helpers.mjs';
 
 let H;
 before(async () => { H = await startHub({ env: { AGENTHUB_HOLD_SECONDS: '2', AGENTHUB_STALE_MINUTES: '0.25' } }); });
@@ -31,7 +33,7 @@ test('session lifecycle through hooks', async () => {
   const sid = 'life-1';
   await H.hook('claude', sid, 'SessionStart', { source: 'startup', session_title: 'Titled' });
   let s = (await H.api(`/api/sessions/claude:${sid}`)).body;
-  assert.equal(s.status, 'idle'); assert.equal(s.name, 'Titled'); assert.equal(s.cwd, H.tmp); assert.equal(s.model, 'test');
+  assert.equal(s.status, 'idle'); assert.equal(s.name, 'Titled'); assert.equal(s.cwd, H.repo); assert.equal(s.model, 'test');
   await H.hook('claude', sid, 'UserPromptSubmit', { prompt: 'do it' });
   await H.hook('claude', sid, 'PostToolUse', { tool_name: 'Bash', tool_input: { command: 'ls -la' }, tool_use_id: 't1' });
   await H.hook('claude', sid, 'PostToolUse', { tool_name: 'Write', tool_input: { file_path: '/x/y.js', content: 'zzz' } });
@@ -204,7 +206,9 @@ test('implement-review: exhausted path, hold timeout, stop releases hold, forget
   const I = 'ir-i', R = 'ir-r';
   await H.hook('claude', I, 'SessionStart', { source: 'startup' }); await H.hook('codex', R, 'SessionStart', { source: 'startup' });
   const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { maxRounds: 1 }, hold: true })).body;
-  assert.equal(run.step, 'implement'); assert.equal(run.history.at(-1).event, 'waiting'); // no task → no prompt
+  assert.equal(run.step, 'implement'); assert.equal(run.history.at(-1).event, 'delivered'); // blank task still sends the Git handoff contract
+  const instruction = await H.hook('claude', I, 'UserPromptSubmit', { prompt: 'continue existing implementation' });
+  assert.match(instruction.body.hookSpecificOutput.additionalContext, /Git work handoff/);
   // implementer ends a turn → held (hold max 2s in this hub) → times out → {}
   const t0 = Date.now();
   const stop1 = await H.hook('claude', I, 'Stop', { last_assistant_message: 'first increment' });
@@ -220,7 +224,8 @@ test('implement-review: exhausted path, hold timeout, stop releases hold, forget
   assert.equal(R1.status, 'done'); assert.equal(R1.outcome, 'failed'); assert.equal(R1.step, 'exhausted');
   assert.deepEqual((await revStop).body, {});
   const impl = (await H.api(`/api/sessions/claude:${I}`)).body;
-  assert.match(impl.outbox.at(-1).text, /review loop stopped/i);
+  assert.match(impl.outbox.at(-1).text, /run stopped/i);
+  assert.match(impl.outbox.at(-1).text, /Last stage: review/);
   // forget a session that is in a running run → run stopped
   const run2res = await H.api('/api/runs', { flowId: 'relay', bindings: { a: `claude:${I}`, b: `codex:${R}` } });
   const run2 = run2res.body;
@@ -347,7 +352,8 @@ test('repos: add, worktree create/remove, spawn validation', async () => {
   let r = await H.api('/api/repos', { root: repo.replace('/private/var/', '/var/') }); // symlinked spelling on macOS
   const added = r.body;
   assert.equal(r.status, 200); assert.equal(r.body.name, 'repo1'); assert.equal(r.body.defaultBranch, 'main'); assert.equal(r.body.worktrees.length, 1);
-  assert.equal((await H.api('/api/repos', { root: H.tmp })).status, 400);
+  const nonRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-nonrepo-'));
+  try { assert.equal((await H.api('/api/repos', { root: nonRepo })).status, 400); } finally { fs.rmSync(nonRepo, { recursive: true }); }
   r = await H.api('/api/repos/worktrees', { root: repo, branch: 'feat/x', base: 'main' });
   assert.equal(r.status, 200); assert.ok(fs.existsSync(path.join(r.body.path, 'README.md')));
   const info = (await H.api('/api/repos')).body.find((x) => x.root === repo);
@@ -459,7 +465,7 @@ test('Claude desktop folder changes after Stop refresh the session and unblock w
   assert.equal(resumed.body.bindings.reviewer, `claude:${sid}`, 'the same desktop session remains bound');
   state = await H.until(s => s.sessions.find(x => x.id === `claude:${sid}`)?.repoRoot === canonicalRepo);
   const moved = state.sessions.find(x => x.id === `claude:${sid}`);
-  assert.equal(moved.cwd, repo); assert.equal(moved.repoRoot, canonicalRepo); assert.equal(moved.branch, 'main');
+  assert.equal(moved.cwd, repo); assert.equal(moved.repoRoot, canonicalRepo); assert.equal(moved.branch, created.body.gitPlan.branch);
   assert.equal(moved.launchWorkspace.matches, true);
   assert.equal(moved.lastEventAt, before.lastEventAt, 'registry move does not fabricate a hook');
   assert.equal(moved.status, 'idle');

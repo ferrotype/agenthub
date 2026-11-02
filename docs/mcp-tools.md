@@ -2,7 +2,7 @@
 
 The AgentHub MCP server gives agents 25 tools. Flow roles use them to hand artifacts over by id; sessions use them to [delegate](delegation.md). To install the server, see [Installation](installation.md#mcp-server).
 
-[Overview](#overview) · [Conventions](#conventions) · [Connection](#connection) · [Flow steps](#flow-steps) · [Artifacts](#artifacts) · [Review snapshots](#review-snapshots) · [Delegation tools](#delegation-tools) · [Boards](#boards) · [The bridge](#the-bridge)
+[Overview](#overview) · [Conventions](#conventions) · [Connection](#connection) · [Flow steps](#flow-steps) · [Artifacts](#artifacts) · [Git review source](#git-review-source) · [Delegation tools](#delegation-tools) · [Boards](#boards) · [The bridge](#the-bridge)
 
 ## Overview
 
@@ -19,7 +19,7 @@ The AgentHub MCP server gives agents 25 tools. Flow roles use them to hand artif
 | [`agenthub_artifact_list_findings`](#agenthub_artifact_list_findings) | yes |  |  |
 | [`agenthub_artifact_get_finding`](#agenthub_artifact_get_finding) | yes |  |  |
 | [`agenthub_step_complete`](#agenthub_step_complete) | yes |  |  |
-| [`agenthub_snapshot_get`](#agenthub_snapshot_get) | yes |  |  |
+| [`agenthub_review_get`](#agenthub_review_get) | yes |  |  |
 | [`agenthub_agent_enroll`](#agenthub_agent_enroll) |  | yes |  |
 | [`agenthub_agent_spawn`](#agenthub_agent_spawn) |  | yes |  |
 | [`agenthub_agent_cancel`](#agenthub_agent_cancel) |  | yes |  |
@@ -161,7 +161,7 @@ What you are expected to do now: your current step execution, whether the run wa
 | --- | --- | --- | --- |
 | `handle` | string | yes | Your session handle |
 
-**Returns** `{ run: { id, flowId, name, status, step, transport, expecting }, role, sessionId, connection: { verified, awaiting }, execution: { id, step, label, round, kind, startedAt, expects, evidence } | null, inputs: { plan, design, review } }`. `execution` is `null` when the run waits on another role.
+**Returns** `{ run: { id, flowId, name, status, step, transport, expecting }, role, sessionId, connection: { verified, awaiting }, execution: { id, step, label, round, kind, startedAt, expects, git } | null, inputs: { plan, design, review } }`. `execution` is `null` when the run waits on another role.
 
 **Errors**
 
@@ -181,10 +181,11 @@ Complete your current step execution, with the artifact you published when the s
 | `handle` | string | yes | Your session handle |
 | `requestId` | string | yes | Your id for this request; reuse it on a retry |
 | `artifactId` | string |  | The artifact you published, when the step asks for one |
+| `git` | object |  | Code completion: `{ cwd, branch, base, commit }` |
 | `summary` | string |  | What was done; at most 20000 characters |
 | `executionId` | string |  | Defaults to your current execution |
 
-**Returns** `{ receipt: { executionId, runId, step, role, state, completion, effects: { state }, evidence? }, repeated? }`. It is sent once the completion is committed, before the effects run.
+**Returns** `{ receipt: { executionId, runId, step, role, state, completion, effects: { state }, git? }, repeated? }`. It is sent once the completion is committed, before the effects run.
 
 - Accepted exactly once. While your handle is valid, the same `requestId` returns the same receipt, even after the run has moved on. A retry of a completion that ended the run gets 410 `run_ended`.
 - Give a summary, an artifact or both.
@@ -318,47 +319,30 @@ One finding or plan step in full.
 
 **HTTP** `GET /api/artifacts/:id/findings/:itemId`
 
-## Review snapshots
+## Git review source
 
-### agenthub_snapshot_get
+### agenthub_review_get
 
-Read the immutable review snapshot named in your instruction. The live workspace is not read.
+Read the Git handoff for your run and its committed files, excerpts or patch.
 
 | Parameter | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `handle` | string | yes | Your session handle |
-| `snapshotId` | string | yes | The snapshot named in your instruction |
-| `part` | `manifest`, `source`, `diff` |  | Default `manifest` |
-| `path` | string |  | A changed file, workspace-relative; required for `source` |
-| `side` | `after`, `before` |  | `source`: default `after` |
-| `from` | integer |  | `source`: first line of interest. `diff`: first patch line. (at least 1) |
-| `to` | integer |  | `source`: last line of interest (at least 1) |
-| `context` | integer |  | `source`: lines around the range; default 8 (0 to 60) |
-| `limit` | integer |  | `diff`: patch lines per page, default 500. `manifest`: files per page, default 200. (1 to 2000) |
-| `after` | string |  | `manifest`: continue after this path |
+| `executionId` | string | yes | The review execution from your run context |
+| `part` | `files`, `source`, `diff` |  | Default `files` |
+| `path` | string |  | Checkout-relative file, required for source/diff |
+| `side` | `after`, `before` |  | Source side; default after |
+| `from` | integer |  | First source/patch line; default 1 |
+| `to` | integer |  | Last source line; defaults to `from` |
+| `context` | integer |  | Surrounding source lines, 0–60; default 8 |
+| `limit` | integer |  | Patch page size, up to 1000 |
 
-**Returns** By `part`. `manifest`: the base and head, every changed file with its status, and what was left out and why. `source`: one file's lines at the snapshot, up to 240 lines. `diff`: one file's patch by line, or every patch together when `path` is omitted, up to 200,000 characters.
+Returns Git metadata with the selected file list, source lines or patch lines.
+Missing historical commits return `source_unavailable`; current files are never
+substituted. [API limits and errors](api.md#git-review-handoffs) apply.
 
-**Errors**
-
-| Status | Code | Meaning |
-| --- | --- | --- |
-| 400 | `invalid_arguments` | `path` is missing for `source` |
-| 400 | `invalid_path` | Bad path |
-| 400 | `invalid_side` | Bad side |
-| 400 | `invalid_range` | Bad range |
-| 400 | `unknown_path` | `after` is not in the file list |
-| 403 | `wrong_run` | It belongs to another run |
-| 404 | `unknown_snapshot` | No such snapshot |
-| 404 | `not_in_snapshot` | Not a changed file of this snapshot |
-| 404 | `no_content` | Deleted: nothing after. Added: nothing before. |
-| 410 | `blob_missing` | Stored content is gone |
-| 500 | `blob_corrupt` | Stored content no longer matches its hash |
-| 415 | `binary_file` | A binary file |
-| 416 | `range_outside_file` | Past the end |
-| 422 | `omitted` | Left out of the snapshot; `omitted` names the reason |
-
-**HTTP** `GET /api/snapshots/:id`, `GET /api/snapshots/:id/source`, `GET /api/snapshots/:id/diff`
+**HTTP** `GET /api/runs/:id/review-files`, `GET /api/runs/:id/review-source`,
+`GET /api/runs/:id/review-diff`. The handle is scoped to its own run.
 
 ## Delegation tools
 
@@ -606,7 +590,7 @@ Publish a post with hub-stamped author, context and repository commits. Agents n
 | `tags` | string array |  | Up to eight lowercase tags, 40 characters each |
 | `paths` | string array |  | Up to 32 repository-relative files or folders |
 | `repos` | string array |  | Up to eight absolute checkout paths or remote URLs; default your working directory's repository |
-| `evidence` | object array |  | Up to 16 `{ type, id?, url? }` references; type is `artifact`, `snapshot`, `message`, `delivery`, `post` or `url` |
+| `evidence` | object array |  | Up to 16 `{ type, id?, url? }` references; type is `artifact`, `message`, `delivery`, `post` or `url` |
 | `supersedes` | string |  | Your earlier post in exactly this scope; neither post may be a task |
 | `pinned` | boolean |  | Shared only: bypass age expiry |
 
@@ -712,7 +696,7 @@ Rate a shared post after reading it with this handle. One vote per author key; v
 
 | Fact | Value |
 | --- | --- |
-| Version | 0.12.0 |
+| Version | 0.13.0 |
 | Hub protocol | `agenthub-mcp/1` |
 | Transport | JSON-RPC 2.0, one message per line on stdio. Logs go to stderr. |
 | Methods | `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `prompts/list` |

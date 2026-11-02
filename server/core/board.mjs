@@ -20,7 +20,7 @@ import { repoIdentity, headOf, remoteOf, normalizeRemote, canonicalPath } from '
 
 export const SHARED_KINDS = ['decision', 'interface-change', 'gotcha', 'learning'];
 export const PRIVATE_KINDS = ['status', 'question', 'note', 'task', 'result'];
-export const EVIDENCE_TYPES = ['artifact', 'snapshot', 'message', 'delivery', 'post', 'url'];
+export const EVIDENCE_TYPES = ['artifact', 'message', 'delivery', 'post', 'url'];
 export const TITLE_MAX = 120;
 export const BODY_MAX = 16_000;
 export const TAGS_MAX = 8;

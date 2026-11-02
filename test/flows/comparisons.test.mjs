@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { startHub, makeRepo } from '../helpers.mjs';
+import { startCodeHub as startHub } from '../code-fixture.mjs';
+import { makeRepo } from '../helpers.mjs';
 import { expandComparison } from '../../server/flows/comparisons.mjs';
 import { validateFlow } from '../../server/flows/engine.mjs';
 
@@ -112,13 +114,20 @@ test('independent implementations repair their own failed tests before compariso
   const r = await h.api('/api/runs',{flowId:'parallel-implementation',bindings:{coordinator:'claude:c',worker1:'claude:a',worker2:'claude:b'},params:{task:'Build independent alternatives',testCommand:'test -f passed.txt'},workers:[{},{}]});
   assert.equal(r.status,200,JSON.stringify(r.body));
   const id = r.body.id;
-  const turn = async (sid,text) => { await h.hook('claude',sid,'UserPromptSubmit',{prompt:'go',cwd:folders[sid]}); await h.hook('claude',sid,'Stop',{last_assistant_message:text,cwd:folders[sid]}); };
+  const turn = async (sid,text) => {
+    const child = (await h.api('/api/runs')).body.find(r => r.parentRunId === id && r.bindings.worker === `claude:${sid}`);
+    if (child) {
+      if (execFileSync('git', ['branch','--show-current'], { cwd: folders[sid], encoding: 'utf8' }).trim() !== child.gitPlan.branch) execFileSync('git', ['switch','-c',child.gitPlan.branch], { cwd: folders[sid], stdio: 'pipe' });
+      execFileSync('git', ['add','-A'], { cwd: folders[sid] });
+      execFileSync('git', ['-c','user.email=t@t','-c','user.name=t','commit','--allow-empty','-qm','Worker implementation'], { cwd: folders[sid] });
+    }
+ await h.hook('claude',sid,'UserPromptSubmit',{prompt:'go',cwd:folders[sid]}); await h.hook('claude',sid,'Stop',{last_assistant_message:text,cwd:folders[sid]}); };
   await turn('c','Return tested alternatives.');
   const ready = await h.until(s => ['a','b'].every(sid => s.sessions.some(x => x.id === `claude:${sid}` && x.pendingCount > 0)));
   assert.ok(['a','b'].every(sid => ready.sessions.some(x => x.id === `claude:${sid}` && x.pendingCount > 0)), 'both worker prompts must be queued before their simulated turns');
   await turn('a','Initial implementation A');
-  let state = await h.until(s => s.runs.some(x => x.parentRunId===id && x.parentRole==='worker1' && x.step==='fix'));
-  assert.equal(state.runs.find(x => x.parentRunId===id && x.parentRole==='worker1').step,'fix',h.log());
+  let state = await h.until(s => s.runs.some(x => x.parentRunId===id && x.parentRole==='worker1' && x.step==='work' && x.visits.work === 2));
+  assert.equal(state.runs.find(x => x.parentRunId===id && x.parentRole==='worker1').step,'work',h.log());
   const a = (await h.api('/api/sessions/claude:a')).body;
   assert.ok([...a.outbox, ...a.messages].some(m => m.text.includes('Fix the failed checks') && m.text.includes('test -f passed.txt')), 'repair feedback is queued or already delivered by the Stop hook');
   fs.writeFileSync(path.join(folders.b,'passed.txt'),'B');

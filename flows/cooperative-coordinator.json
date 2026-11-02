@@ -1,6 +1,6 @@
 {
   "id": "cooperative-coordinator",
-  "name": "Plan → coordinator + workers (experimental)",
+  "name": "Plan \u2192 coordinator + workers (experimental)",
   "description": "One shared worktree, claimed tasks and file ownership. A coordinator assigns tasks and performs final integration. Requires boards and MCP. Bounded rounds stop on failure or no progress. Claims coordinate cooperating agents; they do not sandbox filesystem writes.",
   "collaboration": {
     "mode": "coordinator"
@@ -33,8 +33,18 @@
     },
     "maxWorkerRounds": {
       "type": "number",
-      "label": "Maximum worker rounds (1–32)",
+      "label": "Maximum worker rounds (1\u201332)",
       "default": 8
+    },
+    "branch": {
+      "type": "text",
+      "label": "Existing shared branch (empty creates a branch)",
+      "default": ""
+    },
+    "base": {
+      "type": "text",
+      "label": "Base branch",
+      "default": ""
     }
   },
   "hold": false,
@@ -56,26 +66,21 @@
       ],
       "route": {
         "checks": {
-          "any_fail": "plan-format"
-        },
-        "default": "assign"
-      }
-    },
-    {
-      "id": "plan-format",
-      "role": "planner",
-      "label": "Repair task plan",
-      "prompt": "[agent-hub] Fix these plan problems:\n{{checks}}\n\nPublish a collaboration-plan.v1 artifact: {\"schema\":\"collaboration-plan.v1\",\"title\":\"...\",\"goal\":\"...\",\"steps\":[{\"id\":\"task-1\",\"title\":\"...\",\"files\":[{\"path\":\"src/example.js\",\"change\":\"...\"}],\"details\":\"...\",\"verify\":\"...\",\"dependsOn\":[]}],\"verification\":[\"...\"]}. Use at most 32 tasks, each with explicit repository-relative file or directory ownership (no globs, dot segments or .git), dependencies and concrete verification. A file may appear in several tasks: their claims serialize edits. Dependencies must be acyclic. Keep task descriptions concise. Read existing plans and adapt them when sufficient; do not create an unnecessary second design. This artifact is required even for a small task so workers have a common task list. Do not edit project files.",
-      "checks": [
-        "plan-schema"
-      ],
-      "route": {
-        "checks": {
-          "any_fail": "plan-format"
+          "any_fail": "plan"
         },
         "default": "assign"
       },
-      "maxVisits": 2,
+      "git": "prepare",
+      "retry": {
+        "handoff": {
+          "max": 3,
+          "prompt": "[agent-hub] Prepare the shared Git branch before workers start:\n{{checks}}\nResubmit the task plan and the corrected git handoff."
+        },
+        "format": {
+          "max": 2,
+          "prompt": "[agent-hub] Fix these plan problems:\n{{checks}}\n\nPublish a collaboration-plan.v1 artifact: {\"schema\":\"collaboration-plan.v1\",\"title\":\"...\",\"goal\":\"...\",\"steps\":[{\"id\":\"task-1\",\"title\":\"...\",\"files\":[{\"path\":\"src/example.js\",\"change\":\"...\"}],\"details\":\"...\",\"verify\":\"...\",\"dependsOn\":[]}],\"verification\":[\"...\"]}. Use at most 32 tasks, each with explicit repository-relative file or directory ownership (no globs, dot segments or .git), dependencies and concrete verification. A file may appear in several tasks: their claims serialize edits. Dependencies must be acyclic. Keep task descriptions concise. Read existing plans and adapt them when sufficient; do not create an unnecessary second design. This artifact is required even for a small task so workers have a common task list. Do not edit project files."
+        }
+      },
       "onExhausted": "failed"
     },
     {
@@ -88,29 +93,17 @@
       ],
       "route": {
         "checks": {
-          "any_fail": "assign-format"
+          "any_fail": "assign"
         },
         "default": "workers"
       },
-      "maxVisits": 2,
-      "onExhausted": "failed"
-    },
-    {
-      "id": "assign-format",
-      "role": "coordinator",
-      "label": "Assign worker ownership",
-      "prompt": "[agent-hub] Task:\n{{params.task}}\n\nPlanner artifact:\n{{artifacts.plan}}\n\nWorkers:\n{{collaboration.roster}}\n\nPublish a collaboration-plan.v1 artifact: {\"schema\":\"collaboration-plan.v1\",\"title\":\"...\",\"goal\":\"...\",\"steps\":[{\"id\":\"task-1\",\"title\":\"...\",\"files\":[{\"path\":\"src/example.js\",\"change\":\"...\"}],\"details\":\"...\",\"verify\":\"...\",\"dependsOn\":[]}],\"verification\":[\"...\"]}. Use at most 32 tasks, each with explicit repository-relative file or directory ownership (no globs, dot segments or .git), dependencies and concrete verification. A file may appear in several tasks: their claims serialize edits. Dependencies must be acyclic. Keep task descriptions concise. Read existing plans and adapt them when sufficient; do not create an unnecessary second design. This artifact is required even for a small task so workers have a common task list. Do not edit project files.\nRead the plan artifact using the tools. Publish the complete revised plan with assignee set to a listed worker role (worker1, worker2, ...) on EVERY step. Divide the work among workers; do not give them competing implementations. Workers execute your assignments in parallel under board claims. You return after they finish to integrate and verify.\n{{checks}}",
-      "checks": [
-        "plan-schema"
-      ],
-      "route": {
-        "checks": {
-          "any_fail": "assign-format"
-        },
-        "default": "workers"
-      },
-      "maxVisits": 2,
-      "onExhausted": "failed"
+      "onExhausted": "failed",
+      "retry": {
+        "format": {
+          "max": 2,
+          "prompt": "[agent-hub] Task:\n{{params.task}}\n\nPlanner artifact:\n{{artifacts.plan}}\n\nWorkers:\n{{collaboration.roster}}\n\nPublish a collaboration-plan.v1 artifact: {\"schema\":\"collaboration-plan.v1\",\"title\":\"...\",\"goal\":\"...\",\"steps\":[{\"id\":\"task-1\",\"title\":\"...\",\"files\":[{\"path\":\"src/example.js\",\"change\":\"...\"}],\"details\":\"...\",\"verify\":\"...\",\"dependsOn\":[]}],\"verification\":[\"...\"]}. Use at most 32 tasks, each with explicit repository-relative file or directory ownership (no globs, dot segments or .git), dependencies and concrete verification. A file may appear in several tasks: their claims serialize edits. Dependencies must be acyclic. Keep task descriptions concise. Read existing plans and adapt them when sufficient; do not create an unnecessary second design. This artifact is required even for a small task so workers have a common task list. Do not edit project files.\nRead the plan artifact using the tools. Publish the complete revised plan with assignee set to a listed worker role (worker1, worker2, ...) on EVERY step. Divide the work among workers; do not give them competing implementations. Workers execute your assignments in parallel under board claims. You return after they finish to integrate and verify.\n{{checks}}"
+        }
+      }
     },
     {
       "id": "workers",
@@ -139,5 +132,9 @@
       "terminal": true,
       "outcome": "failed"
     }
-  ]
+  ],
+  "git": {
+    "mode": "implementation",
+    "role": "planner"
+  }
 }

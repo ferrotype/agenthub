@@ -70,7 +70,7 @@ export function checkFlow(flow) {
     if (!s.id || typeof s.id !== 'string') errors.push(`${where}: needs an "id".`);
     else if (ids.has(s.id)) errors.push(`${where}: duplicate step id "${s.id}".`);
     else ids.add(s.id);
-    if (roles && !roles[s.role] && !String(s.role ?? '').startsWith('$')) errors.push(`${where}: role "${s.role ?? ''}" is not one of ${Object.keys(roles).map((r) => `"${r}"`).join(', ') || 'the roles'}.`);
+    if (!s.human && roles && !roles[s.role] && !String(s.role ?? '').startsWith('$')) errors.push(`${where}: role "${s.role ?? ''}" is not one of ${Object.keys(roles).map((r) => `"${r}"`).join(', ') || 'the roles'}.`);
   }
   const target = (where, to) => { if (typeof to !== 'string' || !ids.has(to)) errors.push(`${where}: goes to unknown step "${to}".`); };
   let terminals = 0;
@@ -80,12 +80,18 @@ export function checkFlow(flow) {
     if (s.terminal) terminals += 1;
     if (s.next != null) target(`${where}.next`, s.next);
     if (s.onExhausted != null) target(`${where}.onExhausted`, s.onExhausted);
+    if (s.gate?.step != null) {
+      target(`${where}.gate.step`, s.gate.step);
+      const stage = flow.steps.find((step) => step?.id === s.gate.step);
+      if (stage && !stage.human) errors.push(`${where}.gate.step: must name a human review stage.`);
+    }
     if (s.route != null) {
       if (typeof s.route !== 'object' || Array.isArray(s.route)) errors.push(`${where}.route: must be an object.`);
       else {
         const regex = (at, pat) => { try { new RegExp(pat); } catch (err) { errors.push(`${at}: "${pat}" is not a valid regular expression (${err.message}).`); } };
         for (const [k, v] of Object.entries(s.route)) {
           const at = `${where}.route.${k}`;
+          if (k === 'checksFirst') { if (typeof v !== 'boolean') errors.push(`${at}: must be a boolean.`); continue; }
           if (k === 'default') { target(at, v); continue; }
           if (Array.isArray(v)) {
             v.forEach((item, j) => {
@@ -118,7 +124,7 @@ export function checkFlow(flow) {
         }
       }
     }
-    if (!s.terminal && s.next == null && s.route == null) warnings.push(`${where}: has no "next" or "route", so the run stops there.`);
+    if (!s.human && !s.terminal && s.next == null && s.route == null) warnings.push(`${where}: has no "next" or "route", so the run stops there.`);
     for (const c of Array.isArray(s.checks) ? s.checks : []) if (!checks || typeof checks !== 'object' || !checks[c]) errors.push(`${where}.checks: unknown check "${c}".`);
     if (s.checks != null && !Array.isArray(s.checks)) errors.push(`${where}.checks: must be an array of check ids.`);
     for (const m of String(s.prompt || '').matchAll(/\{\{\s*params\.(\w+)\s*\}\}/g)) if (!params || !params[m[1]]) warnings.push(`${where}.prompt: uses {{params.${m[1]}}} but there is no such parameter.`);

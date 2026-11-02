@@ -1,9 +1,10 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { startHub } from '../helpers.mjs';
+import { } from '../helpers.mjs';
 
 test('state survives restart; running runs keep going; token auth', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-restart-'));

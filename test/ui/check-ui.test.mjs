@@ -26,6 +26,36 @@ async function withPage(base, route, fn) {
   assert.deepEqual(errors, [], 'no console/page errors');
 }
 
+test('two clients see automatic and manual checks while the agent is idle; stopping clears the activity', { skip: skipNote, timeout: 60000 }, async () => {
+  const H = await startHub(); const pages = [];
+  try {
+    const cmd = 'while [ ! -f release.flag ]; do sleep 0.1; done';
+    const f = flow('visible-checks', ['tests'], { tests: { type: 'shell', label: 'Tests pass', command: cmd, timeoutSec: 20 } });
+    const { run, I, i } = await setup(H, f);
+    for (let n = 0; n < 2; n++) { const page = await browser.newPage({ viewport: { width: 1400, height: 900 } }); pages.push(page); await page.goto(`${H.base}/#/runs/${run.id}`); await page.locator('#runtab-checks').click(); }
+    await H.hook('claude', i, 'UserPromptSubmit', { prompt: 'implementation finished' });
+    await H.hook('claude', i, 'Stop', { last_assistant_message: 'Implementation complete' });
+    for (const page of pages) {
+      await page.waitForFunction(() => document.querySelector('.detail-desc')?.textContent.includes('Running tests'));
+      assert.match(await page.locator('.chk-active').innerText(), /Running tests/);
+      assert.match(await page.locator('.run-item, .ritem').first().innerText().catch(() => page.locator('.runs-list').innerText()), /Running tests/);
+      assert.equal(await page.locator('.rstrip-state').filter({ hasText: 'its turn' }).count(), 0);
+    }
+    const running = runOf((await H.api('/api/state')).body, run.id);
+    assert.equal(running.step, 'implement'); assert.equal(running.checkActivity.command, cmd); assert.equal(running.execution.state, 'completed');
+    fs.writeFileSync(path.join(H.tmp, 'release.flag'), 'done');
+    await H.until(s => runOf(s, run.id)?.step === 'review');
+    for (const page of pages) await page.waitForFunction(() => !document.querySelector('.chk-active'));
+    fs.unlinkSync(path.join(H.tmp, 'release.flag'));
+    const retry = H.api(`/api/runs/${run.id}/retry-checks`, { step: 'implement' });
+    for (const page of pages) await page.waitForFunction(() => !!document.querySelector('.chk-active'));
+    await H.api(`/api/runs/${run.id}/stop`, {});
+    await retry;
+    for (const page of pages) await page.waitForFunction(() => !document.querySelector('.chk-active'));
+    assert.equal(runOf((await H.api('/api/state')).body, run.id).checkActivity, null);
+  } finally { for (const page of pages) await page.close(); await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); }
+});
+
 test('a failure that passed later is history, not a warning; the overview lists its alert as resolved', { skip: skipNote, timeout: 60000 }, async () => {
   const H = await startHub();
   try {

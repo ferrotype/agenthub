@@ -1,3 +1,4 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // UX upgrade backend: run membership + repository identity for grouping, stable topics, observed vs
 // requested models and the launch model list, run workspaces (shared / per-role worktrees), and hub
 // summaries of run messages. The hub's LLM is a canned fake (AGENTHUB_TEST_LLM) so every reply and
@@ -9,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { startHub, sleep, makeRepo } from '../helpers.mjs';
+import { sleep, makeRepo } from '../helpers.mjs';
 import { Db } from '../../server/core/db.mjs';
 import { observedModel } from '../../server/transport/models.mjs';
 import { MessageSummaries } from '../../server/brain/summaries.mjs';
@@ -241,7 +242,7 @@ test('launch models: local choices with their sources, requested vs observed mod
     assert.deepEqual(cat.claude.configured, { model: 'opus', source: '~/.claude/settings.json' });
     assert.match(cat.desktop, /in the app/);
 
-    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-role-')));
+    const dir = makeRepo(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-role-'))));
     const run = (await H.api('/api/runs', { flowId: 'implement-review', params: { task: 'T', maxRounds: 1 }, launch: { implementer: { provider: 'claude-cli', cwd: dir, model: 'sonnet' }, reviewer: { provider: 'codex-cli', cwd: dir, model: 'gpt-a' } } })).body;
     assert.ok(run.id, JSON.stringify(run));
     const args = (agent) => { try { return JSON.parse(fs.readFileSync(path.join(dir, `fake-${agent}-args.json`), 'utf8')).argv; } catch { return null; } };
@@ -256,7 +257,7 @@ test('launch models: local choices with their sources, requested vs observed mod
     assert.deepEqual([rev.requestedModel, rev.model], ['gpt-a', 'gpt-a']);
     await H.api(`/api/runs/${run.id}/stop`, {});
     // Without a model choice nothing is passed: the CLI's own default runs (and is observed).
-    const dir2 = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-role-')));
+    const dir2 = makeRepo(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-role-'))));
     const run2 = (await H.api('/api/runs', { flowId: 'review-only', launch: { reviewer: { provider: 'claude-cli', cwd: dir2 } } })).body;
     assert.ok(await waitFor(() => fs.existsSync(path.join(dir2, 'fake-claude-args.json'))));
     assert.ok(!JSON.parse(fs.readFileSync(path.join(dir2, 'fake-claude-args.json'), 'utf8')).argv.includes('--model'));
@@ -528,7 +529,7 @@ test('topics: a fresh flow role (driven by hub instructions, not typed prompts) 
   const llm = fakeLlm(dir);
   const H = await startHub({ env: { ...PATH_ENV, AGENTHUB_TEST_LLM: llm.file } });
   try {
-    const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-role-')));
+    const work = makeRepo(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-role-'))));
     fs.writeFileSync(path.join(work, 'fake-agent.json'), JSON.stringify({ claude: { reply: 'implemented the limiter' } }));
     const run = (await H.api('/api/runs', { flowId: 'review-only', launch: { reviewer: { provider: 'claude-cli', cwd: work } } })).body;
     assert.ok(run.id, JSON.stringify(run));
@@ -536,7 +537,7 @@ test('topics: a fresh flow role (driven by hub instructions, not typed prompts) 
     const sid = st.runs.find((r) => r.id === run.id).bindings.reviewer;
     assert.equal(st.sessions.find((x) => x.id === sid).topic.label, 'Rate limiter middleware');
     const prompt = llm.calls(/Name the topic/).at(-1).prompt;
-    assert.match(prompt, /Review the changes in/, 'the step instruction the hub delivered'); assert.doesNotMatch(prompt, /reply with the single word READY/);
+    assert.match(prompt, /Review the existing Git branch/, 'the step instruction the hub delivered'); assert.doesNotMatch(prompt, /reply with the single word READY/);
     await H.api(`/api/runs/${run.id}/stop`, {});
   } finally { await H.stop(); }
 });

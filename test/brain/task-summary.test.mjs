@@ -1,3 +1,4 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // Run task summaries (server/task-summaries.mjs): written by the hub's LLM (a canned fake here, so
 // every call is deterministic and countable), kept with the run in SQLite, reused across reads and
 // restarts, retried only when asked, never mixed up with stale jobs; the original task is unchanged.
@@ -6,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { startHub, sleep } from '../helpers.mjs';
+import { sleep } from '../helpers.mjs';
 import { TaskSummaries } from '../../server/brain/task-summaries.mjs';
 import { selectTask, paramLabel } from '../../ui/lib/task.js';
 

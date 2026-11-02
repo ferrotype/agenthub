@@ -1,7 +1,7 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // The human gate: a run pauses at a structured review so the owner can amend, drop or add items before they are passed on.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { startHub } from '../helpers.mjs';
 
 const block = (o) => `Review follows.\n\`\`\`json\n${JSON.stringify(o, null, 1)}\n\`\`\``;
 const review = (verdict, items) => ({ schema: 'review.v1', subject: 'code', verdict, summary: 'Summary of this review.', items, notes: null });
@@ -37,7 +37,7 @@ test('gate: pass with edits, owner approval, stop while paused', async () => {
     // the owner amends r1, drops r2 and adds a note
     const edited = { ...R0.gate.review, items: [{ ...R0.gate.review.items[0], title: 'Null check missing in parse()', severity: 'blocker' }, { ...R0.gate.review.items[1], dropped: true }] };
     const resumed = await H.api(`/api/runs/${run.id}/gate`, { action: 'pass', review: edited, note: 'r2 can wait', since: R0.gate.since });
-    assert.equal(resumed.status, 200, JSON.stringify(resumed.body)); assert.equal(resumed.body.status, 'running'); assert.equal(resumed.body.step, 'fix');
+    assert.equal(resumed.status, 200, JSON.stringify(resumed.body)); assert.equal(resumed.body.status, 'running'); assert.equal(resumed.body.step, 'implement');
     st = await H.until((s) => pending(s, `claude:${I}`));
     assert.equal(st.alerts.find((a) => a.key === `gate:${run.id}:${R0.gate.since}`)?.resolved?.by, 'review-finished', 'resuming clears the attention warning but keeps its history');
     const r = await H.hook('claude', I, 'UserPromptSubmit', { prompt: 'i2' });
@@ -130,7 +130,7 @@ test('gate review: bindings stay reserved while paused; a bad advance keeps the 
   try {
     const I = 'gb-i', R = 'gb-r';
     await H.hook('claude', I, 'SessionStart', { source: 'startup' }); await H.hook('codex', R, 'SessionStart', { source: 'startup' });
-    const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', maxRounds: 1, humanReview: 'all' } })).body;
+    const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', maxRounds: 2, humanReview: 'all' } })).body;
     await toReview(H, run, I, R, 'i1', 'increment');
     await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('changes_requested', [item('r1', 'major', 'Needs work')])) });
     let st = await H.until((s) => runOf(s, run.id)?.status === 'paused');
@@ -151,12 +151,31 @@ test('gate review: bindings stay reserved while paused; a bad advance keeps the 
     st = await H.until((s) => runOf(s, run.id)?.status === 'paused' && runOf(s, run.id).history.filter((h) => h.event === 'paused').length >= 2);
     const gateAlerts = st.alerts.filter((a) => a.runId === run.id && /waits for your review/.test(a.title));
     assert.equal(gateAlerts.length, 2, 'one alert per pause'); assert.ok(gateAlerts.some((a) => !a.acked), 'the new one is unacknowledged');
-    // passing a changes_requested review with maxRounds 1 ends in exhausted, like the reviewer's own turn would
+    // Passing findings returns to Implement; the next substantive review exhausts the budget.
     const passed = await H.api(`/api/runs/${run.id}/gate`, { action: 'pass' });
     assert.equal(passed.status, 200, JSON.stringify(passed.body));
-    assert.equal(passed.body.step, 'exhausted'); assert.equal(passed.body.status, 'done'); assert.equal(passed.body.outcome, 'failed');
-    const routed = passed.body.history.filter((h) => h.event === 'routed').at(-1).route;
-    assert.equal(routed.by, 'owner'); assert.match(routed.reason, /exhausted/);
+    assert.equal(passed.body.step, 'implement');
+    await toReview(H, run, I, R, 'i2', 'fixed');
+    await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('changes_requested', [item('r3', 'major', 'Still broken')])) });
+    st = await H.until(s => runOf(s, run.id)?.status === 'paused');
+    assert.equal(runOf(st, run.id).gate.route.by, 'exhausted', 'the owner still sees final-round findings before exhaustion');
+    const ended = (await H.api(`/api/runs/${run.id}/gate`, { action: 'pass' })).body;
+    assert.equal(ended.step, 'exhausted'); assert.equal(ended.outcome, 'failed'); assert.equal(ended.gate, null, 'passing final findings respects the round budget');
+  } finally { await H.stop(); }
+});
+
+test('final-round findings pause for the owner, whose approval can finish the run', async () => {
+  const H = await startHub();
+  try {
+    const I = 'gf-i', R = 'gf-r';
+    await H.hook('claude', I, 'SessionStart', { source: 'startup' }); await H.hook('codex', R, 'SessionStart', { source: 'startup' });
+    const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'T', maxRounds: 1, humanReview: 'findings' } })).body;
+    await toReview(H, run, I, R, 'i1', 'increment');
+    await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('changes_requested', [item('final', 'minor', 'Final-round nit')])) });
+    const paused = runOf(await H.until(s => runOf(s, run.id)?.status === 'paused'), run.id);
+    assert.equal(paused.gate.route.by, 'exhausted'); assert.equal(paused.gate.review.items[0].id, 'final');
+    const approved = await H.api(`/api/runs/${run.id}/gate`, { action: 'approve', since: paused.gate.since });
+    assert.equal(approved.status, 200); assert.equal(approved.body.status, 'done'); assert.equal(approved.body.outcome, 'approved');
   } finally { await H.stop(); }
 });
 
@@ -181,7 +200,7 @@ test('gate review: a hub restart while paused keeps the run paused and its sessi
     assert.equal(st.sessions.find((x) => x.id === `claude:${I}`).runId, run.id, 'implementer still bound');
     assert.equal(st.sessions.find((x) => x.id === `codex:${R}`).runId, run.id, 'reviewer still bound');
     const passed = await H.api(`/api/runs/${run.id}/gate`, { action: 'pass', note: 'go' });
-    assert.equal(passed.status, 200, JSON.stringify(passed.body)); assert.equal(passed.body.step, 'fix');
+    assert.equal(passed.status, 200, JSON.stringify(passed.body)); assert.equal(passed.body.step, 'implement');
     await H.until((s) => pending(s, `claude:${I}`));
     await H.hook('claude', I, 'UserPromptSubmit', { prompt: 'after the restart' });
     await H.hook('claude', I, 'Stop', { last_assistant_message: 'fixed after the restart' });

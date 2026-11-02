@@ -248,7 +248,7 @@ const flows = new Map(fs.readdirSync(path.join(ROOT, 'flows')).filter((f) => f.e
   const errors = validateFlow(JSON.parse(example.lines.join('\n')));
   note('flow examples');
   if (errors.length) bad('docs/flow-authoring.md', `the example flow is invalid: ${errors.join('; ')}`);
-  const stepFields = ['id', 'role', 'label', 'prompt', 'next', 'route', 'checks', 'terminal', 'outcome', 'maxVisits', 'onExhausted', 'progress', 'budgetOf', 'listen', 'passive', 'skipPromptIfEmpty', 'gate', 'evidence', 'parallel', 'userChoice'];
+  const stepFields = ['id', 'role', 'label', 'prompt', 'next', 'route', 'checks', 'terminal', 'outcome', 'maxVisits', 'onExhausted', 'progress', 'budgetOf', 'listen', 'passive', 'skipPromptIfEmpty', 'gate', 'git', 'reviewSubject', 'retry', 'human', 'parallel', 'userChoice'];
   const seen = new Set([...flows.values()].flatMap((f) => (f.steps || []).flatMap((s) => Object.keys(s))));
   for (const f of seen) if (!stepFields.includes(f)) bad('docs/flow-authoring.md', `step field ${f} is used by a built-in flow but not documented`);
   for (const f of stepFields) if (!authoring.includes(`\`${f}\``)) bad('docs/flow-authoring.md', `step field ${f} is not documented`);
@@ -448,7 +448,7 @@ const FACTS = [
   ['docs/running-flows.md', /`auto` \(default\), `acceptEdits`, `plan`, `dontAsk` or `manual`/, 'server/transport/launch.mjs', /CLAUDE_PERMISSION_MODES = \['auto', 'acceptEdits', 'plan', 'dontAsk', 'manual'\]/],
   ['docs/running-flows.md', /`workspace-write` or `read-only`/, 'server/transport/launch.mjs', /CODEX_SANDBOXES = \['workspace-write', 'read-only'\]/],
   ['docs/flow-authoring.md', /`timeoutSec` \(default 300\)/, 'server/flows/engine.mjs', /def\.timeoutSec \|\| 300/],
-  ['docs/flow-authoring.md', /first 400 characters/, 'server/flows/engine.mjs', /text\.slice\(0, 400\)/],
+  ['docs/flow-authoring.md', /including a final verdict line/, 'server/flows/engine.mjs', /matchesVerdict\(v\.pattern/],
   ['docs/configuration.md', /`AGENTHUB_MAILBOX_TOTAL_SECONDS` \| `72000`/, 'hooks/mailbox.mjs', /20 \* 3600/],
   ['docs/configuration.md', /`AGENTHUB_MAILBOX_RETRY_SECONDS` \| `90`/, 'hooks/mailbox.mjs', /: 90\)/],
   ['docs/configuration.md', /openai-codex\/gpt-5\.6-luna,openai-codex\/gpt-5\.6-terra,openai\/gpt-5\.4-mini,anthropic\/claude-haiku-5-5/, 'server/brain/llm.mjs', /DEFAULT_MODEL = 'openai-codex\/gpt-5\.6-luna,openai-codex\/gpt-5\.6-terra,openai\/gpt-5\.4-mini,anthropic\/claude-haiku-5-5'/],
@@ -472,7 +472,7 @@ for (const [doc, claim, file, code] of FACTS) {
   const tabs = [...read('ui/views/runs.js').match(/const TABS = \[(.*)\];/)[1].matchAll(/\['\w+', '([^']+)'/g)].map((m) => m[1]);
   for (const t of tabs) { note('ui labels'); if (!docText['docs/running-flows.md'].includes(`| **${t}** |`)) bad('docs/running-flows.md', `run tab ${t} is not listed`); }
   const uiCode = [...walk('ui/views'), ...walk('ui/lib'), 'ui/app.js'].map(read).join('\n');
-  for (const label of ['Fresh session', 'Existing session', 'Launch details', 'Reissue enrollment', 'Latest reply', 'Pass on', 'Add an item', 'Run again on current code', 'Open review', 'Reviewed revision', 'Live workspace', 'Files changed during review', 'Could not check for file changes', 'Fold whitespace', 'Expand all', 'Swap roles', 'Start a run', 'Send to a session', 'Ask the hub', 'New shared worktree', 'Worktree per role', 'Existing folder', 'Waiting for partner', 'Needs you', 'This review was edited elsewhere', 'Use theirs', 'Keep mine', 'Forget', 'Waive', 'Re-review']) {
+  for (const label of ['Fresh session', 'Existing session', 'Launch details', 'Reissue enrollment', 'Latest reply', 'Pass on', 'Add an item', 'Run again on current code', 'Open review', 'Reviewed revision', 'Live workspace', 'Running tests', 'Fold whitespace', 'Expand all', 'Swap roles', 'Start a run', 'Send to a session', 'Ask the hub', 'New shared worktree', 'Worktree per role', 'Existing folder', 'Waiting for partner', 'Needs you', 'This review was edited elsewhere', 'Use theirs', 'Keep mine', 'Forget', 'Waive']) {
     note('ui labels');
     if (!uiCode.includes(label)) bad('docs', `UI label "${label}" is not in the UI`);
   }

@@ -13,7 +13,7 @@ A local hub for **Claude Code** and **Codex** sessions. See what every session i
 | **See every session** | Status, project, branch, model and token usage in one list |
 | **Message any session** | Send text to a session; the hub finds a way to deliver it |
 | **Run flows** | Implementer and reviewer loops with checks, routing and round limits |
-| **Review with evidence** | Reviews are tied to a snapshot of the code; you can pause and edit findings |
+| **Review a Git branch** | Commit handoffs, test feedback, and optional pauses to edit findings |
 | **Compare alternatives** | Independent workers on one task; you pick the result |
 | **Delegate across tools** | A session starts Claude Code or Codex workers and collects their results |
 | **Share board posts** | Shared learnings, private tasks and checkout-specific freshness; see [Boards](docs/api.md#boards) |
@@ -144,8 +144,8 @@ The hub never merges or removes a run's worktrees. See [Running flows](docs/runn
 
 | Feature | What it gives you |
 | --- | --- |
-| **Snapshots** | A code review is taken against an immutable snapshot of the changed files |
-| **Drift check** | Files that changed during the review pause the run: accept or re-review |
+| **Git handoff** | The reviewer gets the implementation branch, base and commit |
+| **Test feedback** | Failed tests repeat Implement before Review; active checks show their command and elapsed time |
 | **Pause for your review** | Set `humanReview` to keep, drop or edit findings before they go on |
 | **Review workspace** | Findings beside the diff, with viewed marks and keyboard navigation |
 | **Check history** | Failed checks stay open until they pass or you waive them with a reason |

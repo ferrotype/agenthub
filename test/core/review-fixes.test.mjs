@@ -1,3 +1,4 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // Regression tests for the 2026-10-22 review round (docs/review-triage-2026-10-22.md).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -5,7 +6,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { startHub, sleep, makeRepo } from '../helpers.mjs';
+import { sleep, makeRepo } from '../helpers.mjs';
 import { NEW_FLOW_TEMPLATE } from '../../ui/lib/flowcheck.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');

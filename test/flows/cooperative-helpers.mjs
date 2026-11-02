@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { startHub, makeRepo, sleep } from '../helpers.mjs';
+import { startCodeHub as startHub } from '../code-fixture.mjs';
+import { execFileSync } from 'node:child_process';
+import { makeRepo, sleep } from '../helpers.mjs';
 
 export const plan = (steps = [task('a', 'a.txt'), task('b', 'b.txt')]) => ({ schema: 'collaboration-plan.v1', title: 'Shared implementation', goal: 'Implement and test the shared task.', steps, verification: ['Check every task and run the final tests.'] });
 export const task = (id, file, dependsOn = [], assignee) => ({ id, title: `Implement ${id}`, files: [{ path: file, change: 'Implement this part' }], details: 'Make the required change.', verify: 'Check the resulting file.', dependsOn, ...(assignee ? { assignee } : {}) });
@@ -51,7 +53,11 @@ export async function cooperativeFixture(t, { env = {}, mcp = true } = {}) {
     if (!content && run.flowId === 'cooperative-verifier') content = { schema: 'review.v1', subject: 'code', verdict: 'approve', summary, items: [], notes: null };
     let artifactId;
     if (content) { const pub = await client('/api/artifacts', { schema: content.schema, content }, handle); assert.equal(pub.status, 201, JSON.stringify(pub.body)); artifactId = pub.body.artifact.id; }
-    let c; const body = { requestId: `complete-${++seq}`, summary, ...(artifactId ? { artifactId } : {}) };
+    const latest = await read(run.id);
+    const step = latest.flow.steps.find(s => s.id === latest.step);
+    if (['commit','prepare'].includes(step?.git) && execFileSync('git', ['branch','--show-current'], { cwd: latest.gitPlan.cwd, encoding: 'utf8' }).trim() !== latest.gitPlan.branch) execFileSync('git', ['switch','-c',latest.gitPlan.branch,latest.gitPlan.base], { cwd: latest.gitPlan.cwd, stdio: 'pipe' });
+    const git = ['commit','prepare'].includes(step?.git) ? { cwd: latest.gitPlan.cwd, branch: latest.gitPlan.branch, base: latest.gitPlan.base, commit: execFileSync('git', ['rev-parse','HEAD'], { cwd: latest.gitPlan.cwd, encoding: 'utf8' }).trim() } : null;
+    let c; const body = { requestId: `complete-${++seq}`, summary, ...(git ? { git } : {}), ...(artifactId ? { artifactId } : {}) };
     for (let i = 0; i < 100; i++) {
       c = await client(`/api/runs/${run.id}/executions/current/complete`, body, handle);
       if (c.body.code !== 'busy') break;

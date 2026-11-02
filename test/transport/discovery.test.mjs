@@ -1,3 +1,4 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // Codex thread discovery from ~/.codex (rollouts + session index).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -5,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { startHub, sleep } from '../helpers.mjs';
+import { sleep } from '../helpers.mjs';
 
 const RECENT = '01a1aaaa-0000-7000-8000-000000000001';
 const OLD = '01a1bbbb-0000-7000-8000-000000000002';
@@ -237,7 +238,7 @@ test('a launch label gives way to a Codex title recorded after the launch, never
   const title = (name, at) => fs.appendFileSync(indexFile, JSON.stringify({ id: LAUNCHED, thread_name: name, updated_at: new Date(at).toISOString() }) + '\n');
   try {
     title('Title from before the launch', Date.now() - 3_600_000);
-    const run = (await H.api('/api/runs', { flowId: 'review-only', launch: { reviewer: { provider: 'codex-app', cwd: H.tmp } } })).body;
+    const run = (await H.api('/api/runs', { flowId: 'review-only', launch: { reviewer: { provider: 'codex-app', cwd: H.repo } } })).body;
     const prompt = new URL(run.launch.reviewer.url).searchParams.get('prompt');
     await H.hook('codex', LAUNCHED, 'UserPromptSubmit', { prompt });
     await H.until((s) => s.runs.find((r) => r.id === run.id)?.status === 'running');

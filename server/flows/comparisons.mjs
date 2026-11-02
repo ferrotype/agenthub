@@ -57,7 +57,7 @@ export class Comparisons {
   current(run, role, round = this.round(run)) { return this.children(run).filter(r => r.parentRole === role && roundOf(r) === round).reverse().sort((a, b) => b.createdAt - a.createdAt)[0] || null; }
   workerView(run, w, round) {
     const child = this.current(run, w.role, round);
-    return { ...w, runId: child?.id || null, sessionId: run.bindings[w.role], status: child?.status || 'pending', outcome: child?.outcome || null, result: child?.lastMessage || '', checks: child?.lastChecks || [], error: child?.history?.findLast(h => ['failed', 'launch-failed'].includes(h.event))?.note || null };
+    return { ...w, runId: child?.id || null, sessionId: run.bindings[w.role], status: child?.status || 'pending', outcome: child?.outcome || null, result: child?.lastMessage || '', checks: child?.lastChecks || [], git: child?.git || null, error: child?.history?.findLast(h => ['failed', 'launch-failed'].includes(h.event))?.note || null };
   }
   view(run) {
     if (!run.flow.comparison) return null;
@@ -74,7 +74,7 @@ export class Comparisons {
     return run.flow.comparison.workers.map(w => {
       const v = this.workerView(run, w, round);
       const s = this.hub.sessions[v.sessionId];
-      return `## ${v.label} (${v.role})\nModel: ${s?.model || 'unknown'}\nFolder: ${s?.cwd || 'unknown'}\nStatus: ${v.status}${v.outcome ? ` / ${v.outcome}` : ''}\nCustom instructions: ${v.instructions || '(none)'}\nChecks: ${v.checks.map(c => `${c.label}: ${c.skipped ? 'skipped' : c.pass ? 'passed' : 'FAILED'}`).join('; ') || 'none reported'}\n${v.error || ''}\nResult:\n${v.result || '(no result)'}`;
+      return `## ${v.label} (${v.role})\nModel: ${s?.model || 'unknown'}\nFolder: ${s?.cwd || 'unknown'}\nStatus: ${v.status}${v.outcome ? ` / ${v.outcome}` : ''}\nGit: ${v.git ? `${v.git.branch} against ${v.git.base} at ${v.git.commit} in ${v.git.cwd}` : '(none)'}\nCustom instructions: ${v.instructions || '(none)'}\nChecks: ${v.checks.map(c => `${c.label}: ${c.skipped ? 'skipped' : c.pass ? 'passed' : 'FAILED'}`).join('; ') || 'none reported'}\n${v.error || ''}\nResult:\n${v.result || '(no result)'}`;
     }).join('\n\n');
   }
   context(run) {
@@ -119,11 +119,11 @@ export class Comparisons {
     return {
       id: 'comparison-worker', name: w.label, roles: { worker: { label: w.label } }, hold: false,
       params: { task: {type:'text',default:run.params.task}, brief: {type:'text',default:run.stepMessages?.brief?.message || ''}, instructions: {type:'text',default:w.instructions || 'Choose your own approach.'}, ...(discuss ? { summary: {type:'text',default:summary}, previous: {type:'text',default:previous} } : {}) },
+      ...(implement ? { git: { mode: 'implementation', role: 'worker' } } : {}),
       checks: implement ? { tests: { type: 'shell', label: 'Tests pass', command: run.params.testCommand || '{{auto.testCommand}}', cwd: '{{roles.worker.cwd}}', skipIfEmpty: true, timeoutSec: 600 } } : {},
       steps: [
         { id: 'work', label: implement ? 'Implement alternative' : discuss ? `Round ${round} contribution` : 'Research alternative', role: 'worker', prompt,
-          ...(implement ? { checks: ['tests'], route: { checks: { any_fail: 'fix' }, default: 'done' } } : { next: 'done' }) },
-        ...(implement ? [{ id: 'fix', label: 'Fix failed tests', role: 'worker', prompt: '[agent-hub] Fix the failed checks for your own alternative:\n{{checks}}\n\nReturn your complete updated result and test evidence.', checks: ['tests'], route: { checks: { any_fail: 'fix' }, default: 'done' }, maxVisits: 2, onExhausted: 'failed' }] : []),
+          ...(implement ? { git: 'commit', retry: { tests: { max: 2, prompt: '[agent-hub] Fix the failed checks for your own alternative:\n{{checks}}\n\nReturn the complete implementation result and commit.' }, handoff: { max: 3, prompt: '[agent-hub] Correct your Git handoff:\n{{checks}}' } }, onExhausted: 'failed', checks: ['tests'], route: { default: 'done' } } : { next: 'done' }) },
         { id: 'done', label: 'Result ready', role: 'worker', terminal: true },
         { id: 'failed', label: 'Failed', role: 'worker', terminal: true, outcome: 'failed' },
       ],

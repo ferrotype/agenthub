@@ -1,3 +1,4 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // Fresh sessions per role: the hub launches `claude -p` / `codex exec` (here: test/fake-agent.mjs
 // behind wrapper scripts on PATH), binds them from their first hook, never routes their READY turn,
 // holds their Stop hooks between steps, and cleans up after startup failures and timeouts.
@@ -7,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startHub, sleep } from '../helpers.mjs';
+import { sleep, makeRepo } from '../helpers.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BIN = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-fakebin-'));
@@ -16,12 +17,12 @@ for (const agent of ['claude', 'codex']) {
   fs.writeFileSync(f, `#!/bin/sh\nexec "${process.execPath}" "${path.join(ROOT, 'test', 'fake-agent.mjs')}" ${agent} "$@"\n`);
   fs.chmodSync(f, 0o755);
 }
-// The fake agents write their argv and transcript into the (non-Git) work folder: not evidence, excluded hub-wide.
-const ENV = { PATH: `${BIN}:/usr/bin:/bin`, AGENTHUB_HOLD_SECONDS: '30', AGENTHUB_SNAPSHOT_EXCLUDE: '**/fake-*,**/transcript-*.jsonl' };
+// The fake agents write their argv and transcript into their disposable checkout.
+const ENV = { PATH: `${BIN}:/usr/bin:/bin`, AGENTHUB_HOLD_SECONDS: '30' };
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const waitFor = async (pred, ms = 15000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await pred()) return true; await sleep(100); } return !!(await pred()); };
-const workdir = (cfg) => { const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-role-'))); fs.writeFileSync(path.join(d, 'fake-agent.json'), JSON.stringify(cfg)); return d; };
+const workdir = (cfg) => { const d = makeRepo(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-role-')))); fs.writeFileSync(path.join(d, 'fake-agent.json'), JSON.stringify(cfg)); return d; };
 const argsOf = (dir, agent) => { try { return JSON.parse(fs.readFileSync(path.join(dir, `fake-${agent}-args.json`), 'utf8')); } catch { return null; } };
 
 let H;

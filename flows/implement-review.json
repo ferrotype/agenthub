@@ -51,6 +51,16 @@
           "label": "every review — pause on approvals too"
         }
       ]
+    },
+    "branch": {
+      "type": "text",
+      "label": "Existing branch (empty creates a new task branch)",
+      "default": ""
+    },
+    "base": {
+      "type": "text",
+      "label": "Base branch (auto-detected when empty)",
+      "default": ""
     }
   },
   "hold": false,
@@ -65,9 +75,10 @@
     },
     "review-schema": {
       "type": "schema",
-      "label": "Review follows review.v1 (optional)",
+      "label": "Review format",
       "schema": "review.v1",
-      "strict": false
+      "strict": false,
+      "fallbackPattern": "^\\s*(?:APPROVED|LGTM|CHANGES\\s+REQUESTED)\\b"
     }
   },
   "steps": [
@@ -82,16 +93,31 @@
       ],
       "route": {
         "checks": {
-          "any_fail": "fix-tests"
+          "any_fail": "implement"
         },
         "default": "review"
-      }
+      },
+      "retry": {
+        "tests": {
+          "max": 3,
+          "prompt": "[agent-hub] The automated tests failed. Fix them in {{roles.implementer.cwd}} before the reviewer is asked to review.\n\n{{checks}}\n\nContinue the original task and any reviewer findings already delivered to this session. Do not discard earlier implementation or review fixes. Diagnose the failure, make the required repair, and run the test command again. End your turn with a complete summary of the implementation and any review fixes, plus the test evidence; the hub reruns the checks and sends the work to review only when they pass."
+        },
+        "findings": {
+          "prompt": "[agent-hub] Review round {{run.fromRound}} from the REVIEWER ({{roles.reviewer.agent}}):\n---\n{{artifacts.review|message}}\n---\nAddress every finding (or state precisely why a finding is wrong), run the relevant tests, and end your turn with a summary of what you changed. The reviewer will check again."
+        },
+        "handoff": {
+          "max": 3,
+          "prompt": "[agent-hub] The Git handoff is missing or inconsistent:\n{{checks}}\n\nCorrect the handoff for the existing implementation. Do not discard earlier implementation or reviewer fixes. Report the actual checkout, branch, base and commit; no new session is needed."
+        }
+      },
+      "onExhausted": "exhausted",
+      "git": "commit"
     },
     {
       "id": "review",
       "role": "reviewer",
       "label": "Review",
-      "prompt": "[agent-hub] You are the REVIEWER in flow run {{run.id}} (review round {{run.round}} of {{params.maxRounds}}). The implementer is a {{roles.implementer.agent}} session{{#if roles.implementer.name}} \"{{roles.implementer.name}}\"{{/if}}; its working tree is {{roles.implementer.cwd}}{{#if roles.implementer.branch}} (branch {{roles.implementer.branch}}){{/if}}.{{#if snapshot.id}} The hub took review snapshot {{snapshot.id}} of that workspace ({{snapshot.summary}}): it is the code this review covers, and files that still differ from it when you finish are flagged to the owner.{{#if mcp}} Read it with agenthub_snapshot_get (part \"manifest\" first, then \"diff\" or \"source\" per file) and prefer it over the live tree.{{/if}}{{/if}}\n\nThe implementer just finished and reported:\n---\n{{message}}\n---\n{{#if checks}}Automated checks the hub ran on that tree:\n{{checks}}\n\n{{/if}}Review the actual changes in that working tree: run `git -C \"{{roles.implementer.cwd}}\" status --short`, `git -C \"{{roles.implementer.cwd}}\" diff` (and `diff --cached`, `log -n 5`), and read the touched files. Look for bugs, missing or weak tests, regressions, and deviations from the task. For code findings, make file paths relative to the implementer workspace {{roles.implementer.cwd}}, including when it is a repository subdirectory; use null file/lines when there is no source location. Do NOT edit files in the implementer's tree.\n\nEnd your turn with the review as your final message. Its first line must be exactly one of:\nAPPROVED — the work is acceptable (minor notes may follow), or\nCHANGES REQUESTED — followed by a numbered list of concrete findings (file:line, what is wrong, how to fix).{{#if params.postToGithub}}\n\nAlso post the same review on the pull request for this branch with `gh pr review` (or `gh pr comment` if a formal review is not possible); if no PR exists, say so in your message.{{/if}}\n\nPreferred format (the hub renders it and routes on the verdict; set \"subject\" to \"code\"):\n{{blueprint.review}}\n\nIf you cannot produce the block, start your first line with APPROVED or CHANGES REQUESTED and list numbered findings with file:line.",
+      "prompt": "[agent-hub] You are the REVIEWER in flow run {{run.id}} (review round {{run.round}} of {{params.maxRounds}}).\n\nTask:\n{{params.task}}\n\n{{#if artifacts.plan}}Approved plan:\n{{artifacts.plan}}\n\n{{/if}}The implementer reported:\n{{message}}\n\nAutomated checks:\n{{checks}}\n\nReview the Git branch supplied below for bugs, weak or missing tests, regressions and deviations from the task. Do not edit the implementation. Return concrete findings with workspace-relative file paths and line numbers. Set subject to code.\n\n{{blueprint.review}}\n\n{{#if params.postToGithub}}Also post the same review on this branch's PR with gh pr review (or gh pr comment); if none exists, say so.{{/if}}",
       "checks": [
         "review-schema"
       ],
@@ -102,7 +128,7 @@
           "path": "verdict",
           "map": {
             "approve": "finish",
-            "changes_requested": "fix",
+            "changes_requested": "implement",
             "blocked": "exhausted"
           }
         },
@@ -113,115 +139,42 @@
           },
           {
             "pattern": "CHANGES\\s+REQUESTED",
-            "to": "fix"
+            "to": "implement"
           }
         ],
         "llm": {
           "question": "Did the reviewer approve the work or request changes?",
           "options": {
             "finish": "the reviewer approved / has no blocking findings",
-            "fix": "the reviewer requests changes or found blocking problems"
+            "implement": "the reviewer requests changes or found blocking problems"
           }
         },
-        "default": "fix",
+        "default": "implement",
         "checks": {
-          "any_fail": "review-format"
+          "any_fail": "review"
         }
       },
-      "progress": [
-        "review-format"
-      ],
-      "evidence": {
-        "role": "implementer"
-      },
+      "progress": [],
       "gate": {
         "param": "humanReview",
         "values": [
           "findings",
           "all"
-        ]
-      }
-    },
-    {
-      "id": "review-format",
-      "role": "reviewer",
-      "label": "Fix review format",
-      "prompt": "[agent-hub] Your review did not pass the format check:\n{{checks}}\n\nResend the complete review, fixing exactly these points. If you cannot produce the block, start your first line with APPROVED or CHANGES REQUESTED and leave the block out.\n\n{{blueprint.review}}",
-      "checks": [
-        "review-schema"
-      ],
-      "route": {
-        "field": {
-          "path": "verdict",
-          "map": {
-            "approve": "finish",
-            "changes_requested": "fix",
-            "blocked": "exhausted"
-          }
-        },
-        "checks": {
-          "any_fail": "review-format"
-        },
-        "verdict": [
-          {
-            "pattern": "^\\s*(\\*\\*)?\\s*(APPROVED|LGTM)\\b",
-            "to": "finish"
-          },
-          {
-            "pattern": "CHANGES\\s+REQUESTED",
-            "to": "fix"
-          }
         ],
-        "default": "fix"
+        "step": "review-human"
       },
-      "maxVisits": 3,
-      "onExhausted": "exhausted",
-      "progress": [
-        "fix"
-      ],
-      "budgetOf": "review",
-      "gate": {
-        "param": "humanReview",
-        "values": [
-          "findings",
-          "all"
-        ]
-      }
+      "retry": {
+        "format": {
+          "max": 3,
+          "prompt": "[agent-hub] Your review did not pass the format check:\n{{checks}}\n\nResend the complete review, fixing exactly these points. If you cannot produce the block, start your first line with APPROVED or CHANGES REQUESTED and leave the block out.\n\n{{blueprint.review}}"
+        }
+      },
+      "git": "review"
     },
     {
-      "id": "fix",
-      "role": "implementer",
-      "label": "Fix",
-      "prompt": "[agent-hub] Review round {{run.round}} from the REVIEWER ({{roles.reviewer.agent}}):\n---\n{{artifacts.review|message}}\n---\nAddress every finding (or state precisely why a finding is wrong), run the relevant tests, and end your turn with a summary of what you changed. The reviewer will check again.",
-      "checks": [
-        "tests"
-      ],
-      "route": {
-        "checks": {
-          "any_fail": "fix-tests"
-        },
-        "default": "review"
-      }
-    },
-    {
-      "id": "fix-tests",
-      "role": "implementer",
-      "label": "Fix tests",
-      "prompt": "[agent-hub] The automated tests failed. Fix them in {{roles.implementer.cwd}} before the reviewer is asked to review.\n\n{{checks}}\n\nContinue the original task and any reviewer findings already delivered to this session. Do not discard earlier implementation or review fixes. Diagnose the failure, make the required repair, and run the test command again. End your turn with a complete summary of the implementation and any review fixes, plus the test evidence; the hub reruns the checks and sends the work to review only when they pass.",
-      "checks": [
-        "tests"
-      ],
-      "route": {
-        "checks": {
-          "any_fail": "fix-tests"
-        },
-        "default": "review"
-      },
-      "maxVisits": 3,
-      "onExhausted": "tests-failed",
-      "progress": [
-        "review"
-      ]
+      "id": "review-human",
+      "label": "Your review",
+      "human": true
     },
     {
       "id": "finish",
@@ -234,18 +187,14 @@
     {
       "id": "exhausted",
       "role": "implementer",
-      "label": "Needs a human",
+      "label": "Blocked",
       "terminal": true,
       "outcome": "failed",
-      "prompt": "[agent-hub] The review loop stopped after {{run.fromRound}} rounds without approval. Last review:\n---\n{{artifacts.review|message}}\n---\nEnd your turn with a summary of the remaining open findings so a human can decide."
-    },
-    {
-      "id": "tests-failed",
-      "role": "implementer",
-      "label": "Tests need help",
-      "terminal": true,
-      "outcome": "failed",
-      "prompt": "[agent-hub] The test-repair limit was reached with tests still failing. The run has stopped without approval.\n\n{{checks}}\n\nEnd your turn with a concise summary of the remaining test failures and any outstanding reviewer findings so the user can decide what to do next."
+      "prompt": "[agent-hub] This run stopped because its retry or review limit was reached. Last stage: {{run.fromStep}}.\n\nLatest checks:\n{{checks}}\n\nLatest result:\n{{message}}\n\nSummarize what remains unresolved and the relevant test failures or findings. Do not claim the work was approved."
     }
-  ]
+  ],
+  "git": {
+    "mode": "implementation",
+    "role": "implementer"
+  }
 }

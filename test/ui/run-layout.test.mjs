@@ -1,3 +1,4 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // Browser regression for the compact run layout, driven with playwright-core against the mock API
 // (its own port, --still) and against real hubs (isolated homes, a deterministic test LLM).
 // Skipped (not failed) when playwright-core or its cached Chromium is unavailable.
@@ -8,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { freePort, sleep, startHub } from '../helpers.mjs';
+import { freePort, sleep, } from '../helpers.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 let chromium = null;
@@ -608,7 +609,7 @@ test('real hub: an archived run is summarized only when opened (after a restart 
       assert.equal(await page.locator('.task-plain').evaluate((el) => el.textContent), LONG_TASK);
       await page.locator('#runtab-params').click();
       await page.locator('.params-kv').waitFor();
-      assert.deepEqual(await page.locator('.params-kv dt .param-l').allInnerTexts(), ['Test command', 'Max rounds', 'Post review', 'Pause for your review']);
+      assert.deepEqual(await page.locator('.params-kv dt .param-l').allInnerTexts(), ['Test command', 'Max rounds', 'Post review', 'Pause for your review', 'Branch', 'Base ref']);
       assert.match(await page.locator('.params-kv .kv-row', { hasText: 'Max rounds' }).innerText(), /\b0\b/);
       assert.match(await page.locator('.params-kv .kv-row', { hasText: 'Post review' }).innerText(), /\bno\b/);
     });

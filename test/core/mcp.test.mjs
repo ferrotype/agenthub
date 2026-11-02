@@ -164,7 +164,7 @@ test('MCP run: enrollment in the first prompt, connect once, the probe releases 
     r = await client(`/api/runs/${run.id}/executions/current/complete`, { requestId: 'q1', artifactId: probeId }, 'POST', hP); assert.equal(r.status, 400); assert.equal(r.body.code, 'probe_not_artifact');
     r = await client('/api/artifacts', { schema: 'plan.v1', content: plan('By MCP', 3) }, 'POST', hP);
     assert.equal(r.status, 201, JSON.stringify(r.body)); const art = r.body.artifact; assert.equal(art.executionId, R0.execution.id); assert.equal(art.role, 'planner'); assert.equal(art.source, 'api');
-    fs.mkdirSync(path.join(run.gitPlan.cwd, 'docs'), { recursive: true });
+    fs.mkdirSync(path.dirname(path.join(run.gitPlan.cwd, run.params.planFile)), { recursive: true });
     fs.writeFileSync(path.join(run.gitPlan.cwd, run.params.planFile), JSON.stringify(plan('By MCP', 3), null, 2));
     execFileSync('git', ['add', run.params.planFile], { cwd: run.gitPlan.cwd });
     execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Commit reviewed plan'], { cwd: run.gitPlan.cwd });

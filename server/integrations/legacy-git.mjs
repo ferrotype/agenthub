@@ -10,7 +10,7 @@ export function legacyGitReferences(row) {
   const m = typeof row.manifest === 'string' ? parse(row.manifest) : row.manifest;
   const cwd = m?.workspace?.repo?.root || row.path;
   const commit = m?.head?.commit;
-  const baseCommit = m?.scope?.ref || m?.base?.commit;
+  const baseCommit = sha(m?.base?.commit) ? m.base.commit : m?.scope?.ref;
   if (!sha(commit) || !sha(baseCommit) || typeof cwd !== 'string' || !path.isAbsolute(cwd)) return null;
   return { cwd, repository: m.workspace?.repo?.main || cwd, branch: m.head.branch || 'HEAD', base: m.base?.ref || baseCommit, commit, baseCommit,
     snapshotId: row.id, sourceKind: 'legacy-commit-context', exactReviewedSource: false,

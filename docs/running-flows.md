@@ -41,6 +41,8 @@ The reviewer can answer in plain text with a verdict line containing `APPROVED`,
 
 Agree a committed plan document and matching structured artifact first, then implement it with reviewed increments on the same branch. Implementation and review fixes use the same test repair loop as `implement-review` before code review.
 
+The planner's folder selects the Git repository, unless the run's workspace settings select it. The implementer must work in that same repository, either in the shared checkout or an optional worktree; a planner in an unrelated repository will select the wrong target.
+
 ![The plan-implement-review flow](assets/flow-plan-implement-review.svg)
 
 | Parameter | Default | Meaning |
@@ -50,7 +52,7 @@ Agree a committed plan document and matching structured artifact first, then imp
 | `task` | required | The task |
 | `design` | empty | Additional design context |
 | `designFile` | empty | Repository path of the approved design to read |
-| `planFile` | docs/agenthub-plan.md | Repository path to write and commit the plan |
+| `planFile` | `docs/plans/{{run.id}}.md` | Repository path to write and commit the plan; the hub substitutes the run ID at startup |
 | `testCommand` | auto-detected | Shell check after each implementer turn |
 | `planRounds` | `3` | Plan review rounds |
 | `maxRounds` | `4` | Code review rounds |
@@ -66,7 +68,7 @@ An architect writes and commits a solution design document; the reviewer reads t
 | --- | --- | --- |
 | `task` | required | What to design |
 | `context` | empty | Context, constraints, prior decisions |
-| `designFile` | docs/agenthub-design.md | Repository path to write and commit the design |
+| `designFile` | `docs/designs/{{run.id}}.md` | Repository path to write and commit the design; the hub substitutes the run ID at startup |
 | `branch` | empty | Continue an existing feature branch, or create a new task branch |
 | `base` | repository default | Target branch for the review |
 | `maxRounds` | `3` | Design review rounds |
@@ -289,7 +291,7 @@ If input is already queued when a role finishes its turn, its Stop hook delivers
 | --- | --- |
 | **Retry** | Run the check again as a new attempt. The run is not routed or reopened. |
 | **Waive** | Accept one failed attempt with a reason |
-| **Run again on current code** | Re-run a command check from the history. This never changes the run's outcome. |
+| **Run again on current code** | Re-run a command check from the history in its recorded folder against the current files, recording the current HEAD when available. A later commit does not block this manual retry. This never changes the run's outcome or its recorded review commit. |
 
 **Rules**
 

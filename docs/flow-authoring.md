@@ -85,7 +85,7 @@ A flow with the same id as a built-in replaces it. Built-ins cannot be deleted. 
 | --- | --- |
 | `type` | `text`, `number`, `boolean` or `select` |
 | `label` | Form label |
-| `default` | Value when empty |
+| `default` | Value when empty. Text defaults may contain `{{run.id}}`, resolved once when the run starts (including when a form submits the unchanged default). Custom values are kept literally. |
 | `required` | Refuse a run without a value |
 | `options` | For `select`: strings, or `{ value, label }`. Run creation refuses other values. |
 | `hint`, `placeholder` | Form hints |

@@ -50,7 +50,7 @@
     "designFile": {
       "type": "text",
       "label": "Design file",
-      "default": "docs/agenthub-design.md"
+      "default": "docs/designs/{{run.id}}.md"
     },
     "branch": {
       "type": "text",

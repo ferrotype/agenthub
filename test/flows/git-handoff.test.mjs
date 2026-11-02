@@ -85,6 +85,24 @@ test('MCP/API completion and Stop handoffs test B, review pre-run commits, and k
   assert.equal(r.gate, undefined); assert.ok(!fs.existsSync(path.join(f.h.tmp, 'hub', 'artifacts', 'blobs')));
 });
 
+test('a manual retry after the run ends resolves an old failure on current code without changing its handoff or outcome', async t => {
+  const f = await fixture(t);
+  await f.complete('implementer', 'Implementation with a failing check', { git: f.handoff });
+  let r = await f.settled(r => r.execution?.retryReason === 'tests');
+  assert.equal(r.lastChecks.find(c => c.id === 'tests').pass, false);
+  assert.equal((await f.h.api(`/api/runs/${f.id}/stop`, {})).status, 200);
+  fs.writeFileSync(path.join(f.b, 'README.md'), 'Later repair\n');
+  const current = commit(f.b, 'Repair implementation');
+  fs.writeFileSync(path.join(f.b, 'passed'), 'Now passes in the original check folder');
+  const retry = await f.h.api(`/api/runs/${f.id}/retry-checks`, { step: 'implement', checkId: 'tests' });
+  assert.equal(retry.status, 200, JSON.stringify(retry.body));
+  assert.equal(retry.body.checks[0].pass, true); assert.equal(retry.body.checks[0].commit, current);
+  assert.equal(retry.body.checks[0].context.cwd, fs.realpathSync(f.b));
+  assert.equal(retry.body.open.length, 0); assert.equal(retry.body.effects[0].effect, 'resolved');
+  r = await f.run(); assert.equal(r.status, 'stopped'); assert.equal(r.outcome, 'stopped');
+  assert.equal(r.git.commit, f.sha); assert.equal(r.stepMessages.implement.git.commit, f.sha);
+});
+
 test('missing handoff returns to Implement before tests and format repair repeats Review without spending a round', async t => {
   const f = await fixture(t, { command: 'true', humanReview: 'findings' });
   await f.complete('implementer', 'Done without Git metadata');
@@ -368,7 +386,7 @@ test('a migrated paused review retains labeled Git context on execution, gate an
   const effects = JSON.parse(db.prepare('SELECT effects FROM step_executions WHERE id = ?').get(xid).effects); delete effects.git;
   db.prepare('UPDATE step_executions SET effects = ?, evidence = ? WHERE id = ?').run(JSON.stringify(effects), JSON.stringify({ snapshotId: 'legacy-review-copy' }), xid);
   db.prepare('UPDATE runs SET data = ? WHERE id = ?').run(JSON.stringify(saved), f.id);
-  const manifest = { workspace: { repo: { root: fs.realpathSync(f.b), main: fs.realpathSync(f.a) } }, head: { commit: f.sha, branch: f.handoff.branch }, scope: { ref: git(f.b, 'rev-parse', 'main') }, base: { ref: 'main' }, files: [{ path: 'README.md', after: { hash: 'copied-dirty-content' } }] };
+  const manifest = { workspace: { repo: { root: fs.realpathSync(f.b), main: fs.realpathSync(f.a) } }, head: { commit: f.sha, branch: f.handoff.branch }, scope: { ref: f.sha }, base: { commit: git(f.b, 'rev-parse', 'main'), ref: 'main' }, files: [{ path: 'README.md', after: { hash: 'copied-dirty-content' } }] };
   db.prepare('INSERT INTO workspace_snapshots (id,run_id,execution_id,path,kind,state,files,bytes,manifest,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run('legacy-review-copy', f.id, xid, f.b, 'git', 'complete', 1, 3, JSON.stringify(manifest), Date.now());
   db.exec('PRAGMA user_version = 12'); db.close();
   const restarted = await startHub({ home: f.h.tmp });
@@ -379,6 +397,8 @@ test('a migrated paused review retains labeled Git context on execution, gate an
       assert.equal(entry.git, undefined); assert.equal(entry.legacyGit.commit, f.sha); assert.equal(entry.legacyGit.exactReviewedSource, false);
     }
     assert.equal(r.artifacts.reviews.at(-1).reviewedCommit, undefined);
+    const diff = await restarted.api(`/api/runs/${f.id}/review-diff?execution=${xid}&path=README.md`);
+    assert.equal(diff.status, 200); assert.match(diff.body.lines.map(l => l.text).join('\n'), /Feature committed before the run/);
     let source = await restarted.api(`/api/runs/${f.id}/review-source?execution=${xid}&path=README.md`);
     assert.equal(source.status, 200); assert.equal(source.body.sourceKind, 'legacy-commit-context'); assert.equal(source.body.lines[0].text, 'Feature committed before the run');
     await restarted.stop(); cleanupSourceSnapshots(home, { apply: true });

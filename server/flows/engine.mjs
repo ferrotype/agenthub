@@ -345,10 +345,13 @@ export class FlowEngine {
     }
     const speakerSensitive = flow.steps.some((st) => st.role === '$partner' || st.role === '$speaker' || st.route?.bySpeaker);
     if (speakerSensitive && new Set(Object.values(clean)).size < Object.keys(clean).length) throw Object.assign(new Error('this flow needs a different session per role (it routes by speaker)'), { status: 400 });
+    let id; do { id = crypto.randomBytes(3).toString('hex'); } while (this.runs[id] || this.hub.db?.runRow(id));
     const p = {};
     for (const [k, def] of Object.entries(flow.params || {})) {
       const v = params?.[k];
       p[k] = v === undefined || v === null || v === '' ? (def.default ?? '') : (def.type === 'number' ? Number(v) : def.type === 'boolean' ? (v === true || v === 'true') : String(v));
+      // Forms submit the displayed default too. Resolve run-specific text defaults once, before saving the run.
+      if (def.type === 'text' && typeof p[k] === 'string' && p[k] === def.default) p[k] = p[k].replaceAll('{{run.id}}', id);
       if (def.type === 'number' && !(Number.isFinite(p[k]) && p[k] >= 0)) throw Object.assign(new Error(`param ${k} must be a non-negative number`), { status: 400 });
       if (def.type === 'select') {
         const allowed = (def.options || []).map((o) => (typeof o === 'string' ? o : o?.value));
@@ -358,7 +361,6 @@ export class FlowEngine {
     }
     bindings = clean;
     const freshRoles = Object.keys(fresh);
-    let id; do { id = crypto.randomBytes(3).toString('hex'); } while (this.runs[id] || this.hub.db?.runRow(id));
     const { builtin, ...snapshot } = flow;
     const run = {
       id, flowId, ...(internal.parent ? { parentRunId: internal.parent.id, parentRole: internal.parentRole, ...(internal.collaborationStage ? { collaborationRound: internal.collaborationRound, collaborationStage: internal.collaborationStage } : {}) } : {}), flow: structuredClone(snapshot), status: freshRoles.length ? 'starting' : 'running', outcome: null,
@@ -1816,6 +1818,8 @@ export class FlowEngine {
       if (!def) { res.skipped = true; res.detail = 'unknown check'; keyed(); results.push(res); continue; }
       const ctx = this.ctxFor(run, step, { message, git });
       const commitMatches = async cwd => {
+        // The owner's manual retry explicitly tests today's checkout, not the earlier handoff.
+        if (retry) { const head = await headOf(cwd); if (head?.commit) res.commit = head.commit; return true; }
         if (!git?.commit) return true;
         const head = await headOf(cwd);
         if (head?.commit === git.commit) { res.commit = git.commit; return true; }

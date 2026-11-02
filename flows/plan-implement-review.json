@@ -81,7 +81,7 @@
     "planFile": {
       "type": "text",
       "label": "Plan file",
-      "default": "docs/agenthub-plan.md"
+      "default": "docs/plans/{{run.id}}.md"
     },
     "designFile": {
       "type": "text",

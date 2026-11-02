@@ -115,6 +115,53 @@ test('an existing implementer with an empty task still receives the Git contract
   } finally { E.done(); }
 });
 
+test('automatic command checks stay on the handoff commit while manual retries use current HEAD and message checks keep their original commit', async () => {
+  const E = setupEngine();
+  try {
+    makeRepo(E.tmp);
+    const git = (...args) => execFileSync('git', args, { cwd: E.tmp, encoding: 'utf8', stdio: 'pipe' }).trim();
+    const original = git('rev-parse', 'HEAD');
+    const f = flow('retry-current-commit', ['tests', 'clean', 'message'], {
+      tests: { type: 'shell', command: 'test -f README.md' },
+      clean: { type: 'git-clean' },
+      message: { type: 'regex', pattern: 'Implemented' },
+    }); E.eng.save(f);
+    const run = await E.eng.start({ flowId: f.id, bindings: { implementer: 'claude:i', reviewer: 'codex:r' } });
+    const handoff = { cwd: E.tmp, commit: original };
+    run.stepMessages.implement = { sessionId: 'claude:i', role: 'implementer', cwd: E.tmp, message: 'Implemented', ts: Date.now(), git: handoff };
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'Later work');
+    const current = git('rev-parse', 'HEAD');
+    const checks = await E.eng.runChecks(run, f.steps[0], 'Implemented', E.hub.sessions['claude:i'], { git: handoff });
+    for (const c of checks.slice(0, 2)) { assert.equal(c.commitMismatch, true); assert.equal(c.pass, null); assert.equal(c.commit, undefined); }
+    const result = await E.eng.retryChecks(run.id, { step: 'implement' });
+    assert.equal(result.checks[0].pass, true);
+    for (const c of result.checks.slice(0, 2)) { assert.equal(c.skipped, false); assert.equal(c.commit, current); }
+    assert.equal(result.checks[2].pass, true); assert.equal(result.checks[2].commit, original);
+    assert.equal(run.stepMessages.implement.git.commit, original);
+  } finally { E.done(); }
+});
+
+test('built-in document defaults resolve once per run for API and form submissions, preserving custom paths', async () => {
+  const E = setupEngine();
+  try {
+    makeRepo(E.tmp);
+    for (const [flowId, role, field, dir] of [['design-review', 'architect', 'designFile', 'designs'], ['plan-implement-review', 'planner', 'planFile', 'plans']]) {
+      const definition = E.eng.get(flowId), seen = new Set();
+      const bindings = { [role]: 'claude:i', reviewer: 'codex:r', ...(role === 'planner' ? { implementer: 'claude:i' } : {}) };
+      const custom = 'docs/proposals/my-task.md';
+      for (const value of [undefined, definition.params[field].default, '', custom]) {
+        const run = await E.eng.start({ flowId, bindings, params: { task: 'Write a document', [field]: value } });
+        const file = value === custom ? custom : `docs/${dir}/${run.id}.md`;
+        assert.equal(run.params[field], file); assert.ok(!seen.has(file)); seen.add(file);
+        assert.ok(E.hub.delivered.at(-1).msg.text.includes(file));
+        E.eng.stop(run.id);
+        assert.equal(run.params[field], file);
+      }
+      assert.equal(E.eng.get(flowId).params[field].default, `docs/${dir}/{{run.id}}.md`, 'flow definition keeps the reusable default');
+    }
+  } finally { E.done(); }
+});
+
 test('an interrupted check can be waived and continued without a retry or an invented pass', async () => {
   const E = setupEngine();
   try {

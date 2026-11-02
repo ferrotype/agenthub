@@ -408,9 +408,26 @@ export function gitBytes(args, cwd, { limit = 8 << 20, timeoutMs = 60_000, okCod
 const gitText = async (args, cwd, opts) => (await gitBytes(args, cwd, opts)).bytes.toString('utf8');
 
 /** The commit a ref names in this checkout, or null. */
-export async function resolveCommit(cwd, ref) {
+export async function resolveCommit(cwd, ref, { strict = false } = {}) {
   if (typeof ref !== 'string' || !/^[\w./@^~{}-]+$/.test(ref) || ref.startsWith('-')) return null;
-  try { return (await gitText(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], cwd, { timeoutMs: 10_000 })).trim() || null; } catch { return null; }
+  try {
+    const r = await gitBytes(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], cwd, { timeoutMs: 10_000, okCodes: [0, 1] });
+    return r.code === 0 ? r.bytes.toString('utf8').trim() || null : null;
+  } catch (err) { if (strict) throw err; return null; }
+}
+
+/** Resolve a local branch or an unambiguous locally available remote-tracking branch; never fetch. */
+export async function resolveBranch(cwd, branch) {
+  for (const ref of [`refs/heads/${branch}`, `refs/remotes/${branch}`]) {
+    const commit = await resolveCommit(cwd, ref, { strict: true });
+    if (commit) return { ref, commit };
+  }
+  const refs = (await gitText(['for-each-ref', '--format=%(refname)', 'refs/remotes'], cwd, { timeoutMs: 10_000 })).trim().split('\n')
+    .filter(ref => ref.split('/').slice(3).join('/') === branch && !ref.endsWith('/HEAD'));
+  if (refs.length > 1) throw Object.assign(new Error(`Branch ${branch} exists on multiple remotes; select a remote-qualified branch.`), { status: 400, code: 'git_handoff' });
+  if (!refs.length) return null;
+  const commit = await resolveCommit(cwd, refs[0], { strict: true });
+  return commit ? { ref: refs[0], commit } : null;
 }
 
 /** HEAD of a checkout: { commit: null on an unborn branch, branch: null when detached, detached }. */
@@ -454,7 +471,7 @@ export function normalizeRemote(url) {
 export async function repoIdentity(cwd) {
   let out;
   try { out = await gitText(['rev-parse', '--show-toplevel', '--show-prefix', '--show-object-format'], cwd, { timeoutMs: 10_000 }); }
-  catch (err) { if (/not a git repository|not a work tree|fatal/i.test(err.message) && !/unknown option/.test(err.message)) return null; throw err; }
+  catch (err) { if (['ENOENT', 'ENOTDIR'].includes(err.code) || /not a git repository|must be run in a work tree|not a work tree/i.test(err.message)) return null; throw err; }
   const [root, prefix = '', objectFormat = 'sha1'] = out.split('\n');
   if (!root) return null;
   return { root: canonicalPath(root), prefix, main: (await mainRootOf(cwd).then((r) => (r ? canonicalPath(r) : null)).catch(() => null)) || canonicalPath(root), objectFormat: objectFormat.trim() || 'sha1' };
@@ -463,7 +480,7 @@ export async function repoIdentity(cwd) {
 /** `git diff --name-status -z` entries: [{ status: A|M|D|R|C|T|U|X, score, path, oldPath }] (a truncated list drops its incomplete tail). */
 export function parseNameStatusZ(buf) {
   const fields = buf.toString('utf8').split('\0');
-  if (fields.at(-1) === '') fields.pop();
+  fields.pop(); // a -z record is complete only after its terminating NUL
   const out = [];
   for (let i = 0; i < fields.length;) {
     const st = fields[i]; const status = st[0];

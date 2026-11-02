@@ -21,7 +21,7 @@ import https from 'node:https';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
-export const BRIDGE_VERSION = '0.12.0';
+export const BRIDGE_VERSION = '0.13.0';
 export const PROTOCOL = 'agenthub-mcp/1';
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 const GET_BUDGET_CHARS = 60_000;
@@ -121,8 +121,12 @@ export const TOOLS = [
     inputSchema: obj({ handle: S.handle, requestId: S.requestId, artifactId: { type: 'string' }, git: obj({ cwd: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' }, commit: { type: 'string' } }, ['cwd','branch','base','commit']), summary: { type: 'string', description: 'What was done, in a line or two (at most 20000 characters).' }, executionId: { type: 'string', description: 'Defaults to your current execution.' } }, ['handle', 'requestId']),
     call: async (hub, a, who) => hub.request('POST', `/api/runs/${enc(who.runId)}/executions/${enc(a.executionId || 'current')}/complete`, { handle: a.handle, body: { requestId: a.requestId, artifactId: a.artifactId ?? null, summary: a.summary ?? '', git: a.git ?? null } }) },
   { name: 'agenthub_review_get', description: 'Read Git files, a patch, or source for the commit handed to a review execution. No source copies are stored. The checkout and commits must still exist.',
-    inputSchema: obj({ handle: S.handle, executionId: { type: 'string' }, part: { type: 'string', enum: ['files','source','diff'] }, path: { type: 'string' }, side: { type: 'string', enum: ['before','after'] }, from: { type: 'integer', minimum: 1 }, to: { type: 'integer', minimum: 1 }, limit: { type: 'integer', minimum: 1, maximum: 1000 } }, ['handle','executionId']),
-    call: async (hub, a, who) => hub.request('GET', `/api/runs/${enc(who.runId)}/review-${a.part || 'files'}?${qs({ execution: a.executionId, path: a.path, side: a.side, from: a.from, to: a.to, limit: a.limit })}`, { handle: a.handle }) },
+    inputSchema: obj({ handle: S.handle, executionId: { type: 'string' }, part: { type: 'string', enum: ['files','source','diff'] }, path: { type: 'string' }, side: { type: 'string', enum: ['before','after'] }, from: { type: 'integer', minimum: 1 }, to: { type: 'integer', minimum: 1 }, context: { type: 'integer', minimum: 0, maximum: 60 }, limit: { type: 'integer', minimum: 1, maximum: 1000 } }, ['handle','executionId']),
+    call: async (hub, a, who) => {
+      const part = a.part ?? 'files';
+      if (!['files', 'source', 'diff'].includes(part)) return { status: 400, body: { code: 'invalid_arguments', error: 'part must be files, source or diff' } };
+      return hub.request('GET', `/api/runs/${enc(who.runId)}/review-${part}?${qs({ execution: a.executionId, path: a.path, side: a.side, from: a.from, to: a.to, context: a.context, limit: a.limit })}`, { handle: a.handle });
+    } },
   // ---- agents: cross-runtime delegation (docs/api.md: Agents). The handle stands for an agent (coordinator or worker) enrolled by the hub.
   { name: 'agenthub_agent_enroll', description: 'Enroll this calling Codex or Claude Code session as a coordinator using the session-bound ticket from AgentHub hook context. Returns your handle directly; no connect or probe is needed. Reuse requestId on retry. Never guess a session ID or use another session\'s ticket. Already-enrolled sessions receive no new ticket: keep using your handle or retry the original enrollment request. If an unenrolled session has no ticket, it needs working AgentHub hooks and a new user turn. Ask the owner to reissue a lost handle. A worker cannot enroll as a coordinator.',
     inputSchema: obj({ ticket: { type: 'string', description: 'The enrollment ticket supplied to this session in AgentHub hook context.' }, requestId: S.requestId }, ['ticket', 'requestId']),

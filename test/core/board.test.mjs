@@ -29,7 +29,7 @@ for (const agent of ['claude', 'codex']) {
   fs.chmodSync(f, 0o755);
 }
 const QUEUE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-boardqueue-'));
-const ENV = { PATH: `${BIN}:/usr/bin:/bin`, AGENTHUB_HOLD_SECONDS: '20', AGENTHUB_AGENT_RECONCILE_SECONDS: '1', AGENTHUB_LAUNCH_TIMEOUT_SECONDS: '3', AGENTHUB_SNAPSHOT_EXCLUDE: '**/fake-*,**/transcript-*.jsonl', FAKE_QUEUE_DIR: QUEUE_DIR };
+const ENV = { PATH: `${BIN}:/usr/bin:/bin`, AGENTHUB_HOLD_SECONDS: '20', AGENTHUB_AGENT_RECONCILE_SECONDS: '1', AGENTHUB_LAUNCH_TIMEOUT_SECONDS: '3', FAKE_QUEUE_DIR: QUEUE_DIR };
 const credential = crypto.randomBytes(32).toString('hex');
 const tmpdir = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-board-')));
 const git = (dir, args) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' }).toString().trim();
@@ -325,7 +325,7 @@ test('the bridge lists the four board tools after the agent tools, advertises th
   try {
     mcp = new Client({ name: 'board-test', version: '1' });
     await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'mcp', 'agenthub-mcp.mjs'), '--home', hubHome], env: { ...process.env, AGENTHUB_URL: H.base }, stderr: 'pipe' }));
-    assert.equal(mcp.getServerVersion().version, BRIDGE_VERSION); assert.equal(BRIDGE_VERSION, '0.12.0');
+    assert.equal(mcp.getServerVersion().version, BRIDGE_VERSION); assert.equal(BRIDGE_VERSION, '0.13.0');
     assert.equal(mentions(mcp.getInstructions(), 'agenthub_board_post'), 1);
     const names = (await mcp.listTools()).tools.map((t) => t.name);
     assert.equal(names.length, 25); assert.deepEqual(names.slice(-6), ['agenthub_board_post', 'agenthub_board_list', 'agenthub_board_get', 'agenthub_board_retract', 'agenthub_board_claim', 'agenthub_board_rate']); assert.equal(names.indexOf('agenthub_agent_status'), 18);
@@ -406,7 +406,7 @@ test('boards switch removes discovery and access, preserves posts through restar
     await mcp.connect(transport);
   };
   try {
-    const cwd = makeRepo(path.join(home, 'repo'));
+    const cwd = makeRepo(path.join(home, 'board-repo'));
     const C = await enrollTicket(H, client, { sid: 'switch-coord', cwd });
     assert.match(C.context, /AgentHub also keeps boards/);
     await checkOperations(true, C.handle);

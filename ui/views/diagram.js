@@ -21,7 +21,13 @@ function visitLimitLabel(flow, step, run) {
     if (m) n = run?.params?.[m[1]] ?? flow?.params?.[m[1]]?.default ?? null;
     else if (/^\d+$/.test(v.trim())) n = Number(v);
   }
-  return n ? `after ${n} visits` : 'visit limit';
+  return n ? `after ${n} ${step.retry ? 'rounds' : 'visits'}` : `${step.retry ? 'round' : 'visit'} limit`;
+}
+
+function stepCounts(run, step) {
+  const visits = Number(run?.visits?.[step.id] || 0);
+  const round = step.retry && visits ? Number(run?.rounds?.[step.id] ?? visits) : null;
+  return { visits, label: round == null ? F.plural(visits, 'visit') : `round ${round} · attempt ${visits}`, badge: round == null ? `×${visits}` : `r${round} · a${visits}` };
 }
 
 /** Steps, deduplicated edges (labels merged), and the routes a run has taken. */
@@ -42,7 +48,9 @@ export function flowEdges(flow, run = null) {
   steps.forEach((s, i) => {
     if (s.gate?.step) add(i, s.gate.step, 'your review (optional)', 'human');
     if (typeof s.next === 'string') add(i, s.next, '', 'next');
-    for (const [k, v] of Object.entries(F.obj(s.route))) {
+    // Human review amends the originating review; its routes have one authority in the flow.
+    const routing = s.human ? steps.find((review) => review.gate?.step === s.id) || s : s;
+    for (const [k, v] of Object.entries(F.obj(routing.route))) {
       if (k === 'default') { if (typeof v === 'string') add(i, v, 'otherwise', 'default'); continue; }
       if (Array.isArray(v)) {
         // [{ pattern, to }] (what the hub sends for verdict routes)
@@ -210,7 +218,7 @@ export function flowDiagram(flow, { run = null, key = 'flow' } = {}) {
   const plates = steps.map((s, i) => {
     const x0 = cx(i) - PW / 2;
     const isCur = !!run && run.step === s.id;
-    const visits = Number(run?.visits?.[s.id] || 0);
+    const { visits, label: countLabel, badge } = stepCounts(run, s);
     const bound = run?.bindings?.[s.role] ? sessionById(run.bindings[s.role]) : null;
     const roleText = s.human ? 'You' : run?.checkActivity?.step === s.id ? 'Hub tests' : bound ? F.sessionTitle(bound) : roleLabel(flow, s.role);
     const checks = F.arr(s.checks);
@@ -218,12 +226,12 @@ export function flowDiagram(flow, { run = null, key = 'flow' } = {}) {
     const foot = run?.checkActivity?.step === s.id ? 'Testing' : s.human ? 'optional review pause' : checks.length ? `checks: ${checks.join(', ')}` : s.terminal ? (failed ? 'end · fails the run' : 'end of the run') : '';
     const live = isCur && run?.status === 'running';
     return html`<g class="${cls('dg-step', isCur && 'is-cur', live && 'is-live', visits > 0 && 'is-visited', s.terminal && 'is-term', failed && 'is-fail', bound && `ag-${F.agentKey(bound.agent)}`)}" transform="${`translate(${x0} ${yTop})`}">
-      <title>${s.label || s.id} (step "${s.id}", role ${roleLabel(flow, s.role)}${bound ? `: ${F.sessionTitle(bound)}` : ''})${s.terminal ? ', ends the run' : ''}${visits ? `, ${F.plural(visits, 'visit')}` : ''}</title>
+      <title>${s.label || s.id} (step "${s.id}", role ${roleLabel(flow, s.role)}${bound ? `: ${F.sessionTitle(bound)}` : ''})${s.terminal ? ', ends the run' : ''}${visits ? `, ${countLabel}` : ''}</title>
       ${live ? raw(`<rect class="dg-ping" x="-4" y="-4" width="${PW + 8}" height="${PH + 8}" rx="13"/>`) : ''}
       <rect class="dg-plate" width="${PW}" height="${PH}" rx="10"/>
       ${s.terminal ? raw(`<rect class="dg-cap" x="${PW - 7}" y="10" width="3" height="${PH - 20}" rx="1.5"/>`) : ''}
-      <text class="dg-label" x="12" y="21">${F.clip(s.label || s.id, Math.floor((PW - (visits ? 40 : 22)) / 7.6))}</text>
-      ${visits ? html`<text class="dg-visits" x="${PW - (s.terminal ? 13 : 10)}" y="21">×${visits}</text>` : ''}
+      <text class="dg-label" x="12" y="21">${F.clip(s.label || s.id, Math.floor((PW - (visits ? s.retry ? 76 : 40 : 22)) / 7.6))}</text>
+      ${visits ? html`<text class="dg-visits" aria-label="${countLabel}" x="${PW - (s.terminal ? 13 : 10)}" y="21">${badge}</text>` : ''}
       ${agentGlyph(bound?.agent, 15.5, 35)}
       <text class="dg-role" x="24" y="38.5">${F.clip(roleText, Math.floor((PW - 30) / 6.4))}</text>
       ${foot ? html`<text class="dg-foot" x="12" y="50">${F.clip(foot, Math.floor((PW - 18) / 5.3))}</text>` : ''}
@@ -256,10 +264,10 @@ export function pipelineStrip(flow, run = null) {
   if (!steps.length) return '';
   const linked = new Set(edges.map((e) => `${Math.min(e.from, e.to)}-${Math.max(e.from, e.to)}`));
   return html`<ol class="strip" aria-label="${`Steps: ${steps.map((s) => s.label || s.id).join(', ')}`}">${steps.map((s, i) => {
-    const visits = Number(run?.visits?.[s.id] || 0);
+    const { visits, label: countLabel, badge } = stepCounts(run, s);
     const cur = !!run && run.step === s.id;
     const bound = run?.bindings?.[s.role] ? sessionById(run.bindings[s.role]) : null;
     const join = i === 0 ? '' : linked.has(`${i - 1}-${i}`) ? 'j-link' : 'j-gap';
-    return html`<li class="${cls('stn', join, cur && 'is-cur', cur && run?.status === 'running' && 'is-live', visits > 0 && 'is-visited', s.terminal && 'is-term', s.terminal && s.outcome === 'failed' && 'is-fail', bound && `ag-${F.agentKey(bound.agent)}`)}" title="${`${s.label || s.id}${bound ? ` · ${F.sessionTitle(bound)}` : ''}${visits ? ` · ${F.plural(visits, 'visit')}` : ''}`}"><span class="stn-dot"></span><span class="stn-label">${s.label || s.id}${visits > 1 ? html`<span class="stn-visits">×${visits}</span>` : ''}</span></li>`;
+    return html`<li class="${cls('stn', join, cur && 'is-cur', cur && run?.status === 'running' && 'is-live', visits > 0 && 'is-visited', s.terminal && 'is-term', s.terminal && s.outcome === 'failed' && 'is-fail', bound && `ag-${F.agentKey(bound.agent)}`)}" title="${`${s.label || s.id}${bound ? ` · ${F.sessionTitle(bound)}` : ''}${visits ? ` · ${countLabel}` : ''}`}"><span class="stn-dot"></span><span class="stn-label">${s.label || s.id}${visits > 1 || (visits && s.retry) ? html`<span class="stn-visits" aria-label="${countLabel}">${badge}</span>` : ''}</span></li>`;
   })}</ol>`;
 }

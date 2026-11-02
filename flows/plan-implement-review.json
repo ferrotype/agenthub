@@ -1,11 +1,11 @@
 {
   "id": "plan-implement-review",
   "name": "Plan → implement → review",
-  "description": "A planner writes a structured plan (plan.v1); the reviewer checks it against the repository and answers in the review schema (review.v1) until it approves; the implementer executes the agreed plan and the reviewer reviews each increment the same way. The hub only validates formats and routes on verdicts; no model judges content. Automated test failures return to the implementer for repair before code review.",
+  "description": "A planner commits a plan document and publishes its matching structured plan (plan.v1); the reviewer checks it against the repository and answers in the review schema (review.v1) until it approves; the implementer executes the agreed plan and the reviewer reviews each increment the same way. The hub only validates formats and routes on verdicts; no model judges content. Automated test failures return to the implementer for repair before code review.",
   "roles": {
     "planner": {
       "label": "Planner",
-      "hint": "writes the plan, touches no files"
+      "hint": "writes and commits the plan on the run branch"
     },
     "implementer": {
       "label": "Implementer"
@@ -23,7 +23,7 @@
     },
     "design": {
       "type": "text",
-      "label": "Design or context to plan from (optional; paste an approved design)",
+      "label": "Additional design context (optional)",
       "default": ""
     },
     "testCommand": {
@@ -77,6 +77,16 @@
       "type": "text",
       "label": "Base branch (auto-detected when empty)",
       "default": ""
+    },
+    "planFile": {
+      "type": "text",
+      "label": "Plan file",
+      "default": "docs/agenthub-plan.md"
+    },
+    "designFile": {
+      "type": "text",
+      "label": "Design file (optional)",
+      "default": ""
     }
   },
   "hold": false,
@@ -106,7 +116,7 @@
       "id": "plan",
       "role": "planner",
       "label": "Plan",
-      "prompt": "[agent-hub] You are the PLANNER in flow run {{run.id}}. Task:\n---\n{{params.task}}\n---\n{{#if params.design}}Design / context to plan from:\n---\n{{params.design}}\n---\n{{/if}}Investigate the repository in {{roles.implementer.cwd}} (read only, change nothing) and write the implementation plan. A {{roles.reviewer.agent}} reviewer will check it against the code before a {{roles.implementer.agent}} implementer executes it, so name real files and real verification commands.\n\n{{blueprint.plan}}",
+      "prompt": "[agent-hub] You are the PLANNER in flow run {{run.id}}. Task:\n---\n{{params.task}}\n---\n{{#if params.design}}Design / context to plan from:\n---\n{{params.design}}\n---\n{{/if}}Investigate the repository and write the complete implementation plan to {{params.planFile}} on the run branch. Change planning documents only; do not implement product code. {{#if params.designFile}}Read the approved design from {{params.designFile}} in this repository; use it as the design source.{{/if}} Keep the committed plan and the structured plan.v1 artifact consistent. Commit the plan before returning, including after every review repair. A {{roles.reviewer.agent}} reviewer will check it against the code before a {{roles.implementer.agent}} implementer executes it, so name real files and real verification commands.\n\n{{blueprint.plan}}",
       "checks": [
         "plan-schema"
       ],
@@ -122,16 +132,21 @@
           "prompt": "[agent-hub] Your plan did not pass the format check:\n{{checks}}\n\nResend the complete plan, fixing exactly these points.\n\n{{blueprint.plan}}"
         },
         "findings": {
-          "prompt": "[agent-hub] The reviewer ({{roles.reviewer.agent}}) requested changes to the plan (round {{run.fromRound}}):\n\n{{artifacts.review}}\n\nYour current plan:\n\n{{artifacts.plan}}\n\nAddress every item (adopt it, or record in assumptions why not) and resend the complete, updated plan.\n\n{{blueprint.plan}}"
+          "prompt": "[agent-hub] The reviewer ({{roles.reviewer.agent}}) requested changes to the plan (round {{run.fromRound}}):\n\n{{artifacts.review}}\n\nYour current plan:\n\n{{artifacts.plan}}\n\nAddress every item (adopt it, or record in assumptions why not) and resend the complete, updated plan.\n\n{{blueprint.plan}}\nUpdate {{params.planFile}}, commit the revised document on the same branch, and return the matching plan.v1 artifact."
+        },
+        "handoff": {
+          "max": 3,
+          "prompt": "[agent-hub] Correct the plan Git handoff, preserving the plan and prior fixes:\n{{checks}}\nEnsure {{params.planFile}} is committed and return its matching plan.v1 artifact.\n{{blueprint.plan}}"
         }
       },
-      "onExhausted": "stuck"
+      "onExhausted": "stuck",
+      "git": "commit"
     },
     {
       "id": "plan-review",
       "role": "reviewer",
       "label": "Review plan",
-      "prompt": "[agent-hub] You are the REVIEWER in flow run {{run.id}} (plan review round {{run.round}} of {{params.planRounds}}). Task:\n---\n{{params.task}}\n---\nThe planner ({{roles.planner.agent}}) proposes:\n\n{{artifacts.plan}}\n\nCheck the plan against the real repository in {{roles.implementer.cwd}} (read only, change nothing): do the named files exist or make sense as new files, are the steps complete, ordered and feasible, is each verification real, what is missing, risky or out of scope. Refer to plan step ids in your items (field \"step\"); set \"subject\" to \"plan\". Approve only a plan the implementer can execute as written.\n\n{{blueprint.review}}",
+      "prompt": "[agent-hub] You are the REVIEWER in flow run {{run.id}} (plan review round {{run.round}} of {{params.planRounds}}). Task:\n---\n{{params.task}}\n---\nThe planner ({{roles.planner.agent}}) proposes:\n\n{{artifacts.plan}}\n\nRead {{params.planFile}} at the handed-over commit. Check the committed plan and matching artifact against the real repository (read only, change nothing): do the named files exist or make sense as new files, are the steps complete, ordered and feasible, is each verification real, what is missing, risky or out of scope. Refer to plan step ids in your items (field \"step\"); set \"subject\" to \"plan\". Approve only a plan the implementer can execute as written.\n\n{{blueprint.review}}",
       "checks": [
         "review-schema"
       ],
@@ -169,32 +184,20 @@
           "max": 3,
           "prompt": "[agent-hub] Your review did not pass the format check:\n{{checks}}\n\nResend the complete review, fixing exactly these points.\n\n{{blueprint.review}}"
         }
-      }
+      },
+      "git": "review",
+      "reviewSubject": "plan"
     },
     {
       "id": "plan-review-human",
       "label": "Your plan review",
-      "human": true,
-      "route": {
-        "field": {
-          "path": "verdict",
-          "map": {
-            "approve": "implement",
-            "changes_requested": "plan",
-            "blocked": "stuck"
-          }
-        },
-        "checks": {
-          "any_fail": "plan-review"
-        },
-        "default": "plan"
-      }
+      "human": true
     },
     {
       "id": "implement",
       "role": "implementer",
       "label": "Implement",
-      "prompt": "[agent-hub] You are the IMPLEMENTER in flow run {{run.id}}. Task:\n---\n{{params.task}}\n---\nAgreed plan (approved by the reviewer):\n\n{{artifacts.plan}}\n\nImplement it in {{roles.implementer.cwd}} step by step, verifying each step as the plan says. When done, end your turn with a summary of what you changed, per plan step, and how you verified it; the reviewer will check the diff.",
+      "prompt": "[agent-hub] You are the IMPLEMENTER in flow run {{run.id}}. Task:\n---\n{{params.task}}\n---\nAgreed plan (approved by the reviewer):\n\n{{artifacts.plan}}\n\nImplement it in {{roles.implementer.cwd}} step by step, verifying each step as the plan says. When done, end your turn with a summary of what you changed, per plan step, and how you verified it; the reviewer will check the diff.\nRead the approved plan from {{params.planFile}} at the handed-over commit and continue implementation on that same branch. Preserve the committed planning documents.",
       "checks": [
         "tests"
       ],
@@ -264,21 +267,7 @@
     {
       "id": "review-human",
       "label": "Your review",
-      "human": true,
-      "route": {
-        "field": {
-          "path": "verdict",
-          "map": {
-            "approve": "finish",
-            "changes_requested": "implement",
-            "blocked": "exhausted"
-          }
-        },
-        "checks": {
-          "any_fail": "review"
-        },
-        "default": "implement"
-      }
+      "human": true
     },
     {
       "id": "finish",
@@ -294,7 +283,7 @@
       "label": "Blocked",
       "terminal": true,
       "outcome": "failed",
-      "prompt": "[agent-hub] The review loop stopped without approval after {{run.fromRound}} rounds. Last review:\n\n{{artifacts.review|message}}\n\nSummarise the open items for a human; change nothing more."
+      "prompt": "[agent-hub] This run stopped because its retry or review limit was reached. Last stage: {{run.fromStep}}.\n\nLatest checks:\n{{checks}}\n\nLatest result:\n{{message}}\n\nSummarize what remains unresolved and the relevant test failures or findings. Do not claim the work was approved."
     },
     {
       "id": "stuck",
@@ -307,6 +296,6 @@
   ],
   "git": {
     "mode": "implementation",
-    "role": "implementer"
+    "role": "planner"
   }
 }

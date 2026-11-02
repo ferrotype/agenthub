@@ -101,7 +101,10 @@ test('workspace at a pause: reviewed revision, rail, filters, split and whitespa
       await page.locator('.rv-filter').fill(''); await page.waitForFunction(() => document.querySelectorAll('.rv-item').length === 8);
       await page.getByRole('button', { name: 'Tree', exact: true }).click();
       await page.waitForFunction(() => document.querySelectorAll('.rv-dir-btn').length === 4);
-      // every kind of change says what it is
+      // every kind of change says what it is; the per-file patches load independently of the rail.
+      await fileSection(page, '.env').getByText('S=1', { exact: true }).waitFor();
+      await fileSection(page, 'gone.txt').locator('.rv-row.rv-del').waitFor();
+      await fileSection(page, 'src/util/helpers.js').locator('.rv-row.rv-add').last().waitFor();
       assert.match(await fileSection(page, '.env').innerText(), /S=1/);
       assert.match(await fileSection(page, 'bin.dat').innerText(), /Binary file/);
       assert.match(await fileSection(page, 'docs/new.md').innerText(), /from\s+docs\/old\.md[\s\S]*Renamed without changes/);
@@ -308,7 +311,7 @@ test('a finished review reopens read-only on its Git commit after later commits 
     const legacyRepo = makeRepo(path.join(H.tmp, 'legacy'));
     await H.hook('claude', 'lg-i', 'SessionStart', { cwd: legacyRepo }); await H.hook('codex', 'lg-r', 'SessionStart');
     const run2 = (await H.api('/api/runs', { flowId: flow.id, bindings: { implementer: 'claude:lg-i', reviewer: 'codex:lg-r' } })).body;
-    await H.hook('claude', 'lg-i', 'UserPromptSubmit', { prompt: 'go', cwd: legacyRepo }); write(legacyRepo, 'x.txt', 'x\n'); await H.hook('claude', 'lg-i', 'Stop', { last_assistant_message: 'done', cwd: legacyRepo });
+    await H.hook('claude', 'lg-i', 'UserPromptSubmit', { prompt: 'go', cwd: legacyRepo }); write(legacyRepo, 'x.txt', 'x\n'); git(legacyRepo, 'add', 'x.txt'); git(legacyRepo, 'commit', '-qm', 'Implement legacy fixture'); await H.hook('claude', 'lg-i', 'Stop', { last_assistant_message: 'done', cwd: legacyRepo });
     await H.until((s) => runOf(s, run2.id)?.step === 'review' && pendingCount(s, 'codex:lg-r') > 0);
     await H.hook('codex', 'lg-r', 'UserPromptSubmit', { prompt: 'r' }); await H.hook('codex', 'lg-r', 'Stop', { last_assistant_message: block(review([item('q1', 'minor', 'x.txt', [1])], { verdict: 'approve' })) });
     await H.until((s) => runOf(s, run2.id)?.status === 'done');
@@ -478,7 +481,7 @@ test('a finished review opened beside a pause never borrows the pause\'s Git com
     const repo = makeRepo(path.join(H.tmp, 'two')); write(repo, 'a.js', 'const a = 1;\nconst b = 2;\n'); git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'base');
     await H.hook('claude', 'tr-i', 'SessionStart', { cwd: repo }); await H.hook('codex', 'tr-r', 'SessionStart');
     const run0 = (await H.api('/api/runs', { flowId: flow.id, bindings: { implementer: 'claude:tr-i', reviewer: 'codex:tr-r' } })).body;
-    await H.hook('claude', 'tr-i', 'UserPromptSubmit', { prompt: 'go', cwd: repo }); write(repo, 'a.js', 'const a = 10;\nconst b = 2;\n'); await H.hook('claude', 'tr-i', 'Stop', { last_assistant_message: 'first', cwd: repo });
+    await H.hook('claude', 'tr-i', 'UserPromptSubmit', { prompt: 'go', cwd: repo }); write(repo, 'a.js', 'const a = 10;\nconst b = 2;\n'); git(repo, 'add', 'a.js'); git(repo, 'commit', '-qm', 'Implement first change'); await H.hook('claude', 'tr-i', 'Stop', { last_assistant_message: 'first', cwd: repo });
     await H.until((s) => runOf(s, run0.id)?.step === 'review1' && pendingCount(s, 'codex:tr-r') > 0, 20000);
     await H.hook('codex', 'tr-r', 'UserPromptSubmit', { prompt: 'r' }); await H.hook('codex', 'tr-r', 'Stop', { last_assistant_message: block(review([item('f1', 'major', 'a.js', [1])])) });
     await H.until((s) => runOf(s, run0.id)?.status === 'paused', 20000);
@@ -491,7 +494,9 @@ test('a finished review opened beside a pause never borrows the pause\'s Git com
     await H.hook('codex', 'tr-r', 'UserPromptSubmit', { prompt: 'r' }); await H.hook('codex', 'tr-r', 'Stop', { last_assistant_message: block(review([item('g1', 'minor', 'a.js', [2])])) });
     await H.until((s) => runOf(s, run0.id)?.status === 'paused' && runOf(s, run0.id)?.step === 'review2', 20000);
     run = (await H.api(`/api/runs/${run0.id}`)).body;
-    const sid = `${run.id}/${run.gate.executionId}`; assert.ok(sid, 'the second review step has a Git commit');
+    assert.match(run.gate?.git?.commit || '', /^[0-9a-f]{40}$/, 'the second review step has a Git commit');
+    assert.ok(run.gate.executionId, 'the handoff belongs to an execution');
+    const sid = `${run.id}/${run.gate.executionId}`;
     await withPage(H.base, `#/runs/${run.id}`, async (page) => {
       const gate = page.locator('.rv[data-ws="gate"]'); await gate.waitFor();
       assert.equal(await gate.getByRole('button', { name: 'Reviewed revision' }).getAttribute('aria-pressed'), 'true');

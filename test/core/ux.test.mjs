@@ -242,7 +242,7 @@ test('launch models: local choices with their sources, requested vs observed mod
     assert.deepEqual(cat.claude.configured, { model: 'opus', source: '~/.claude/settings.json' });
     assert.match(cat.desktop, /in the app/);
 
-    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-role-')));
+    const dir = makeRepo(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-role-'))));
     const run = (await H.api('/api/runs', { flowId: 'implement-review', params: { task: 'T', maxRounds: 1 }, launch: { implementer: { provider: 'claude-cli', cwd: dir, model: 'sonnet' }, reviewer: { provider: 'codex-cli', cwd: dir, model: 'gpt-a' } } })).body;
     assert.ok(run.id, JSON.stringify(run));
     const args = (agent) => { try { return JSON.parse(fs.readFileSync(path.join(dir, `fake-${agent}-args.json`), 'utf8')).argv; } catch { return null; } };
@@ -257,7 +257,7 @@ test('launch models: local choices with their sources, requested vs observed mod
     assert.deepEqual([rev.requestedModel, rev.model], ['gpt-a', 'gpt-a']);
     await H.api(`/api/runs/${run.id}/stop`, {});
     // Without a model choice nothing is passed: the CLI's own default runs (and is observed).
-    const dir2 = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-role-')));
+    const dir2 = makeRepo(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-role-'))));
     const run2 = (await H.api('/api/runs', { flowId: 'review-only', launch: { reviewer: { provider: 'claude-cli', cwd: dir2 } } })).body;
     assert.ok(await waitFor(() => fs.existsSync(path.join(dir2, 'fake-claude-args.json'))));
     assert.ok(!JSON.parse(fs.readFileSync(path.join(dir2, 'fake-claude-args.json'), 'utf8')).argv.includes('--model'));
@@ -529,7 +529,7 @@ test('topics: a fresh flow role (driven by hub instructions, not typed prompts) 
   const llm = fakeLlm(dir);
   const H = await startHub({ env: { ...PATH_ENV, AGENTHUB_TEST_LLM: llm.file } });
   try {
-    const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-role-')));
+    const work = makeRepo(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-role-'))));
     fs.writeFileSync(path.join(work, 'fake-agent.json'), JSON.stringify({ claude: { reply: 'implemented the limiter' } }));
     const run = (await H.api('/api/runs', { flowId: 'review-only', launch: { reviewer: { provider: 'claude-cli', cwd: work } } })).body;
     assert.ok(run.id, JSON.stringify(run));

@@ -721,7 +721,7 @@ test('real hub: tool calls keep whose they are, pair by call id (parallel calls)
 test('real hub: a registered desktop role shows the model its session reports, and that the app chose it', { skip: skipNote }, async () => {
   const H = await startHub();
   try {
-    const run = (await H.api('/api/runs', { flowId: 'review-only', launch: { reviewer: { provider: 'codex-app', cwd: H.tmp } } })).body;
+    const run = (await H.api('/api/runs', { flowId: 'review-only', launch: { reviewer: { provider: 'codex-app', cwd: H.repo } } })).body;
     const prompt = decodeURIComponent(run.launch.reviewer.url.split('&prompt=')[1]);
     await H.hook('codex', 'desk', 'SessionStart', { source: 'startup', model: 'gpt-desk-model' });
     await H.hook('codex', 'desk', 'UserPromptSubmit', { prompt, model: 'gpt-desk-model' });
@@ -736,7 +736,7 @@ test('real hub: a registered desktop role shows the model its session reports, a
       await row.locator('.model', { hasText: 'gpt-desk-model' }).waitFor();
       assert.match(await row.innerText(), /chosen in the app/);
       // An app can ignore the requested workspace: keep both paths and surface the mismatch.
-      const actual = `${H.tmp}-another-project`;
+      const actual = `${H.repo}-another-project`;
       await H.hook('codex', 'desk', 'UserPromptSubmit', { prompt: 'waiting', cwd: actual, model: 'gpt-desk-model' });
       await strip.getByText('Folder differs', { exact: true }).waitFor();
       await row.getByText('Folder differs', { exact: true }).waitFor();
@@ -744,13 +744,13 @@ test('real hub: a registered desktop role shows the model its session reports, a
       const details = row.locator('.launch-kv');
       assert.match(await details.innerText(), /Requested folder/);
       assert.ok((await details.innerText()).includes(actual));
-      assert.ok((await details.innerText()).includes(H.tmp));
+      assert.ok((await details.innerText()).includes(H.repo));
       // A real subfolder of the requested one (hooks report the shell's actual directory).
-      const sub = path.join(H.tmp, 'wp-site', 'src'); fs.mkdirSync(sub, { recursive: true });
+      const sub = path.join(H.repo, 'wp-site', 'src'); fs.mkdirSync(sub, { recursive: true });
       await H.hook('codex', 'desk', 'UserPromptSubmit', { prompt: 'working in subfolder', cwd: sub, model: 'gpt-desk-model' });
       await row.getByText('Folder differs', { exact: true }).waitFor({ state: 'hidden' });
       assert.equal(await strip.getByText('Folder differs', { exact: true }).count(), 0);
-      await H.hook('codex', 'desk', 'UserPromptSubmit', { prompt: 'folder confirmed', cwd: `${H.tmp}/`, model: 'gpt-desk-model' });
+      await H.hook('codex', 'desk', 'UserPromptSubmit', { prompt: 'folder confirmed', cwd: `${H.repo}/`, model: 'gpt-desk-model' });
       assert.equal(await strip.getByText('Folder differs', { exact: true }).count(), 0);
     });
     await H.api(`/api/runs/${run.id}/stop`, {});

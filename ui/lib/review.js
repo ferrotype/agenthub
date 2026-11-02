@@ -10,7 +10,6 @@ import { st, invalidate, loadPref, savePref } from './store.js';
 import { api, enc } from './api.js';
 
 export const PATCH_PAGE = 800; // patch lines per request (the hub allows up to 2000)
-export const SNAPSHOT_PAGE = 2000; // files per manifest page
 export const CONTEXT_STEP = 20; // lines one "expand" reveals
 export const CONTEXT_MAX = 240; // the hub's bound per source request
 const SAVE_DELAY_MS = 700;
@@ -76,6 +75,7 @@ export function setPref(k, v) {
 }
 
 // ------------------------------------------------------------------ committed Git reviews
+export { reviewTarget } from './review-target.js';
 const reviewUrl = (target, part) => { const [run, execution] = target.split('/'); return `/api/runs/${enc(run)}/review-${part}?execution=${enc(execution)}`; };
 export function gitReviewFor(id) {
   if (!id) return null;
@@ -110,7 +110,7 @@ export function sourceFor(targetId, path, { side = 'after', from, to }) {
   const k = `${targetId}\u0000${path}\u0000${side}\u0000${from}-${to}`;
   const S = R().sources;
   return S[k] || entry(S, 'source', k, { lines: null, total: null }, async (e) => {
-    const r = await api(`${reviewUrl(targetId, 'source')}&path=${enc(path)}&side=${side}&from=${from}&to=${to}`);
+    const r = await api(`${reviewUrl(targetId, 'source')}&path=${enc(path)}&side=${side}&from=${from}&to=${to}&context=0`);
     e.lines = r.lines || []; e.total = r.total ?? null;
   });
 }

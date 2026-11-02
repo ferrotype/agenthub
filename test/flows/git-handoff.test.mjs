@@ -6,9 +6,8 @@ import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { startHub, makeRepo, sleep } from '../helpers.mjs';
-import { planGitHandoff, validateGitHandoff, parseGitHandoff } from '../../server/flows/git-handoff.mjs';
+import { planGitHandoff, validateGitHandoff, parseGitHandoff, existingGitHandoff, gitInstructions } from '../../server/flows/git-handoff.mjs';
 import { cleanupSourceSnapshots } from '../../cli/cleanup-source-snapshots.mjs';
-import { previewGitFlowUpgrade } from '../../cli/preview-git-flow-upgrade.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] }).trim();
 const commit = (cwd, message) => { git(cwd, 'add', 'README.md'); git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', message); return git(cwd, 'rev-parse', 'HEAD'); };
@@ -135,18 +134,6 @@ test('source cleanup previews then purges only source rows and the dedicated blo
   verify.close();
 });
 
-test('saved-flow upgrades are previews and retain custom defaults without rewriting the source', () => {
-  const old = { id: 'my-review', name: 'My review', description: 'Customized', hold: true, roles: { implementer: { label: 'Builder' }, reviewer: { label: 'Reader' } }, params: { testCommand: { type: 'text', default: 'make check' } }, steps: [{ id: 'review', evidence: { role: 'implementer' } }] };
-  const original = structuredClone(old);
-  const audit = previewGitFlowUpgrade(old);
-  assert.equal(audit.needsUpgrade, true); assert.deepEqual(old, original);
-  assert.equal(audit.proposal.git.role, 'implementer'); assert.equal(audit.proposal.params.testCommand.default, 'make check');
-  assert.deepEqual(audit.proposal.roles, old.roles); assert.equal(audit.proposal.hold, true);
-  assert.ok(!audit.proposal.steps.some(s => s.evidence || s.id === 'fix-tests'));
-  assert.equal(previewGitFlowUpgrade(audit.proposal).needsUpgrade, false);
-  assert.equal(previewGitFlowUpgrade({ ...old, steps: [{ id: 'review', evidence: { role: 'custom' } }] }).proposal, null);
-});
-
 test('automatic test discovery never borrows the reviewer checkout command for a Git handoff', async t => {
   const f = await fixture(t, { command: '' });
   fs.writeFileSync(path.join(f.a, 'package.json'), JSON.stringify({ scripts: { test: 'exit 1' } }));
@@ -155,6 +142,22 @@ test('automatic test discovery never borrows the reviewer checkout command for a
   const c = r.lastChecks.find(c => c.id === 'tests');
   assert.equal(c.skipped, true); assert.equal(c.detail, 'No tests configured');
   assert.equal(c.context.cwd, fs.realpathSync(f.b)); assert.equal(c.context.command, '');
+});
+
+test('a reported subdirectory cannot skip root test discovery or narrow the branch review', async t => {
+  const f = await fixture(t, { command: '' });
+  fs.mkdirSync(path.join(f.b, 'packages', 'app'), { recursive: true });
+  fs.writeFileSync(path.join(f.b, 'package.json'), JSON.stringify({ scripts: { test: 'test -f root-passed' } }));
+  const handoff = { ...f.handoff, cwd: path.join(f.b, 'packages', 'app') };
+  await f.complete('implementer', 'Reported a project subdirectory', { git: handoff });
+  let r = await f.settled(r => r.step === 'implement' && r.execution?.retryReason === 'tests');
+  let check = r.lastChecks.find(c => c.id === 'tests');
+  assert.equal(check.context.cwd, fs.realpathSync(f.b)); assert.equal(check.context.command, 'npm test'); assert.equal(check.pass, false);
+  fs.writeFileSync(path.join(f.b, 'root-passed'), 'root tests now pass');
+  await f.complete('implementer', 'Root tests repaired', { git: handoff });
+  r = await f.settled(r => r.step === 'review');
+  const files = await f.h.api(`/api/runs/${f.id}/review-files?execution=${r.execution.id}`);
+  assert.deepEqual(files.body.files.map(f => f.path), ['README.md']);
 });
 
 test('a retired source-change gate keeps the submitted review, bindings and configured human decision', async t => {
@@ -211,4 +214,181 @@ test('Git source readers follow rename sides and never follow a replaced source-
   fs.symlinkSync(other, path.join(home, 'artifacts'), 'dir');
   assert.throws(() => cleanupSourceSnapshots(home, { apply: true }), /symlink/);
   assert.equal(fs.readFileSync(path.join(other, 'blobs', 'keep'), 'utf8'), 'unrelated');
+});
+
+test('subdirectory handoffs review the checkout root and retain explicit project test intent across worktrees', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'git-project-handoff-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const a = makeRepo(path.join(root, 'a')), b = path.join(root, 'b');
+  fs.mkdirSync(path.join(a, 'packages', 'app'), { recursive: true });
+  fs.writeFileSync(path.join(a, 'packages', 'app', 'package.json'), JSON.stringify({ scripts: { test: 'true' } }));
+  git(a, 'add', '.'); git(a, '-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-qm', 'Add project');
+  git(a, 'worktree', 'add', '-b', 'feature/task', b, 'main');
+  const plan = await planGitHandoff({ cwd: path.join(a, 'packages', 'app'), branch: 'feature/task', base: 'main', id: 'r1', flowId: 'f' });
+  assert.equal(plan.cwd, fs.realpathSync(a)); assert.equal(plan.projectCwd, fs.realpathSync(path.join(a, 'packages', 'app')));
+  const handoff = await validateGitHandoff({ cwd: path.join(b, 'packages', 'app'), branch: plan.branch, base: plan.base, commit: git(b, 'rev-parse', 'HEAD') }, plan);
+  assert.equal(handoff.cwd, fs.realpathSync(b)); assert.equal(handoff.projectCwd, fs.realpathSync(path.join(b, 'packages', 'app')));
+  const rootPlan = await planGitHandoff({ cwd: a, branch: 'feature/task', base: 'main', id: 'r1', flowId: 'f' });
+  const normalized = await validateGitHandoff({ ...handoff, cwd: path.join(b, 'packages', 'app') }, rootPlan);
+  assert.equal(normalized.cwd, fs.realpathSync(b)); assert.equal(normalized.projectCwd, undefined);
+});
+
+test('review plans resolve existing remote-only branches and bases without fetching or changing HEAD', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'git-remote-handoff-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = makeRepo(path.join(root, 'repo'));
+  const base = git(repo, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(repo, 'README.md'), 'Remote feature\n'); const feature = commit(repo, 'Feature');
+  git(repo, 'update-ref', 'refs/remotes/origin/feature/task', feature);
+  git(repo, 'update-ref', 'refs/remotes/origin/main', base);
+  git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+  git(repo, 'switch', '--detach', base); git(repo, 'branch', '-D', 'main');
+  const plan = await planGitHandoff({ cwd: repo, branch: 'feature/task', mode: 'review', id: 'r1', flowId: 'review' });
+  assert.equal(plan.branchRef, 'refs/remotes/origin/feature/task'); assert.equal(plan.baseRef, 'refs/remotes/origin/main');
+  const handoff = await existingGitHandoff(plan);
+  assert.equal(handoff.commit, feature); assert.equal(handoff.baseCommit, base); assert.equal(git(repo, 'rev-parse', 'HEAD'), base);
+  const explicit = await planGitHandoff({ cwd: repo, branch: 'origin/feature/task', mode: 'review', id: 'r2', flowId: 'review' });
+  assert.equal(explicit.branch, 'feature/task');
+  assert.equal((await existingGitHandoff(explicit)).commit, feature);
+  await assert.rejects(planGitHandoff({ cwd: repo, branch: 'task', mode: 'review', id: 'r2', flowId: 'review' }), /not available locally/);
+  git(repo, 'update-ref', 'refs/remotes/other/feature/task', feature);
+  await assert.rejects(planGitHandoff({ cwd: repo, branch: 'feature/task', mode: 'review', id: 'r3', flowId: 'review' }), /multiple remotes/);
+});
+
+test('document review instructions assess committed plan and design content against existing code', () => {
+  const run = { gitPlan: { cwd: '/repo', branch: 'feature/docs', base: 'main', existing: true }, transport: 'mcp' };
+  for (const subject of ['plan', 'design']) {
+    const prompt = gitInstructions(run, { git: 'review', reviewSubject: subject });
+    assert.match(prompt, new RegExp(`Review the committed ${subject} against the repository`));
+    assert.match(prompt, /even when no implementation code changed/); assert.match(prompt, /reviewedCommit/);
+  }
+  assert.match(gitInstructions(run, { git: 'commit' }), /Git work handoff/);
+});
+
+test('source cleanup refuses to create a database and preserves legacy Git refs without certifying copied source', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'git-legacy-cleanup-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  assert.throws(() => cleanupSourceSnapshots(root, { apply: true }), /existing state.db/);
+  assert.equal(fs.existsSync(path.join(root, 'state.db')), false);
+  const db = new DatabaseSync(path.join(root, 'state.db'));
+  db.exec('CREATE TABLE workspace_snapshots (id TEXT, run_id TEXT, execution_id TEXT, path TEXT, manifest TEXT); CREATE TABLE step_executions (id TEXT, run_id TEXT, effects TEXT, evidence TEXT); CREATE TABLE runs (id TEXT, data TEXT); CREATE TABLE blob_refs (ref TEXT);');
+  const captured = { workspace: { repo: { root: '/repo', main: '/repo' } }, scope: { ref: 'a'.repeat(40) }, base: { commit: 'a'.repeat(40), ref: 'main' }, head: { commit: 'b'.repeat(40), branch: 'feature/task' }, files: [{ path: 'README.md', after: { hash: 'different-uncommitted-source' } }] };
+  db.prepare('INSERT INTO workspace_snapshots VALUES (?,?,?,?,?)').run('old-copy', 'run', 'review', '/repo/pkg', JSON.stringify(captured));
+  db.prepare('INSERT INTO step_executions VALUES (?,?,?,?)').run('review', 'run', '{"state":"checked"}', '{"snapshotId":"old-copy"}');
+  db.prepare('INSERT INTO step_executions VALUES (?,?,?,?)').run('repair', 'run', '{}', '{"snapshotId":"old-copy"}');
+  db.prepare('INSERT INTO runs VALUES (?,?)').run('run', JSON.stringify({ history: [{ event: 'snapshot', snapshot: 'old-copy', execution: 'review' }] })); db.close();
+  const report = cleanupSourceSnapshots(root, { apply: true });
+  assert.equal(report.preserved.snapshotsWithGit, 1); assert.equal(report.preserved.executionsUpdated, 2);
+  const check = new DatabaseSync(path.join(root, 'state.db'), { readOnly: true });
+  for (const row of check.prepare('SELECT effects FROM step_executions').all()) {
+    const effects = JSON.parse(row.effects); assert.equal(effects.git, undefined);
+    assert.equal(effects.legacyGit.commit, captured.head.commit); assert.equal(effects.legacyGit.baseCommit, captured.scope.ref);
+    assert.equal(effects.legacyGit.exactReviewedSource, false); assert.match(effects.legacyGit.sourceNote, /uncommitted/);
+  }
+  const run = JSON.parse(check.prepare('SELECT data FROM runs').get().data);
+  assert.equal(run.git, undefined); assert.equal(run.history[0].legacyGit.commit, captured.head.commit);
+  assert.equal(check.prepare('SELECT count(*) n FROM workspace_snapshots').get().n, 0); check.close();
+});
+
+test('design and plan documents are committed, reviewed, revised, and continued on the same branch', async t => {
+  const h = await startHub(); t.after(async () => { await h.stop(); fs.rmSync(h.tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
+  const writer = makeRepo(path.join(h.tmp, 'writer')), other = makeRepo(path.join(h.tmp, 'other'));
+  await h.hook('claude', 'author', 'SessionStart', { cwd: writer });
+  await h.hook('claude', 'implementer', 'SessionStart', { cwd: other });
+  await h.hook('codex', 'reviewer', 'SessionStart', { cwd: other });
+  const designFile = 'docs/proposals/custom-design.md', planFile = 'docs/proposals/custom-plan.md';
+  const designs = title => ({ schema: 'design.v1', title, problem: 'Review the repository before implementation.', context: 'Current source is a README.', constraints: ['No product code yet'], options: [{ name: 'document', summary: 'Commit the decision', pros: ['Reviewable'], cons: [] }], decision: { option: 'document', rationale: 'Keep the design in Git' }, components: [{ name: 'README', responsibility: 'Explain behavior', interfaces: [], files: ['README.md'] }], dataFlow: ['Design then plan then implement'], risks: [], openQuestions: [], acceptance: ['Design is committed'] });
+  const plans = title => ({ schema: 'plan.v1', title, goal: 'Implement the approved design.', assumptions: ['Design is approved'], steps: [{ id: 's1', title: 'Update README', files: [{ path: 'README.md', change: 'Update explanation' }], details: 'Follow the committed design.', verify: 'true', dependsOn: [] }], verification: ['true'], risks: [], openQuestions: [] });
+  const state = async id => (await h.api(`/api/runs/${id}`)).body;
+  const reach = async (id, predicate) => { const s = await h.until(s => predicate(s.runs.find(r => r.id === id)), 10_000); const r = s.runs.find(r => r.id === id); assert.ok(predicate(r), JSON.stringify(r)); return r; };
+  const complete = async (id, role, artifact, handoff) => {
+    const r = await state(id); let result;
+    for (let n = 0; n < 20; n++) {
+      result = await h.api(`/api/runs/${id}/executions/${r.execution.id}/complete`, { requestId: `${r.execution.id}-complete`, role, summary: JSON.stringify(artifact), ...(handoff ? { git: handoff } : {}) });
+      if (result.status !== 409 || result.body.code !== 'busy') break; await sleep(50);
+    }
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+  };
+  const writeDocument = (file, title, branch) => {
+    fs.mkdirSync(path.dirname(path.join(writer, file)), { recursive: true }); fs.writeFileSync(path.join(writer, file), `# ${title}\n\nRepository: README.md\n`);
+    git(writer, 'add', file); git(writer, '-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-qm', title);
+    return { cwd: writer, branch, base: 'main', commit: git(writer, 'rev-parse', 'HEAD') };
+  };
+  const proposed = await h.api('/api/runs', { flowId: 'design-review', bindings: { architect: 'claude:author', reviewer: 'codex:reviewer' }, params: { task: 'Design README behavior', designFile, base: 'main', humanReview: 'off' } });
+  assert.equal(proposed.status, 200, JSON.stringify(proposed.body)); const designId = proposed.body.id;
+  const designRun = await state(designId), branch = designRun.gitPlan.branch;
+  assert.equal(designRun.gitPlan.cwd, fs.realpathSync(writer)); git(writer, 'switch', '-c', branch, 'main');
+  let handoff = writeDocument(designFile, 'Initial design', branch);
+  await complete(designId, 'architect', designs('Initial design'), handoff);
+  let r = await reach(designId, r => r.step === 'design-review' && r.execution?.git);
+  assert.equal(r.execution.git.commit, handoff.commit); assert.equal(r.execution.git.cwd, fs.realpathSync(writer));
+  let source = await h.api(`/api/runs/${designId}/review-source?execution=${r.execution.id}&path=${designFile}`);
+  assert.equal(source.status, 200); assert.equal(source.body.lines[0].text, '# Initial design');
+  await complete(designId, 'reviewer', { ...JSON.parse(review('changes_requested', [{ ...finding, file: designFile }])), subject: 'design', reviewedCommit: handoff.commit });
+  await reach(designId, r => r.step === 'design' && r.execution?.retryReason === 'findings');
+  handoff = writeDocument(designFile, 'Revised design', branch); await complete(designId, 'architect', designs('Revised design'), handoff);
+  r = await reach(designId, r => r.step === 'design-review' && r.execution?.git?.commit === handoff.commit);
+  await complete(designId, 'reviewer', { ...JSON.parse(review()), subject: 'design', reviewedCommit: handoff.commit });
+  r = await reach(designId, r => r.status === 'done'); assert.equal(r.outcome, 'approved'); assert.equal(r.artifacts.design.value.title, 'Revised design');
+  const designCommit = handoff.commit;
+  const planned = await h.api('/api/runs', { flowId: 'plan-implement-review', bindings: { planner: 'claude:author', implementer: 'claude:implementer', reviewer: 'codex:reviewer' }, params: { task: 'Implement approved README design', branch, base: 'main', designFile, planFile, testCommand: 'true', humanReview: 'off' } });
+  assert.equal(planned.status, 200, JSON.stringify(planned.body)); const planId = planned.body.id;
+  assert.equal((await state(planId)).gitPlan.cwd, fs.realpathSync(writer), 'planner owns the document checkout even when implementer chat has another folder');
+  handoff = writeDocument(planFile, 'Initial plan', branch); await complete(planId, 'planner', plans('Initial plan'), handoff);
+  r = await reach(planId, r => r.step === 'plan-review' && r.execution?.git?.commit === handoff.commit);
+  source = await h.api(`/api/runs/${planId}/review-source?execution=${r.execution.id}&path=${designFile}`);
+  assert.equal(source.body.lines[0].text, '# Revised design');
+  await complete(planId, 'reviewer', { ...JSON.parse(review('changes_requested', [{ ...finding, file: planFile, step: 's1' }])), subject: 'plan', reviewedCommit: handoff.commit });
+  await reach(planId, r => r.step === 'plan' && r.execution?.retryReason === 'findings');
+  handoff = writeDocument(planFile, 'Revised plan', branch); await complete(planId, 'planner', plans('Revised plan'), handoff);
+  r = await reach(planId, r => r.step === 'plan-review' && r.execution?.git?.commit === handoff.commit);
+  await complete(planId, 'reviewer', { ...JSON.parse(review()), subject: 'plan', reviewedCommit: handoff.commit });
+  await reach(planId, r => r.step === 'implement');
+  fs.writeFileSync(path.join(writer, 'README.md'), 'Implemented approved design and plan\n'); handoff = { ...handoff, commit: commit(writer, 'Implement approved documents') };
+  await complete(planId, 'implementer', { result: 'Implemented the plan' }, handoff);
+  r = await reach(planId, r => r.step === 'review' && r.execution?.git?.commit === handoff.commit);
+  const files = await h.api(`/api/runs/${planId}/review-files?execution=${r.execution.id}`);
+  assert.deepEqual(files.body.files.map(f => f.path), ['README.md', designFile, planFile]);
+  await complete(planId, 'reviewer', { ...JSON.parse(review()), reviewedCommit: handoff.commit });
+  r = await reach(planId, r => r.status === 'done'); assert.equal(r.outcome, 'approved');
+  assert.equal(r.artifacts.plan.value.title, 'Revised plan'); assert.equal(git(writer, 'branch', '--show-current'), branch);
+  assert.equal(git(writer, 'merge-base', '--is-ancestor', designCommit, 'HEAD'), '');
+  assert.match(git(writer, 'show', `HEAD:${planFile}`), /Revised plan/);
+});
+
+test('a migrated paused review retains labeled Git context on execution, gate and history after source cleanup', async t => {
+  const f = await fixture(t, { command: 'true', humanReview: 'all' });
+  await f.complete('implementer', 'Implemented', { git: f.handoff });
+  const active = await f.settled(r => r.step === 'review' && r.execution?.git);
+  const xid = active.execution.id;
+  await f.complete('reviewer', review('changes_requested', [finding]));
+  await f.settled(r => r.status === 'paused'); await f.h.stop();
+  const home = path.join(f.h.tmp, 'hub'), database = path.join(home, 'state.db'), db = new DatabaseSync(database);
+  const saved = JSON.parse(db.prepare('SELECT data FROM runs WHERE id = ?').get(f.id).data);
+  delete saved.git; delete saved.execution.git; delete saved.gate.git;
+  for (const entry of saved.artifacts.reviews) { delete entry.git; delete entry.reviewedCommit; entry.snapshotId = 'legacy-review-copy'; }
+  saved.gate.snapshotId = 'legacy-review-copy'; saved.history.push({ event: 'snapshot', execution: xid, snapshot: 'legacy-review-copy' });
+  const effects = JSON.parse(db.prepare('SELECT effects FROM step_executions WHERE id = ?').get(xid).effects); delete effects.git;
+  db.prepare('UPDATE step_executions SET effects = ?, evidence = ? WHERE id = ?').run(JSON.stringify(effects), JSON.stringify({ snapshotId: 'legacy-review-copy' }), xid);
+  db.prepare('UPDATE runs SET data = ? WHERE id = ?').run(JSON.stringify(saved), f.id);
+  const manifest = { workspace: { repo: { root: fs.realpathSync(f.b), main: fs.realpathSync(f.a) } }, head: { commit: f.sha, branch: f.handoff.branch }, scope: { ref: git(f.b, 'rev-parse', 'main') }, base: { ref: 'main' }, files: [{ path: 'README.md', after: { hash: 'copied-dirty-content' } }] };
+  db.prepare('INSERT INTO workspace_snapshots (id,run_id,execution_id,path,kind,state,files,bytes,manifest,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run('legacy-review-copy', f.id, xid, f.b, 'git', 'complete', 1, 3, JSON.stringify(manifest), Date.now());
+  db.exec('PRAGMA user_version = 12'); db.close();
+  const restarted = await startHub({ home: f.h.tmp });
+  try {
+    let state = await restarted.api(`/api/runs/${f.id}`); assert.equal(state.status, 200);
+    const r = state.body; assert.equal(r.status, 'paused'); assert.equal(r.gate.kind, undefined, 'ordinary human review remains paused');
+    for (const entry of [r.execution, r.gate, r.artifacts.reviews.at(-1)]) {
+      assert.equal(entry.git, undefined); assert.equal(entry.legacyGit.commit, f.sha); assert.equal(entry.legacyGit.exactReviewedSource, false);
+    }
+    assert.equal(r.artifacts.reviews.at(-1).reviewedCommit, undefined);
+    let source = await restarted.api(`/api/runs/${f.id}/review-source?execution=${xid}&path=README.md`);
+    assert.equal(source.status, 200); assert.equal(source.body.sourceKind, 'legacy-commit-context'); assert.equal(source.body.lines[0].text, 'Feature committed before the run');
+    await restarted.stop(); cleanupSourceSnapshots(home, { apply: true });
+    const verify = new DatabaseSync(database, { readOnly: true });
+    assert.equal(verify.prepare('SELECT count(*) n FROM workspace_snapshots').get().n, 0); verify.close();
+    // Reader references are durable execution metadata and remain after all old source copies are removed.
+    const clean = await startHub({ home: f.h.tmp });
+    try {
+      source = await clean.api(`/api/runs/${f.id}/review-source?execution=${xid}&path=README.md`);
+      assert.equal(source.status, 200); assert.equal(source.body.exactReviewedSource, false); assert.match(source.body.sourceNote, /do not reconstruct/);
+    } finally { await clean.stop(); }
+  } finally { await restarted.stop(); }
 });

@@ -238,7 +238,7 @@ test('a launch label gives way to a Codex title recorded after the launch, never
   const title = (name, at) => fs.appendFileSync(indexFile, JSON.stringify({ id: LAUNCHED, thread_name: name, updated_at: new Date(at).toISOString() }) + '\n');
   try {
     title('Title from before the launch', Date.now() - 3_600_000);
-    const run = (await H.api('/api/runs', { flowId: 'review-only', launch: { reviewer: { provider: 'codex-app', cwd: H.tmp } } })).body;
+    const run = (await H.api('/api/runs', { flowId: 'review-only', launch: { reviewer: { provider: 'codex-app', cwd: H.repo } } })).body;
     const prompt = new URL(run.launch.reviewer.url).searchParams.get('prompt');
     await H.hook('codex', LAUNCHED, 'UserPromptSubmit', { prompt });
     await H.until((s) => s.runs.find((r) => r.id === run.id)?.status === 'running');

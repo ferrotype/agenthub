@@ -6,7 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { startHub } from './helpers.mjs';
+import { startHub, makeRepo } from './helpers.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] }).trim();
@@ -14,6 +14,10 @@ let sequence = 0;
 
 export async function startCodeHub(options) {
   const h = await startHub(options), api = h.api, hook = h.hook;
+  // The fixture's checkout is deliberately separate from hub data, HOME and test binaries.
+  // Run requests never turn a caller-provided non-repository folder into a Git repository.
+  h.repo = path.join(h.tmp, 'repo');
+  if (!fs.existsSync(path.join(h.repo, '.git'))) makeRepo(h.repo);
   const sessions = new Map(), flows = new Map();
   const definition = id => {
     if (flows.has(id)) return flows.get(id);
@@ -34,16 +38,12 @@ export async function startCodeHub(options) {
     if (url === '/api/runs' && method === 'POST' && body) {
       const f = definition(body.flowId), role = f?.git?.role;
       if (role) {
-        const cwd = body.params?.cwd || body.workspace?.root || body.launch?.[role]?.cwd || sessions.get(body.bindings?.[role]) || h.tmp;
+        const cwd = body.params?.cwd || body.workspace?.root || body.launch?.[role]?.cwd || sessions.get(body.bindings?.[role]) || h.repo;
         if (fs.existsSync(cwd) && (fs.realpathSync(cwd) === fs.realpathSync(os.tmpdir()) || fs.realpathSync(cwd).startsWith(fs.realpathSync(os.tmpdir()) + path.sep))) {
           let branch;
           try { branch = git(cwd, 'symbolic-ref', '--short', 'HEAD'); }
-          catch {
-            git(cwd, 'init', '-q', '-b', 'main');
-            git(cwd, '-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '--allow-empty', '-qm', 'Fixture base');
-            branch = 'main';
-          }
-          if (!body.workspace || body.workspace.mode === 'folder') {
+          catch { /* A non-repository or detached checkout stays as supplied to the hub. */ }
+          if (branch && (!body.workspace || body.workspace.mode === 'folder')) {
             const base = body.params?.base || body.workspace?.base || 'main';
             const selected = body.params?.branch || (branch !== 'main' && branch !== base ? branch : `fixture/run-${++sequence}`);
             if (!body.params?.branch && selected !== branch) git(cwd, 'switch', '-c', selected);
@@ -62,7 +62,8 @@ export async function startCodeHub(options) {
   };
   h.hook = async (agent, sid, event, extra = {}) => {
     const id = `${agent}:${sid}`;
-    if (event.toLowerCase() === 'sessionstart') sessions.set(id, extra.cwd || h.tmp);
+    extra = { cwd: sessions.get(id) || h.repo, ...extra };
+    if (event.toLowerCase() === 'sessionstart') sessions.set(id, extra.cwd);
     if (event.toLowerCase() === 'stop' && extra.last_assistant_message && !/^READY\s*$/i.test(extra.last_assistant_message) && !extra.last_assistant_message.includes('```git-handoff')) {
       const value = await handoff(id);
       if (value) extra = { ...extra, last_assistant_message: `${extra.last_assistant_message}\n\`\`\`git-handoff\n${JSON.stringify(value)}\n\`\`\`` };

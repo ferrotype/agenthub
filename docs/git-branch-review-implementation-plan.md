@@ -1,8 +1,8 @@
 # Implementation plan: Git branch reviews and simpler flow steps
 
-Status: implemented on `codex/git-branch-review-plan` in PR #34. Automated
-validation and the real-session dogfood are complete. The live hub has not been
-deployed.
+Status: implemented, including the PR #34 review fixes and committed planning
+documents, on `codex/git-branch-review-plan`. The full suite and real CLI validation
+pass. The live hub has not been deployed.
 
 Validation completed on 2026-11-01 and 2026-11-02:
 
@@ -235,9 +235,8 @@ requirement is an accurate active state, command, duration and final output.
 Extract the Git target and retry behavior as explicit flow capabilities used by
 these implementations and generated child flows. Do not infer code-review roles
 from labels or duplicate the policy across prompt strings. Document how custom
-flows opt into the same contract. Audit saved user flows with the old code-review
-pattern and provide a previewable upgrade; do not rewrite active runs or stored
-user definitions silently.
+flows opt into the same contract. Update any existing saved user flows with the old code-review
+pattern directly; do not add an upgrade-warning feature or rewrite active runs.
 
 ## 7. Implementation sequence and files
 
@@ -315,3 +314,44 @@ and soft deletion accurately. Automated validation used disposable hubs with fak
 sessions; the final dogfood used two real CLI sessions in a separate disposable
 hub. The live hub was not restarted or deployed. Source-copy cleanup remains an
 explicit, previewable owner action.
+
+## Review follow-up decisions (2026-11-02)
+
+- Keep prompts requiring authors to commit their own task changes, branch/commit
+  validation, same-step repairs and restart interruption handling. Do not add a
+  mandatory clean-checkout check, a cleanliness setting or file-drift gates.
+- Plans and designs become committed repository documents, with matching structured
+  artifacts retained for routing and references. The first author creates the task
+  branch; implementation continues on that branch. Reviews record the document
+  commit and repository context and assess the proposal against the code.
+- Fix the reviewed routing, recovery, Git reader, bridge, editor and test regressions.
+  Preserve usable historical Git references before source cleanup; they do not
+  reconstruct old uncommitted source copies.
+- Remove the custom-flow upgrade-preview feature. The existing installation-check
+  custom flow uses no removed source-evidence features and needs no update.
+
+
+### Follow-up validation
+
+- Full suite: **680 passed, 0 failed, 0 skipped**. After the final review-history
+  label clarification, 13 browser regressions passed. The MCP suite passed 9 tests
+  with explicit cross-run refusals for all three Git reader endpoints.
+- Documentation checker and `git diff --check` passed.
+- AgentHub delegation split the implementation among three Sol xhigh workers
+  (`ag8606425e`, `ag13b78c55`, `aga4944cae`); all completed and exited with code 0.
+- Disposable run `89d807` used a Sol xhigh planner, Sol xhigh implementer and Opus
+  high reviewer. It committed the plan, approved the plan review, returned a failing
+  test to Implement, passed tests before Review, returned two README findings to
+  Implement, then approved. Four commits remained on one branch; the protected
+  test/design files and base branch stayed unchanged. All three role processes
+  exited with code 0. Two browser clients observed all three automatic checks;
+  the earlier failure resolved, and the committed plan diff rendered correctly.
+- Initial attempt `017ab1` failed before Codex registration because the parent
+  sandbox blocked CLI initialization. The candidate hub was restarted outside that
+  sandbox for the successful run; no implementation was duplicated.
+- The candidate hub, database, fixture and caches were removed. Validation logs,
+  screenshots, fixture patch and cleanup inventory remain under
+  `/private/tmp/agenthub-pr34-review-20261102`. Remove that directory when the
+  evidence is no longer needed. Delegation records and provider histories remain;
+  the five Codex worker/test chats were archived, which hides rather than deletes
+  them. No live flow run was created and the live hub was not restarted.

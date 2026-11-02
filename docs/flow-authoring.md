@@ -116,6 +116,7 @@ A number parameter must be a non-negative number.
 | `skipPromptIfEmpty` | Send no prompt when this template path is empty |
 | `gate` | See [Git handoffs and human stages](#git-handoffs-retries-and-human-stages) |
 | `git` | `commit`, `review` or `prepare`: use the Git handoff |
+| `reviewSubject` | `plan` or `design` for a document review against repository context; otherwise code review |
 | `retry` | Same-step feedback prompts and separate retry limits |
 | `human` | A visible human stage with no agent role |
 | `parallel`, `userChoice` | Comparison flows only |
@@ -130,7 +131,7 @@ On a turn-final message, the first rule that gives a target wins:
 | --- | --- | --- | --- |
 | 1 | `bySpeaker` | `{ <role>: <step> }` | By who spoke |
 | 2 | `field` | `{ path, map: { <value>: <step> } }` | A field of this turn's validated artifact, such as `verdict` |
-| 3 | `verdict` | `[{ pattern, to, flags? }]` | First match on the first 400 characters, case-insensitive by default |
+| 3 | `verdict` | `[{ pattern, to, flags? }]` | First matching verdict, including a final verdict line or validated artifact, case-insensitive by default |
 | 4 | `checks` | `{ any_fail, all_pass }` | Only when at least one check ran |
 | 5 | `llm` | `{ question, options: { <step>: <meaning> } }` | The hub's model picks; skipped with the LLM off |
 | 6 | `default` | `<step>` | |
@@ -174,7 +175,7 @@ Every check also takes a `label`. `command`, `cwd` and `prompt` are templates. W
 | `auto.testCommand` | Detected test command |
 | `message` | The turn-final message that led here, or the completion summary |
 | `checks` | Formatted check results |
-| `run.{id,round,fromRound,exchanges,step}` | Run counters |
+| `run.{id,round,fromStep,fromRound,exchanges,step}` | Run counters |
 | `step.{id,label}` | This step |
 | `flow.{id,name}` | This flow |
 | `execution.id` | The open step execution |
@@ -217,8 +218,10 @@ Opt code flows in explicitly:
 
 Use `mode: "review"` for existing branch review. A step's `git` is `commit` (validate
 its completion before tests), `review` (pass recorded branch/base/commit), or
-`prepare` (create the shared cooperative branch before workers). Research, plan
-and design flows need no Git capability. Declare text parameters `branch` and
+`prepare` (create the shared cooperative branch before workers). Research can omit
+Git capability; built-in plan and design authors commit documents with this contract.
+Set `reviewSubject` to `plan` or `design` on their review step to assess the document
+against the repository. Declare text parameters `branch` and
 `base` when you want users to select them. `params.branch` names a feature branch
 (new or existing); empty generates a new name. `params.base` selects its target.
 For a PR, select its head branch and target branch as these values. Workspace
@@ -249,18 +252,10 @@ when JSON is absent; malformed JSON always fails.
 `{ "param": "humanReview", "values": ["findings", "all"], "step": "your-review" }`
 selects the modes and an explicit `{ "id": "your-review", "human": true }` graph
 stage. The human stage has no agent role. A findings mode bypasses clean approvals;
-blocked results and exhausted retries do not become ordinary human review pauses.
+a valid last-round review still pauses for the owner before exhaustion. Invalid output and exhausted repair attempts remain distinct from human review.
 Existing keep/drop/edit/pass/approve/return actions and history remain.
 
-Source `evidence` capture is retired. To audit saved flows without changing them:
-
-```sh
-node cli/preview-git-flow-upgrade.mjs /path/to/saved/flows
-```
-
-This prints opt-in proposals for familiar old code-review patterns. Compare custom
-prompts/checks/routes before saving through the normal flow editor/API. Active
-runs retain their saved definitions; no user flow is rewritten automatically.
+Source `evidence` capture is retired. Existing saved definitions can be edited through the normal flow editor/API. Active runs retain their saved definitions.
 
 ## Comparison flows
 

@@ -35,11 +35,11 @@ The implementer works; automated tests pass before the reviewer reviews the real
 | `postToGithub` | `false` | Ask the reviewer to post the review on the pull request with `gh` |
 | `humanReview` | `off` | `off`, `findings` or `all`. See [Pause for your review](#pause-for-your-review). |
 
-The reviewer can answer in plain text starting with `APPROVED`, `LGTM` or `CHANGES REQUESTED`, or with a `review.v1` block.
+The reviewer can answer in plain text with a verdict line containing `APPROVED`, `LGTM` or `CHANGES REQUESTED`, or with a `review.v1` block.
 
 ### plan-implement-review
 
-Agree a structured plan first, then implement it with reviewed increments. Implementation and review fixes use the same test repair loop as `implement-review` before code review.
+Agree a committed plan document and matching structured artifact first, then implement it with reviewed increments on the same branch. Implementation and review fixes use the same test repair loop as `implement-review` before code review.
 
 ![The plan-implement-review flow](assets/flow-plan-implement-review.svg)
 
@@ -48,7 +48,9 @@ Agree a structured plan first, then implement it with reviewed increments. Imple
 | `branch` | empty | Continue an existing feature branch, or create a new task branch |
 | `base` | repository default | Target branch for the review |
 | `task` | required | The task |
-| `design` | empty | Design or context to plan from; paste an approved design here |
+| `design` | empty | Additional design context |
+| `designFile` | empty | Repository path of the approved design to read |
+| `planFile` | docs/agenthub-plan.md | Repository path to write and commit the plan |
 | `testCommand` | auto-detected | Shell check after each implementer turn |
 | `planRounds` | `3` | Plan review rounds |
 | `maxRounds` | `4` | Code review rounds |
@@ -58,16 +60,19 @@ The hub validates formats and routes on verdicts. No model judges the content.
 
 ### design-review
 
-An architect writes a solution design; the reviewer challenges it until it approves.
+An architect writes and commits a solution design document; the reviewer reads that commit and challenges the design against the repository until approval. Product code remains unchanged during design.
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `task` | required | What to design |
 | `context` | empty | Context, constraints, prior decisions |
+| `designFile` | docs/agenthub-design.md | Repository path to write and commit the design |
+| `branch` | empty | Continue an existing feature branch, or create a new task branch |
+| `base` | repository default | Target branch for the review |
 | `maxRounds` | `3` | Design review rounds |
 | `humanReview` | `off` | `off`, `findings` or `all` |
 
-The approved design stays on the run. Paste it into the `design` parameter of `plan-implement-review`.
+The approved design stays in Git and as a structured artifact on the run. Start `plan-implement-review` on that branch and supply its path in `designFile`; the planner reads the file directly. Each repair updates the document and its matching artifact and adds a commit.
 
 ### review-only
 
@@ -106,7 +111,9 @@ See [Parallel alternatives](#parallel-alternatives).
 
 Both flows split an implementation across 2–12 workers in one shared folder or
 shared worktree. A planner creates or adapts a structured task list with file
-ownership, dependencies and verification. Boards and MCP bridge 0.12.0 are required.
+ownership, dependencies and verification. Boards and MCP bridge 0.13.0 are required.
+After updating AgentHub, run `agenthub mcp install` to refresh copied bridges and
+restart their client connections. Older bridges omit Git completion metadata.
 
 In `cooperative-coordinator`, a coordinator assigns tasks before the workers start
 and returns for final integration. It does not supervise workers during their turns.
@@ -380,7 +387,7 @@ At a review pause, the run page shows the findings beside the code. Finished rev
 - Patches that load per file as you scroll, so a large change costs only what you open.
 - Findings pinned to their lines, with severity and kept or dropped filters.
 
-Plan and design reviews show no code workspace. A review without an accessible Git handoff says historical source is unavailable. Live workspace is an explicit alternative; it is never substituted automatically.
+Plan and design reviews show their committed documents and repository context through the same Git viewer. A review without an accessible Git handoff says historical source is unavailable. Live workspace is an explicit alternative; it is never substituted automatically.
 
 **Keyboard**
 
@@ -439,7 +446,7 @@ Plan and design reviews show no code workspace. A review without an accessible G
 | --- | --- |
 | **Messages** | Every prompt, reply, tool call and delivery is written to `state.db` in full. They survive forgetting the session and deleting the run. |
 | **Transcripts** | A best-effort copy for sessions bound to a run. Entries the CLI never flushes are lost. |
-| **Snapshots and artifacts** | Immutable, and kept when a run is deleted |
+| **Artifacts and Git references** | Artifact revisions and review commit references are kept when a run is deleted; source remains in Git |
 | **Run definition** | A frozen copy, taken at start; later edits to the flow do not touch it |
 
 **Usage figures**

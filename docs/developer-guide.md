@@ -80,7 +80,6 @@ The Stop hook can stay open: the hub holds the HTTP response and answers with `{
 | 30 s | Codex discovery, repository refresh |
 | 60 s | Stall checks |
 | 10 min | Expired probes removed |
-| 6 h | Unreferenced evidence blobs removed |
 
 Agent reconcile runs every `AGENTHUB_AGENT_RECONCILE_SECONDS`.
 
@@ -127,6 +126,7 @@ server/
     task-summaries.mjs   hub summaries of tasks
     run-titles.mjs       run titles
   integrations/
+    legacy-git.mjs       preserve legacy Git references before source cleanup
     git.mjs              repos, worktrees, status, PRs
 shared/
   instruction-reader.mjs read-only archive reader
@@ -138,7 +138,6 @@ cli/
   headless-grants.mjs    read-only tool grant audit
   artifact.mjs           artifact publish from a file
   cleanup-source-snapshots.mjs preview or purge legacy source copies
-  preview-git-flow-upgrade.mjs read-only saved-flow upgrade proposals
   instruction.mjs        instruction read
 mcp/
   agenthub-mcp.mjs       stdio MCP bridge, copied to <AGENTHUB_HOME>/mcp
@@ -246,7 +245,7 @@ Most browser tests skip when `playwright-core` or its Chromium is unavailable. `
 
 ## Storage
 
-State lives in `<AGENTHUB_HOME>/state.db`, through `node:sqlite`, in WAL mode with `synchronous=NORMAL`. The schema version is in `PRAGMA user_version`, and migrations are numbered in `MIGRATIONS` in `server/core/db.mjs`. The current version is 12.
+State lives in `<AGENTHUB_HOME>/state.db`, through `node:sqlite`, in WAL mode with `synchronous=NORMAL`. The schema version is in `PRAGMA user_version`, and migrations are numbered in `MIGRATIONS` in `server/core/db.mjs`. The current version is 13.
 
 | Tables | Hold |
 | --- | --- |

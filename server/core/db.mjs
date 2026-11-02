@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { preserveLegacyGitReferences } from '../integrations/legacy-git.mjs';
 
 const MIGRATIONS = [
   // 1: initial schema
@@ -211,6 +212,8 @@ const MIGRATIONS = [
      freshness TEXT NOT NULL, checked_at INTEGER NOT NULL, drift TEXT, reason TEXT,
      PRIMARY KEY (post_id, remote, checkout_root, head_commit, confirmation_revision),
      FOREIGN KEY (post_id, remote) REFERENCES board_post_repos(post_id, remote));`,
+  // 13: preserve recorded Git context of old reviews before optional source-copy cleanup (data migration below).
+  `SELECT 1;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const MIGRATION_SQL = MIGRATIONS; // read by the upgrade tests, which build older databases from the first migrations
@@ -452,6 +455,7 @@ export class Db {
       for (let i = v; i < MIGRATIONS.length; i += 1) {
         this.tx(() => {
           this.db.exec(MIGRATIONS[i]);
+          if (i + 1 === 13) preserveLegacyGitReferences(this.db);
           for (const table of REBUILT_TABLES[i + 1] || []) {
             const bad = this.db.prepare(`PRAGMA foreign_key_check(${table})`).all();
             if (bad.length) throw new Error(`migration ${i + 1} leaves ${bad.length} row(s) of ${table} with a dangling reference to ${bad[0].parent}; rolled back`);

@@ -1,11 +1,11 @@
 {
   "id": "design-review",
   "name": "Design → review (solution design before any plan)",
-  "description": "An architect investigates the repository and writes a solution design (design.v1: problem, options, decision, components, data flow, risks, acceptance); the reviewer challenges it in the review schema until it approves. The approved design is stored with the run and can be pasted into plan-implement-review's design parameter.",
+  "description": "An architect investigates the repository, commits a design document and publishes design.v1. The reviewer challenges the design against the repository until approval. Continue with that branch and design file in Plan → implement → review.",
   "roles": {
     "architect": {
       "label": "Architect",
-      "hint": "investigates and writes the design, touches no files"
+      "hint": "investigates, writes and commits the design on the run branch"
     },
     "reviewer": {
       "label": "Reviewer",
@@ -46,6 +46,21 @@
           "label": "every review"
         }
       ]
+    },
+    "designFile": {
+      "type": "text",
+      "label": "Design file",
+      "default": "docs/agenthub-design.md"
+    },
+    "branch": {
+      "type": "text",
+      "label": "Existing branch (empty creates a new task branch)",
+      "default": ""
+    },
+    "base": {
+      "type": "text",
+      "label": "Base branch (auto-detected when empty)",
+      "default": ""
     }
   },
   "hold": false,
@@ -66,7 +81,7 @@
       "id": "design",
       "role": "architect",
       "label": "Design",
-      "prompt": "[agent-hub] You are the ARCHITECT in flow run {{run.id}}. Design task:\n---\n{{params.task}}\n---\n{{#if params.context}}Context:\n---\n{{params.context}}\n---\n{{/if}}Investigate the repository in {{roles.architect.cwd}} (read only, change nothing) and produce the solution design: the problem, the options you weighed, the decision and why, the components with responsibilities and interfaces, the data flow, risks, open questions and acceptance criteria. A {{roles.reviewer.agent}} reviewer will challenge it before anyone plans or implements.\n\n{{blueprint.design}}",
+      "prompt": "[agent-hub] You are the ARCHITECT in flow run {{run.id}}. Design task:\n---\n{{params.task}}\n---\n{{#if params.context}}Context:\n---\n{{params.context}}\n---\n{{/if}}Investigate the repository in {{roles.architect.cwd}} and write the complete solution design to {{params.designFile}} on the run branch. Change design documents only; do not implement product code. Commit the design before returning, including every review repair. Keep the committed document and design.v1 artifact consistent. The design covers: the problem, the options you weighed, the decision and why, the components with responsibilities and interfaces, the data flow, risks, open questions and acceptance criteria. A {{roles.reviewer.agent}} reviewer will challenge it before anyone plans or implements.\n\n{{blueprint.design}}",
       "checks": [
         "design-schema"
       ],
@@ -82,16 +97,21 @@
           "prompt": "[agent-hub] Your design did not pass the format check:\n{{checks}}\n\nResend the complete design, fixing exactly these points.\n\n{{blueprint.design}}"
         },
         "findings": {
-          "prompt": "[agent-hub] The reviewer ({{roles.reviewer.agent}}) requested changes (round {{run.fromRound}}):\n\n{{artifacts.review}}\n\nYour current design:\n\n{{artifacts.design}}\n\nAddress every item (adopt it, or record in open questions why not) and resend the complete, updated design.\n\n{{blueprint.design}}"
+          "prompt": "[agent-hub] The reviewer ({{roles.reviewer.agent}}) requested changes (round {{run.fromRound}}):\n\n{{artifacts.review}}\n\nYour current design:\n\n{{artifacts.design}}\n\nAddress every item (adopt it, or record in open questions why not) and resend the complete, updated design.\n\n{{blueprint.design}}\nUpdate {{params.designFile}}, commit the revised document on the same branch, and return the matching design.v1 artifact."
+        },
+        "handoff": {
+          "max": 3,
+          "prompt": "[agent-hub] Correct the design Git handoff, preserving the document and prior fixes:\n{{checks}}\nEnsure {{params.designFile}} is committed and return its matching design.v1 artifact.\n{{blueprint.design}}"
         }
       },
-      "onExhausted": "stuck"
+      "onExhausted": "stuck",
+      "git": "commit"
     },
     {
       "id": "design-review",
       "role": "reviewer",
       "label": "Review design",
-      "prompt": "[agent-hub] You are the REVIEWER in flow run {{run.id}} (design review round {{run.round}} of {{params.maxRounds}}). Design task:\n---\n{{params.task}}\n---\nThe architect ({{roles.architect.agent}}) proposes:\n\n{{artifacts.design}}\n\nChallenge it against the real repository in {{roles.architect.cwd}} (read only): does it solve the stated problem, are the options fair, is the decision justified, do the components map onto the code that exists, what is missing, risky or over-engineered, are the acceptance criteria checkable. Refer to sections or component names in your items (field \"step\"); set \"subject\" to \"design\". Approve only a design a planner could turn into concrete steps.\n\n{{blueprint.review}}",
+      "prompt": "[agent-hub] You are the REVIEWER in flow run {{run.id}} (design review round {{run.round}} of {{params.maxRounds}}). Design task:\n---\n{{params.task}}\n---\nThe architect ({{roles.architect.agent}}) proposes:\n\n{{artifacts.design}}\n\nRead {{params.designFile}} at the handed-over commit. Challenge the committed design and matching artifact against the real repository (read only): does it solve the stated problem, are the options fair, is the decision justified, do the components map onto the code that exists, what is missing, risky or over-engineered, are the acceptance criteria checkable. Refer to sections or component names in your items (field \"step\"); set \"subject\" to \"design\". Approve only a design a planner could turn into concrete steps.\n\n{{blueprint.review}}",
       "checks": [
         "review-schema"
       ],
@@ -125,26 +145,14 @@
           "max": 3,
           "prompt": "[agent-hub] Your review did not pass the format check:\n{{checks}}\n\nResend the complete review, fixing exactly these points.\n\n{{blueprint.review}}"
         }
-      }
+      },
+      "git": "review",
+      "reviewSubject": "design"
     },
     {
       "id": "design-review-human",
       "label": "Your design review",
-      "human": true,
-      "route": {
-        "field": {
-          "path": "verdict",
-          "map": {
-            "approve": "approved",
-            "changes_requested": "design",
-            "blocked": "stuck"
-          }
-        },
-        "checks": {
-          "any_fail": "design-review"
-        },
-        "default": "design"
-      }
+      "human": true
     },
     {
       "id": "approved",
@@ -160,7 +168,7 @@
       "label": "Blocked",
       "terminal": true,
       "outcome": "failed",
-      "prompt": "[agent-hub] The design review stopped without approval after {{run.fromRound}} rounds. Last review:\n\n{{artifacts.review|message}}\n\nSummarise the open disagreement for a human."
+      "prompt": "[agent-hub] This run stopped because its retry or review limit was reached. Last stage: {{run.fromStep}}.\n\nLatest checks:\n{{checks}}\n\nLatest result:\n{{message}}\n\nSummarize what remains unresolved and the relevant test failures or findings. Do not claim the work was approved."
     },
     {
       "id": "stuck",
@@ -170,5 +178,9 @@
       "outcome": "failed",
       "prompt": "[agent-hub] The design could not be agreed or formatted within the allowed rounds. Last review:\n\n{{artifacts.review|message}}\n\nSummarise where it stands for a human."
     }
-  ]
+  ],
+  "git": {
+    "mode": "implementation",
+    "role": "architect"
+  }
 }

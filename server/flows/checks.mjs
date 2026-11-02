@@ -6,8 +6,9 @@
  * resurrect nor lose a failure: one item per check identity (check id + where it ran: the resolved
  * working directory and command of a shell check, the directory of a git-clean check, the role whose
  * message a regex / llm / schema check read). Per identity at most one failure is open; a later
- * PASS of the same identity resolves it, a later FAIL supersedes it, a SKIPPED or unknown result
- * changes nothing (an optional schema check that found no block is `accepted`, see verdictOf).
+ * PASS of the same identity resolves it, a later FAIL supersedes it, and a SKIPPED result changes
+ * nothing. An interrupted attempt opens a waivable unknown result, not a failure. An optional schema
+ * check that found no block is `accepted`, see verdictOf.
  * A waiver resolves exactly the attempt it names. The engine runs a run's check rounds one at a time;
  * results are also ordered by their sequence number and by the age of their evidence (`basis`), so a
  * re-run of an older message never overrides the judgement of a newer one (`stale`).
@@ -32,11 +33,11 @@ export function checkKey(id, type, context = {}) {
 }
 
 /**
- * pass | fail | skipped, and `accepted`: a lenient schema check (`strict: false`) that found no block in the
+ * pass | fail | skipped | unknown (interrupted), and `accepted`: a lenient schema check (`strict: false`) that found no block in the
  * message. It judged that message acceptable (a plain-text answer), so it resolves an earlier format failure of
- * the same role, recorded as its own resolution (`by: "accepted"`), never as a pass. Every other skip is unknown.
+ * the same role, recorded as its own resolution (`by: "accepted"`), never as a pass. Other skips are inconclusive.
  */
-export const verdictOf = (c) => (c?.skipped ? (c.lenient && c.type === 'schema' ? 'accepted' : 'skipped') : c?.pass === true ? 'pass' : c?.pass === false ? 'fail' : 'skipped');
+export const verdictOf = (c) => (c?.interrupted ? 'unknown' : c?.skipped ? (c.lenient && c.type === 'schema' ? 'accepted' : 'skipped') : c?.pass === true ? 'pass' : c?.pass === false ? 'fail' : 'skipped');
 
 /** Deterministic id for a result recorded before attempts had ids (history entry time + index). */
 export const legacyAttemptId = (entry, i) => `L${entry.ts}.${i}`;
@@ -67,12 +68,12 @@ export function applyChecks(state, entry, { retry = false } = {}) {
       const resolution = { by: v, attempt, step: entry.step, ts: entry.ts, retry: !!retry };
       const failure = close(item, resolution);
       changes.push({ type: 'resolved', item, failure, resolution });
-    } else if (v === 'fail') {
+    } else if (v === 'fail' || v === 'unknown') {
       if (item.open) {
         const resolution = { by: 'superseded', attempt, step: entry.step, ts: entry.ts };
         changes.push({ type: 'resolved', item, failure: close(item, resolution), resolution });
       }
-      item.open = { attempt, step: entry.step, ts: entry.ts, sessionId: entry.sessionId || null, round: c.round ?? null, detail: String(c.detail || '').slice(0, 1500), retry: !!retry, ...(basis ? { basis } : {}) };
+      item.open = { attempt, step: entry.step, ts: entry.ts, sessionId: entry.sessionId || null, round: c.round ?? null, detail: String(c.detail || '').slice(0, 1500), retry: !!retry, ...(v === 'unknown' ? { interrupted: true, verdict: 'unknown' } : {}), ...(basis ? { basis } : {}) };
       changes.push({ type: 'opened', item, failure: item.open });
     }
   }
@@ -100,6 +101,7 @@ export function effectOf(state, changes, c, step) {
   if (r) return { effect: 'resolved', by: r.resolution.by, failedAttempt: r.failure.attempt };
   if (changes.some((x) => x.type === 'stale' && x.attempt === c.attempt)) return { effect: 'stale' };
   const v = verdictOf(c);
+  if (v === 'unknown') return { effect: 'unknown' };
   if (v === 'fail') return { effect: 'failed' };
   if (v === 'skipped') return { effect: 'skipped' };
   const still = openFailures(state).some((f) => f.id === c.id && f.step === step);

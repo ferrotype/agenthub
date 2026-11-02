@@ -43,6 +43,13 @@
       "cwd": "{{params.cwd|roles.reviewer.cwd}}",
       "skipIfEmpty": true,
       "timeoutSec": 600
+    },
+    "review-schema": {
+      "type": "schema",
+      "label": "Review format",
+      "schema": "review.v1",
+      "strict": false,
+      "fallbackPattern": "^\\s*(?:\\*\\*)?\\s*(APPROVED|CHANGES REQUESTED|LGTM)\\b"
     }
   },
   "steps": [
@@ -50,9 +57,10 @@
       "id": "review",
       "role": "reviewer",
       "label": "Review",
-      "prompt": "[agent-hub] Review the existing Git branch supplied below. Focus: {{params.focus}}. Do not implement changes or create a branch. Inspect the committed changes against the base and any local changes you consider relevant. End your review with APPROVED or CHANGES REQUESTED and concrete file:line findings.",
+      "prompt": "[agent-hub] Review the existing Git branch supplied below. Focus: {{params.focus}}. Do not implement changes or create a branch. Inspect the committed changes against the base and any local changes you consider relevant. End your review with APPROVED or CHANGES REQUESTED and concrete file:line findings.\n\n{{blueprint.review}}",
       "checks": [
-        "tests"
+        "tests",
+        "review-schema"
       ],
       "route": {
         "verdict": [
@@ -61,9 +69,27 @@
             "to": "approved"
           }
         ],
-        "default": "changes"
+        "default": "changes",
+        "field": {
+          "path": "verdict",
+          "map": {
+            "approve": "approved",
+            "changes_requested": "changes",
+            "blocked": "changes"
+          }
+        },
+        "checks": {
+          "any_fail": "changes"
+        }
       },
-      "git": "review"
+      "git": "review",
+      "retry": {
+        "format": {
+          "max": 3,
+          "prompt": "[agent-hub] Correct the review format:\n{{checks}}\n\n{{blueprint.review}}"
+        }
+      },
+      "onExhausted": "changes"
     },
     {
       "id": "approved",

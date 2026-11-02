@@ -14,7 +14,7 @@ import { st, invalidate, sessionById, runById, flowForRun, toast } from '../lib/
 import { btn, timeAgo } from './components.js';
 import { parsePatch, unifiedRows, pairRows, gaps as gapsOf, hunkAt, fileCounts } from '../lib/patch.js';
 import { highlightLines, languageOf } from '../lib/highlight.js';
-import { prefs, setPref, gitReviewFor, patchFor, loadMorePatch, sourceFor, liveDiffFor, liveSourceFor, refreshLive, forgetRead, readToken, toggleViewed, noteDraftEdit, resolveDraftConflict, retryDraft, attachDraft, flushAndDetach, reviewKeyOf, CONTEXT_STEP, CONTEXT_MAX, PATCH_PAGE } from '../lib/review.js';
+import { prefs, setPref, gitReviewFor, patchFor, loadMorePatch, sourceFor, liveDiffFor, liveSourceFor, refreshLive, forgetRead, readToken, toggleViewed, noteDraftEdit, resolveDraftConflict, retryDraft, attachDraft, flushAndDetach, reviewKeyOf, reviewTarget, CONTEXT_STEP, CONTEXT_MAX, PATCH_PAGE } from '../lib/review.js';
 
 const OPEN_ALL_UP_TO = 20; // every file starts expanded when the change has at most this many
 const OPEN_FIRST = 10; // beyond that, only the first ones (Expand all opens the rest; their patches load as they scroll into view)
@@ -54,7 +54,7 @@ export function draftOf(run, ws = null) {
   return st.ui.runs.gate?.[run.id] || st.ui.runs.reviewOpen?.[run.id]?.draft || null;
 }
 /** The Git handoff a workspace shows: an opened review's own (none when none was recorded — never the pause's), the gate's own recorded handoff. */
-const targetIdOf = (run, d) => (d?.readOnly ? d.targetId || null : run?.gate?.git && run.gate.executionId ? `${run.id}/${run.gate.executionId}` : null);
+const targetIdOf = (run, d) => (d?.readOnly ? d.targetId || null : reviewTarget(run.id, run.gate));
 const fileId = (run, d, path) => `rvf-${domId(run.id, wsOf(d), path)}`;
 const anchorId = (run, d, item) => `rva-${domId(run.id, wsOf(d), item)}`;
 /** A finding's card id (the pause's cards are rendered by ui/views/runs.js with this same id). */
@@ -66,17 +66,17 @@ function askScroll(d, id, fallback = null) { d.scrollTo = id; d.scrollFallback =
  * Open a finished review (or a bare Git handoff) in the read-only workspace under the run's artifacts. Items are the
  * review's; viewed marks persist under the review's own key.
  */
-export function openReviewDraft(run, { token, artifactId = null, targetId = null, step = null, items = [], path = null, label = '' } = {}) {
+export function openReviewDraft(run, { token, artifactId = null, targetId = null, legacyGit = null, step = null, items = [], path = null, label = '' } = {}) {
   const all = st.ui.runs.reviewOpen || (st.ui.runs.reviewOpen = {});
   const cur = all[run.id];
   if (cur && cur.token === token) { if (path) { cur.draft.file = path; cur.draft.pendingPath = path; askScroll(cur.draft, fileId(run, cur.draft, path)); } invalidate(); return cur.draft; }
   if (cur) flushAndDetach(run.id, cur.draft).catch(() => {}); // its viewed marks, the ones still to save included, go out; nothing of it fires later
-  const d = { selected: null, items: F.arr(items).map((it) => ({ ...it, lines: Array.isArray(it.lines) ? it.lines.join('-') : it.lines || '', dropped: false })), artifactId, targetId, step, since: null, summary: '', note: '', editing: {} };
+  const d = { selected: null, items: F.arr(items).map((it) => ({ ...it, lines: Array.isArray(it.lines) ? it.lines.join('-') : it.lines || '', dropped: false })), artifactId, targetId, legacyGit, step, since: null, summary: '', note: '', editing: {} };
   d.baseIds = d.items.map((it) => it.id);
   attachDraft(run.id, d, { key: reviewKeyOf(artifactId), readOnly: true });
   d.mode = 'reviewed';
   if (path) { d.file = path; d.pendingPath = path; askScroll(d, fileId(run, d, path)); }
-  all[run.id] = { token, artifactId, targetId, label, draft: d };
+  all[run.id] = { token, artifactId, targetId, legacyGit, label, draft: d };
   invalidate();
   return d;
 }
@@ -191,14 +191,14 @@ function anchorsFor(d, entry, ctx = null) {
   }
   return map;
 }
-const codeReview = (run, d) => d.readOnly || !run.gate?.review?.subject || run.gate.review.subject === 'code';
+const codeReview = (run, d) => !!targetIdOf(run, d) || d.readOnly || !run.gate?.review?.subject || run.gate.review.subject === 'code';
 
 /** Select a finding: the file it names opens at its lines (revealing unchanged context when the lines are outside the hunks). */
 export function selectFinding(run, d, id) {
   const was = d.selected; d.selected = id; d.notice = null; d.pendingAnchor = null;
   if (was !== id && !d.readOnly && d.key) noteDraftEdit(run.id, d); // the selection is part of the stored draft
   const it = findingsOf(d).find((x) => x.id === id);
-  if (!it || !codeReview(run, d)) { invalidate(); return; } // a plan or design review has no code to go to
+  if (!it || !codeReview(run, d)) { invalidate(); return; }
   if (!it.file) { d.notice = { kind: 'info', text: it.step ? `Finding ${it.id} is about plan step ${it.step}: it has no file location.` : `Finding ${it.id} has no file location.` }; invalidate(); return; }
   const ctx = changeSet(run, d, flowForRun(run));
   if (ctx.error) { invalidate(); return; }
@@ -561,7 +561,8 @@ function rail(ctx) {
 function identity(ctx) {
   const id = ctx.ident; if (!id) return '';
   if (id.kind === 'reviewed') {
-    return html`<details class="rv-ident" data-key="ident"><summary><span class="rv-ident-line"><strong>Git branch</strong> · <span class="mono">${id.branch}</span> → <span class="mono">${id.base}</span> · <span class="mono" title="${id.commit}">${short(id.commit)}</span> · ${F.plural(ctx.entries.length, 'file')}</span></summary>
+    const legacy = id.exactReviewedSource === false;
+    return html`${legacy ? html`<p class="rv-source-note review-warning" role="note">${id.sourceNote || 'Recorded commit context only; the original reviewed workspace may have included uncommitted changes.'}</p>` : ''}<details class="rv-ident" data-key="ident"><summary><span class="rv-ident-line"><strong>${legacy ? 'Recorded commit context' : 'Git branch'}</strong> · <span class="mono">${id.branch}</span> → <span class="mono">${id.base}</span> · <span class="mono" title="${id.commit}">${short(id.commit)}</span> · ${F.plural(ctx.entries.length, 'file')}</span></summary>
       <dl><dt>Checkout</dt><dd class="mono">${id.cwd}</dd><dt>Commit</dt><dd class="mono">${id.commit}</dd><dt>Base commit</dt><dd class="mono">${id.baseCommit}</dd><dt>Diff base</dt><dd class="mono">${id.diffBase}</dd></dl></details>`;
   }
   const folder = id.path ? F.basename(id.path) : (ctx.target?.cwd ? F.basename(ctx.target.cwd) : 'workspace');
@@ -584,12 +585,12 @@ export function draftStatus(run, d) {
 }
 
 function toolbar(ctx) {
-  const d = ctx.d; const hasGit = !!ctx.targetId; const viewedN = ctx.entries.filter((e) => d.viewed?.[e.path]).length;
+  const d = ctx.d; const hasGit = !!ctx.targetId; const legacy = d.readOnly ? !!d.legacyGit : !!ctx.run.gate?.legacyGit && !ctx.run.gate?.git; const viewedN = ctx.entries.filter((e) => d.viewed?.[e.path]).length;
   const helpKey = `rv-keys-${ctx.run.id}-${wsOf(d)}`;
   const keys = html`<span id="${`help-${helpKey}`}" class="help-text rv-keys"${st.ui.help[helpKey] ? '' : raw(' hidden')}>${SHORTCUTS.map(([k, what]) => html`<span><kbd>${k}</kbd> ${what}</span>`)}</span>`;
   return html`<div class="rv-bar" data-key="bar">
     <div class="seg seg-sm" role="group" aria-label="Code source">
-      <button type="button" class="${cls('seg-btn', ctx.mode === 'reviewed' && 'is-on', !hasGit && 'is-disabled')}" data-act="rv-mode" data-id="${ctx.run.id}" data-v="reviewed" aria-pressed="${ctx.mode === 'reviewed' ? 'true' : 'false'}"${attr('disabled', !hasGit)} title="${hasGit ? 'The Git commit handed to this review' : 'Historical Git source unavailable'}">Reviewed revision</button>
+      <button type="button" class="${cls('seg-btn', ctx.mode === 'reviewed' && 'is-on', !hasGit && 'is-disabled')}" data-act="rv-mode" data-id="${ctx.run.id}" data-v="reviewed" aria-pressed="${ctx.mode === 'reviewed' ? 'true' : 'false'}"${attr('disabled', !hasGit)} title="${hasGit ? legacy ? 'Recorded commit context; the original reviewed source may have included uncommitted changes' : 'The Git commit handed to this review' : 'Historical Git source unavailable'}">${legacy ? 'Recorded commit context' : 'Reviewed revision'}</button>
       <button type="button" class="${cls('seg-btn', ctx.mode === 'live' && 'is-on')}" data-act="rv-mode" data-id="${ctx.run.id}" data-v="live" aria-pressed="${ctx.mode === 'live' ? 'true' : 'false'}" title="The working tree as it is now">Live workspace</button>
     </div>
     ${ctx.mode === 'live' ? btn('Refresh', { act: 'rv-refresh', data: { id: ctx.run.id }, ic: 'refresh', size: 'sm', title: 'Read the working tree again' }) : ''}
@@ -661,7 +662,7 @@ export function reviewOpenSection(run) {
   const sevChip = (s) => html`<span class="${cls('chip', `chip-sev-${s || 'nit'}`)}">${s || '?'}</span>`;
   const vis = visibleFindings(d);
   return html`<section class="rv-open" aria-labelledby="${`rvo-h-${run.id}`}" data-key="rv-open" data-ws="open">
-    <div class="sec-head"><h3 class="sec-title" id="${`rvo-h-${run.id}`}">${o.label || 'Review'}</h3><span class="sec-meta">${o.targetId ? html`reviewed revision <span class="mono">${o.targetId}</span>` : 'historical source unavailable'}</span><div class="sec-actions">${btn('Close', { act: 'rv-close', data: { id: run.id }, ic: 'x', size: 'sm', variant: 'ghost' })}</div></div>
+    <div class="sec-head"><h3 class="sec-title" id="${`rvo-h-${run.id}`}">${o.label || 'Review'}</h3><span class="sec-meta">${o.targetId ? html`${o.legacyGit ? 'recorded commit context' : 'reviewed revision'} <span class="mono">${o.targetId}</span>` : 'historical source unavailable'}</span><div class="sec-actions">${btn('Close', { act: 'rv-close', data: { id: run.id }, ic: 'x', size: 'sm', variant: 'ghost' })}</div></div>
     <div class="review-workspace rv-ro">
       ${d.items.length ? html`<div class="review-findings">${findingsToolbar(run, d)}<ol class="gate-items">${d.items.map((it) => (visibleFinding(d, it) ? html`<li class="${cls('gate-item', d.selected === it.id && 'is-selected')}" data-key="${it.id}" id="${cardId(run, d, it.id)}" tabindex="-1">
         <div class="gate-item-head">${sevChip(it.severity)}<span class="dim">${it.kind}</span><span class="mono dim">${it.id}</span></div>
@@ -744,7 +745,7 @@ export const reviewActions = {
     const run = runById(el.dataset.id); if (!run) return;
     const rev = F.arr(run.artifacts?.reviews).find((r) => String(r.revisionId || r.ts) === el.dataset.rev);
     if (!rev) return;
-    openReviewDraft(run, { token: `review:${el.dataset.rev}`, artifactId: rev.revisionId || null, targetId: rev.git && rev.executionId ? `${run.id}/${rev.executionId}` : null, step: rev.step || null, items: rev.value?.items || [], label: `Review round ${rev.round}: ${String(rev.verdict || '').replace('_', ' ')}` });
+    openReviewDraft(run, { token: `review:${el.dataset.rev}`, artifactId: rev.revisionId || null, targetId: reviewTarget(run.id, rev), legacyGit: rev.git ? null : rev.legacyGit || null, step: rev.step || null, items: rev.value?.items || [], label: `Review${rev.subject ? ` of the ${rev.subject}` : ''} round ${rev.round}: ${String(rev.verdict || '').replace('_', ' ')}` });
     st.ui.focus = `#rv-${run.id}-open`;
   },
 

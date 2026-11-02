@@ -40,7 +40,7 @@ Errors are `{ error, code?, … }`. `code` is machine-readable and stable. Extra
 | --- | --- | --- |
 | By message or entry id | `before`, `after`, `limit` (default 100, at most 500) | Messages, transcripts. Without `before` or `after`: the newest page. |
 | By item id | `after`, `limit` | Findings. The inbox takes `after` only. |
-| By line | `from`, `limit` | Snapshot diffs |
+| By line | `from`, `limit` | Git review diffs |
 | By offset | `offset`, `limit` | Instructions |
 | By cursor | `since`, `sinceId`, `limit` | Hub summaries |
 
@@ -52,7 +52,6 @@ Errors are `{ error, code?, … }`. `code` is machine-readable and stable. Extra
 | Run | Six hex digits |
 | Execution | `x…` |
 | Artifact revision | `a…` |
-| Snapshot | `sn…` |
 | Board post | `bp…`; insertion order is a separate integer `seq` |
 | Agent, task, attempt, delivery | `ag…`, `t…`, `at…`, `d…` |
 
@@ -143,6 +142,9 @@ Errors are `{ error, code?, … }`. `code` is machine-readable and stable. Extra
 | GET | `/api/artifacts/:id` | [Read a revision](#artifact-revision) |
 | GET | `/api/artifacts/:id/findings` | [Page its items](#artifact-revision) |
 | GET | `/api/artifacts/:id/findings/:itemId` | [One item](#artifact-revision) |
+| GET | `/api/runs/:id/review-files` | [Files at the review commit](#git-review-handoffs) |
+| GET | `/api/runs/:id/review-source` | [Source at the review commit](#git-review-handoffs) |
+| GET | `/api/runs/:id/review-diff` | [Branch diff at the review commit](#git-review-handoffs) |
 
 **Boards**
 
@@ -518,7 +520,7 @@ A gate pauses a run: `status: "paused"`, `expecting: null`, nothing delivered, b
 **Interrupted check gate**
 
 `gate.kind: "check-interrupted"` keeps the current step active with its recorded
-completion. Retry every interrupted check in Checks, then `continue`; 409 means
+completion. Retry or explicitly waive every interrupted check in Checks, then `continue`; 409 means
 some interrupted result is still unknown. A failed retry follows the normal
 same-step test repair policy. No instruction goes to the reviewer before that.
 
@@ -558,7 +560,7 @@ The history keeps every attempt as recorded. `run.checkState` is the current sta
 }
 ```
 
-`verdict` is `pass`, `fail`, `skipped` or `accepted`. `resolution.by` is `pass`, `accepted`, `waiver` or `superseded`, and a waiver adds `reason`. `closed` keeps the last 50 per item. An open failure is `{ attempt, step, ts, sessionId, round, detail, retry }`; waiving names its `attempt`.
+`verdict` is `pass`, `fail`, `unknown`, `skipped` or `accepted`. `resolution.by` is `pass`, `accepted`, `waiver` or `superseded`, and a waiver adds `reason`. `closed` keeps the last 50 per item. An open failure is `{ attempt, step, ts, sessionId, round, detail, retry }`; waiving names its `attempt`.
 
 **A check result**, as in `retry-checks`, `run.lastChecks` and history:
 
@@ -589,7 +591,7 @@ The history keeps every attempt as recorded. `run.checkState` is the current sta
 | An optional schema check finding no block | Resolves an earlier failure of that role with `by: "accepted"` |
 | A result older than what its item already judged | Recorded, but changes nothing (`stale`) |
 
-**What a result verified.** `verifies` is `workspace` for `shell` and `git-clean`, and `message` for `regex`, `llm` and `schema`. A command check interrupted by a hub restart is `skipped` with `interrupted: true`, and is not re-run on its own. A run's check rounds never overlap.
+**What a result verified.** `verifies` is `workspace` for `shell` and `git-clean`, and `message` for `regex`, `llm` and `schema`. A command check interrupted by a hub restart is `unknown` with `interrupted: true`, and is not re-run on its own. A cancelled command is recorded as cancelled/skipped without a failure alert. A run's check rounds never overlap.
 
 | Route | Body | Result |
 | --- | --- | --- |
@@ -739,7 +741,7 @@ The content format is in [Flow authoring](flow-authoring.md#artifacts).
 
 ## Git review handoffs
 
-A code flow opts in with `git: { mode: "implementation" | "review", role }`.
+A repository-backed implementation, plan or design flow opts in with `git: { mode: "implementation" | "review", role }`.
 `gitPlan` records its selected repository, checkout, branch and base before launch.
 A `git: "commit"` step completes with `{ cwd, branch, base, commit }`, through the
 completion API's `git` object or a fenced `git-handoff` final-message JSON block.
@@ -751,27 +753,36 @@ actionable feedback. No non-Git fallback, source copies or post-test drift gate.
 execution, gate and review entry expose `git`. Format retries and returned reviews
 keep the same handoff. `review.v1.reviewedCommit` optionally records the commit the
 reviewer actually inspected, separately from the supplied implementation commit.
-Review-only resolves an existing branch; it does not create it. Cooperative planning
+Review-only resolves an existing branch; it does not create it. Command checks
+run in the selected project directory (or checkout root). When its HEAD differs
+from the selected review commit, verification is marked skipped with
+`commitMismatch`, without attributing another checkout's result to that commit;
+the hub does not switch branches. Cooperative planning
 uses `git: "prepare"`; workers avoid commits, then the integrator commits.
 
 | Route | Result |
 | --- | --- |
 | `GET /api/runs/:id/review-files?execution=` | Git metadata and changed `files` with status/path/oldPath, binary flag, added/removed line counts and truncation |
-| `GET /api/runs/:id/review-source?execution=&path=&side=&from=&to=` | Recorded Git source as numbered `lines`; `side` is `before` or `after` |
+| `GET /api/runs/:id/review-source?execution=&path=&side=&from=&to=&context=` | Recorded Git source as numbered `lines`; `side` is `before` or `after` |
 | `GET /api/runs/:id/review-diff?execution=&path=&from=&limit=` | Numbered patch lines, `total`, `hasMore`, `truncatedPatch` |
 
 `execution` selects that run's recorded handoff; omitting it selects the latest run
 handoff. Diffs use the merge base of recorded `baseCommit` and `commit`. A rename's
-before-source uses its old path. Source is bounded at 2 MB, 240 lines and 100,000
-characters. Patches are bounded at 2 MB, paged at 600 lines by default (maximum
+before-source uses its old path. Source starts at line 1 by default; `to` defaults to `from`, with eight surrounding
+lines (`context` accepts 0–60). Source is bounded at 2 MB, 240 lines and 100,000
+UTF-8 bytes, with separate `truncatedBytes` and `truncatedLines` flags. Patches are bounded at 2 MB, paged at 600 lines by default (maximum
 1000). Invalid paths/ranges/sides return 400 `invalid_path`, `invalid_range` or `invalid_side`; unavailable historical source returns 404
 `source_unavailable`, missing files 404 `missing_file`, oversized source 413
 `too_large`, binary source 415 `binary_file`, and a range beyond EOF 416
-`range_outside_file`. No current-file fallback.
+`range_outside_file`. Git timeouts return 504 `git_timeout`; other Git failures
+return 500 `git_failed`. No current-file fallback. Committed files, including tracked `.env` files, are visible as Git content; the reader does not filter filenames as the retired source-copy subsystem did.
 
 The old snapshot routes and MCP reader are removed. Legacy source gates resume
 using their submitted review and saved human-review setting, without inventing an
-approval or replacing roles. Historical text, findings and flow definitions stay.
+approval or replacing roles. Migration 13 preserves recorded historical commit references
+as `legacyGit`, separately from a new Git handoff. They are labeled committed context,
+not a reconstruction of the copied or uncommitted source originally reviewed.
+Historical text, findings and flow definitions stay.
 See [scoped source cleanup](configuration.md#legacy-source-cleanup) to preview and
 purge the legacy source data separately.
 
@@ -787,7 +798,7 @@ These routes read a role's **current** workspace. They are the explicitly select
 - `role` defaults to `implementer`, and must exist in the run's flow.
 - `sessionId` and `cwd` guard against a changed binding or workspace: 409.
 - Paths are workspace-relative. Absolute paths, `..`, directories and symlinks out are refused.
-- The workspace is the bound session's folder, or its launch folder when the session is gone. It is never another role's, nor the parent repository.
+- The workspace uses the run's recorded implementation checkout when available; otherwise it uses the bound session's folder or its launch folder when the session is gone.
 
 **Every success** has `{ role, sessionId, cwd, repo, branch }`. `cwd` is the real path. `branch` is `HEAD` when detached, and null outside Git.
 
@@ -870,7 +881,7 @@ also needs `coordinator`. Every role needs a distinct session. Mixed Claude/Code
 Use `workspace.mode: "shared-worktree"` with all fresh sessions, or bind/launch every role in the same existing folder. Separate worktrees,
 mixed fresh/bound sessions with a newly provisioned worktree, disabled boards and message-only handoffs are rejected before creating a run.
 All roles must keep that directory for the run. A copied MCP bridge must be reinstalled (`agenthub mcp install`) and client tool lists
-refreshed to expose `collaboration-plan.v1` (bridge 0.12.0).
+refreshed to expose `collaboration-plan.v1` (bridge 0.13.0).
 
 1. The planner reads the repository and reuses/adapts an existing plan when appropriate. It publishes `collaboration-plan.v1`, a `plan`
    artifact with 1–32 tasks. Each has explicit repository-relative files/directories, verification and acyclic dependencies. A small task
@@ -1638,4 +1649,4 @@ The usual handle errors also apply. See [Authentication](#authentication).
 
 Migration 12 creates `board_posts`, `board_post_repos`, `board_votes`, `board_confirmations` and `board_repo_checks`. Writes use their own transactions. Confirmation history is durable; cache rows are disposable.
 
-Bridge 0.12.0 has 25 tools, including `agenthub_board_post`, `agenthub_board_list`, `agenthub_board_get`, `agenthub_board_retract`, `agenthub_board_claim` and `agenthub_board_rate`. All six are part of the 17-tool headless grant audit. Reinstall copied bridges with `agenthub mcp install`.
+Bridge 0.13.0 has 25 tools, including `agenthub_board_post`, `agenthub_board_list`, `agenthub_board_get`, `agenthub_board_retract`, `agenthub_board_claim` and `agenthub_board_rate`. All six are part of the 17-tool headless grant audit. Reinstall copied bridges with `agenthub mcp install`.

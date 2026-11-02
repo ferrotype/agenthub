@@ -113,6 +113,10 @@ for (const flowId of ['implement-review', 'plan-implement-review']) {
         assert.equal(run.visits.review, undefined);
         assert.equal(openFailures(run.checkState).length, 1);
         assert.equal((await f.session('reviewer')).pendingCount, 0);
+        const exhaustion = (await f.session('implementer')).outbox.at(-1)?.text || '';
+        assert.match(exhaustion, /Last stage: implement/);
+        assert.match(exhaustion, /Latest checks:[\s\S]*Tests pass: FAIL/);
+        assert.doesNotMatch(exhaustion, /Last review:/);
       }
     });
   }

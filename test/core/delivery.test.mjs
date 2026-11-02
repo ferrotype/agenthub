@@ -36,6 +36,7 @@ test('long Unicode deliveries survive mailbox, held Stop, queued batches and arc
     assert.equal((await H.api('/api/sessions/claude:long')).body.outbox.length, 0);
     await H.hook('claude', 'partner', 'SessionStart');
     const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: 'claude:long', reviewer: 'claude:partner' }, hold: true })).body;
+    await H.hook('claude', 'long', 'UserPromptSubmit', { prompt: 'receive the Git handoff contract' });
     const held = H.hook('claude', 'long', 'Stop', { last_assistant_message: 'ready for partner', turn_id: 'held-turn' });
     await H.until((state) => state.sessions.find((s) => s.id === 'claude:long')?.held);
     assert.equal((await H.api('/api/sessions/claude:long/send', { text })).body.transport, 'stop-hook');

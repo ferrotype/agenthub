@@ -26,7 +26,7 @@ for (const agent of ['claude', 'codex']) {
   fs.chmodSync(f, 0o755);
 }
 const QUEUE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-agentqueue-'));
-const ENV = { PATH: `${BIN}:/usr/bin:/bin`, AGENTHUB_HOLD_SECONDS: '20', AGENTHUB_AGENT_RECONCILE_SECONDS: '1', AGENTHUB_LAUNCH_TIMEOUT_SECONDS: '3', AGENTHUB_AGENT_RESUME_BACKOFF_SECONDS: '4', AGENTHUB_AGENT_RESUME_ATTEMPTS: '2', AGENTHUB_SNAPSHOT_EXCLUDE: '**/fake-*,**/transcript-*.jsonl', FAKE_QUEUE_DIR: QUEUE_DIR };
+const ENV = { PATH: `${BIN}:/usr/bin:/bin`, AGENTHUB_HOLD_SECONDS: '20', AGENTHUB_AGENT_RECONCILE_SECONDS: '1', AGENTHUB_LAUNCH_TIMEOUT_SECONDS: '3', AGENTHUB_AGENT_RESUME_BACKOFF_SECONDS: '4', AGENTHUB_AGENT_RESUME_ATTEMPTS: '2', FAKE_QUEUE_DIR: QUEUE_DIR };
 const credential = crypto.randomBytes(32).toString('hex');
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };

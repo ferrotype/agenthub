@@ -248,7 +248,7 @@ const flows = new Map(fs.readdirSync(path.join(ROOT, 'flows')).filter((f) => f.e
   const errors = validateFlow(JSON.parse(example.lines.join('\n')));
   note('flow examples');
   if (errors.length) bad('docs/flow-authoring.md', `the example flow is invalid: ${errors.join('; ')}`);
-  const stepFields = ['id', 'role', 'label', 'prompt', 'next', 'route', 'checks', 'terminal', 'outcome', 'maxVisits', 'onExhausted', 'progress', 'budgetOf', 'listen', 'passive', 'skipPromptIfEmpty', 'gate', 'git', 'retry', 'human', 'parallel', 'userChoice'];
+  const stepFields = ['id', 'role', 'label', 'prompt', 'next', 'route', 'checks', 'terminal', 'outcome', 'maxVisits', 'onExhausted', 'progress', 'budgetOf', 'listen', 'passive', 'skipPromptIfEmpty', 'gate', 'git', 'reviewSubject', 'retry', 'human', 'parallel', 'userChoice'];
   const seen = new Set([...flows.values()].flatMap((f) => (f.steps || []).flatMap((s) => Object.keys(s))));
   for (const f of seen) if (!stepFields.includes(f)) bad('docs/flow-authoring.md', `step field ${f} is used by a built-in flow but not documented`);
   for (const f of stepFields) if (!authoring.includes(`\`${f}\``)) bad('docs/flow-authoring.md', `step field ${f} is not documented`);
@@ -448,7 +448,7 @@ const FACTS = [
   ['docs/running-flows.md', /`auto` \(default\), `acceptEdits`, `plan`, `dontAsk` or `manual`/, 'server/transport/launch.mjs', /CLAUDE_PERMISSION_MODES = \['auto', 'acceptEdits', 'plan', 'dontAsk', 'manual'\]/],
   ['docs/running-flows.md', /`workspace-write` or `read-only`/, 'server/transport/launch.mjs', /CODEX_SANDBOXES = \['workspace-write', 'read-only'\]/],
   ['docs/flow-authoring.md', /`timeoutSec` \(default 300\)/, 'server/flows/engine.mjs', /def\.timeoutSec \|\| 300/],
-  ['docs/flow-authoring.md', /first 400 characters/, 'server/flows/engine.mjs', /text\.slice\(0, 400\)/],
+  ['docs/flow-authoring.md', /including a final verdict line/, 'server/flows/engine.mjs', /matchesVerdict\(v\.pattern/],
   ['docs/configuration.md', /`AGENTHUB_MAILBOX_TOTAL_SECONDS` \| `72000`/, 'hooks/mailbox.mjs', /20 \* 3600/],
   ['docs/configuration.md', /`AGENTHUB_MAILBOX_RETRY_SECONDS` \| `90`/, 'hooks/mailbox.mjs', /: 90\)/],
   ['docs/configuration.md', /openai-codex\/gpt-5\.6-luna,openai-codex\/gpt-5\.6-terra,openai\/gpt-5\.4-mini,anthropic\/claude-haiku-5-5/, 'server/brain/llm.mjs', /DEFAULT_MODEL = 'openai-codex\/gpt-5\.6-luna,openai-codex\/gpt-5\.6-terra,openai\/gpt-5\.4-mini,anthropic\/claude-haiku-5-5'/],

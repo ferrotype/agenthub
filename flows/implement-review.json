@@ -103,7 +103,7 @@
           "prompt": "[agent-hub] The automated tests failed. Fix them in {{roles.implementer.cwd}} before the reviewer is asked to review.\n\n{{checks}}\n\nContinue the original task and any reviewer findings already delivered to this session. Do not discard earlier implementation or review fixes. Diagnose the failure, make the required repair, and run the test command again. End your turn with a complete summary of the implementation and any review fixes, plus the test evidence; the hub reruns the checks and sends the work to review only when they pass."
         },
         "findings": {
-          "prompt": "[agent-hub] Review round {{run.round}} from the REVIEWER ({{roles.reviewer.agent}}):\n---\n{{artifacts.review|message}}\n---\nAddress every finding (or state precisely why a finding is wrong), run the relevant tests, and end your turn with a summary of what you changed. The reviewer will check again."
+          "prompt": "[agent-hub] Review round {{run.fromRound}} from the REVIEWER ({{roles.reviewer.agent}}):\n---\n{{artifacts.review|message}}\n---\nAddress every finding (or state precisely why a finding is wrong), run the relevant tests, and end your turn with a summary of what you changed. The reviewer will check again."
         },
         "handoff": {
           "max": 3,
@@ -174,38 +174,7 @@
     {
       "id": "review-human",
       "label": "Your review",
-      "human": true,
-      "route": {
-        "field": {
-          "path": "verdict",
-          "map": {
-            "approve": "finish",
-            "changes_requested": "implement",
-            "blocked": "exhausted"
-          }
-        },
-        "verdict": [
-          {
-            "pattern": "^\\s*(\\*\\*)?\\s*(APPROVED|LGTM)\\b",
-            "to": "finish"
-          },
-          {
-            "pattern": "CHANGES\\s+REQUESTED",
-            "to": "implement"
-          }
-        ],
-        "llm": {
-          "question": "Did the reviewer approve the work or request changes?",
-          "options": {
-            "finish": "the reviewer approved / has no blocking findings",
-            "implement": "the reviewer requests changes or found blocking problems"
-          }
-        },
-        "default": "implement",
-        "checks": {
-          "any_fail": "review"
-        }
-      }
+      "human": true
     },
     {
       "id": "finish",
@@ -221,7 +190,7 @@
       "label": "Blocked",
       "terminal": true,
       "outcome": "failed",
-      "prompt": "[agent-hub] The review loop stopped after {{run.fromRound}} rounds without approval. Last review:\n---\n{{artifacts.review|message}}\n---\nEnd your turn with a summary of the remaining open findings so a human can decide."
+      "prompt": "[agent-hub] This run stopped because its retry or review limit was reached. Last stage: {{run.fromStep}}.\n\nLatest checks:\n{{checks}}\n\nLatest result:\n{{message}}\n\nSummarize what remains unresolved and the relevant test failures or findings. Do not claim the work was approved."
     }
   ],
   "git": {

@@ -116,7 +116,8 @@ test('artifact API: validation, size, idempotency and exact reads; completion th
     const msg = R0.history.find((h) => h.event === 'message' && h.step === 'plan');
     assert.equal(msg.via, 'api'); assert.equal(msg.artifact, art.id); assert.equal(msg.execution, xid); assert.match(msg.message, /Completed "Plan" with plan a/);
     const round = R0.history.find((h) => h.event === 'checks' && h.step === 'plan');
-    assert.equal(round.execution, xid); assert.equal(round.checks[0].pass, true); assert.equal(round.checks[0].artifact, art.id); assert.match(round.checks[0].detail, /artifact a/);
+    const schemaCheck = round.checks.find(c => c.type === 'schema');
+    assert.equal(round.execution, xid); assert.equal(schemaCheck.pass, true); assert.equal(schemaCheck.artifact, art.id); assert.match(schemaCheck.detail, /artifact a/);
     assert.equal(R0.history.find((h) => h.event === 'artifact' && h.step === 'plan').artifact, art.id);
     const x1 = await execution(H, run.id, xid);
     assert.equal(x1.state, 'completed'); assert.equal(x1.effects.state, 'done'); assert.equal(x1.effects.route.to, 'plan-review'); assert.equal(x1.effects.outcome, 'routed'); assert.equal(x1.kind, 'visit'); assert.equal(x1.round, 1);
@@ -167,7 +168,8 @@ test('a completion without an artifact fails a strict schema check into the form
     let st = await reach(H, run.id, 'plan', `claude:${P}`);
     let R0 = runOf(st, run.id);
     const round = R0.history.find((h) => h.event === 'checks' && h.step === 'plan');
-    assert.equal(round.checks[0].pass, false); assert.match(round.checks[0].detail, /no ```json block found/);
+    const schemaCheck = round.checks.find(c => c.type === 'schema');
+    assert.equal(schemaCheck.pass, false); assert.match(schemaCheck.detail, /no ```json block found/);
     assert.equal(R0.execution.step, 'plan'); assert.equal(R0.execution.kind, 'repair');
     // the same session's late Stop for the turn it completed through the API is not the format step's answer
     r = await H.hook('claude', P, 'Stop', { last_assistant_message: 'I finished planning (prose only).' });
@@ -188,7 +190,7 @@ test('a completion without an artifact fails a strict schema check into the form
     assert.ok(archived, 'messageId names an archived message'); assert.equal(archived.kind, 'assistant'); assert.match(archived.text, /By message/);
     const x = (await H.api(`/api/runs/${run.id}/executions`)).body.items.find((e) => e.id === rev.executionId);
     assert.equal(rev.executionId, x.id); assert.equal(x.completion.by, 'message'); assert.equal(x.completion.messageId, rev.messageId); assert.equal(x.effects.state, 'done');
-    assert.equal(R0.history.find((h) => h.event === 'checks' && h.execution === rev.executionId).checks[0].artifact, rev.id);
+    assert.equal(R0.history.find((h) => h.event === 'checks' && h.execution === rev.executionId).checks.find(c => c.type === 'schema').artifact, rev.id);
   } finally { await H.stop(); }
 });
 
@@ -243,7 +245,7 @@ test('restart during the effects of a completion: the running command check is r
   let H = await startHub({ home });
   const flow = { id: 'slow-check', name: 'Slow check', roles: { a: { label: 'A' }, b: { label: 'B' } }, params: {},
     checks: { slow: { type: 'shell', label: 'Slow', command: 'test -f checked || sleep 15', cwd: '{{roles.a.cwd}}', timeoutSec: 60 }, said: { type: 'regex', label: 'Said done', pattern: 'done' } },
-    steps: [{ id: 's1', role: 'a', prompt: 'work', checks: ['slow', 'said'], route: { checks: { any_fail: 'bad' }, default: 's2' } }, { id: 's2', role: 'b', prompt: 'next: {{message}}', terminal: true }, { id: 'bad', role: 'a', terminal: true, outcome: 'failed' }] };
+    steps: [{ id: 's1', role: 'a', prompt: 'work', checks: ['slow', 'said'], route: { checks: { any_fail: 'bad' }, default: 's2' } }, { id: 's2', role: 'b', prompt: 'next: {{message}}\n{{checks}}', terminal: true }, { id: 'bad', role: 'a', terminal: true, outcome: 'failed' }] };
   let run;
   try {
     assert.equal((await H.api('/api/flows/slow-check', flow, 'PUT')).status, 200);
@@ -265,9 +267,11 @@ test('restart during the effects of a completion: the running command check is r
     const rounds = R0.history.filter((h) => h.event === 'checks' && h.step === 's1');
     assert.equal(rounds.length, 1);
     const slow = rounds[0].checks.find((c) => c.id === 'slow');
-    assert.equal(slow.pass, false); assert.equal(slow.interrupted, true); assert.ok(!slow.skipped);
+    assert.equal(slow.pass, null); assert.equal(slow.interrupted, true); assert.ok(!slow.skipped);
+    assert.equal(R0.checkState.items[slow.key].last.verdict, 'unknown');
+    assert.equal(st.alerts.some(a => a.check?.attempt === slow.attempt && /failed/.test(a.title)), false);
     assert.equal((await H.api(`/api/runs/${run.id}/gate`, { action: 'continue' })).status, 409);
-    fs.writeFileSync(path.join(home, 'checked'), 'pass');
+    fs.writeFileSync(path.join(H.repo, 'checked'), 'pass');
     // A partial retry must preserve the earlier regex result as well as replacing the interrupted command.
     assert.equal((await H.api(`/api/runs/${run.id}/retry-checks`, { step: 's1', checkId: 'slow' })).status, 200);
     assert.equal((await H.api(`/api/runs/${run.id}/gate`, { action: 'continue' })).status, 200);
@@ -276,6 +280,7 @@ test('restart during the effects of a completion: the running command check is r
     const x1 = (await H.api(`/api/runs/${run.id}/executions`)).body.items.find((e) => e.step === 's1');
     assert.equal(x1.effects.state, 'done');
     const prompt = (await H.api('/api/sessions/codex:rs-b')).body.outbox.at(-1);
+    assert.match(prompt.text, /Said done: PASS/, 'partial command retry preserves the earlier message check in the next instruction');
     assert.match(prompt.text, /next: all done/, 'the next step was entered once with the completion summary');
   } finally { await H.stop(); fs.rmSync(home, { recursive: true, force: true }); }
 });

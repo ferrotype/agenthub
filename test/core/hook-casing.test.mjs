@@ -69,7 +69,7 @@ test('hook events dispatch in any casing; the sent spelling is kept, responses s
     assert.equal(await poll, 410);
 
     // an end event never claims a launch, even one carrying the startup token
-    const run = (await H.api('/api/runs', { flowId: 'review-only', launch: { reviewer: { provider: 'codex-app', cwd: H.tmp } } })).body;
+    const run = (await H.api('/api/runs', { flowId: 'review-only', launch: { reviewer: { provider: 'codex-app', cwd: H.repo } } })).body;
     const prompt = decodeURIComponent(run.launch.reviewer.url.split('&prompt=')[1]);
     await H.hook('codex', 'hc-l', 'sessionEnd', { prompt });
     let R = (await H.api(`/api/runs/${run.id}`)).body;

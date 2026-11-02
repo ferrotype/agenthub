@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { makeRepo } from '../helpers.mjs';
 import { DRAFT_MAX_BYTES } from '../../server/flows/evidence/review-drafts.mjs';
@@ -31,7 +32,7 @@ test('review drafts: first save at rev 0, reads, updates by rev, conflicts retur
     const repo = makeRepo(path.join(home, 'r'));
     await H.hook('claude', 'dr-i', 'SessionStart', { cwd: repo }); await H.hook('codex', 'dr-r', 'SessionStart');
     run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: 'claude:dr-i', reviewer: 'codex:dr-r' }, params: { task: 'T', maxRounds: 2, humanReview: 'all' } })).body;
-    await H.hook('claude', 'dr-i', 'UserPromptSubmit', { prompt: 'go', cwd: repo }); fs.writeFileSync(path.join(repo, 'a.js'), 'a\n'); await H.hook('claude', 'dr-i', 'Stop', { last_assistant_message: 'Implemented', cwd: repo });
+    await H.hook('claude', 'dr-i', 'UserPromptSubmit', { prompt: 'go', cwd: repo }); fs.writeFileSync(path.join(repo, 'a.js'), 'a\n'); execFileSync('git', ['add', 'a.js'], { cwd: repo }); execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Commit reviewed file'], { cwd: repo }); await H.hook('claude', 'dr-i', 'Stop', { last_assistant_message: 'Implemented', cwd: repo });
     await H.until((s) => runOf(s, run.id)?.step === 'review' && pendingCount(s, 'codex:dr-r') > 0);
     sha = (await H.api(`/api/runs/${run.id}`)).body.execution.git.commit; assert.ok(sha);
     await H.hook('codex', 'dr-r', 'UserPromptSubmit', { prompt: 'r' }); await H.hook('codex', 'dr-r', 'Stop', { last_assistant_message: block(review([item('r1', 'a.js')])) });

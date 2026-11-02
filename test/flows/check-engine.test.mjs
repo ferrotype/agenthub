@@ -4,10 +4,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FlowEngine } from '../../server/flows/engine.mjs';
+import { execFileSync } from 'node:child_process';
+import { FlowEngine, formatChecks } from '../../server/flows/engine.mjs';
 import { openFailures, applyChecks, checkKey } from '../../server/flows/checks.mjs';
 import { retrySummary } from '../../ui/lib/retry.js';
 import { flow } from '../check-helpers.mjs';
+import { makeRepo } from '../helpers.mjs';
 
 function setupEngine({ db = null } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-engine-'));
@@ -39,6 +41,152 @@ test('stopping a check terminates its command and never starts later commands in
     assert.equal(run.status, 'stopped'); assert.equal(run.checkActivity, null);
     assert.equal(fs.existsSync(path.join(E.tmp, 'should-not-run')), false);
     assert.equal(E.eng.checkControllers.size, 0);
+    const check = run.history.find(h => h.event === 'checks').checks[0];
+    assert.equal(check.pass, null); assert.equal(check.skipped, true); assert.equal(check.cancelled, true);
+    assert.match(formatChecks([check]), /CANCELLED/);
+    assert.equal(openFailures(run.checkState).length, 0);
+    assert.equal(E.hub.alerts.some(a => a.check), false, 'cancellation never raises a failed-check alert');
+  } finally { E.done(); }
+});
+
+test('workspace correction preserves a findings or format handoff and spends its retry budget only once', async () => {
+  const E = setupEngine();
+  try {
+    const requested = path.join(E.tmp, 'requested'), other = path.join(E.tmp, 'other');
+    fs.mkdirSync(requested); fs.mkdirSync(other);
+    const f = flow('workspace-repair-context', [], {});
+    f.steps[0].retry = { findings: { prompt: 'FINDINGS {{message}} from {{run.fromRound}}' }, format: { prompt: 'FORMAT {{message}}' } };
+    f.steps[0].onExhausted = 'giveup'; E.eng.save(f);
+    const run = await E.eng.start({ flowId: f.id, bindings: { implementer: 'claude:i', reviewer: 'codex:r' } });
+    run.launch = { implementer: { state: 'registered', assisted: true, cwd: requested, sessionId: 'claude:i' } };
+    run.lastMessage = 'review feedback'; run.rounds.review = 2;
+    for (const reason of ['findings', 'format']) {
+      E.hub.sessions['claude:i'].cwd = other;
+      await E.eng.enter(run, 'implement', { retryReason: reason, executionKind: 'repair', executionParent: 'previous', fromSession: 'codex:r', fromStep: 'review', message: run.lastMessage });
+      assert.equal(run.gate.extra.retryReason, reason);
+      E.hub.sessions['claude:i'].cwd = requested;
+      await E.eng.resolveGate(run.id, { action: 'continue' });
+      assert.equal(run.retries.implement[reason], 1);
+      assert.equal(E.eng.currentExecution(run).effects.retryReason, reason);
+      assert.equal(E.eng.currentExecution(run).parentId, 'previous');
+      assert.equal(E.hub.delivered.at(-1).msg.text, reason === 'findings' ? 'FINDINGS review feedback from 2' : 'FORMAT review feedback');
+      const visits = run.visits.implement, rounds = run.rounds.implement;
+      E.hub.sessions['claude:i'].cwd = other;
+      E.eng.pauseWorkspace(run, E.eng.stepOf(run, 'implement'), { fromSession: 'claude:i', fromStep: 'implement', workspaceRole: 'implementer', repeatWorkspaceVisit: true });
+      E.hub.sessions['claude:i'].cwd = requested;
+      await E.eng.resolveGate(run.id, { action: 'continue' });
+      assert.equal(run.visits.implement, visits); assert.equal(run.rounds.implement, rounds);
+      assert.equal(run.retries.implement[reason], 1);
+      assert.equal(E.eng.currentExecution(run).effects.feedback.fromStep, 'review');
+      assert.match(E.hub.delivered.at(-1).msg.text, new RegExp(reason.toUpperCase()));
+    }
+  } finally { E.done(); }
+});
+
+test('advance to a human stage rejects before releasing holds or changing an active review gate', async () => {
+  const E = setupEngine();
+  try {
+    const f = flow('human-advance', [], {}); f.steps.push({ id: 'owner', human: true, terminal: true }); E.eng.save(f);
+    const run = await E.eng.start({ flowId: f.id, bindings: { implementer: 'claude:i', reviewer: 'codex:r' } });
+    for (const paused of [false, true]) {
+      if (paused) { run.status = 'paused'; run.gate = { step: 'review', review: { verdict: 'approve' }, since: 1 }; }
+      const before = JSON.stringify(run), generation = E.eng.genOf(run), released = E.hub.released.length;
+      await assert.rejects(E.eng.advance(run.id, 'owner'), e => e.status === 400 && /Human stages/.test(e.message));
+      assert.equal(JSON.stringify(run), before); assert.equal(E.eng.genOf(run), generation); assert.equal(E.hub.released.length, released);
+    }
+  } finally { E.done(); }
+});
+
+test('an existing implementer with an empty task still receives the Git contract without a repeated task prompt', async () => {
+  const E = setupEngine();
+  try {
+    makeRepo(E.tmp);
+    execFileSync('git', ['switch', '-c', 'feature'], { cwd: E.tmp, stdio: 'pipe' });
+    const f = flow('empty-task-git', [], {});
+    f.git = { role: 'implementer', mode: 'implementation' };
+    f.params.branch = { type: 'text', default: 'feature' }; f.params.base = { type: 'text', default: 'main' };
+    f.steps[0].git = 'commit'; f.steps[0].skipPromptIfEmpty = 'params.task'; f.steps[0].prompt = 'REPEATED TASK: {{params.task}}';
+    E.eng.save(f);
+    const run = await E.eng.start({ flowId: f.id, bindings: { implementer: 'claude:i', reviewer: 'codex:r' } });
+    assert.equal(run.status, 'running');
+    const instruction = E.hub.delivered.at(-1).msg.text;
+    assert.doesNotMatch(instruction, /REPEATED TASK/);
+    assert.match(instruction, /Branch: feature/); assert.match(instruction, /commit all changes belonging to the task/); assert.match(instruction, /git-handoff/);
+  } finally { E.done(); }
+});
+
+test('an interrupted check can be waived and continued without a retry or an invented pass', async () => {
+  const E = setupEngine();
+  try {
+    const f = flow('waived-interruption', ['tests'], { tests: { type: 'shell', command: 'false' } }); E.eng.save(f);
+    const run = await E.eng.start({ flowId: f.id, bindings: { implementer: 'claude:i', reviewer: 'codex:r' } });
+    const step = E.eng.stepOf(run, 'implement');
+    const context = { cwd: E.tmp, command: 'false' }, key = checkKey('tests', 'shell', context);
+    const check = { id: 'tests', label: 'Tests', type: 'shell', pass: null, skipped: false, interrupted: true, attempt: 'a1', seq: 1, context, key };
+    E.eng.recordChecks(run, step, [check]);
+    run.status = 'paused'; run.expecting = null;
+    run.gate = { kind: 'check-interrupted', step: 'implement', sessionId: 'claude:i', since: Date.now(), message: 'implemented', checks: [check] };
+    await assert.rejects(E.eng.resolveGate(run.id, { action: 'continue' }), e => e.status === 409 && /Retry or waive/.test(e.message));
+    E.eng.waiveCheck(run.id, { attempt: 'a1', reason: 'Verified in a separate test job' });
+    await E.eng.resolveGate(run.id, { action: 'continue' });
+    assert.equal(run.step, 'review'); assert.equal(run.status, 'running');
+    assert.equal(run.lastChecks[0].waived, true); assert.equal(run.lastChecks[0].pass, null); assert.equal(run.lastChecks[0].skipped, true);
+    assert.equal(openFailures(run.checkState).length, 0);
+  } finally { E.done(); }
+});
+
+test('startup corrects a persisted legacy interrupted failure rollup to unknown', async () => {
+  const E = setupEngine();
+  try {
+    const f = flow('legacy-interruption', [], {}); E.eng.save(f);
+    const run = await E.eng.start({ flowId: f.id, bindings: { implementer: 'claude:i', reviewer: 'codex:r' } });
+    const context = { cwd: E.tmp, command: 'npm test' }, key = checkKey('tests', 'shell', context);
+    const check = { id: 'tests', type: 'shell', pass: false, attempt: 'a1', seq: 1, context, key };
+    applyChecks(run.checkState, { ts: 1, step: 'implement', checks: [check] });
+    run.history.push({ ts: 1, step: 'implement', event: 'checks', checks: [{ ...check, interrupted: true }] });
+    E.eng.reconcileChecks();
+    assert.equal(run.checkState.items[key].last.verdict, 'unknown');
+    assert.equal(openFailures(run.checkState)[0].interrupted, true);
+    E.eng.reconcileChecks(); assert.equal(openFailures(run.checkState).length, 1, 'normalization is idempotent');
+  } finally { E.done(); }
+});
+
+test('lenient verdict checks and routing agree on boundary lines and structured review verdicts', async () => {
+  const E = setupEngine();
+  try {
+    const f = flow('verdict-boundaries', [], { format: { type: 'schema', schema: 'review.v1', strict: false, fallbackPattern: '^(APPROVED|CHANGES REQUESTED)\\b' } });
+    f.steps[1].checks = ['format']; f.steps[1].route.checks = { any_fail: 'giveup' }; E.eng.save(f);
+    const cases = [
+      ['APPROVED\nDetails.', 'finish'], ['Details.\nAPPROVED', 'finish'],
+      ['Details.\n' + 'Evidence.\n'.repeat(200) + 'APPROVED', 'finish'],
+      ['Details.\nAPPROVED\nMore details.', 'giveup'], ['CHANGES REQUESTED\nDetails.', 'fix'],
+      ['Details.\nCHANGES REQUESTED', 'fix'],
+      ['```json\n' + JSON.stringify({ schema: 'review.v1', subject: 'code', verdict: 'approve', summary: 'Approved.', items: [], notes: null }) + '\n```', 'finish'],
+    ];
+    for (const [message, target] of cases) {
+      const run = await E.eng.start({ flowId: f.id, bindings: { implementer: 'claude:i', reviewer: 'codex:r' } });
+      await E.eng.onStop(E.hub.sessions['claude:i'], 'implemented');
+      await E.eng.onStop(E.hub.sessions['codex:r'], message);
+      assert.equal(run.step, target, message.slice(0, 100));
+      if (run.status === 'running') E.eng.stop(run.id);
+    }
+  } finally { E.done(); }
+});
+
+test('a malformed returned review repairs its format instead of pausing on the earlier valid review', async () => {
+  const E = setupEngine();
+  try {
+    const f = flow('returned-format', [], { format: { type: 'schema', schema: 'review.v1' } });
+    Object.assign(f.steps[1], { checks: ['format'], gate: true, retry: { format: { max: 2, prompt: 'Repair format' } }, onExhausted: 'giveup' });
+    f.steps[1].route.field = { path: 'verdict', map: { approve: 'finish', changes_requested: 'fix' } }; E.eng.save(f);
+    const run = await E.eng.start({ flowId: f.id, bindings: { implementer: 'claude:i', reviewer: 'codex:r' } });
+    await E.eng.onStop(E.hub.sessions['claude:i'], 'implemented');
+    await E.eng.onStop(E.hub.sessions['codex:r'], '```json\n' + JSON.stringify({ schema: 'review.v1', subject: 'code', verdict: 'approve', summary: 'Approved.', items: [], notes: null }) + '\n```');
+    assert.equal(run.status, 'paused');
+    await E.eng.resolveGate(run.id, { action: 'return' });
+    await E.eng.onStop(E.hub.sessions['codex:r'], 'APPROVED\n```json\n{\n```');
+    assert.equal(run.status, 'running'); assert.equal(run.gate, null); assert.equal(run.step, 'review');
+    assert.equal(run.execution.retryReason, 'format'); assert.equal(E.hub.delivered.at(-1).msg.text, 'Repair format');
   } finally { E.done(); }
 });
 

@@ -33,7 +33,7 @@ test('session lifecycle through hooks', async () => {
   const sid = 'life-1';
   await H.hook('claude', sid, 'SessionStart', { source: 'startup', session_title: 'Titled' });
   let s = (await H.api(`/api/sessions/claude:${sid}`)).body;
-  assert.equal(s.status, 'idle'); assert.equal(s.name, 'Titled'); assert.equal(s.cwd, H.tmp); assert.equal(s.model, 'test');
+  assert.equal(s.status, 'idle'); assert.equal(s.name, 'Titled'); assert.equal(s.cwd, H.repo); assert.equal(s.model, 'test');
   await H.hook('claude', sid, 'UserPromptSubmit', { prompt: 'do it' });
   await H.hook('claude', sid, 'PostToolUse', { tool_name: 'Bash', tool_input: { command: 'ls -la' }, tool_use_id: 't1' });
   await H.hook('claude', sid, 'PostToolUse', { tool_name: 'Write', tool_input: { file_path: '/x/y.js', content: 'zzz' } });
@@ -206,7 +206,9 @@ test('implement-review: exhausted path, hold timeout, stop releases hold, forget
   const I = 'ir-i', R = 'ir-r';
   await H.hook('claude', I, 'SessionStart', { source: 'startup' }); await H.hook('codex', R, 'SessionStart', { source: 'startup' });
   const run = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { maxRounds: 1 }, hold: true })).body;
-  assert.equal(run.step, 'implement'); assert.equal(run.history.at(-1).event, 'waiting'); // no task → no prompt
+  assert.equal(run.step, 'implement'); assert.equal(run.history.at(-1).event, 'delivered'); // blank task still sends the Git handoff contract
+  const instruction = await H.hook('claude', I, 'UserPromptSubmit', { prompt: 'continue existing implementation' });
+  assert.match(instruction.body.hookSpecificOutput.additionalContext, /Git work handoff/);
   // implementer ends a turn → held (hold max 2s in this hub) → times out → {}
   const t0 = Date.now();
   const stop1 = await H.hook('claude', I, 'Stop', { last_assistant_message: 'first increment' });
@@ -222,7 +224,8 @@ test('implement-review: exhausted path, hold timeout, stop releases hold, forget
   assert.equal(R1.status, 'done'); assert.equal(R1.outcome, 'failed'); assert.equal(R1.step, 'exhausted');
   assert.deepEqual((await revStop).body, {});
   const impl = (await H.api(`/api/sessions/claude:${I}`)).body;
-  assert.match(impl.outbox.at(-1).text, /review loop stopped/i);
+  assert.match(impl.outbox.at(-1).text, /run stopped/i);
+  assert.match(impl.outbox.at(-1).text, /Last stage: review/);
   // forget a session that is in a running run → run stopped
   const run2res = await H.api('/api/runs', { flowId: 'relay', bindings: { a: `claude:${I}`, b: `codex:${R}` } });
   const run2 = run2res.body;

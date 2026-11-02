@@ -1053,6 +1053,7 @@ export class FlowEngine {
         if (['commit','prepare'].includes(step.git) && !x.effects.git) {
           try {
             const git = await validateGitHandoff(x.completion.git || parseGitHandoff(message), run.gitPlan);
+            this.collaborations.validateHandoff(run, git);
             if (this.genOf(run) !== gen || run.status !== 'running') return null;
             run.git = git;
             if (run.stepMessages?.[step.id]) Object.assign(run.stepMessages[step.id], { cwd: git.cwd, git });
@@ -1513,10 +1514,9 @@ export class FlowEngine {
       const retries = run.history.filter(h => h.event === 'checks' && h.step === step.id && h.retry && h.ts >= g.since).flatMap(h => h.checks);
       const state = this.checkState(run);
       const checks = original.map(c => {
-        const latest = retries.findLast(r => r.id === c.id && r.key === c.key && !r.cancelled && (!r.skipped || r.lenient));
-        if (latest) return latest;
-        const waived = state.items[c.key]?.closed.some(f => f.attempt === c.attempt && f.resolution?.by === 'waiver');
-        return c.interrupted && waived ? { ...c, pass: null, skipped: true, interrupted: false, waived: true, detail: 'Unknown result waived by the owner.' } : c;
+        const latest = retries.findLast(r => r.id === c.id && r.key === c.key && !r.cancelled && (!r.skipped || r.lenient)) || c;
+        const waived = state.items[latest.key]?.closed.some(f => f.attempt === latest.attempt && f.resolution?.by === 'waiver');
+        return latest.interrupted && waived ? { ...latest, pass: null, skipped: true, interrupted: false, waived: true, detail: 'Unknown result waived by the owner.' } : latest;
       });
       if (checks.some(c => c.interrupted)) throw conflict('Retry or waive all interrupted checks first');
       this.resetRetries(run, step, checks);

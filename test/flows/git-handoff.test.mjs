@@ -279,6 +279,12 @@ test('document review instructions assess committed plan and design content agai
     assert.match(prompt, /even when no implementation code changed/); assert.match(prompt, /reviewedCommit/);
   }
   assert.match(gitInstructions(run, { git: 'commit' }), /Git work handoff/);
+  assert.match(gitInstructions(run, { git: 'commit' }), /A separate worktree is optional/);
+  for (const cooperative of [{ flow: { collaboration: { mode: 'board' } } }, { collaborationStage: 'verify' }]) {
+    const prompt = gitInstructions({ ...run, ...cooperative }, { git: 'prepare' });
+    assert.match(prompt, /All cooperative roles share the selected checkout/);
+    assert.doesNotMatch(prompt, /unless the task requires another checkout/);
+  }
 });
 
 test('source cleanup refuses to create a database and preserves legacy Git refs without certifying copied source', t => {

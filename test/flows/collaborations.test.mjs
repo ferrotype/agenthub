@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { expandCollaboration, collaborationPlanErrors } from '../../server/flows/collaborations.mjs';
 import { validateFlow } from '../../server/flows/engine.mjs';
 import { cooperativeFixture, plan, task } from './cooperative-helpers.mjs';
@@ -18,6 +19,49 @@ test('cooperative flow definitions and task graph validate bounded ownership and
   assert.match(check(plan()).map(e => e.message).join('\n'), /assign one of/);
   assert.match(check(plan([task('a', 'a.txt', ['b'], 'worker1'), task('b', 'b.txt', ['a'], 'worker2')])).map(e => e.message).join('\n'), /cycle/);
   for (const file of ['/tmp/a', '../a', 'src/../a', './a', '.git/config', 'src/*.js', 'a\\b', ' a ']) assert.ok(check(plan([task('a', file, [], 'worker1')])).length, file);
+});
+
+for (const mode of ['board', 'coordinator']) test(`${mode}: planner and verifier handoffs must keep the selected shared checkout`, async t => {
+  const f = await cooperativeFixture(t), run = await f.start(mode), planner = await f.connect(run, 'planner');
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+  const other = path.join(f.home, 'other-checkout'), branch = run.gitPlan.branch;
+  git(f.repo, 'switch', 'main'); git(f.repo, 'worktree', 'add', other, branch);
+  const badHandoff = { cwd: other, branch, base: run.gitPlan.base, commit: git(other, 'rev-parse', 'HEAD') };
+  const rejectOtherCheckout = async (target, handle, content, requestId) => {
+    const published = await f.client('/api/artifacts', { schema: content.schema, content }, handle);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    const response = await f.client(`/api/runs/${target.id}/executions/current/complete`, { requestId, summary: 'Prepared another checkout', artifactId: published.body.artifact.id, git: badHandoff }, handle);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const repaired = await f.wait(target.id, r => r?.execution?.retryReason === 'handoff');
+    assert.equal(repaired.lastChecks.length, 1); assert.equal(repaired.lastChecks[0].id, 'git-handoff');
+    assert.match(repaired.lastChecks[0].detail, /Cooperative roles share the selected checkout/);
+    assert.ok(repaired.lastChecks[0].detail.includes(f.repo)); assert.ok(repaired.lastChecks[0].detail.includes(other));
+    assert.equal(repaired.git, null);
+  };
+  await rejectOtherCheckout(run, planner, plan(), 'planner-other');
+  assert.equal((await f.h.api('/api/state')).body.runs.filter(r => r.parentRunId === run.id).length, 0, 'no worker starts after a rejected handoff');
+  assert.equal(git(f.repo, 'branch', '--show-current'), 'main', 'hub never switches branches');
+  git(other, 'switch', '--detach'); git(f.repo, 'switch', branch);
+  await f.complete(run, planner, plan());
+  if (mode === 'coordinator') {
+    await f.wait(run.id, r => r?.step === 'assign');
+    await f.complete(run, await f.connect(run, 'coordinator'), plan([task('a', 'a.txt', [], 'worker1'), task('b', 'b.txt', [], 'worker2')]));
+  }
+  const workers = await f.workers(run.id), parent = await f.read(run.id);
+  assert.equal(parent.git.cwd, fs.realpathSync(f.repo));
+  for (const [i, worker] of workers.entries()) {
+    const session = (await f.h.api(`/api/sessions/${worker.run.bindings.worker}`)).body;
+    assert.ok(session.outbox.some(m => m.text.includes(`Work in the shared checkout ${f.repo} on branch ${branch}`)));
+    const own = parent.collaboration.tasks.find(task => mode === 'coordinator' ? task.assignee === worker.run.parentRole : task.id === (i ? 'b' : 'a'));
+    assert.equal((await f.claim(worker.handle, own.postId)).status, 200);
+    await f.result(worker.handle, own.postId); await f.complete(worker.run, worker.handle);
+  }
+  const [verifier] = await f.workers(run.id, 'verify');
+  git(f.repo, 'switch', 'main'); git(other, 'switch', branch);
+  await rejectOtherCheckout(verifier.run, verifier.handle, { schema: 'review.v1', subject: 'code', verdict: 'approve', summary: 'Verified', items: [] }, 'verifier-other');
+  git(other, 'switch', '--detach'); git(f.repo, 'switch', branch);
+  await f.complete(verifier.run, verifier.handle);
+  assert.equal((await f.wait(run.id, r => r?.status === 'done')).outcome, 'done');
 });
 
 test('board-led workers enforce dependencies and file claims, recover on restart, and verify only after all children finish', async t => {

@@ -117,6 +117,11 @@ ownership, dependencies and verification. Boards and MCP bridge 0.13.0 are requi
 After updating AgentHub, run `agenthub mcp install` to refresh copied bridges and
 restart their client connections. Older bridges omit Git completion metadata.
 
+The planner and final integrator must hand off the selected shared checkout.
+A handoff from another checkout is rejected and returned for correction before
+workers start or verification runs. Choose a shared worktree at run startup if
+needed; individual roles cannot relocate the run independently.
+
 In `cooperative-coordinator`, a coordinator assigns tasks before the workers start
 and returns for final integration. It does not supervise workers during their turns.
 In `cooperative-board`, workers choose ready tasks from the private run board;

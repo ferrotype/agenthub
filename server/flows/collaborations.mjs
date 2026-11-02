@@ -67,6 +67,14 @@ export class Collaborations extends Comparisons {
     const dirs = Object.keys(flow.roles).map(role => bindings[role] ? this.hub.sessions[bindings[role]]?.cwd : launch[role]?.cwd).filter(Boolean).map(p => canonicalPath(p, { native: true }));
     if (new Set(dirs).size !== 1) throw error('Every cooperative role must use the same shared working directory');
   }
+  validateHandoff(run, git) {
+    const shared = run.flow.collaboration ? run : run.parentRunId && this.engine.run(run.parentRunId);
+    if (!shared?.flow.collaboration) return;
+    const expected = shared.gitPlan?.cwd;
+    if (canonicalPath(git.cwd, { native: true }) !== canonicalPath(expected, { native: true })) {
+      throw error(`Cooperative roles share the selected checkout ${expected}; the handoff reports ${git.cwd}. Prepare the run branch in the selected checkout and report it before workers continue.`);
+    }
+  }
   currentRound(run, role) {
     return this.children(run).find(r => r.parentRole === role && r.collaborationRound === run.collaboration?.round && r.collaborationStage === run.step) || null;
   }
@@ -141,6 +149,7 @@ export class Collaborations extends Comparisons {
     try {
       if (!this.hub.boardsEnabled) throw error('Boards were disabled during a cooperative run');
       if (this.engine.workspaceMismatches(run).length) throw error('A cooperative session changed its shared working directory');
+      if (run.git) this.validateHandoff(run, run.git);
       await this.publishTasks(run);
       if (run.status !== 'running') return;
       if (this.tasks(run).some(t => ['missing', 'dropped'].includes(t.state))) throw error('A planned task was removed or dropped; inspect the unfinished task graph');

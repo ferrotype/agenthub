@@ -182,6 +182,35 @@ test('an interrupted check can be waived and continued without a retry or an inv
   } finally { E.done(); }
 });
 
+test('Continue honors the latest interrupted retry waiver without accepting a newer unwaived attempt', async () => {
+  for (const anotherRetry of [false, true]) {
+    const E = setupEngine();
+    try {
+      const f = flow('waived-retry-interruption', ['tests'], { tests: { type: 'shell', command: 'false' } }); E.eng.save(f);
+      const run = await E.eng.start({ flowId: f.id, bindings: { implementer: 'claude:i', reviewer: 'codex:r' } });
+      const step = E.eng.stepOf(run, 'implement'), context = { cwd: E.tmp, command: 'false' }, key = checkKey('tests', 'shell', context);
+      const check = { id: 'tests', type: 'shell', pass: null, skipped: false, interrupted: true, attempt: 'a1', seq: 1, context, key };
+      E.eng.recordChecks(run, step, [check]);
+      run.status = 'paused'; run.expecting = null;
+      run.gate = { kind: 'check-interrupted', step: 'implement', sessionId: 'claude:i', since: Date.now(), message: 'implemented', checks: [check] };
+      E.eng.recordChecks(run, step, [{ ...check, attempt: 'a2', seq: 2 }], { retry: true });
+      await assert.rejects(E.eng.resolveGate(run.id, { action: 'continue' }), e => e.status === 409);
+      E.eng.waiveCheck(run.id, { attempt: 'a2', reason: 'Verified separately' });
+      assert.equal(openFailures(run.checkState).length, 0);
+      if (anotherRetry) {
+        E.eng.recordChecks(run, step, [{ ...check, attempt: 'a3', seq: 3 }], { retry: true });
+        await assert.rejects(E.eng.resolveGate(run.id, { action: 'continue' }), e => e.status === 409);
+        E.eng.waiveCheck(run.id, { attempt: 'a3', reason: 'Verified the later attempt too' });
+      }
+      await E.eng.resolveGate(run.id, { action: 'continue' });
+      assert.equal(run.step, 'review'); assert.equal(run.status, 'running');
+      assert.equal(run.lastChecks[0].attempt, anotherRetry ? 'a3' : 'a2');
+      assert.equal(run.lastChecks[0].waived, true); assert.equal(run.lastChecks[0].pass, null); assert.equal(run.lastChecks[0].interrupted, false);
+      assert.equal(openFailures(run.checkState).length, 0);
+    } finally { E.done(); }
+  }
+});
+
 test('startup corrects a persisted legacy interrupted failure rollup to unknown', async () => {
   const E = setupEngine();
   try {

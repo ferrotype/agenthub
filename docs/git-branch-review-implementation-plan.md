@@ -1,9 +1,10 @@
 # Implementation plan: Git branch reviews and simpler flow steps
 
-Status: implemented on `codex/git-branch-review-plan`; PR #34 remains a draft
-pending the small real-session dogfood. The live hub has not been deployed.
+Status: implemented on `codex/git-branch-review-plan` in PR #34. Automated
+validation and the real-session dogfood are complete. The live hub has not been
+deployed.
 
-Validation completed on 2026-11-01:
+Validation completed on 2026-11-01 and 2026-11-02:
 
 - Full automated suite: 651 passed, zero failures or skips.
 - Follow-up browser/execution checks after viewer cleanup: 53 passed; Git reader
@@ -14,11 +15,24 @@ Validation completed on 2026-11-01:
 - Disposable fixtures exercised both handoff transports, generated parallel and
   cooperative flows, shared checkout/optional worktree targeting, retries,
   stop/restart recovery, legacy-gate retirement and source-only cleanup.
+- Real CLI run `883754` used a fresh Codex `gpt-6.1-sol` implementer at `xhigh`
+  and Claude `opus` reviewer at `high` (resolved to `claude-opus-5-5`) in a
+  temporary hub. One shared fixture checkout used a new feature branch, with
+  three successive commits for implementation, test repair and review repair.
+- The deliberately failing first checkpoint returned to the same Implement
+  session without starting Review. Passing tests then reached Review; a real
+  README finding returned to Implement, and the second review approved. Test
+  results were fail/pass/pass, with the earlier failure recorded as resolved.
+  The steps were Implement → Implement → Review → Implement → Review → Approved;
+  the test repair stayed in the first logical round.
+- Two browser clients displayed all three automatic test attempts in the header
+  and Checks tab. No browser errors or stale active check remained after approval.
+  Both CLI workers exited normally. The temporary hub, database, fixture and
+  caches were removed; exported evidence and provider transcripts were retained,
+  with the Codex test chat archived rather than deleted.
 
-The real-session dogfood is still pending the owner's choice of sessions/models;
-no real workers or live runs were started for this implementation. PR continuation
-uses its head and target names in the Branch and Base fields; there is no automatic
-GitHub PR lookup.
+No live runs were created. PR continuation uses its head and target names in the
+Branch and Base fields; there is no automatic GitHub PR lookup.
 
 Baseline: `main` after PR #33 (`13bdc88`).
 
@@ -298,5 +312,6 @@ implicit migration. Old snapshot fields must not keep the removed subsystem aliv
 Development fixtures use a task-specific temporary directory and `AGENTHUB_HOME`,
 an inventory of owned runs/processes, and scoped cleanup. Record retained history
 and soft deletion accurately. Automated validation used disposable hubs with fake
-sessions. It changed no live database. Source-copy cleanup remains an explicit,
-previewable owner action.
+sessions; the final dogfood used two real CLI sessions in a separate disposable
+hub. The live hub was not restarted or deployed. Source-copy cleanup remains an
+explicit, previewable owner action.

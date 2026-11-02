@@ -111,6 +111,7 @@ A flow is a runbook: steps bound to roles, with checks after each step and routi
 | `relay` | a, b | Forward final messages as context, with no waiting |
 | `parallel-research` | coordinator, 2–12 workers | Compare independent research |
 | `parallel-implementation` | coordinator, 2–12 workers | Compare independent implementations |
+| `brainstorm` | coordinator, 2–12 workers | Discuss a question in rounds, then write the plan |
 | `cooperative-coordinator` | planner, coordinator, 2–12 workers | Experimental: divide a plan into assigned tasks in one shared worktree |
 | `cooperative-board` | planner, 2–12 workers | Experimental: let workers claim ready tasks from the run board in one shared worktree |
 

@@ -879,7 +879,11 @@ function taskLine(run) {
 function statusLine(run, flow) {
   if (run.collaboration && run.status === 'running' && ['workers','verify'].includes(run.step)) return html`${run.collaboration.tasks.filter(t => t.state === 'done').length} of ${run.collaboration.tasks.length} tasks done · ${run.step === 'verify' ? 'final integration and verification' : `worker round ${run.collaboration.round || 1}`}.`;
   if (run.comparison && run.status === 'paused' && run.step === 'choice') return html`Compare the results below and choose an alternative.`;
-  if (run.comparison && run.status === 'running' && run.step === 'workers') { const workers = F.arr(run.comparison.workers); return html`${workers.filter(w => ['done','failed','stopped'].includes(w.status)).length} of ${workers.length} alternatives finished. The coordinator compares them when every worker has finished or stopped.`; }
+  if (run.comparison && run.status === 'running' && run.step === 'workers') {
+    const workers = F.arr(run.comparison.workers); const settled = workers.filter(w => ['done','failed','stopped'].includes(w.status)).length;
+    if (run.comparison.mode === 'discussion') return html`Round ${run.comparison.round || 1}: ${settled} of ${workers.length} contributions in. The coordinator synthesizes the round when every participant has answered or stopped.`;
+    return html`${settled} of ${workers.length} alternatives finished. The coordinator compares them when every worker has finished or stopped.`;
+  }
 
   const step = F.arr(flow?.steps).find((s) => s.id === run.step);
   const ended = F.toMs(run.endedAt);
@@ -910,14 +914,16 @@ function collaborationPanel(run) {
 function comparisonPanel(run) {
   const c = run.comparison;
   if (!c?.workers) return run.parentRunId ? html`<p><a href="${`#/runs/${run.parentRunId}`}">← Parent run</a></p>` : '';
-  return html`<section class="comparison-panel"><h3>Independent alternatives</h3>${c.error ? html`<p class="err-text">${c.error}</p>` : ''}
+  const discussion = c.mode === 'discussion';
+  return html`<section class="comparison-panel"><h3>${discussion ? `Brainstorm · round ${c.round || 1}` : 'Independent alternatives'}</h3>${c.error ? html`<p class="err-text">${c.error}</p>` : ''}
     <div class="comparison-options">${c.workers.map(w => html`<article class="comparison-option"><header><strong>${w.label}</strong><span class="chip">${w.status}</span>${c.selected === w.role ? html`<span class="chip">Selected</span>` : ''}</header>
       ${usageCompact(run.usage?.sessions?.find(s => s.role === w.role)?.usage)}
       ${w.runId ? html`<a class="linkbtn" href="${`#/runs/${w.runId}`}">Open worker run</a>` : ''}
-      ${w.result ? html`<details><summary>${F.clip(w.result.split('\n').find(l => l.trim()) || 'Result', 180)}</summary><div class="md">${raw(md(w.result))}</div></details>` : html`<p class="dim">Awaiting result</p>`}
+      ${w.result ? html`<details><summary>${F.clip(w.result.split('\n').find(l => l.trim()) || 'Result', 180)}</summary><div class="md">${raw(md(w.result))}</div></details>` : html`<p class="dim">${discussion ? 'Awaiting contribution' : 'Awaiting result'}</p>`}
       ${w.error ? html`<p class="err-text">${w.error}</p>` : ''}
       ${run.status === 'paused' && run.step === 'choice' && w.status === 'done' && w.outcome !== 'failed' ? html`<button class="btn btn-primary btn-sm" data-act="comparison-choose" data-id="${run.id}" data-role="${w.role}">Choose ${w.label}</button>` : ''}
-      ${['running','paused'].includes(run.status) && (['failed', 'stopped'].includes(w.status) || w.outcome === 'failed') ? html`<button class="btn btn-sm" data-act="comparison-retry" data-id="${run.id}" data-role="${w.role}">Retry this alternative</button>` : ''}</article>`)}</div>
+      ${['running','paused'].includes(run.status) && ['workers','choice'].includes(run.step) && (['failed', 'stopped'].includes(w.status) || w.outcome === 'failed') ? html`<button class="btn btn-sm" data-act="comparison-retry" data-id="${run.id}" data-role="${w.role}">${discussion ? 'Ask this participant again' : 'Retry this alternative'}</button>` : ''}</article>`)}</div>
+    ${F.arr(c.rounds).length ? html`<details><summary>Earlier rounds</summary><ul class="comparison-rounds">${c.rounds.map(r => html`<li>Round ${r.round}: ${r.workers.map((w, i) => html`${i ? ', ' : ''}${w.runId ? html`<a href="${`#/runs/${w.runId}`}">${w.label}</a>` : w.label} (${w.status})`)}</li>`)}</ul></details>` : ''}
     ${c.report ? html`<details open><summary>Coordinator comparison</summary><div class="md">${raw(md(c.report))}</div></details>` : ''}
     ${c.selected ? html`<p class="dim">Your choice is recorded. Its changes remain in its workspace; nothing was merged.</p>` : ''}
   </section>`;

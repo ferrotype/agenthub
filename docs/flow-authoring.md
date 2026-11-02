@@ -182,7 +182,7 @@ Every check also takes a `label`. `command`, `cwd` and `prompt` are templates. W
 | `artifact`, `artifactId` | This turn's artifact and its id |
 | `blueprint.{plan,review,design}` | Format guides from `flows/blueprints`; the `*.mcp.md` variant in an MCP run |
 | `mcp` | `mcp` in an MCP run, else empty |
-| `comparison.{brief,results}` | Comparison flows only |
+| `comparison.{brief,results,round}` | Comparison flows only: the brief, the current round's results, the round number |
 
 `{{artifacts.review}}` is the review that caused this transition. It is empty after a plain-text review, so `{{artifacts.review|message}}` falls back to the text.
 
@@ -250,9 +250,10 @@ A flow with `comparison` runs independent workers as child runs.
 { "comparison": { "mode": "research" } }
 ```
 
-- `mode` is `research` or `implementation`.
-- It needs a `coordinator` role and steps named `brief`, `workers`, `compare`, `choice` and `done`.
-- The `workers` step has `parallel: true`, and the `choice` step has `userChoice: true`. `userChoice` is comparison-only; `parallel` is also used by the cooperative experiments.
+- `mode` is `research`, `implementation` or `discussion`.
+- It needs a `coordinator` role and steps named `brief`, `workers` and `done`; `research` and `implementation` also need `compare` and `choice`.
+- The `workers` step has `parallel: true`; its `next` is the step that gets the results once every child run has ended. The `choice` step has `userChoice: true`. `userChoice` is comparison-only; `parallel` is also used by the cooperative experiments.
 - A run starts with `workers: [{ label?, instructions? }]`, which expand into roles `worker1`, `worker2` and so on.
+- Routing back to `workers` starts a new round: every worker gets a child run again. In a `discussion` its prompt carries the coordinator's last message and the results of the round before. Bound the loop with `maxVisits` on the step that routes back; `{{comparison.round}}` is the round number.
 
-See [`flows/parallel-research.json`](../flows/parallel-research.json).
+See [`flows/parallel-research.json`](../flows/parallel-research.json) and [`flows/brainstorm.json`](../flows/brainstorm.json).

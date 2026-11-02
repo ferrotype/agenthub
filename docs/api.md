@@ -901,16 +901,16 @@ The UI is described in [Running flows](running-flows.md#review-workspace). The o
 
 ## Parallel alternatives
 
-`parallel-research` and `parallel-implementation` have `comparison: { mode }` and a coordinator role. Starting one requires `workers` in `POST /api/runs`. `worker1`, `worker2` and so on expand into the run's snapshot; bind or launch them with the ordinary fields.
+`parallel-research`, `parallel-implementation` and `brainstorm` have `comparison: { mode }` and a coordinator role. Starting one requires `workers` in `POST /api/runs`. `worker1`, `worker2` and so on expand into the run's snapshot; bind or launch them with the ordinary fields.
 
-Stages: `brief`, `workers`, `compare`, `choice`, `done`. Each worker is a child run with `parentRunId` and `parentRole`, its own executions, checks, messages and MCP enrollment.
+Stages: `brief`, `workers`, `compare`, `choice`, `done`; a brainstorm has `brief`, `workers`, `synthesize`, `plan` and `done`, and enters `workers` once per round. Each worker is a child run with `parentRunId`, `parentRole` and `comparisonRound`, its own executions, checks, messages and MCP enrollment.
 
 | Route | Body | Result | Errors |
 | --- | --- | --- | --- |
 | `POST /api/runs/:id/comparison/choose` | `{ role }` | Run | 409 not waiting for a choice; 400 not a successful alternative |
 | `POST /api/runs/:id/comparison/retry` | `{ role }` | Run | 409 wrong phase, or not a failed or stopped alternative |
 
-- `run.comparison` has each worker's run and session id, state, result and check outcomes, plus the report and selected role.
+- `run.comparison` has each worker's run and session id, state, result and check outcomes for the current `round`, the earlier `rounds` with each worker's child run, plus the report and selected role.
 - In MCP mode, only the coordinator enrolls in the parent. Reissue a worker's token from its child run.
 - `advance` and `swap` on the parent are 409 `comparison`.
 - `workers` entries have at most 20,000 characters of `instructions`.

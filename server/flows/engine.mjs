@@ -22,7 +22,7 @@ import { emptyCheckState, checkKey, applyChecks, waiveCheck, openFailures, effec
 import { initialTitle } from '../brain/run-titles.mjs';
 import { summaryOf } from './artifacts.mjs';
 import { enrollmentText } from '../core/identity.mjs';
-import { Comparisons, expandComparison } from './comparisons.mjs';
+import { Comparisons, expandComparison, MODES as COMPARISON_MODES } from './comparisons.mjs';
 import { Collaborations, expandCollaboration, collaborationPlanErrors } from './collaborations.mjs';
 
 const CHECK_TYPES = ['shell', 'regex', 'llm', 'git-clean', 'schema'];
@@ -109,8 +109,12 @@ export function validateFlow(flow) {
   if (!flow.id || !/^[\w-]+$/.test(flow.id)) errors.push('id must be a slug');
   if (!flow.name) errors.push('name required');
   if (flow.comparison) {
-    if (!['research','implementation'].includes(flow.comparison.mode) || !flow.roles?.coordinator) errors.push('comparison needs a coordinator and research or implementation mode');
-    for (const id of ['brief','workers','compare','choice','done']) if (!flow.steps?.some(s => s.id === id)) errors.push(`comparison needs the ${id} step`);
+    const mode = flow.comparison.mode;
+    if (!COMPARISON_MODES.includes(mode) || !flow.roles?.coordinator) errors.push('comparison needs a coordinator and research, implementation or discussion mode');
+    // A discussion ends in whatever its coordinator writes (a plan, say): it has no choice to make.
+    for (const id of ['brief', 'workers', 'done', ...(mode === 'discussion' ? [] : ['compare', 'choice'])]) if (!flow.steps?.some(s => s.id === id)) errors.push(`comparison needs the ${id} step`);
+    const workers = flow.steps?.find(s => s.id === 'workers');
+    if (workers && !(workers.parallel && workers.next)) errors.push('the workers step needs parallel: true and a next step');
   }
   if (flow.collaboration) {
     if (flow.comparison || !['coordinator', 'board'].includes(flow.collaboration.mode) || !flow.roles?.planner || (flow.collaboration.mode === 'coordinator' && !flow.roles?.coordinator)) errors.push('collaboration needs a planner and coordinator or board mode');
@@ -341,7 +345,7 @@ export class FlowEngine {
     let id; do { id = crypto.randomBytes(3).toString('hex'); } while (this.runs[id] || this.hub.db?.runRow(id));
     const { builtin, ...snapshot } = flow;
     const run = {
-      id, flowId, ...(internal.parent ? { parentRunId: internal.parent.id, parentRole: internal.parentRole, ...(internal.collaborationStage ? { collaborationRound: internal.collaborationRound, collaborationStage: internal.collaborationStage } : {}) } : {}), flow: structuredClone(snapshot), status: freshRoles.length ? 'starting' : 'running', outcome: null,
+      id, flowId, ...(internal.parent ? { parentRunId: internal.parent.id, parentRole: internal.parentRole, ...(internal.collaborationStage ? { collaborationRound: internal.collaborationRound, collaborationStage: internal.collaborationStage } : {}), ...(internal.comparisonRound ? { comparisonRound: internal.comparisonRound } : {}) } : {}), flow: structuredClone(snapshot), status: freshRoles.length ? 'starting' : 'running', outcome: null,
       bindings: { ...bindings }, params: p, step: null, expecting: null, visits: {},
       createdAt: Date.now(), endedAt: null, hold: hold ?? flow.hold === true, history: [], lastMessage: '', lastChecks: null, checkState: emptyCheckState(), stepMessages: {},
       artifacts: { plan: null, design: null, reviews: [] }, lastArtifact: null, execution: null,

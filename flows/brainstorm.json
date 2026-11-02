@@ -1,0 +1,128 @@
+{
+  "id": "brainstorm",
+  "name": "Brainstorm → plan",
+  "description": "A coordinator poses a question to several participants. Every round, all participants answer at the same time; the coordinator synthesizes the round and either asks for another round, saying what it must address, or declares the discussion converged and writes the plan (plan.v1). Nobody touches files.",
+  "comparison": {
+    "mode": "discussion"
+  },
+  "roles": {
+    "coordinator": {
+      "label": "Coordinator",
+      "hint": "Poses the question, synthesizes every round, writes the plan"
+    }
+  },
+  "params": {
+    "task": {
+      "type": "text",
+      "label": "Question",
+      "required": true
+    },
+    "context": {
+      "type": "text",
+      "label": "Context, constraints, prior decisions (optional)",
+      "default": ""
+    },
+    "rounds": {
+      "type": "number",
+      "label": "Rounds at most",
+      "default": 3
+    }
+  },
+  "hold": false,
+  "checks": {
+    "plan-schema": {
+      "type": "schema",
+      "label": "Plan follows plan.v1",
+      "schema": "plan.v1"
+    }
+  },
+  "steps": [
+    {
+      "id": "brief",
+      "role": "coordinator",
+      "label": "Question",
+      "prompt": "[agent-hub] You are the COORDINATOR of brainstorm run {{run.id}}. Question from the user:\n---\n{{params.task}}\n---\n{{#if params.context}}Context:\n---\n{{params.context}}\n---\n{{/if}}Write the brief that every participant receives: the question, what a good answer covers, the constraints, and what evidence to bring. Leave room for different answers. Do not answer the question yourself or launch agents; AgentHub sends the brief to the configured participants. Finish with the brief.",
+      "next": "workers"
+    },
+    {
+      "id": "workers",
+      "role": "coordinator",
+      "label": "Round",
+      "parallel": true,
+      "next": "synthesize"
+    },
+    {
+      "id": "synthesize",
+      "role": "coordinator",
+      "label": "Synthesize",
+      "prompt": "[agent-hub] Round {{run.round}} of at most {{params.rounds}} in brainstorm run {{run.id}}. Question:\n---\n{{params.task}}\n---\nBrief:\n{{comparison.brief}}\n\nContributions of this round (peer reports; verify claims against the cited evidence):\n{{comparison.results}}\n\nSynthesize the round: what the participants agree on, where they disagree and why, what is new, and which questions are still open. Refer to participants by label. Then decide. Start your message with CONVERGED when the open questions are settled enough to plan, or with ANOTHER ROUND followed by what the next round must address: the participants receive this message together with the contributions above. Do not write the plan yet.",
+      "maxVisits": "{{params.rounds}}",
+      "onExhausted": "plan",
+      "progress": [
+        "plan"
+      ],
+      "route": {
+        "verdict": [
+          {
+            "pattern": "^\\s*(\\*\\*)?\\s*CONVERGED\\b",
+            "to": "plan"
+          },
+          {
+            "pattern": "^\\s*(\\*\\*)?\\s*ANOTHER ROUND\\b",
+            "to": "workers"
+          }
+        ],
+        "default": "plan"
+      }
+    },
+    {
+      "id": "plan",
+      "role": "coordinator",
+      "label": "Write the plan",
+      "prompt": "[agent-hub] The brainstorm in run {{run.id}} is over. Question:\n---\n{{params.task}}\n---\nYour last synthesis:\n---\n{{message}}\n---\nContributions of the last round:\n{{comparison.results}}\n\nWrite the implementation plan that follows from the brainstorm. Name real files and real verification commands; carry what stayed unsettled into the plan's open questions. Touch no files.\n\n{{blueprint.plan}}",
+      "checks": [
+        "plan-schema"
+      ],
+      "route": {
+        "checks": {
+          "any_fail": "plan-format"
+        },
+        "default": "done"
+      }
+    },
+    {
+      "id": "plan-format",
+      "role": "coordinator",
+      "label": "Fix plan format",
+      "prompt": "[agent-hub] Your plan did not pass the format check:\n{{checks}}\n\nResend the complete plan, fixing exactly these points.\n\n{{blueprint.plan}}",
+      "checks": [
+        "plan-schema"
+      ],
+      "route": {
+        "checks": {
+          "any_fail": "plan-format"
+        },
+        "default": "done"
+      },
+      "maxVisits": 3,
+      "onExhausted": "stuck",
+      "progress": [
+        "done"
+      ]
+    },
+    {
+      "id": "done",
+      "role": "coordinator",
+      "label": "Plan ready",
+      "terminal": true,
+      "outcome": "done"
+    },
+    {
+      "id": "stuck",
+      "role": "coordinator",
+      "label": "Stuck",
+      "terminal": true,
+      "outcome": "failed"
+    }
+  ]
+}

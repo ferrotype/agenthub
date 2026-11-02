@@ -73,14 +73,6 @@ test('review context: subdirectory scope, separate roles, validation, bounded la
     assert.deepEqual(diff.files, ['code.js']); assert.ok(diff.untracked.includes('new.txt'));
     const source = (await H.api(`${url}/code?path=code.js&from=2&to=2&context=0`)).body;
     assert.deepEqual(source.lines, [{ n: 2, text: 'second', hit: true }]); assert.equal(source.branch, 'main');
-    await H.hook('claude', 'sc-i', 'UserPromptSubmit', { cwd: work, prompt: 'implement in subdirectory' });
-    await H.hook('claude', 'sc-i', 'Stop', { cwd: work, last_assistant_message: 'Implementation ready' });
-    await H.until((s) => s.runs.find((r) => r.id === run.id)?.step === 'review' && s.sessions.find((s) => s.id === 'codex:sc-r')?.pendingCount > 0);
-    const delivered = await H.hook('codex', 'sc-r', 'UserPromptSubmit', { prompt: 'review subdirectory' });
-    const prompt = delivered.body.hookSpecificOutput?.additionalContext || '';
-    assert.ok(prompt.includes(`relative to the implementer workspace ${work}`));
-    assert.match(prompt, /workspace directory named in the review prompt/);
-    assert.doesNotMatch(prompt, /repo-relative path/);
     for (const query of ['from=0', 'from=-1', 'from=2&to=1', 'from=1.5', 'from=foo', 'context=61', 'context=']) {
       const r = await H.api(`${url}/code?path=code.js&${query}`); assert.equal(r.status, 400, query); assert.equal(r.body.code, 'invalid_range');
     }
@@ -115,6 +107,7 @@ test('review context: subdirectory scope, separate roles, validation, bounded la
     const long = (await H.api(`${url}/code?path=long.js`)).body;
     assert.equal(long.lines[0].text.length, 100_000); assert.equal(long.truncated, true);
     // Git errors must not look like clean workspaces, even if one of the parallel commands succeeds.
+    const validIndex = fs.readFileSync(path.join(repo, '.git', 'index'));
     fs.writeFileSync(path.join(repo, '.git', 'index'), 'corrupt');
     const broken = await H.api(`${url}/diff`); assert.equal(broken.status, 500); assert.match(broken.body.error, /index/);
     fs.renameSync(work, work + '-gone');
@@ -151,5 +144,24 @@ test('review context: subdirectory scope, separate roles, validation, bounded la
     assert.equal(unicode.truncated, true); assert.ok(Buffer.byteLength(unicode.diff) <= 200_000);
     assert.match(unicode.diff, /é🙂/); assert.match(unicode.diff, /漢🦊/);
     assert.ok(!unicode.diff.includes('\ufffd'), 'no partial UTF-8 character at either boundary');
+    fs.writeFileSync(path.join(repo, '.git', 'index'), validIndex);
+    fs.renameSync(work + '-gone', work);
+    // Before a Git handoff, live reads follow the selected project directory.
+    // After it, review paths and diffs use the recorded whole checkout.
+    git(['switch', '-c', run.gitPlan.branch]);
+    git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--only', '-qm', 'Commit reviewed source', '--', 'work/code.js']);
+    await H.hook('claude', 'sc-i', 'UserPromptSubmit', { cwd: work, prompt: 'implement in subdirectory' });
+    await H.hook('claude', 'sc-i', 'Stop', { cwd: work, last_assistant_message: 'Implementation ready\n```git-handoff\n' + JSON.stringify({ cwd: work, branch: run.gitPlan.branch, base: run.gitPlan.base, commit: git(['rev-parse','HEAD']).toString().trim() }) + '\n```' });
+    await H.until((s) => s.runs.find((r) => r.id === run.id)?.step === 'review' && s.sessions.find((s) => s.id === 'codex:sc-r')?.pendingCount > 0);
+    const delivered = await H.hook('codex', 'sc-r', 'UserPromptSubmit', { prompt: 'review subdirectory' });
+    const prompt = delivered.body.hookSpecificOutput?.additionalContext || '';
+    assert.ok(prompt.includes(`Checkout: ${fs.realpathSync(repo)}`));
+    assert.ok(prompt.includes(`Project directory: ${realWork}`));
+    assert.match(prompt, /Finding paths are relative to this checkout/);
+    assert.match(prompt, /workspace directory named in the review prompt/);
+    assert.doesNotMatch(prompt, /repo-relative path/);
+    const recorded = (await H.api(`${url}/review-files`)).body;
+    assert.equal(recorded.cwd, fs.realpathSync(repo));
+    assert.ok(recorded.files.some(f => f.path === 'work/code.js'));
   } finally { await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); }
 });

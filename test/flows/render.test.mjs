@@ -42,29 +42,19 @@ test('render: an unbalanced conditional stays visible instead of swallowing the 
 });
 
 /** Every combination of what the built-in prompts branch on, with no other value that could hold template syntax. */
-const contexts = () => [true, false].flatMap((snapshot) => [true, false].map((mcp) => ({
-  snapshot: snapshot ? { id: 'sn1', summary: '1 changed file' } : { id: '' }, mcp: mcp ? 'mcp' : '',
+const contexts = () => [true, false].map((mcp) => ({
+  mcp: mcp ? 'mcp' : '',
   params: { task: 'T', design: 'D', context: 'C', maxRounds: 3, planRounds: 3, postToGithub: true }, message: 'M', checks: 'C', run: { id: 'r1', round: 1 },
   roles: Object.fromEntries(['implementer', 'reviewer', 'planner', 'architect', 'a', 'b'].map((r) => [r, { agent: 'codex', name: r, cwd: '/w', branch: 'b' }])),
   artifacts: { plan: 'P', review: 'R', design: 'D' }, blueprint: { plan: 'bp', review: 'br', design: 'bd' },
-})));
+}));
 
 test('every built-in prompt renders without template syntax left over', () => {
   for (const file of fs.readdirSync(FLOWS).filter((f) => f.endsWith('.json'))) {
     for (const step of builtin(file).steps.filter((s) => s.prompt)) {
       for (const ctx of contexts()) {
-        assert.doesNotMatch(render(step.prompt, ctx), /\{\{/, `${file} step ${step.id}, snapshot ${!!ctx.snapshot.id}, mcp ${!!ctx.mcp}`);
+        assert.doesNotMatch(render(step.prompt, ctx), /\{\{/, `${file} step ${step.id}, mcp ${!!ctx.mcp}`);
       }
     }
-  }
-});
-
-test('the code review prompts name the snapshot, and its tool only in an MCP run', () => {
-  for (const file of ['implement-review.json', 'plan-implement-review.json']) {
-    const { prompt } = builtin(file).steps.find((s) => s.id === 'review');
-    const [both, snapshotOnly, mcpOnly, neither] = contexts().map((ctx) => render(prompt, ctx));
-    assert.match(both, /review snapshot sn1/, file); assert.match(both, /agenthub_snapshot_get/, file);
-    assert.match(snapshotOnly, /review snapshot sn1/, file); assert.doesNotMatch(snapshotOnly, /agenthub_snapshot_get/, file);
-    for (const out of [mcpOnly, neither]) { assert.doesNotMatch(out, /review snapshot/, file); assert.doesNotMatch(out, /agenthub_snapshot_get/, file); }
   }
 });

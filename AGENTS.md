@@ -19,6 +19,20 @@ skill. Mention what works only when it is technically relevant and specific.
 - Test migrations with disposable fixtures and verify the intended changes after
   applying them. Use transactions for database migrations.
 
+## Browser tests
+
+- On macOS, run Playwright/Chromium tests outside Codex's execution sandbox
+  (`sandbox_permissions: "require_escalated"`). This includes `npm run test:ui`
+  and the browser tests in `npm test`.
+- Sandboxed Chromium startup has repeatedly failed with
+  `bootstrap_check_in ... MachPortRendezvousServer ... Permission denied (1100)`
+  and `Target page, context or browser has been closed`. Playwright's Chromium
+  `--no-sandbox` flag does not remove the parent execution sandbox restriction.
+- Treat that signature as a launch-environment failure, not an application test
+  failure. Use the approved execution mode instead of retrying the same sandboxed
+  launch or changing tests to hide the failure. Keep fixtures and browser state in
+  the task's inventoried temporary directory and clean up owned processes.
+
 ## Development cleanup
 
 - Keep disposable hubs, databases, fixtures, and mock state in a dedicated temporary

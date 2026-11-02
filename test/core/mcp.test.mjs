@@ -1,3 +1,4 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // MCP role identity and the bridge (docs/api.md: MCP): enrollment tokens in the startup prompt, connect once for a
 // handle, the probe that releases the first instruction, handle-scoped reads and writes, revocation on swap and end,
 // the launched role's READY prompt, and a real stdio round trip through the bridge with the MCP SDK client.
@@ -11,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { startHub, sleep } from '../helpers.mjs';
+import { sleep } from '../helpers.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const plan = (title, n = 2) => ({ schema: 'plan.v1', title, goal: 'Make the thing work end to end.', assumptions: ['tests exist'], steps: Array.from({ length: n }, (_, i) => ({ id: `s${i + 1}`, title: `Step ${i + 1} ${title}`, files: [{ path: `src/f${i + 1}.js`, change: 'edit it' }], details: 'do the thing', verify: 'npm test', dependsOn: i ? [`s${i}`] : [] })), verification: ['npm test'], risks: [{ risk: 'none', mitigation: 'n/a' }], openQuestions: [] });
@@ -163,7 +164,12 @@ test('MCP run: enrollment in the first prompt, connect once, the probe releases 
     r = await client(`/api/runs/${run.id}/executions/current/complete`, { requestId: 'q1', artifactId: probeId }, 'POST', hP); assert.equal(r.status, 400); assert.equal(r.body.code, 'probe_not_artifact');
     r = await client('/api/artifacts', { schema: 'plan.v1', content: plan('By MCP', 3) }, 'POST', hP);
     assert.equal(r.status, 201, JSON.stringify(r.body)); const art = r.body.artifact; assert.equal(art.executionId, R0.execution.id); assert.equal(art.role, 'planner'); assert.equal(art.source, 'api');
-    r = await client(`/api/runs/${run.id}/executions/current/complete`, { requestId: 'q2', artifactId: art.id, summary: 'Published the plan.' }, 'POST', hP);
+    fs.mkdirSync(path.dirname(path.join(run.gitPlan.cwd, run.params.planFile)), { recursive: true });
+    fs.writeFileSync(path.join(run.gitPlan.cwd, run.params.planFile), JSON.stringify(plan('By MCP', 3), null, 2));
+    execFileSync('git', ['add', run.params.planFile], { cwd: run.gitPlan.cwd });
+    execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Commit reviewed plan'], { cwd: run.gitPlan.cwd });
+    const planGit = { cwd: run.gitPlan.cwd, branch: run.gitPlan.branch, base: run.gitPlan.base, commit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: run.gitPlan.cwd, encoding: 'utf8' }).trim() };
+    r = await client(`/api/runs/${run.id}/executions/current/complete`, { requestId: 'q2', artifactId: art.id, summary: 'Published the plan.', git: planGit }, 'POST', hP);
     assert.equal(r.status, 200, JSON.stringify(r.body));
     st = await H.until((s) => runOf(s, run.id)?.step === 'plan-review');
     R0 = runOf(st, run.id);
@@ -177,13 +183,17 @@ test('MCP run: enrollment in the first prompt, connect once, the probe releases 
     assert.ok(reviewPrompt); assert.match(reviewPrompt.text, new RegExp(`Plan artifact ${art.id}`)); assert.match(reviewPrompt.text, /s1: Step 1 By MCP/); assert.match(reviewPrompt.text, /agenthub_artifact_get/); assert.doesNotMatch(reviewPrompt.text, /\*\*s1 — Step 1/, 'no full rendering in the handoff');
     r = await client(`/api/artifacts/${art.id}`, null, 'GET', hR); assert.equal(r.status, 200); assert.equal(r.body.content.title, 'By MCP');
     r = await client(`/api/artifacts/${art.id}/findings?limit=2`, null, 'GET', hR); assert.equal(r.status, 200); assert.equal(r.body.total, 3);
-    // another run's handle cannot read this run's artifacts
+    // another run's handle cannot read this run's artifacts or Git review source
     for (const [a, id] of [['claude', 'mc-p2'], ['claude', 'mc-i2'], ['codex', 'mc-r2']]) await H.hook(a, id, 'SessionStart', { source: 'startup' });
     const run2 = (await H.api('/api/runs', { flowId: 'plan-implement-review', bindings: { planner: 'claude:mc-p2', implementer: 'claude:mc-i2', reviewer: 'codex:mc-r2' }, params: { task: 'T2' }, artifacts: 'mcp' })).body;
     const t2 = tokenIn((await outboxOf(H, 'claude:mc-p2'))[0].text);
     const h2 = (await client('/api/mcp/connect', { token: t2, requestId: 'p2' })).body.handle;
     r = await client(`/api/artifacts/${art.id}`, null, 'GET', h2); assert.equal(r.status, 403); assert.equal(r.body.code, 'wrong_run');
     r = await client(`/api/runs/${run.id}/context`, null, 'GET', h2); assert.equal(r.status, 403); assert.equal(r.body.code, 'wrong_run');
+    for (const part of ['files', 'source', 'diff']) {
+      r = await client(`/api/runs/${run.id}/review-${part}?execution=${R0.execution.id}&path=${encodeURIComponent(run.params.planFile)}`, null, 'GET', h2);
+      assert.equal(r.status, 403); assert.equal(r.body.code, 'wrong_run');
+    }
     await H.api(`/api/runs/${run2.id}/stop`, {});
     r = await client('/api/mcp/whoami', null, 'GET', h2); assert.equal(r.status, 410); assert.equal(r.body.code, 'run_ended');
     // the owner reissues: the old token and handle are gone, a new handoff goes out
@@ -264,7 +274,7 @@ test('bridge round trip over stdio with the MCP SDK client: tools, connect, prob
     };
     await connectBridge();
     const tools = (await mcp.listTools()).tools.map((t) => t.name);
-    assert.deepEqual(tools, ['agenthub_session_connect', 'agenthub_session_probe', 'agenthub_instruction_read', 'agenthub_run_context', 'agenthub_artifact_publish', 'agenthub_artifact_get', 'agenthub_artifact_list_findings', 'agenthub_artifact_get_finding', 'agenthub_step_complete', 'agenthub_snapshot_get',
+    assert.deepEqual(tools, ['agenthub_session_connect', 'agenthub_session_probe', 'agenthub_instruction_read', 'agenthub_run_context', 'agenthub_artifact_publish', 'agenthub_artifact_get', 'agenthub_artifact_list_findings', 'agenthub_artifact_get_finding', 'agenthub_step_complete', 'agenthub_review_get',
       'agenthub_agent_enroll', 'agenthub_agent_spawn', 'agenthub_agent_cancel', 'agenthub_agent_peers', 'agenthub_agent_send', 'agenthub_agent_receive', 'agenthub_agent_complete', 'agenthub_agent_acknowledge', 'agenthub_agent_status',
       'agenthub_board_post', 'agenthub_board_list', 'agenthub_board_get', 'agenthub_board_retract', 'agenthub_board_claim', 'agenthub_board_rate']);
     const call = async (name, args) => { const r = await mcp.callTool({ name, arguments: args }); return { isError: !!r.isError, body: r.structuredContent ?? JSON.parse(r.content[0].text) }; };
@@ -275,7 +285,10 @@ test('bridge round trip over stdio with the MCP SDK client: tools, connect, prob
     r = await call('agenthub_session_probe', { handle: hI }); assert.equal(r.isError, false); assert.match(r.body.probeId, /^probe_/);
     await H.until((s) => pendingCount(s, 'claude:mb-i') >= 2);
     r = await call('agenthub_run_context', { handle: hI }); assert.equal(r.isError, false); assert.equal(r.body.execution.step, 'implement'); assert.equal(r.body.connection.verified, true);
-    r = await call('agenthub_step_complete', { handle: hI, requestId: 'b2', summary: 'Implemented the limiter.' }); assert.equal(r.isError, false); assert.equal(r.body.receipt.state, 'completed');
+    fs.writeFileSync(path.join(run.gitPlan.cwd, 'limiter.js'), 'export const limit = 10;\n');
+    execFileSync('git', ['add', 'limiter.js'], { cwd: run.gitPlan.cwd });
+    execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Implement limiter'], { cwd: run.gitPlan.cwd });
+    r = await call('agenthub_step_complete', { handle: hI, requestId: 'b2', summary: 'Implemented the limiter.', git: { cwd: run.gitPlan.cwd, branch: run.gitPlan.branch, base: run.gitPlan.base, commit: execFileSync('git', ['rev-parse','HEAD'], { cwd: run.gitPlan.cwd, encoding: 'utf8' }).trim() } }); assert.equal(r.isError, false); assert.equal(r.body.receipt.state, 'completed');
     let st = await H.until((s) => runOf(s, run.id)?.step === 'review');
     assert.equal(runOf(st, run.id).awaiting?.role, 'reviewer');
     // the reviewer, through the same bridge process (handles per call, nothing shared)
@@ -295,9 +308,11 @@ test('bridge round trip over stdio with the MCP SDK client: tools, connect, prob
     assert.equal(r.body.total, 300); assert.equal(r.body.items.length, 100); assert.equal(r.body.hasMore, true); assert.equal(r.body.next, 'f100');
     r = await call('agenthub_artifact_list_findings', { handle: hR, artifactId: rev.id, after: 'f250', limit: 100 }); assert.equal(r.body.items.length, 50); assert.equal(r.body.hasMore, false);
     r = await call('agenthub_artifact_get_finding', { handle: hR, artifactId: rev.id, itemId: 'f17' }); assert.equal(r.body.item.file, 'src/m16.js');
-    r = await call('agenthub_snapshot_get', { handle: hR, snapshotId: 's1' }); assert.equal(r.isError, true); assert.equal(r.body.code, 'unknown_snapshot');
+    r = await call('agenthub_review_get', { handle: hR, executionId: 'x-missing' }); assert.equal(r.isError, true); assert.equal(r.body.code, 'unknown_execution');
+    const reviewExecution = (await H.api(`/api/runs/${run.id}`)).body.execution.id;
+    r = await call('agenthub_review_get', { handle: hR, executionId: reviewExecution }); assert.equal(r.isError, false); assert.equal(r.body.branch, run.gitPlan.branch); assert.deepEqual(r.body.files.map(f => f.path), ['limiter.js']);
     r = await call('agenthub_step_complete', { handle: hR, requestId: 'b4', artifactId: rev.id, summary: 'Changes requested.' }); assert.equal(r.isError, false);
-    st = await H.until((s) => runOf(s, run.id)?.step === 'fix');
+    st = await H.until((s) => runOf(s, run.id)?.step === 'implement');
     let R0 = runOf(st, run.id);
     assert.equal(R0.history.filter((h) => h.event === 'routed').at(-1).route.by, 'field');
     assert.equal(R0.awaiting, null, 'the implementer is verified: its fix prompt goes out at once');
@@ -311,7 +326,7 @@ test('bridge round trip over stdio with the MCP SDK client: tools, connect, prob
     r = await call('agenthub_artifact_get', { handle: hI, artifactId: rev.id, maxChars: 2_000_000 });
     assert.equal(r.isError, false, JSON.stringify(r.body)); assert.equal(r.body.complete, true); assert.equal(r.body.content.items.length, 300);
     R0 = (await H.api(`/api/runs/${run.id}`)).body;
-    assert.equal(R0.step, 'fix'); assert.equal(R0.history.filter((h) => h.event === 'routed').length, routedBefore);
+    assert.equal(R0.step, 'implement'); assert.equal(R0.history.filter((h) => h.event === 'routed').length, routedBefore);
     r = await call('agenthub_step_complete', { handle: hR, requestId: 'b4', artifactId: rev.id, summary: 'Changes requested.' }); assert.equal(r.isError, false, JSON.stringify(r.body)); assert.equal(r.body.repeated, true, 'the same completion again returns its receipt, although the run moved on'); assert.equal(r.body.receipt.completion.requestId, 'b4');
     r = await call('agenthub_step_complete', { handle: hR, requestId: 'b5', summary: 'again' }); assert.equal(r.isError, true); assert.equal(r.body.code, 'no_execution');
     r = await call('nonexistent_tool', {}); assert.equal(r.isError, true); assert.equal(r.body.code, 'unknown_tool');

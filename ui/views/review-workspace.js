@@ -1,5 +1,5 @@
 /**
- * The review workspace (docs/api.md: Review workspace): the code a review talks about, shown from the snapshot the
+ * The review workspace (docs/api.md: Review workspace): the code a review talks about, shown from the Git commit the
  * reviewer was given (the reviewed revision, immutable) or, as an explicit alternative, from the live working tree.
  * A file rail (folder tree or flat list, fuzzy filter, status and line counts, viewed marks) beside a diff pane
  * (unified or side by side, whitespace-only changes foldable, unchanged context expandable in bounded steps, every
@@ -14,7 +14,7 @@ import { st, invalidate, sessionById, runById, flowForRun, toast } from '../lib/
 import { btn, timeAgo } from './components.js';
 import { parsePatch, unifiedRows, pairRows, gaps as gapsOf, hunkAt, fileCounts } from '../lib/patch.js';
 import { highlightLines, languageOf } from '../lib/highlight.js';
-import { prefs, setPref, snapshotFor, patchFor, loadMorePatch, sourceFor, liveDiffFor, liveSourceFor, refreshLive, forgetRead, readToken, toggleViewed, noteDraftEdit, resolveDraftConflict, retryDraft, attachDraft, flushAndDetach, reviewKeyOf, CONTEXT_STEP, CONTEXT_MAX, PATCH_PAGE } from '../lib/review.js';
+import { prefs, setPref, gitReviewFor, patchFor, loadMorePatch, sourceFor, liveDiffFor, liveSourceFor, refreshLive, forgetRead, readToken, toggleViewed, noteDraftEdit, resolveDraftConflict, retryDraft, attachDraft, flushAndDetach, reviewKeyOf, reviewTarget, CONTEXT_STEP, CONTEXT_MAX, PATCH_PAGE } from '../lib/review.js';
 
 const OPEN_ALL_UP_TO = 20; // every file starts expanded when the change has at most this many
 const OPEN_FIRST = 10; // beyond that, only the first ones (Expand all opens the rest; their patches load as they scroll into view)
@@ -32,18 +32,16 @@ const linesOfItem = (it) => {
 };
 
 // ------------------------------------------------------------------ where a run's reviewed code is
-/** The role whose workspace the review is about: the reviewed step's evidence role (an opened review carries its step), else the implementer. */
-function evidenceRole(run, flow, d = null) {
-  const stepId = d?.step || run?.gate?.step || run?.step;
-  const step = F.arr(flow?.steps).find((s) => s.id === stepId);
-  if (step?.evidence?.role) return step.evidence.role;
+/** The flow's declared code owner; older flows can still identify their implementer. */
+function codeRole(run, flow, d = null) {
+  if (flow?.git?.role) return flow.git.role;
   const roles = flow?.roles || run?.bindings || {};
   return Object.hasOwn(roles, 'implementer') ? 'implementer' : null;
 }
 function liveTarget(run, role) {
   const sid = run.bindings?.[role] || null;
   const launch = sid ? Object.values(run.launch || {}).find((l) => l.sessionId === sid) : run.launch?.[role];
-  const cwd = launch?.cwd || sessionById(sid)?.cwd || '';
+  const cwd = (role === run.flow?.git?.role ? run.git?.cwd : null) || launch?.cwd || sessionById(sid)?.cwd || '';
   return { role, sid, cwd };
 }
 
@@ -55,8 +53,8 @@ export function draftOf(run, ws = null) {
   if (ws === 'gate') return st.ui.runs.gate?.[run.id] || null;
   return st.ui.runs.gate?.[run.id] || st.ui.runs.reviewOpen?.[run.id]?.draft || null;
 }
-/** The snapshot a workspace shows: an opened review's own (none when none was captured — never the pause's), the gate's from its evidence. */
-const snapshotIdOf = (run, d) => (d?.readOnly ? d.snapshotId || null : run?.gate?.evidence?.snapshotId || null);
+/** The Git handoff a workspace shows: an opened review's own (none when none was recorded — never the pause's), the gate's own recorded handoff. */
+const targetIdOf = (run, d) => (d?.readOnly ? d.targetId || null : reviewTarget(run.id, run.gate));
 const fileId = (run, d, path) => `rvf-${domId(run.id, wsOf(d), path)}`;
 const anchorId = (run, d, item) => `rva-${domId(run.id, wsOf(d), item)}`;
 /** A finding's card id (the pause's cards are rendered by ui/views/runs.js with this same id). */
@@ -65,20 +63,20 @@ export const cardId = (run, d, item) => domId(d?.readOnly ? 'rofinding' : 'findi
 function askScroll(d, id, fallback = null) { d.scrollTo = id; d.scrollFallback = fallback; d.scrollSince = Date.now(); d.scrolledFallback = false; }
 
 /**
- * Open a finished review (or a bare snapshot) in the read-only workspace under the run's artifacts. Items are the
+ * Open a finished review (or a bare Git handoff) in the read-only workspace under the run's artifacts. Items are the
  * review's; viewed marks persist under the review's own key.
  */
-export function openReviewDraft(run, { token, artifactId = null, snapshotId = null, step = null, items = [], path = null, label = '' } = {}) {
+export function openReviewDraft(run, { token, artifactId = null, targetId = null, legacyGit = null, step = null, items = [], path = null, label = '' } = {}) {
   const all = st.ui.runs.reviewOpen || (st.ui.runs.reviewOpen = {});
   const cur = all[run.id];
   if (cur && cur.token === token) { if (path) { cur.draft.file = path; cur.draft.pendingPath = path; askScroll(cur.draft, fileId(run, cur.draft, path)); } invalidate(); return cur.draft; }
   if (cur) flushAndDetach(run.id, cur.draft).catch(() => {}); // its viewed marks, the ones still to save included, go out; nothing of it fires later
-  const d = { selected: null, items: F.arr(items).map((it) => ({ ...it, lines: Array.isArray(it.lines) ? it.lines.join('-') : it.lines || '', dropped: false })), artifactId, snapshotId, step, since: null, summary: '', note: '', editing: {} };
+  const d = { selected: null, items: F.arr(items).map((it) => ({ ...it, lines: Array.isArray(it.lines) ? it.lines.join('-') : it.lines || '', dropped: false })), artifactId, targetId, legacyGit, step, since: null, summary: '', note: '', editing: {} };
   d.baseIds = d.items.map((it) => it.id);
   attachDraft(run.id, d, { key: reviewKeyOf(artifactId), readOnly: true });
-  d.mode = snapshotId ? 'reviewed' : 'live';
+  d.mode = 'reviewed';
   if (path) { d.file = path; d.pendingPath = path; askScroll(d, fileId(run, d, path)); }
-  all[run.id] = { token, artifactId, snapshotId, label, draft: d };
+  all[run.id] = { token, artifactId, targetId, legacyGit, label, draft: d };
   invalidate();
   return d;
 }
@@ -99,20 +97,21 @@ function mergeFiles(files) {
   }
   return [...byPath.values()];
 }
-const sourceKey = (ctx, path) => `${ctx.mode}:${path}`; // a file's length differs between the snapshot and the live tree
+const sourceKey = (ctx, path) => `${ctx.mode}:${path}`; // a file's length differs between the Git commit and the live tree
 
 /** What the workspace shows: the entries (one per changed file), where they come from and their state. */
 function changeSet(run, d, flow) {
-  const role = evidenceRole(run, flow, d);
-  const snapshotId = snapshotIdOf(run, d);
-  const mode = !snapshotId ? 'live' : d.mode || 'reviewed';
-  const base = { run, d, role, snapshotId, mode, entries: [], loading: false, error: null, ident: null };
+  const role = codeRole(run, flow, d);
+  const targetId = targetIdOf(run, d);
+  const mode = d.mode || 'reviewed';
+  const base = { run, d, role, targetId, mode, entries: [], loading: false, error: null, ident: null };
   if (mode === 'reviewed') {
-    const s = snapshotFor(snapshotId);
+    if (!targetId) return { ...base, error: 'Historical source unavailable: this review has no recorded Git handoff.', code: 'source_unavailable' };
+    const s = gitReviewFor(targetId);
     if (!s.data) return { ...base, loading: s.loading, error: s.error, status: s.status, retry: s.error ? readToken(s) : null };
     const m = s.data;
-    const entries = m.files.map((f) => ({ path: f.path, oldPath: f.oldPath || null, status: f.untracked ? 'untracked' : f.status, binary: !!f.binary, omitted: f.omitted || null, lines: f.lines || null, flags: { committed: f.committed, staged: f.staged, unstaged: f.unstaged, untracked: f.untracked, preexisting: f.preexisting }, before: f.before, after: f.after, patch: f.patch || null }));
-    return { ...base, entries, snapshot: m, ident: { kind: 'reviewed', id: snapshotId, path: m.path, base: m.base, head: m.head, state: m.state, incomplete: m.incomplete, totals: m.totals, limits: m.limits, exclusions: m.exclusions, omitted: m.omitted, coverage: m.coverage, capturedAt: m.capturedAt, workspaceKind: m.kind } };
+    const entries = m.files.map(f => ({ ...f, flags: { committed: true }, patch: true }));
+    return { ...base, entries, git: m, ident: { kind: 'reviewed', ...m, path: m.cwd, filesTruncated: m.truncated } };
   }
   if (!role) return { ...base, error: 'This run has no role whose workspace a review is about.', code: 'no_role' };
   const t = liveTarget(run, role);
@@ -121,8 +120,8 @@ function changeSet(run, d, flow) {
   if (!live.data) return { ...base, target: t, loading: live.loading, error: live.error, code: live.code, body: live.body, retry: live.error ? readToken(live) : null };
   const data = live.data;
   if (!live.parsed || live.parsedFor !== data.diff) { live.parsed = mergeFiles(parsePatch(data.diff || '').files); live.parsedFor = data.diff; }
-  const entries = live.parsed.map((f) => ({ path: f.path, oldPath: f.status === 'renamed' || f.status === 'copied' ? f.oldPath : null, status: f.status, binary: f.binary, omitted: null, lines: f.binary ? null : fileCounts(f), flags: {}, file: f }));
-  for (const p of F.arr(data.untracked)) if (!entries.some((e) => e.path === p)) entries.push({ path: p, oldPath: null, status: 'untracked', binary: false, omitted: null, lines: null, flags: { untracked: true }, file: null });
+  const entries = live.parsed.map((f) => ({ path: f.path, oldPath: f.status === 'renamed' || f.status === 'copied' ? f.oldPath : null, status: f.status, binary: f.binary, lines: f.binary ? null : fileCounts(f), flags: {}, file: f }));
+  for (const p of F.arr(data.untracked)) if (!entries.some((e) => e.path === p)) entries.push({ path: p, oldPath: null, status: 'untracked', binary: false, lines: null, flags: { untracked: true }, file: null });
   entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return { ...base, target: t, entries, live: data, ident: { kind: 'live', path: data.cwd, branch: data.branch, repo: data.repo, base: data.base, readAt: live.readAt, truncated: data.truncated, filesTruncated: data.filesTruncated, untrackedTruncated: data.untrackedTruncated } };
 }
@@ -134,10 +133,8 @@ function patchOf(ctx, entry, { load = true } = {}) {
     return { kind: 'patch', loading: false, error: null, file: entry.file, total: null, hasMore: false, loadedLines: null };
   }
   if (entry.binary) return { kind: 'binary', loading: false, error: null, file: null };
-  if (entry.omitted) return { kind: 'omitted', loading: false, error: null, file: null };
   if (!entry.patch) return { kind: 'nopatch', loading: false, error: null, file: null };
-  if (entry.patch.omitted) return { kind: 'patch-omitted', loading: false, error: null, file: null, bytes: entry.patch.bytes };
-  const e = patchFor(ctx.snapshotId, entry.path, { load });
+  const e = patchFor(ctx.targetId, entry.path, { load });
   if (!e) return { kind: 'lazy', loading: false, error: null, file: null };
   if (e.error && !e.lines.length) return { kind: 'patch', loading: e.loading, error: e.error, code: e.code, retry: readToken(e), file: null };
   if (!e.lines.length && e.loading) return { kind: 'patch', loading: true, error: null, file: null };
@@ -145,13 +142,13 @@ function patchOf(ctx, entry, { load = true } = {}) {
   return { kind: 'patch', loading: e.loading, error: null, pageError: e.error, retryAt: e.retryAt, file: e.parsed, total: e.total, hasMore: e.hasMore, loadedLines: e.lines.length, truncatedPatch: e.meta?.truncatedPatch };
 }
 
-/** Lines `from`..`to` of a file as reviewed (the snapshot's after side, or the live file), read in 240-line blocks aligned on the file (two reveals of nearby lines share a request). */
+/** Lines `from`..`to` of a file as reviewed (the Git commit's after side, or the live file), read in 240-line blocks aligned on the file (two reveals of nearby lines share a request). */
 function readLines(ctx, path, from, to) {
   let out = []; let loading = false; let error = null; let total = null; let phantom = false; let cut = null;
   const first = Math.floor((from - 1) / CONTEXT_MAX) * CONTEXT_MAX + 1;
   for (let a = first; a <= to; a += CONTEXT_MAX) {
     const b = a + CONTEXT_MAX - 1;
-    const e = ctx.mode === 'live' ? liveSourceFor(ctx.run, { role: ctx.role, sid: ctx.target?.sid, cwd: ctx.target?.cwd, path, from: a, to: b, context: 0 }) : sourceFor(ctx.snapshotId, path, { side: 'after', from: a, to: b });
+    const e = ctx.mode === 'live' ? liveSourceFor(ctx.run, { role: ctx.role, sid: ctx.target?.sid, cwd: ctx.target?.cwd, path, from: a, to: b, context: 0 }) : sourceFor(ctx.targetId, path, { side: 'after', from: a, to: b });
     const lines = ctx.mode === 'live' ? e.data?.lines : e.lines;
     const t = ctx.mode === 'live' ? e.data?.total : e.total;
     // both readers count the empty segment after a final newline as a line (docs/api.md): when a block shows it, the file's last line is the one before
@@ -194,14 +191,14 @@ function anchorsFor(d, entry, ctx = null) {
   }
   return map;
 }
-const codeReview = (run, d) => d.readOnly || !run.gate?.review?.subject || run.gate.review.subject === 'code';
+const codeReview = (run, d) => !!targetIdOf(run, d) || d.readOnly || !run.gate?.review?.subject || run.gate.review.subject === 'code';
 
 /** Select a finding: the file it names opens at its lines (revealing unchanged context when the lines are outside the hunks). */
 export function selectFinding(run, d, id) {
   const was = d.selected; d.selected = id; d.notice = null; d.pendingAnchor = null;
   if (was !== id && !d.readOnly && d.key) noteDraftEdit(run.id, d); // the selection is part of the stored draft
   const it = findingsOf(d).find((x) => x.id === id);
-  if (!it || !codeReview(run, d)) { invalidate(); return; } // a plan or design review has no code to go to
+  if (!it || !codeReview(run, d)) { invalidate(); return; }
   if (!it.file) { d.notice = { kind: 'info', text: it.step ? `Finding ${it.id} is about plan step ${it.step}: it has no file location.` : `Finding ${it.id} has no file location.` }; invalidate(); return; }
   const ctx = changeSet(run, d, flowForRun(run));
   if (ctx.error) { invalidate(); return; }
@@ -213,7 +210,7 @@ export function selectFinding(run, d, id) {
       d.file = it.file; if (r) { d.extra.from = r[0]; d.pendingAnchor = { item: id, path: it.file, line: r[0] }; } else askScroll(d, fileId(run, d, it.file));
       invalidate(); return;
     }
-    d.notice = { kind: 'warn', text: `${it.file} is not among the changed files of ${ctx.mode === 'reviewed' ? 'this snapshot (it was not changed in this review)' : 'the live workspace'}.${ctx.mode === 'reviewed' && !d.readOnly ? ' Switch to the live workspace to read it.' : ''}`, file: it.file, line: r?.[0] || 1, item: id };
+    d.notice = { kind: 'warn', text: `${it.file} is not among the changed files of ${ctx.mode === 'reviewed' ? 'this Git change (it was not changed in this review)' : 'the live workspace'}.${ctx.mode === 'reviewed' && !d.readOnly ? ' Switch to the live workspace to read it.' : ''}`, file: it.file, line: r?.[0] || 1, item: id };
     invalidate(); return;
   }
   d.file = entry.path; delete d.collapsed[entry.path];
@@ -237,7 +234,7 @@ function settlePendingAnchor(ctx, entry, file, patch) {
       d.pendingAnchor = null; d.notice = { kind: 'warn', text: `Finding ${p.item} names line ${p.line} of ${entry.path}, on a patch page that could not be read (${patch.pageError}).` };
       askScroll(d, fileId(ctx.run, d, entry.path)); return;
     }
-    if (ctx.mode === 'reviewed' && !patch.loading) loadMorePatch(ctx.snapshotId, entry.path); // the line is on a later page (a hunk cut by the page end, or one that begins on the next)
+    if (ctx.mode === 'reviewed' && !patch.loading) loadMorePatch(ctx.targetId, entry.path); // the line is on a later page (a hunk cut by the page end, or one that begins on the next)
     return;
   }
   if (at < 0 && !deleted) {
@@ -397,7 +394,7 @@ function fileTable(ctx, entry, file, p) {
   const added = entry.status === 'added' || file.status === 'added';
   const gapList = gapsOf(file, { total }).concat(whole && total == null && !added ? trailingGap(file, d, sk) : []);
   const sig = JSON.stringify([p.loadedLines ?? file.hunks.length, split, prefs.ws, lang, [...anchors], d.selected, gapList.map((g) => [gapKey(entry.path, g), revealed(d, entry.path, g)]), total, d.eof?.[sk], p.hasMore, p.loading, p.pageError, p.truncatedPatch]);
-  // the parsed patch is shared by every workspace that shows the snapshot; the markup (with that workspace's ids) is each one's own
+  // the parsed patch is shared by every workspace that shows the Git commit; the markup (with that workspace's ids) is each one's own
   const store = p.file === file ? (file._rv ||= new Map()) : null; const ck = `${ctx.run.id}|${wsOf(d)}`;
   const cache = store?.get(ck) || {};
   if (cache.sig === sig && cache.html) return cache.html;
@@ -428,12 +425,8 @@ function flagChips(entry) {
   if (entry.status === 'renamed' && entry.oldPath) chips.push(html`<span class="chip" title="renamed">from <span class="mono">${entry.oldPath}</span></span>`);
   if (entry.status === 'copied' && entry.oldPath) chips.push(html`<span class="chip" title="copied">copy of <span class="mono">${entry.oldPath}</span></span>`);
   if (f.untracked || entry.status === 'untracked') chips.push(html`<span class="chip">untracked</span>`);
-  if (f.staged && !f.committed) chips.push(html`<span class="chip">staged</span>`);
-  if (f.unstaged) chips.push(html`<span class="chip">unstaged</span>`);
   if (f.committed) chips.push(html`<span class="chip">committed</span>`);
-  if (f.preexisting) chips.push(html`<span class="chip chip-warn" title="This path was already changed when the run first saw the workspace">pre-existing</span>`);
   if (entry.binary) chips.push(html`<span class="chip">binary</span>`);
-  if (entry.omitted) chips.push(html`<span class="chip chip-warn" title="${entry.omitted.detail || ''}">not captured: ${entry.omitted.reason}</span>`);
   return chips;
 }
 function isOpen(ctx, entry, index) {
@@ -456,8 +449,6 @@ function fileBody(ctx, entry, index) {
   const p = patchOf(ctx, entry, { load: eagerFor(ctx, entry, index) });
   if (p.kind === 'lazy') return html`<p class="dim rv-note" role="status">The patch loads as this file comes into view…</p>`;
   if (p.kind === 'binary') { settleWithoutTable(ctx, entry, { why: 'a binary file has no lines to show.' }); return html`<p class="dim rv-note">Binary file${entry.after?.bytes != null ? ` (${entry.after.bytes} bytes)` : ''}: no text diff.${entry.before && entry.after && entry.before.hash !== entry.after.hash ? ' Its content changed.' : ''}</p>`; }
-  if (p.kind === 'omitted') { settleWithoutTable(ctx, entry, { why: `its content was not captured (${entry.omitted.reason}).` }); return html`<p class="dim rv-note">Not captured in the snapshot: ${entry.omitted.reason}${entry.omitted.detail ? html` <span class="dim">(${entry.omitted.detail})</span>` : ''}.${entry.after?.symlink ? html` Symbolic link to <span class="mono">${entry.after.symlink}</span>.` : ''}</p>`; }
-  if (p.kind === 'patch-omitted') { settleWithoutTable(ctx, entry, { why: 'its patch was left out by the snapshot\'s byte budget.' }); return html`<p class="dim rv-note">The patch of this file (${p.bytes} bytes) was left out by the snapshot's byte budget; the file is listed with its status only.</p>`; }
   if (p.kind === 'nopatch') { settleWithoutTable(ctx, entry, { why: 'no patch was recorded for it.' }); return html`<p class="dim rv-note">${entry.status === 'renamed' ? 'Renamed without changes to its content.' : 'No patch was recorded for this file.'}</p>`; }
   if (p.kind === 'untracked') {
     const r = readLines(ctx, entry.path, 1, CONTEXT_MAX);
@@ -481,9 +472,9 @@ function fileSection(ctx, entry, index) {
   const d = ctx.d; const open = isOpen(ctx, entry, index); const viewed = !!d.viewed?.[entry.path];
   const findings = [...anchorsFor(d, entry, ctx).keys()];
   const dir = entry.path.includes('/') ? entry.path.slice(0, entry.path.lastIndexOf('/') + 1) : '';
-  const needsLoad = open && ctx.mode === 'reviewed' && !entry.binary && !entry.omitted && entry.patch && !entry.patch.omitted && !patchFor(ctx.snapshotId, entry.path, { load: eagerFor(ctx, entry, index) });
+  const needsLoad = open && ctx.mode === 'reviewed' && !entry.binary && entry.patch && !patchFor(ctx.targetId, entry.path, { load: eagerFor(ctx, entry, index) });
   const bodyId = `rvb-${domId(ctx.run.id, wsOf(d), entry.path)}`;
-  return html`<section class="${cls('rv-file', d.file === entry.path && 'is-current', viewed && 'is-viewed', !open && 'is-folded')}" id="${fileId(ctx.run, d, entry.path)}" data-key="${`f:${entry.path}`}" data-path="${entry.path}" data-run="${ctx.run.id}"${needsLoad ? raw(' data-lazy="1"') : ''}${attr('data-snapshot', ctx.mode === 'reviewed' ? ctx.snapshotId : null)} aria-label="${entry.path}">
+  return html`<section class="${cls('rv-file', d.file === entry.path && 'is-current', viewed && 'is-viewed', !open && 'is-folded')}" id="${fileId(ctx.run, d, entry.path)}" data-key="${`f:${entry.path}`}" data-path="${entry.path}" data-run="${ctx.run.id}"${needsLoad ? raw(' data-lazy="1"') : ''}${attr('data-target', ctx.mode === 'reviewed' ? ctx.targetId : null)} aria-label="${entry.path}">
     <header class="rv-file-head">
       <button type="button" class="rv-fold" data-act="rv-fold" data-id="${ctx.run.id}" data-path="${entry.path}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${bodyId}" aria-label="${`${open ? 'Fold' : 'Unfold'} ${entry.path}`}" title="${open ? 'Fold this file' : 'Unfold this file'}">${icon(open ? 'x' : 'plus', 12)}</button>
       ${statusChip(entry)}
@@ -555,13 +546,14 @@ function rail(ctx) {
   const d = ctx.d; const order = orderOf(ctx); const filtered = !!(d.filter || '').trim();
   const bind = d.readOnly ? `ui.runs.reviewOpen.${ctx.run.id}.draft.filter` : `ui.runs.gate.${ctx.run.id}.filter`;
   const added = ctx.entries.reduce((n, e) => n + (e.lines?.added || 0), 0); const removed = ctx.entries.reduce((n, e) => n + (e.lines?.removed || 0), 0);
+  const completeCounts = ctx.entries.every(e => e.lines || e.binary || e.status === 'untracked');
   return html`<aside class="rv-rail" aria-label="Changed files" data-key="rail">
     <div class="rv-rail-head">
       <input type="search" class="input input-sm rv-filter" placeholder="Filter files" aria-label="Filter files" aria-keyshortcuts="/" data-bind="${bind}" data-rerender data-escape="rv-blur" value="${d.filter || ''}">
       <div class="seg seg-sm" role="group" aria-label="File list layout"><button type="button" class="${cls('seg-btn', prefs.railMode === 'tree' && 'is-on')}" data-act="rv-rail-mode" data-v="tree" aria-pressed="${prefs.railMode === 'tree' ? 'true' : 'false'}" title="Folder tree (t)">Tree</button><button type="button" class="${cls('seg-btn', prefs.railMode === 'list' && 'is-on')}" data-act="rv-rail-mode" data-v="list" aria-pressed="${prefs.railMode === 'list' ? 'true' : 'false'}" title="Flat list (t)">List</button></div>
     </div>
     ${order.length ? html`<ul class="rv-tree" aria-label="Changed files">${prefs.railMode === 'tree' && !filtered ? railTree(ctx, tree(order)) : order.map((e) => railItem(ctx, e))}</ul>` : html`<p class="dim rv-rail-empty">${filtered ? 'No file matches the filter.' : 'No changed files.'}</p>`}
-    <p class="dim rv-rail-foot">${F.plural(ctx.entries.length, 'file')}${filtered ? ` · ${order.length} shown` : ''} · <span class="rv-plus">+${added}</span> <span class="rv-minus">−${removed}</span>${ctx.ident?.filesTruncated ? ' · list truncated' : ''}</p>
+    <p class="dim rv-rail-foot">${F.plural(ctx.entries.length, 'file')}${filtered ? ` · ${order.length} shown` : ''}${completeCounts ? html` · <span class="rv-plus">+${added}</span> <span class="rv-minus">−${removed}</span>` : ' · line counts unavailable'}${ctx.ident?.filesTruncated ? ' · list truncated' : ''}</p>
   </aside>`;
 }
 
@@ -569,19 +561,9 @@ function rail(ctx) {
 function identity(ctx) {
   const id = ctx.ident; if (!id) return '';
   if (id.kind === 'reviewed') {
-    const base = id.base?.kind === 'commit' ? html`base <span class="mono" title="${id.base.commit || ''}">${short(id.base.commit)}</span> <span class="dim">(${id.base.source})</span>` : id.base?.kind === 'empty-tree' ? 'base: the empty tree' : id.base?.kind === 'file-manifest' ? 'base: the folder as it was when the run started' : html`<span class="review-warning">base unknown</span>`;
-    const head = id.head?.commit ? html` → head <span class="mono" title="${id.head.commit}">${short(id.head.commit)}</span>${id.head.branch ? html` <span class="mono">${id.head.branch}</span>` : ''}` : '';
-    return html`<details class="rv-ident" data-key="ident"><summary><span class="rv-ident-line"><strong>Reviewed revision</strong> · snapshot <span class="mono">${id.id}</span> · ${base}${head} · ${F.plural(ctx.entries.length, 'file')} · ${id.state === 'complete' ? html`<span class="rv-ok">complete</span>` : html`<span class="review-warning">${id.state}${id.incomplete ? `: ${id.incomplete.reason}` : ''}</span>`}</span></summary>
-      <dl>
-        <dt>Workspace</dt><dd class="mono">${id.path}</dd>
-        <dt>Captured</dt><dd>${id.capturedAt ? new Date(id.capturedAt).toLocaleString() : '?'}${id.workspaceKind === 'files' ? ' (not a Git repository: no committed-changes view, no base content)' : ''}</dd>
-        ${id.incomplete ? html`<dt>Incomplete</dt><dd class="review-warning">${id.incomplete.reason}: ${id.incomplete.detail}</dd>` : ''}
-        ${id.coverage ? html`<dt>Coverage</dt><dd>${id.coverage.unhashed} file(s) over the hashing limits are compared by size and time only${F.arr(id.coverage.paths).length ? html`: <span class="mono">${id.coverage.paths.join(', ')}</span>` : ''}</dd>` : ''}
-        <dt>Limits</dt><dd>${id.limits ? `${id.limits.fileBytes} bytes per file, ${id.limits.totalBytes} bytes in all, ${id.limits.maxFiles} files; patches are read ${PATCH_PAGE} lines a page and context ${CONTEXT_MAX} lines a request` : '?'}</dd>
-        ${F.arr(id.omitted).length ? html`<dt>Left out</dt><dd><ul class="rv-omitted">${id.omitted.map((o) => html`<li><span class="mono">${o.path}</span> <span class="dim">${o.reason}${o.detail ? `: ${o.detail}` : ''}</span></li>`)}</ul></dd>` : ''}
-        ${F.arr(id.exclusions).length ? html`<dt>Exclusions</dt><dd class="dim">${id.exclusions.map((x) => `${x.pattern} (${x.reason})`).join(', ')}</dd>` : ''}
-        ${id.totals ? html`<dt>Totals</dt><dd>${id.totals.captured} of ${id.totals.files} files captured, ${id.totals.bytes} bytes, <span class="rv-plus">+${id.totals.added}</span> <span class="rv-minus">−${id.totals.removed}</span></dd>` : ''}
-      </dl></details>`;
+    const legacy = id.exactReviewedSource === false;
+    return html`${legacy ? html`<p class="rv-source-note review-warning" role="note">${id.sourceNote || 'Recorded commit context only; the original reviewed workspace may have included uncommitted changes.'}</p>` : ''}<details class="rv-ident" data-key="ident"><summary><span class="rv-ident-line"><strong>${legacy ? 'Recorded commit context' : 'Git branch'}</strong> · <span class="mono">${id.branch}</span> → <span class="mono">${id.base}</span> · <span class="mono" title="${id.commit}">${short(id.commit)}</span> · ${F.plural(ctx.entries.length, 'file')}</span></summary>
+      <dl><dt>Checkout</dt><dd class="mono">${id.cwd}</dd><dt>Commit</dt><dd class="mono">${id.commit}</dd><dt>Base commit</dt><dd class="mono">${id.baseCommit}</dd><dt>Diff base</dt><dd class="mono">${id.diffBase}</dd></dl></details>`;
   }
   const folder = id.path ? F.basename(id.path) : (ctx.target?.cwd ? F.basename(ctx.target.cwd) : 'workspace');
   return html`<details class="rv-ident rv-ident-live" data-key="ident"><summary><span class="rv-ident-line"><strong>Live workspace</strong> · <span class="mono">${folder}</span>${id.branch ? html` · <span class="mono">${id.branch}</span>` : id.repo === false ? ' · not a Git repository' : ''} · read ${id.readAt ? timeAgo(id.readAt) : 'now'} · <span class="review-warning">not the reviewed code: it changes as the role works</span></span></summary>
@@ -603,12 +585,12 @@ export function draftStatus(run, d) {
 }
 
 function toolbar(ctx) {
-  const d = ctx.d; const hasSnapshot = !!ctx.snapshotId; const viewedN = ctx.entries.filter((e) => d.viewed?.[e.path]).length;
+  const d = ctx.d; const hasGit = !!ctx.targetId; const legacy = d.readOnly ? !!d.legacyGit : !!ctx.run.gate?.legacyGit && !ctx.run.gate?.git; const viewedN = ctx.entries.filter((e) => d.viewed?.[e.path]).length;
   const helpKey = `rv-keys-${ctx.run.id}-${wsOf(d)}`;
   const keys = html`<span id="${`help-${helpKey}`}" class="help-text rv-keys"${st.ui.help[helpKey] ? '' : raw(' hidden')}>${SHORTCUTS.map(([k, what]) => html`<span><kbd>${k}</kbd> ${what}</span>`)}</span>`;
   return html`<div class="rv-bar" data-key="bar">
     <div class="seg seg-sm" role="group" aria-label="Code source">
-      <button type="button" class="${cls('seg-btn', ctx.mode === 'reviewed' && 'is-on', !hasSnapshot && 'is-disabled')}" data-act="rv-mode" data-id="${ctx.run.id}" data-v="reviewed" aria-pressed="${ctx.mode === 'reviewed' ? 'true' : 'false'}"${attr('disabled', !hasSnapshot)} title="${hasSnapshot ? 'The snapshot the reviewer was given' : 'No snapshot was captured for this review'}">Reviewed revision</button>
+      <button type="button" class="${cls('seg-btn', ctx.mode === 'reviewed' && 'is-on', !hasGit && 'is-disabled')}" data-act="rv-mode" data-id="${ctx.run.id}" data-v="reviewed" aria-pressed="${ctx.mode === 'reviewed' ? 'true' : 'false'}"${attr('disabled', !hasGit)} title="${hasGit ? legacy ? 'Recorded commit context; the original reviewed source may have included uncommitted changes' : 'The Git commit handed to this review' : 'Historical Git source unavailable'}">${legacy ? 'Recorded commit context' : 'Reviewed revision'}</button>
       <button type="button" class="${cls('seg-btn', ctx.mode === 'live' && 'is-on')}" data-act="rv-mode" data-id="${ctx.run.id}" data-v="live" aria-pressed="${ctx.mode === 'live' ? 'true' : 'false'}" title="The working tree as it is now">Live workspace</button>
     </div>
     ${ctx.mode === 'live' ? btn('Refresh', { act: 'rv-refresh', data: { id: ctx.run.id }, ic: 'refresh', size: 'sm', title: 'Read the working tree again' }) : ''}
@@ -633,24 +615,24 @@ export function reviewWorkspace(run, d, { readOnly = false } = {}) {
   if (!codeReview(run, d)) return none(`This is a ${run.gate.review.subject} review, not a code review: there is no changed code to show.`);
   const ctx = changeSet(run, d, flow);
   if (ctx.code === 'no_role') return none('This run has no implementer role. Source excerpts and diffs are unavailable.');
-  const noSnapshot = !ctx.snapshotId;
+  const noGit = !ctx.targetId;
   const order = orderOf(ctx);
-  if (d.pendingPath && !ctx.loading && !ctx.error) { // opened at a path: say so when the snapshot does not hold it (a failed read is not an answer)
-    if (!ctx.entries.some((e) => e.path === d.pendingPath)) { d.notice = { kind: 'warn', text: `${d.pendingPath} is not among the changed files of ${ctx.mode === 'reviewed' ? 'this snapshot' : 'the live workspace'}.` }; d.file = null; d.scrollTo = null; }
+  if (d.pendingPath && !ctx.loading && !ctx.error) { // opened at a path: say so when the Git commit does not hold it (a failed read is not an answer)
+    if (!ctx.entries.some((e) => e.path === d.pendingPath)) { d.notice = { kind: 'warn', text: `${d.pendingPath} is not among the changed files of ${ctx.mode === 'reviewed' ? 'this Git change' : 'the live workspace'}.` }; d.file = null; d.scrollTo = null; }
     d.pendingPath = null;
   }
   if (d.file && !ctx.entries.some((e) => e.path === d.file) && d.extra?.path !== d.file && !ctx.loading && !ctx.error) d.file = null;
   const body = ctx.error
     ? html`<p class="err-text rv-note" role="alert">${ctx.error}${ctx.code === 'workspace_mismatch' ? ' Correct the desktop folder before reviewing its files.' : ''} ${ctx.retry ? btn('Retry', { act: 'rv-retry', data: { id: run.id, k: ctx.retry }, size: 'sm', variant: 'ghost' }) : ''}</p>`
-    : ctx.loading && !ctx.entries.length ? html`<p class="dim rv-note" role="status">Loading ${ctx.mode === 'reviewed' ? 'the snapshot' : 'the working tree'}…</p>`
-    : !ctx.entries.length && !d.extra ? html`<p class="dim rv-note" role="status">${ctx.mode === 'reviewed' ? 'The snapshot holds no changed files.' : 'No tracked changes and no untracked files in this workspace.'}</p>`
+    : ctx.loading && !ctx.entries.length ? html`<p class="dim rv-note" role="status">Loading ${ctx.mode === 'reviewed' ? 'the Git commit' : 'the working tree'}…</p>`
+    : !ctx.entries.length && !d.extra ? html`<p class="dim rv-note" role="status">${ctx.mode === 'reviewed' ? 'The branch has no changed files.' : 'No tracked changes and no untracked files in this workspace.'}</p>`
     : html`<div class="rv-files" tabindex="0" aria-label="Changed files and their diffs" data-key="files">${extraSection(ctx)}${order.map((e) => fileSection(ctx, e, ctx.entries.indexOf(e)))}</div>`;
   const pendingMissing = d.pendingAnchor && !d.pendingAnchor.path && !ctx.loading;
   if (pendingMissing) { d.pendingAnchor = null; selectFinding(run, d, d.selected); }
   const notice = d.notice ? html`<p class="${cls('rv-notice', d.notice.kind === 'warn' ? 'review-warning' : 'dim')}" role="status">${d.notice.text}${d.notice.file && ctx.mode === 'live' && !ctx.error ? html` ${btn('Read the file from the live workspace', { act: 'rv-read-file', data: { id: run.id, path: d.notice.file, from: String(d.notice.line || 1), item: d.notice.item || '' }, size: 'sm', variant: 'ghost', ic: 'code' })}` : ''}</p>` : '';
   return html`<section class="${cls('rv', !prefs.railOpen && 'is-rail-closed', readOnly && 'is-readonly')}" id="${`rv-${run.id}-${ws}`}" data-run="${run.id}" data-ws="${ws}" aria-label="${readOnly ? 'Review workspace of the opened review' : 'Review workspace'}" tabindex="-1" style="${`--rv-rail:${prefs.railWidth}px`}">
     ${toolbar(ctx)}
-    ${noSnapshot ? html`<p class="rv-nosnap review-warning" role="status">${readOnly ? 'Historical source unavailable: no snapshot was captured for this review, so the code as reviewed cannot be shown. The live workspace is what the folder holds now.' : 'No snapshot was captured for this review (the step declares no evidence, or the capture failed): the live workspace is shown, and it changes as the role works.'}</p>` : ''}
+    ${noGit ? html`<p class="rv-nosnap review-warning" role="status">${'Historical source unavailable: this review has no recorded Git handoff. Its text and findings remain available.'}</p>` : ''}
     ${identity(ctx)}
     ${notice}
     <div class="rv-body">
@@ -673,14 +655,14 @@ export function findingsToolbar(run, d) {
   </div>`;
 }
 
-/** A finished review (or a bare snapshot) opened read-only below the run's artifacts. */
+/** A finished review (or a bare Git handoff) opened read-only below the run's artifacts. */
 export function reviewOpenSection(run) {
   const o = st.ui.runs.reviewOpen?.[run.id]; if (!o) return '';
   const d = o.draft;
   const sevChip = (s) => html`<span class="${cls('chip', `chip-sev-${s || 'nit'}`)}">${s || '?'}</span>`;
   const vis = visibleFindings(d);
   return html`<section class="rv-open" aria-labelledby="${`rvo-h-${run.id}`}" data-key="rv-open" data-ws="open">
-    <div class="sec-head"><h3 class="sec-title" id="${`rvo-h-${run.id}`}">${o.label || 'Review'}</h3><span class="sec-meta">${o.snapshotId ? html`reviewed revision <span class="mono">${o.snapshotId}</span>` : 'historical source unavailable'}</span><div class="sec-actions">${btn('Close', { act: 'rv-close', data: { id: run.id }, ic: 'x', size: 'sm', variant: 'ghost' })}</div></div>
+    <div class="sec-head"><h3 class="sec-title" id="${`rvo-h-${run.id}`}">${o.label || 'Review'}</h3><span class="sec-meta">${o.targetId ? html`${o.legacyGit ? 'recorded commit context' : 'reviewed revision'} <span class="mono">${o.targetId}</span>` : 'historical source unavailable'}</span><div class="sec-actions">${btn('Close', { act: 'rv-close', data: { id: run.id }, ic: 'x', size: 'sm', variant: 'ghost' })}</div></div>
     <div class="review-workspace rv-ro">
       ${d.items.length ? html`<div class="review-findings">${findingsToolbar(run, d)}<ol class="gate-items">${d.items.map((it) => (visibleFinding(d, it) ? html`<li class="${cls('gate-item', d.selected === it.id && 'is-selected')}" data-key="${it.id}" id="${cardId(run, d, it.id)}" tabindex="-1">
         <div class="gate-item-head">${sevChip(it.severity)}<span class="dim">${it.kind}</span><span class="mono dim">${it.id}</span></div>
@@ -739,7 +721,7 @@ export const reviewActions = {
     for (const d of [draftOf(run, 'gate'), draftOf(run, 'open')]) { if (!d) continue; d.gaps = {}; d.extra = null; for (const k of ['totals', 'eof']) for (const key of Object.keys(d[k] || {})) if (key.startsWith('live:')) delete d[k][key]; }
     invalidate();
   },
-  'rv-more': (el) => { const { run, d } = draftFor(el); if (!d) return; const sid = snapshotIdOf(run, d); if (sid) loadMorePatch(sid, el.dataset.path); invalidate(); },
+  'rv-more': (el) => { const { run, d } = draftFor(el); if (!d) return; const sid = targetIdOf(run, d); if (sid) loadMorePatch(sid, el.dataset.path); invalidate(); },
   'rv-retry': (el) => { forgetRead(el.dataset.k); invalidate(); },
   'rv-expand': (el) => {
     const { d } = draftFor(el); if (!d) return;
@@ -763,14 +745,10 @@ export const reviewActions = {
     const run = runById(el.dataset.id); if (!run) return;
     const rev = F.arr(run.artifacts?.reviews).find((r) => String(r.revisionId || r.ts) === el.dataset.rev);
     if (!rev) return;
-    openReviewDraft(run, { token: `review:${el.dataset.rev}`, artifactId: rev.revisionId || null, snapshotId: rev.snapshotId || null, step: rev.step || null, items: rev.value?.items || [], label: `Review round ${rev.round}: ${String(rev.verdict || '').replace('_', ' ')}` });
+    openReviewDraft(run, { token: `review:${el.dataset.rev}`, artifactId: rev.revisionId || null, targetId: reviewTarget(run.id, rev), legacyGit: rev.git ? null : rev.legacyGit || null, step: rev.step || null, items: rev.value?.items || [], label: `Review${rev.subject ? ` of the ${rev.subject}` : ''} round ${rev.round}: ${String(rev.verdict || '').replace('_', ' ')}` });
     st.ui.focus = `#rv-${run.id}-open`;
   },
-  'rv-open-snapshot': (el) => {
-    const run = runById(el.dataset.id); if (!run) return;
-    openReviewDraft(run, { token: `snapshot:${el.dataset.snapshot}`, artifactId: null, snapshotId: el.dataset.snapshot, step: run.gate?.step || null, items: F.arr(run.gate?.artifact?.value?.items), path: el.dataset.path || null, label: `Snapshot ${el.dataset.snapshot}` });
-    st.ui.focus = `#rv-${run.id}-open`;
-  },
+
 };
 
 // ------------------------------------------------------------------ keyboard
@@ -829,10 +807,10 @@ export function reviewAfterRender() {
       if (observer && observer.root !== scroller) { observer.disconnect(); observer = files[OBSERVER] = null; } // the layout changed under it
       if (!observer && 'IntersectionObserver' in window) observer = files[OBSERVER] = new IntersectionObserver((entries, obs) => {
         let any = false;
-        for (const x of entries) if (x.isIntersecting) { const el = x.target; obs.unobserve(el); if (el.dataset.snapshot && el.dataset.path) { patchFor(el.dataset.snapshot, el.dataset.path); any = true; } }
+        for (const x of entries) if (x.isIntersecting) { const el = x.target; obs.unobserve(el); if (el.dataset.target && el.dataset.path) { patchFor(el.dataset.target, el.dataset.path); any = true; } }
         if (any) invalidate();
       }, { root: scroller, rootMargin: '200px 0px' });
-      for (const el of root.querySelectorAll('.rv-file[data-lazy="1"]')) { if (observer) observer.observe(el); else patchFor(el.dataset.snapshot, el.dataset.path); }
+      for (const el of root.querySelectorAll('.rv-file[data-lazy="1"]')) { if (observer) observer.observe(el); else patchFor(el.dataset.target, el.dataset.path); }
     }
     const grip = root.querySelector('.rv-grip');
     if (grip && !grip[GRIP]) {

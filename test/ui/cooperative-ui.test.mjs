@@ -2,12 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { chromium } from 'playwright-core';
 import { cooperativeFixture, plan } from '../flows/cooperative-helpers.mjs';
 
 const available = fs.existsSync(chromium.executablePath());
 test('browser: leaving either cooperative flow restores ordinary defaults without an MCP installation', { skip: !available }, async t => {
   const f = await cooperativeFixture(t, { mcp: false });
+  execFileSync('git', ['switch','-c','feature/review'], { cwd: f.repo, stdio: 'pipe' });
   await f.h.hook('claude', 'reviewer', 'SessionStart', { cwd: f.repo });
   const browser = await chromium.launch({ headless: true }); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 1050 } });

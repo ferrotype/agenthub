@@ -21,30 +21,38 @@ How to start a flow, follow it, and review what it produced. To write your own f
 
 ### implement-review
 
-The implementer works; automated tests pass before the reviewer reviews the real diff. Failed tests go straight back to the implementer in **Fix tests**, including after review fixes. The reviewer is only asked to review once the checks pass (or no test command is configured).
+The implementer works; automated tests pass before the reviewer reviews the real diff. Failed tests go straight back to the implementer within **Implement**, including after review fixes. The reviewer is only asked to review once the checks pass (or no test command is configured).
 
 ![The implement-review flow](assets/flow-implement-review.svg)
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
+| `branch` | empty | Continue an existing feature branch, or create a new task branch |
+| `base` | repository default | Target branch for the review |
 | `task` | empty | Task for the implementer. Leave empty if it is already working. |
 | `testCommand` | auto-detected | Shell check in the implementer's folder after each of its turns |
-| `maxRounds` | `5` | Review rounds before the run needs a human |
+| `maxRounds` | `5` | Substantive review rounds before Blocked |
 | `postToGithub` | `false` | Ask the reviewer to post the review on the pull request with `gh` |
 | `humanReview` | `off` | `off`, `findings` or `all`. See [Pause for your review](#pause-for-your-review). |
 
-The reviewer can answer in plain text starting with `APPROVED`, `LGTM` or `CHANGES REQUESTED`, or with a `review.v1` block.
+The reviewer can answer in plain text with a verdict line containing `APPROVED`, `LGTM` or `CHANGES REQUESTED`, or with a `review.v1` block.
 
 ### plan-implement-review
 
-Agree a structured plan first, then implement it with reviewed increments. Implementation and review fixes use the same **Fix tests** loop as `implement-review` before code review.
+Agree a committed plan document and matching structured artifact first, then implement it with reviewed increments on the same branch. Implementation and review fixes use the same test repair loop as `implement-review` before code review.
+
+The planner's folder selects the Git repository, unless the run's workspace settings select it. The implementer must work in that same repository, either in the shared checkout or an optional worktree; a planner in an unrelated repository will select the wrong target.
 
 ![The plan-implement-review flow](assets/flow-plan-implement-review.svg)
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
+| `branch` | empty | Continue an existing feature branch, or create a new task branch |
+| `base` | repository default | Target branch for the review |
 | `task` | required | The task |
-| `design` | empty | Design or context to plan from; paste an approved design here |
+| `design` | empty | Additional design context |
+| `designFile` | empty | Repository path of the approved design to read |
+| `planFile` | `docs/plans/{{run.id}}.md` | Repository path to write and commit the plan; the hub substitutes the run ID at startup |
 | `testCommand` | auto-detected | Shell check after each implementer turn |
 | `planRounds` | `3` | Plan review rounds |
 | `maxRounds` | `4` | Code review rounds |
@@ -54,16 +62,19 @@ The hub validates formats and routes on verdicts. No model judges the content.
 
 ### design-review
 
-An architect writes a solution design; the reviewer challenges it until it approves.
+An architect writes and commits a solution design document; the reviewer reads that commit and challenges the design against the repository until approval. Product code remains unchanged during design.
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `task` | required | What to design |
 | `context` | empty | Context, constraints, prior decisions |
+| `designFile` | `docs/designs/{{run.id}}.md` | Repository path to write and commit the design; the hub substitutes the run ID at startup |
+| `branch` | empty | Continue an existing feature branch, or create a new task branch |
+| `base` | repository default | Target branch for the review |
 | `maxRounds` | `3` | Design review rounds |
 | `humanReview` | `off` | `off`, `findings` or `all` |
 
-The approved design stays on the run. Paste it into the `design` parameter of `plan-implement-review`.
+The approved design stays in Git and as a structured artifact on the run. Start `plan-implement-review` on that branch and supply its path in `designFile`; the planner reads the file directly. Each repair updates the document and its matching artifact and adds a commit.
 
 ### review-only
 
@@ -72,7 +83,8 @@ One session reviews a branch or pull request once. The run ends as `approved` or
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `cwd` | reviewer's folder | Repository or worktree to review |
-| `base` | `origin/main` | Base ref to diff against |
+| `base` | repository default | Base branch to diff against |
+| `branch` | current branch | Existing feature branch to review |
 | `focus` | `correctness, tests, regressions` | What to focus on |
 | `testCommand` | auto-detected | Shell check after the reviewer's turn |
 
@@ -101,7 +113,14 @@ See [Parallel alternatives](#parallel-alternatives).
 
 Both flows split an implementation across 2–12 workers in one shared folder or
 shared worktree. A planner creates or adapts a structured task list with file
-ownership, dependencies and verification. Boards and MCP bridge 0.12.0 are required.
+ownership, dependencies and verification. Boards and MCP bridge 0.13.0 are required.
+After updating AgentHub, run `agenthub mcp install` to refresh copied bridges and
+restart their client connections. Older bridges omit Git completion metadata.
+
+The planner and final integrator must hand off the selected shared checkout.
+A handoff from another checkout is rejected and returned for correction before
+workers start or verification runs. Choose a shared worktree at run startup if
+needed; individual roles cannot relocate the run independently.
 
 In `cooperative-coordinator`, a coordinator assigns tasks before the workers start
 and returns for final integration. It does not supervise workers during their turns.
@@ -277,14 +296,13 @@ If input is already queued when a role finishes its turn, its Stop hook delivers
 | --- | --- |
 | **Retry** | Run the check again as a new attempt. The run is not routed or reopened. |
 | **Waive** | Accept one failed attempt with a reason |
-| **Run again on current code** | Re-run a command check from the history. This never changes the run's outcome. |
+| **Run again on current code** | Re-run a command check from the history in its recorded folder against the current files, recording the current HEAD when available. A later commit does not block this manual retry. This never changes the run's outcome or its recorded review commit. |
 
 **Rules**
 
 - In `implement-review` and `plan-implement-review`, failed implementation tests return
   to the same implementer with the command, folder, exit status and output tail.
-  **Fix tests** has a three-visit retry budget: reaching that limit with tests still
-  failing ends the run as **Tests need help**. A pass on the last attempt still
+  Three repair repeats are allowed within Implement; another failure ends Blocked. A pass on the last attempt still
   proceeds to review. Test repairs do not consume review rounds.
 - `parallel-implementation` already repairs each worker's failed tests independently (two repair visits), before its result is ready for comparison. `review-only` has no implementer: a failing check holds approval for the user to resolve, without asking its reviewer to edit.
 - Built-in changes apply to new runs. Existing runs keep their frozen flow definition; custom flows retain their own check routes.
@@ -324,44 +342,40 @@ The "all three" flows are `implement-review`, `plan-implement-review` and `desig
 
 The reviewer's original stays in the run beside what you passed on. A paused run raises no stall alert and survives a restart. Stop and Advance still work.
 
-### Review snapshots
+### Git branch handoff
 
-Before a code review is prompted, the hub takes an immutable snapshot of the implementer's workspace. The built-in `review` steps of `implement-review` and `plan-implement-review` do this.
+Code flows require an existing Git repository. A new task gets a new feature
+branch, by default `codex/<flow-id>-<run-id>`; the implementer creates it before
+editing. Select an existing feature branch to continue a PR and specify its target
+in **Base branch**. A separate worktree remains optional. A provisioned worktree
+already has its branch; shared-checkout runs use a branch in that checkout.
 
-| What | Detail |
-| --- | --- |
-| **Captured** | Every file that differs from the base: committed, staged, unstaged, untracked |
-| **Base** | The worktree's planned commit, an explicit `workspace.base`, or `HEAD` when the role got its first instruction |
-| **Pre-existing changes** | Listed apart, never attributed to the run |
-| **Outside Git** | Every regular file is hashed at the start and compared later |
-| **The working tree** | Only read: no stash, index change or commit |
+The implementer commits its task changes and reports `{ cwd, branch, base, commit }`
+in the MCP completion's `git` field or a final fenced `git-handoff` JSON block.
+The hub validates that handoff before running tests in the reported directory.
+It never silently tests the chat's original folder or switches a shared checkout.
+A local commit does not authorize a push. Other work must not be staged or reset.
 
-**Left out by default**
+Tests stay inside Implement. Failure returns command, directory, exit status and
+output to the same implementer. Passing tests advance to Review, which gets the
+same Git branch and commit. Invalid review format repeats Review; findings repeat
+Implement, through **Your review** when enabled. Test and format repairs each allow
+three repeats by default, independently of substantive review rounds. Passing the
+corresponding check resets its consecutive repair counter. Generated workers use
+their configured limits. History records every attempt; the graph keeps one node
+per logical step. Exhaustion ends **Blocked**, separate from **Your review**.
 
-| Kind | Patterns |
-| --- | --- |
-| Credentials | `.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `.netrc`, `.npmrc`, `.pypirc`, `credentials.json`, `secrets.json`, `secrets.yaml`, `secrets.yml`, `client.token` |
-| Runtime data | `*.sqlite`, `*.sqlite3`, `*.sqlite-*`, `*.db`, `*.db-wal`, `*.db-shm`, `*.log`, `.DS_Store`, `.git/`, `.worktrees/`, `.agenthub/`, `node_modules/`, the agents' own runtime data under `.claude/` and `.codex/` |
-| Yours | `AGENTHUB_SNAPSHOT_EXCLUDE`, or `evidence.exclude` on the step. A glob matches from the workspace root, and `*` stays within a folder: use `**/*.generated` for any depth. |
+While a command runs, the run header, list and Checks tab show **Running tests**,
+the command and elapsed time. Implement stays active with a Testing substatus.
+No configured optional command is shown as **No tests configured**. A restart
+marks interrupted checks failed with an unknown result; retry them in Checks and
+continue. Failed retries return to Implement. Stopping clears the active indicator.
 
-Binary files are listed with their hash, without content or a patch. Symbolic links and files over the [limits](configuration.md#review-evidence) are listed with a reason. Anything left out for size makes the snapshot `incomplete`, and it is shown as incomplete.
-
-- A file is binary when its first 8000 bytes hold a NUL.
-- Symbolic links are recorded with their target and never followed. Devices and FIFOs are never opened.
-- A workspace that contains the hub's home or your home leaves those out.
-- Excluded files never count as a change.
-- Outside Git there is no before-content and no committed view.
-
-### Files changed during review
-
-When the review completes, the workspace is compared with its snapshot.
-
-| Pause | Cause | Your choices |
-| --- | --- | --- |
-| **Files changed during review** | A difference is still present | **Accept** with an optional note, or **Re-review** |
-| **Could not check for file changes** | The workspace is gone or unreadable, or no snapshot exists | **Accept** with an optional note, or **Re-review** |
-
-*Accept* continues with the review as submitted. *Re-review* takes a new snapshot and spends a round; at the round limit it is refused. A commit that leaves the files as reviewed is not a change.
+Reviews cover the feature branch against its base, including commits predating
+the run. Source comes from Git, without copied files or a change-detection pause.
+The reviewer may inspect local edits and decide what they mean. A review can record
+`reviewedCommit`; later commits are not implicitly approved. Historical findings
+remain available even if their Git source is no longer accessible.
 
 ### Review workspace
 
@@ -369,7 +383,7 @@ At a review pause, the run page shows the findings beside the code. Finished rev
 
 | Source | Content |
 | --- | --- |
-| **Reviewed revision** (default) | The snapshot the reviewer was given; it never changes |
+| **Reviewed revision** (default) | The recorded Git commit against its base |
 | **Live workspace** | The folder as it is now; read once and again only on *Refresh* |
 
 **What it offers**
@@ -380,7 +394,7 @@ At a review pause, the run page shows the findings beside the code. Finished rev
 - Patches that load per file as you scroll, so a large change costs only what you open.
 - Findings pinned to their lines, with severity and kept or dropped filters.
 
-Plan and design reviews show no code workspace. A review without a snapshot offers the live workspace only.
+Plan and design reviews show their committed documents and repository context through the same Git viewer. A review without an accessible Git handoff says historical source is unavailable. Live workspace is an explicit alternative; it is never substituted automatically.
 
 **Keyboard**
 
@@ -439,7 +453,7 @@ Plan and design reviews show no code workspace. A review without a snapshot offe
 | --- | --- |
 | **Messages** | Every prompt, reply, tool call and delivery is written to `state.db` in full. They survive forgetting the session and deleting the run. |
 | **Transcripts** | A best-effort copy for sessions bound to a run. Entries the CLI never flushes are lost. |
-| **Snapshots and artifacts** | Immutable, and kept when a run is deleted |
+| **Artifacts and Git references** | Artifact revisions and review commit references are kept when a run is deleted; source remains in Git |
 | **Run definition** | A frozen copy, taken at start; later edits to the flow do not touch it |
 
 **Usage figures**

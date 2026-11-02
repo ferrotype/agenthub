@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { startHub, makeRepo } from '../helpers.mjs';
-import { emptyCheckState, applyChecks, waiveCheck, openFailures, checkKey } from '../../server/flows/checks.mjs';
+import { emptyCheckState, applyChecks, waiveCheck, openFailures, checkKey, verdictOf, effectOf } from '../../server/flows/checks.mjs';
 import { runOf, pending, openOf, checkAlerts, flow, SHELL, setup, answer, checksDone } from '../check-helpers.mjs';
 
 test('check state (unit): identity, skip, supersede, exact-attempt waiver, stale late attempts', () => {
@@ -55,6 +55,24 @@ test('check state (unit): identity, skip, supersede, exact-attempt waiver, stale
   applyChecks(st, { ts: 8, step: 'review', checks: [msg('reviewer', 'a8', 8, false)] });
   applyChecks(st, { ts: 9, step: 'plan', checks: [msg('planner', 'a9', 9, true)] });
   assert.equal(openFailures(st).length, 1, 'a message check of another role does not resolve it');
+});
+
+test('unknown interrupted results remain retriable and waivable without claiming failure or pass', () => {
+  const state = emptyCheckState(), context = { cwd: '/repo', command: 'npm test' };
+  const check = { id: 'tests', type: 'shell', pass: null, skipped: false, interrupted: true, attempt: 'a1', seq: 1, context, key: checkKey('tests', 'shell', context) };
+  assert.equal(verdictOf(check), 'unknown');
+  const changes = applyChecks(state, { ts: 1, step: 'implement', checks: [check] });
+  assert.equal(effectOf(state, changes, check, 'implement').effect, 'unknown');
+  assert.equal(state.items[check.key].last.verdict, 'unknown');
+  assert.equal(openFailures(state)[0].interrupted, true);
+  applyChecks(state, { ts: 2, step: 'implement', checks: [{ ...check, attempt: 'a2', seq: 2, interrupted: false, skipped: true, cancelled: true }] });
+  assert.equal(openFailures(state)[0].attempt, 'a1', 'cancelling a retry leaves the original result unknown');
+  const waived = waiveCheck(state, 'a1', 'Verification ran externally');
+  assert.equal(waived.resolution.by, 'waiver'); assert.equal(openFailures(state).length, 0);
+  assert.equal(state.items[check.key].closed[0].verdict, 'unknown');
+  applyChecks(state, { ts: 3, step: 'implement', checks: [{ ...check, attempt: 'a3', seq: 3 }] });
+  applyChecks(state, { ts: 4, step: 'implement', checks: [{ ...check, attempt: 'a4', seq: 4, interrupted: false, pass: true }] });
+  assert.equal(openFailures(state).length, 0); assert.equal(state.items[check.key].closed.at(-1).resolution.by, 'pass');
 });
 
 test('fail on implement, pass on fix: the failure and only its alert resolve; another check stays open, holds the approval until waived', async () => {

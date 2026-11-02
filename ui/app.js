@@ -437,3 +437,12 @@ loadState().then(() => {
 });
 loadLog();
 connectLive();
+
+// Update elapsed check time locally between SSE events, without rebuilding the page.
+setInterval(() => {
+  if (document.visibilityState !== 'visible') return;
+  for (const el of document.querySelectorAll('[data-check-start]')) {
+    const seconds = Math.max(0, Math.floor((Date.now() - Number(el.dataset.checkStart)) / 1000));
+    el.textContent = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+  }
+}, 1000);

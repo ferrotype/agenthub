@@ -1,15 +1,16 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // The review workspace (docs/api.md: Review workspace) in a real Chromium against real hubs: the reviewed revision
 // by default and the live workspace as an explicit alternative, the file rail (tree, list, filter, resize), unified
 // and split diffs, whitespace folding, expandable context, lazy per-file patches, finding anchors and filters,
 // viewed marks, keyboard shortcuts, narrow layouts, drafts kept on the hub across reloads, tabs and a hub restart
-// (with conflicts instead of overwrites), and finished reviews reopened on their snapshot after the code moved on.
+// (with conflicts instead of overwrites), and finished reviews reopened on their Git commit after the code moved on.
 // Skipped (not failed) when playwright-core or its cached Chromium is unavailable.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { startHub, makeRepo, sleep } from '../helpers.mjs';
+import { makeRepo, sleep } from '../helpers.mjs';
 
 let chromium = null;
 try { ({ chromium } = await import('playwright-core')); } catch { chromium = null; }
@@ -33,17 +34,17 @@ const ITEMS = [item('r1', 'major', 'src/app.js', [12, 13]), item('r2', 'minor', 
 /**
  * A page on the hub; console/page errors fail the test. The one exception is the browser's own line about a refused
  * request that the workspace expects as an answer, on the endpoints that give them: a live read of a workspace that is
- * gone or binary (404, 415, 409 mismatch), a snapshot read past a file's end or of a left-out file (416, 422), a stale
+ * gone or binary (404, 415, 409 mismatch), a Git commit read past a file's end or of a left-out file (416, 422), a stale
  * draft save (409). Any other failed resource (a missing endpoint, say) still fails the test.
  */
-const EXPECTED_REFUSAL = { status: /Failed to load resource: the server responded with a status of (404|409|415|416|422) /, url: /\/api\/(runs\/[^/]+\/(diff|code|review-draft)|snapshots\/[^/]+\/(source|diff))(\?|$)/ };
+const EXPECTED_REFUSAL = { status: /Failed to load resource: the server responded with a status of (404|409|415|416|422) /, url: /\/api\/runs\/[^/]+\/(diff|code|review-draft|review-source|review-diff|review-files)(\?|$)/ };
 async function withPage(base, route, fn, { width = 1500, height = 1000, before = null } = {}) {
   const errors = [];
   const ctx = await browser.newContext({ viewport: { width, height } });
   const page = await ctx.newPage();
   page.on('console', (msg) => { if (msg.type() !== 'error') return; const url = msg.location()?.url || ''; if (EXPECTED_REFUSAL.status.test(msg.text()) && EXPECTED_REFUSAL.url.test(url)) return; errors.push(`console: ${msg.text()} (${url})`); });
   page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
-  try { if (before) await before(page); await page.goto(`${base}/${route}`); await page.waitForSelector('main#view'); await fn(page, ctx); } finally { await ctx.close().catch(() => {}); }
+  try { if (before) await before(page); await page.goto(`${base}/${route}`); await page.waitForSelector('main#view'); await fn(page, ctx); } catch (err) { console.error('Review UI failure:', errors, (await page.locator('body').innerText()).slice(0, 5000)); throw err; } finally { await ctx.close().catch(() => {}); }
   assert.deepEqual(errors, [], 'no console/page errors');
 }
 
@@ -61,13 +62,14 @@ async function pausedReview(H, name, { items = ITEMS, humanReview = 'all', maxRo
   src[2] = '    const line3 = 3; // app'; src[11] = 'const line12 = "changed"; // app'; src[12] = '  const line13 = 13; // app';
   write(repo, 'src/app.js', src.join('\n')); write(repo, 'src/util/helpers.js', 'export const a = 1;\nexport const b = 2;\n'); write(repo, 'src/deep/nested/leaf.js', 'export const leaf = 1;\n');
   git(repo, 'mv', 'docs/old.md', 'docs/new.md'); git(repo, 'rm', '-q', 'gone.txt'); fs.writeFileSync(path.join(repo, 'bin.dat'), Buffer.from([0, 1, 2])); write(repo, '.env', 'S=1\n'); write(repo, 'README.md', '# t\nmore\n');
+  git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'Implement fixture');
   await H.hook('claude', `${name}-i`, 'Stop', { last_assistant_message: 'Implemented', cwd: repo });
   await H.until((s) => runOf(s, run.id)?.step === 'review' && pendingCount(s, R) > 0, 20000);
   await H.hook('codex', `${name}-r`, 'UserPromptSubmit', { prompt: 'review' }); await H.hook('codex', `${name}-r`, 'Stop', { last_assistant_message: block(review(items)) });
   const st = await H.until((s) => runOf(s, run.id)?.status === 'paused', 20000);
   assert.equal(runOf(st, run.id)?.status, 'paused', 'paused for the owner');
   const R0 = (await H.api(`/api/runs/${run.id}`)).body;
-  return { run: R0, repo, I, R, name, snapshotId: R0.gate?.evidence?.snapshotId };
+  return { run: R0, repo, I, R, name, gitCommit: R0.gate?.git?.commit };
 }
 const draftOf = (H, run) => H.api(`/api/runs/${run.id}/review-draft?key=${encodeURIComponent(`gate:${run.gate.since}`)}`);
 /** The hub's copy of the draft once `pred` holds (saves are debounced): the stored draft is the fact, not the status text. */
@@ -78,18 +80,18 @@ const fileSection = (page, p) => page.locator(`.rv-file[data-path="${p}"]`);
 test('workspace at a pause: reviewed revision, rail, filters, split and whitespace, context, anchors, viewed, keyboard, live mode, narrow layout; the draft outlives a reload', { skip: skipNote, timeout: 180000 }, async () => {
   const H = await startHub();
   try {
-    const { run, repo, snapshotId } = await pausedReview(H, 'ws');
-    assert.ok(snapshotId, 'the pause carries a snapshot');
+    const { run, repo, gitCommit } = await pausedReview(H, 'ws');
+    assert.ok(gitCommit, 'the pause carries a Git commit');
     await withPage(H.base, `#/runs/${run.id}`, async (page) => {
       const rv = page.locator('.rv'); await rv.waitFor();
       assert.equal(await page.getByRole('button', { name: 'Reviewed revision' }).getAttribute('aria-pressed'), 'true', 'the reviewed revision is the default');
       await page.locator('.rv-ident summary').waitFor();
-      assert.match(await page.locator('.rv-ident summary').innerText(), new RegExp(`Reviewed revision · snapshot ${snapshotId} · base [0-9a-f]{8} \\(head-at-start\\) → head [0-9a-f]{8} main · 8 files · complete`));
+      assert.match(await page.locator('.rv-ident summary').innerText(), /Git branch · fixture\/run-\d+ → main · [0-9a-f]{8} · 8 files/);
       // the rail: a tree with folded single-child chains, a flat list, a fuzzy filter
       await page.locator('.rv-item').first().waitFor();
       assert.equal(await page.locator('.rv-item').count(), 8);
       assert.deepEqual(await page.locator('.rv-dir-btn span').allInnerTexts(), ['docs', 'src', 'deep/nested', 'util'], 'single-child folder chains fold into one label');
-      assert.deepEqual([...new Set(await page.locator('.rv-item .rv-status').allInnerTexts())].sort(), ['?', 'D', 'M', 'R'], 'status letters: untracked, deleted, modified, renamed');
+      assert.deepEqual([...new Set(await page.locator('.rv-item .rv-status').allInnerTexts())].sort(), ['A', 'D', 'M', 'R'], 'status letters: added, deleted, modified, renamed');
       await page.getByRole('button', { name: 'List', exact: true }).click();
       await page.waitForFunction(() => document.querySelectorAll('.rv-dir-btn').length === 0);
       assert.ok((await page.locator('.rv-item-name').allInnerTexts()).includes('src/util/helpers.js'), 'the flat list shows whole paths');
@@ -99,8 +101,11 @@ test('workspace at a pause: reviewed revision, rail, filters, split and whitespa
       await page.locator('.rv-filter').fill(''); await page.waitForFunction(() => document.querySelectorAll('.rv-item').length === 8);
       await page.getByRole('button', { name: 'Tree', exact: true }).click();
       await page.waitForFunction(() => document.querySelectorAll('.rv-dir-btn').length === 4);
-      // every kind of change says what it is
-      assert.match(await fileSection(page, '.env').innerText(), /not captured: excluded[\s\S]*credential/);
+      // every kind of change says what it is; the per-file patches load independently of the rail.
+      await fileSection(page, '.env').getByText('S=1', { exact: true }).waitFor();
+      await fileSection(page, 'gone.txt').locator('.rv-row.rv-del').waitFor();
+      await fileSection(page, 'src/util/helpers.js').locator('.rv-row.rv-add').last().waitFor();
+      assert.match(await fileSection(page, '.env').innerText(), /S=1/);
       assert.match(await fileSection(page, 'bin.dat').innerText(), /Binary file/);
       assert.match(await fileSection(page, 'docs/new.md').innerText(), /from\s+docs\/old\.md[\s\S]*Renamed without changes/);
       assert.equal(await fileSection(page, 'gone.txt').locator('.rv-row.rv-del').count(), 1);
@@ -116,12 +121,12 @@ test('workspace at a pause: reviewed revision, rail, filters, split and whitespa
       await next.click();
       await page.locator(`#rva-${run.id}-gate-r2`).waitFor();
       assert.equal(await page.locator('.rv-findings-pos').innerText(), '2 of 5');
-      assert.ok((await fileSection(page, 'src/app.js').locator('.rv-expanded').allInnerTexts()).some((t) => /line40 = 40/.test(t)), 'line 40 was revealed from the snapshot');
+      assert.ok((await fileSection(page, 'src/app.js').locator('.rv-expanded').allInnerTexts()).some((t) => /line40 = 40/.test(t)), 'line 40 was revealed from the Git commit');
       assert.ok(await card(page, 'r2').evaluate((el) => el.classList.contains('is-selected')));
       await next.click(); await page.locator(`#rva-${run.id}-gate-r3.is-on`).waitFor();
       assert.equal(await page.locator('.rv-file.is-current').getAttribute('data-path'), 'src/util/helpers.js');
       await next.click(); await page.locator('.rv-notice').waitFor();
-      assert.match(await page.locator('.rv-notice').innerText(), /nope\.js is not among the changed files of this snapshot/);
+      assert.match(await page.locator('.rv-notice').innerText(), /nope\.js is not among the changed files of this Git change/);
       await next.click(); await page.locator('.rv-notice', { hasText: 'no file location' }).waitFor();
       await prev.click(); await page.locator('.rv-notice', { hasText: 'nope.js' }).waitFor();
       // severity and status filters
@@ -150,7 +155,7 @@ test('workspace at a pause: reviewed revision, rail, filters, split and whitespa
       await fileSection(page, 'src/app.js').locator('.rv-viewed input').check();
       await page.locator('.rv-viewed-count', { hasText: '1 of 8 viewed' }).waitFor(); assert.equal(await page.locator('.rv-item.is-viewed').count(), 1);
       await page.locator('.rv-ident summary').click();
-      assert.match(await page.locator('.rv-ident dl').innerText(), /Workspace[\s\S]*Limits[\s\S]*Left out[\s\S]*\.env excluded: credential/);
+      assert.match(await page.locator('.rv-ident dl').innerText(), /Checkout[\s\S]*Commit[\s\S]*Base commit[\s\S]*Diff base/);
       await page.locator('.rv-ident summary').click();
       // the draft reaches the hub and comes back after a reload
       await page.getByLabel('Summary', { exact: true }).fill('Owner summary');
@@ -184,7 +189,7 @@ test('workspace at a pause: reviewed revision, rail, filters, split and whitespa
       // the live workspace is explicit, labelled, refreshed by hand; the reviewed revision does not move
       await page.getByRole('button', { name: 'Live workspace' }).click();
       await page.locator('.rv-ident-live summary').waitFor();
-      assert.match(await page.locator('.rv-ident-live summary').innerText(), /Live workspace · ws · main · read .* · not the reviewed code/);
+      assert.match(await page.locator('.rv-ident-live summary').innerText(), /Live workspace · ws · fixture\/run-\d+ · read .* · not the reviewed code/);
       fs.appendFileSync(path.join(repo, 'README.md'), 'live edit\n');
       await page.getByRole('button', { name: 'Refresh' }).click();
       await page.waitForFunction(() => /live edit/.test(document.querySelector('.rv-file[data-path="README.md"]')?.innerText || ''));
@@ -201,7 +206,7 @@ test('workspace at a pause: reviewed revision, rail, filters, split and whitespa
       await page.locator('.gate-items').waitFor({ state: 'detached' });
     });
     const after = (await H.api(`/api/runs/${run.id}`)).body;
-    assert.equal(after.step, 'fix'); assert.equal(after.artifacts.reviews.at(-1).value.summary, 'Owner summary'); assert.equal(after.artifacts.reviews.at(-1).edits.removed, 1);
+    assert.equal(after.step, 'implement'); assert.equal(after.artifacts.reviews.at(-1).value.summary, 'Owner summary'); assert.equal(after.artifacts.reviews.at(-1).edits.removed, 1);
     assert.ok((await draftOf(H, run)).body.rev >= 1, 'the draft is kept');
   } finally { await H.stop(); rmrf(H.tmp); }
 });
@@ -291,22 +296,22 @@ test('a hub restart does not erase what the owner typed; a new pause starts a fr
   } finally { await H.stop(); rmrf(home); }
 });
 
-test('a finished review reopens read-only on its snapshot after later commits and the folder\'s removal; a review without a snapshot says historical source unavailable', { skip: skipNote, timeout: 150000 }, async () => {
+test('a finished review reopens read-only on its Git commit after later commits and the folder\'s removal; a review without a Git commit says historical source unavailable', { skip: skipNote, timeout: 150000 }, async () => {
   const H = await startHub();
   try {
     const { run, repo } = await pausedReview(H, 'fin', { humanReview: 'all', items: [item('r1', 'major', 'src/app.js', [12])] });
     assert.equal((await H.api(`/api/runs/${run.id}/gate`, { action: 'approve', since: run.gate.since })).status, 200);
     await H.until((s) => runOf(s, run.id)?.status === 'done');
     // the code moves on, then the folder is gone
-    write(repo, 'src/app.js', 'rewritten after the review\n'); git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'later'); fs.rmSync(repo, { recursive: true, force: true });
-    // a legacy-style review: a flow whose review step declares no evidence records no snapshot
+    write(repo, 'src/app.js', 'rewritten after the review\n'); git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'later');
+    // a legacy-style review: a flow whose review step declares no evidence records no Git commit
     const flow = { id: 'no-evidence-review', name: 'No evidence', roles: { implementer: { label: 'Implementer' }, reviewer: { label: 'Reviewer' } }, params: {}, checks: { schema: { type: 'schema', schema: 'review.v1', strict: false } },
       steps: [{ id: 'work', role: 'implementer', prompt: 'work', next: 'review' }, { id: 'review', role: 'reviewer', prompt: 'review', checks: ['schema'], route: { field: { path: 'verdict', map: { approve: 'done', changes_requested: 'work' } }, default: 'work' }, maxVisits: 2, onExhausted: 'done' }, { id: 'done', role: 'implementer', terminal: true }] };
     assert.equal((await H.api(`/api/flows/${flow.id}`, flow, 'PUT')).status, 200);
     const legacyRepo = makeRepo(path.join(H.tmp, 'legacy'));
     await H.hook('claude', 'lg-i', 'SessionStart', { cwd: legacyRepo }); await H.hook('codex', 'lg-r', 'SessionStart');
     const run2 = (await H.api('/api/runs', { flowId: flow.id, bindings: { implementer: 'claude:lg-i', reviewer: 'codex:lg-r' } })).body;
-    await H.hook('claude', 'lg-i', 'UserPromptSubmit', { prompt: 'go', cwd: legacyRepo }); write(legacyRepo, 'x.txt', 'x\n'); await H.hook('claude', 'lg-i', 'Stop', { last_assistant_message: 'done', cwd: legacyRepo });
+    await H.hook('claude', 'lg-i', 'UserPromptSubmit', { prompt: 'go', cwd: legacyRepo }); write(legacyRepo, 'x.txt', 'x\n'); git(legacyRepo, 'add', 'x.txt'); git(legacyRepo, 'commit', '-qm', 'Implement legacy fixture'); await H.hook('claude', 'lg-i', 'Stop', { last_assistant_message: 'done', cwd: legacyRepo });
     await H.until((s) => runOf(s, run2.id)?.step === 'review' && pendingCount(s, 'codex:lg-r') > 0);
     await H.hook('codex', 'lg-r', 'UserPromptSubmit', { prompt: 'r' }); await H.hook('codex', 'lg-r', 'Stop', { last_assistant_message: block(review([item('q1', 'minor', 'x.txt', [1])], { verdict: 'approve' })) });
     await H.until((s) => runOf(s, run2.id)?.status === 'done');
@@ -315,7 +320,7 @@ test('a finished review reopens read-only on its snapshot after later commits an
       await page.getByRole('button', { name: 'Open review', exact: true }).click();
       const open = page.locator('.rv-open'); await open.waitFor();
       assert.ok(await page.locator('.rv.is-readonly').count());
-      assert.match(await open.locator('.sec-meta').innerText(), /reviewed revision sn[0-9a-f]+/);
+      assert.match(await open.locator('.sec-meta').innerText(), /reviewed revision [a-z0-9]+\/[a-z0-9]+/);
       await fileSection(page, 'src/app.js').locator('.rv-row').first().waitFor();
       assert.match(await fileSection(page, 'src/app.js').innerText(), /line12 = "changed"/); assert.doesNotMatch(await fileSection(page, 'src/app.js').innerText(), /rewritten after/);
       await open.getByRole('button', { name: 'Inspect' }).click(); await page.locator(`#rva-${run.id}-open-r1.is-on`).waitFor();
@@ -335,6 +340,7 @@ test('a finished review reopens read-only on its snapshot after later commits an
       await page.unroute(draftPut);
       await page.getByRole('button', { name: 'Open review', exact: true }).click(); await open.waitFor();
       await open.locator('.rv-viewed-count', { hasText: '2 of 8 viewed' }).waitFor();
+      fs.rmSync(repo, { recursive: true, force: true });
       await page.getByRole('button', { name: 'Live workspace' }).click();
       await page.locator('.rv .err-text').waitFor();
       assert.match(await page.locator('.rv .err-text').innerText(), /gone|not a directory/);
@@ -346,6 +352,8 @@ test('a finished review reopens read-only on its snapshot after later commits an
       await page.locator('.rv-open').waitFor();
       assert.match(await page.locator('.rv-nosnap').innerText(), /Historical source unavailable/);
       assert.equal(await page.getByRole('button', { name: 'Reviewed revision' }).isDisabled(), true);
+      assert.equal(await page.locator('.rv-ident-live').count(), 0, 'no automatic fallback to current files');
+      await page.getByRole('button', { name: 'Live workspace' }).click();
       await page.locator('.rv-ident-live summary').waitFor();
       assert.match(await page.locator('.rv-ident-live summary').innerText(), /Live workspace · legacy/);
     });
@@ -364,6 +372,7 @@ test('a large change: sections past the first ten start folded, patches load as 
     await H.hook('claude', 'bg-i', 'UserPromptSubmit', { prompt: 'go', cwd: repo });
     for (let i = 0; i < 60; i += 1) write(repo, `pkg${i % 6}/f${String(i).padStart(2, '0')}.js`, `export const v${i} = ${i + 1};\n`);
     write(repo, 'long.js', Array.from({ length: 1200 }, (_, i) => `const n${i} = ${i + 1};`).join('\n') + '\n');
+    git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'Implement large fixture');
     await H.hook('claude', 'bg-i', 'Stop', { last_assistant_message: 'Implemented', cwd: repo });
     await H.until((s) => runOf(s, run.id)?.step === 'review' && pendingCount(s, 'codex:bg-r') > 0, 30000);
     await H.hook('codex', 'bg-r', 'UserPromptSubmit', { prompt: 'review' }); await H.hook('codex', 'bg-r', 'Stop', { last_assistant_message: block(review([item('r1', 'major', 'long.js', [1150])])) });
@@ -459,47 +468,49 @@ test('the decision waits for the stored draft: Pass is held while it loads, what
   } finally { await H.stop(); rmrf(H.tmp); }
 });
 
-test('a finished review opened beside a pause never borrows the pause\'s snapshot; the same snapshot in both workspaces keeps its own anchors', { skip: skipNote, timeout: 150000 }, async () => {
+test('a finished review opened beside a pause never borrows the pause\'s Git commit; the same Git commit in both workspaces keeps its own anchors', { skip: skipNote, timeout: 150000 }, async () => {
   const H = await startHub();
   try {
-    // two review steps: the first declares no evidence (no snapshot), the second does
+    // two review steps: the first declares no evidence (no Git commit), the second does
     const route = { field: { path: 'verdict', map: { approve: 'done', changes_requested: 'work2' } }, default: 'work2' };
-    const flow = { id: 'two-reviews', name: 'Two reviews', roles: { implementer: { label: 'Implementer' }, reviewer: { label: 'Reviewer' } }, params: {}, checks: { schema: { type: 'schema', schema: 'review.v1', strict: false } },
+    const flow = { id: 'two-reviews', name: 'Two reviews', git: { mode: 'implementation', role: 'implementer' }, roles: { implementer: { label: 'Implementer' }, reviewer: { label: 'Reviewer' } }, params: { branch: { type: 'text' }, base: { type: 'text' } }, checks: { schema: { type: 'schema', schema: 'review.v1', strict: false } },
       steps: [{ id: 'work', role: 'implementer', prompt: 'work', next: 'review1' }, { id: 'review1', role: 'reviewer', prompt: 'review', checks: ['schema'], gate: true, route },
-        { id: 'work2', role: 'implementer', prompt: 'work again', next: 'review2' }, { id: 'review2', role: 'reviewer', prompt: 'review', checks: ['schema'], gate: true, evidence: { role: 'implementer' }, route, maxVisits: 3, onExhausted: 'done' },
+        { id: 'work2', role: 'implementer', git: 'commit', prompt: 'work again', next: 'review2' }, { id: 'review2', role: 'reviewer', prompt: 'review', checks: ['schema'], gate: true, git: 'review', route, maxVisits: 3, onExhausted: 'done' },
         { id: 'done', role: 'implementer', terminal: true }] };
     assert.equal((await H.api(`/api/flows/${flow.id}`, flow, 'PUT')).status, 200);
     const repo = makeRepo(path.join(H.tmp, 'two')); write(repo, 'a.js', 'const a = 1;\nconst b = 2;\n'); git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'base');
     await H.hook('claude', 'tr-i', 'SessionStart', { cwd: repo }); await H.hook('codex', 'tr-r', 'SessionStart');
     const run0 = (await H.api('/api/runs', { flowId: flow.id, bindings: { implementer: 'claude:tr-i', reviewer: 'codex:tr-r' } })).body;
-    await H.hook('claude', 'tr-i', 'UserPromptSubmit', { prompt: 'go', cwd: repo }); write(repo, 'a.js', 'const a = 10;\nconst b = 2;\n'); await H.hook('claude', 'tr-i', 'Stop', { last_assistant_message: 'first', cwd: repo });
+    await H.hook('claude', 'tr-i', 'UserPromptSubmit', { prompt: 'go', cwd: repo }); write(repo, 'a.js', 'const a = 10;\nconst b = 2;\n'); git(repo, 'add', 'a.js'); git(repo, 'commit', '-qm', 'Implement first change'); await H.hook('claude', 'tr-i', 'Stop', { last_assistant_message: 'first', cwd: repo });
     await H.until((s) => runOf(s, run0.id)?.step === 'review1' && pendingCount(s, 'codex:tr-r') > 0, 20000);
     await H.hook('codex', 'tr-r', 'UserPromptSubmit', { prompt: 'r' }); await H.hook('codex', 'tr-r', 'Stop', { last_assistant_message: block(review([item('f1', 'major', 'a.js', [1])])) });
     await H.until((s) => runOf(s, run0.id)?.status === 'paused', 20000);
     let run = (await H.api(`/api/runs/${run0.id}`)).body;
-    assert.ok(!run.gate?.evidence?.snapshotId, 'the first review step declares no evidence: no snapshot');
+    assert.ok(!run.gate?.git?.commit, 'the first review step declares no evidence: no Git commit');
     assert.equal((await H.api(`/api/runs/${run.id}/gate`, { action: 'pass', since: run.gate.since })).status, 200);
     await H.until((s) => runOf(s, run0.id)?.step === 'work2', 20000);
-    await H.hook('claude', 'tr-i', 'UserPromptSubmit', { prompt: 'again', cwd: repo }); write(repo, 'a.js', 'const a = 10;\nconst b = 20;\n'); await H.hook('claude', 'tr-i', 'Stop', { last_assistant_message: 'second', cwd: repo });
+    await H.hook('claude', 'tr-i', 'UserPromptSubmit', { prompt: 'again', cwd: repo }); write(repo, 'a.js', 'const a = 10;\nconst b = 20;\n'); git(repo, 'add', 'a.js'); git(repo, 'commit', '-qm', 'Implement two changes'); await H.hook('claude', 'tr-i', 'Stop', { last_assistant_message: 'second', cwd: repo });
     await H.until((s) => runOf(s, run0.id)?.step === 'review2' && pendingCount(s, 'codex:tr-r') > 0, 20000);
     await H.hook('codex', 'tr-r', 'UserPromptSubmit', { prompt: 'r' }); await H.hook('codex', 'tr-r', 'Stop', { last_assistant_message: block(review([item('g1', 'minor', 'a.js', [2])])) });
     await H.until((s) => runOf(s, run0.id)?.status === 'paused' && runOf(s, run0.id)?.step === 'review2', 20000);
     run = (await H.api(`/api/runs/${run0.id}`)).body;
-    const sid = run.gate.evidence?.snapshotId; assert.ok(sid, 'the second review step has a snapshot');
+    assert.match(run.gate?.git?.commit || '', /^[0-9a-f]{40}$/, 'the second review step has a Git commit');
+    assert.ok(run.gate.executionId, 'the handoff belongs to an execution');
+    const sid = `${run.id}/${run.gate.executionId}`;
     await withPage(H.base, `#/runs/${run.id}`, async (page) => {
       const gate = page.locator('.rv[data-ws="gate"]'); await gate.waitFor();
       assert.equal(await gate.getByRole('button', { name: 'Reviewed revision' }).getAttribute('aria-pressed'), 'true');
       await page.locator('#runtab-flow').click();
-      // round 1 had no snapshot: opened beside the pause it shows the live folder, never the pause's snapshot
-      await page.getByRole('button', { name: 'round 1 (no snapshot)' }).click();
+      // round 1 had no Git commit: opened beside the pause it shows the live folder, never the pause's Git commit
+      await page.getByRole('button', { name: 'round 1 (source unavailable)' }).click();
       const open = page.locator('.rv[data-ws="open"]'); await open.waitFor();
       assert.match(await page.locator('.rv-open .sec-meta').innerText(), /historical source unavailable/);
       assert.equal(await open.getByRole('button', { name: 'Reviewed revision' }).isDisabled(), true);
       assert.match(await open.locator('.rv-nosnap').innerText(), /Historical source unavailable/);
-      await open.locator('.rv-ident-live').waitFor();
+      assert.equal(await open.locator('.rv-ident-live').count(), 0, 'no implicit live fallback');
       assert.equal(await open.locator('.rv-ident:not(.rv-ident-live)').count(), 0, 'no reviewed revision borrowed from the pause');
-      assert.equal(await gate.getByRole('button', { name: 'Reviewed revision' }).getAttribute('aria-pressed'), 'true', 'the pause keeps its snapshot');
-      // the current review, opened from Artifacts, shows the pause's snapshot too: each workspace renders its own pins
+      assert.equal(await gate.getByRole('button', { name: 'Reviewed revision' }).getAttribute('aria-pressed'), 'true', 'the pause keeps its Git commit');
+      // the current review, opened from Artifacts, shows the pause's Git commit too: each workspace renders its own pins
       await page.getByRole('button', { name: 'Open review', exact: true }).click();
       await page.locator('.rv-open .sec-meta', { hasText: sid }).waitFor();
       await page.locator('.rv-open').getByRole('button', { name: 'Inspect' }).click();

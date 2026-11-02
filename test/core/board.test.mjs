@@ -1,3 +1,4 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 // Boards (docs/api.md: Boards), slice 1: migration 12; posts stamped from a flow role, a self-enrolled coordinator, its
 // worker and the owner; scope defaults and refusals; repositories from the session's checkout or an explicit list; paging,
 // filters and replay; same-scope supersession and its race; retraction; closed boards; the expiry backstop; the
@@ -14,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { startHub, makeRepo, sleep } from '../helpers.mjs';
+import { makeRepo, sleep } from '../helpers.mjs';
 import { Db, MIGRATION_SQL, SCHEMA_VERSION } from '../../server/core/db.mjs';
 import { Board, BOARD_PREFIX, BOARD_SENTENCE } from '../../server/core/board.mjs';
 import { normalizeRemote } from '../../server/integrations/git.mjs';
@@ -28,7 +29,7 @@ for (const agent of ['claude', 'codex']) {
   fs.chmodSync(f, 0o755);
 }
 const QUEUE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-boardqueue-'));
-const ENV = { PATH: `${BIN}:/usr/bin:/bin`, AGENTHUB_HOLD_SECONDS: '20', AGENTHUB_AGENT_RECONCILE_SECONDS: '1', AGENTHUB_LAUNCH_TIMEOUT_SECONDS: '3', AGENTHUB_SNAPSHOT_EXCLUDE: '**/fake-*,**/transcript-*.jsonl', FAKE_QUEUE_DIR: QUEUE_DIR };
+const ENV = { PATH: `${BIN}:/usr/bin:/bin`, AGENTHUB_HOLD_SECONDS: '20', AGENTHUB_AGENT_RECONCILE_SECONDS: '1', AGENTHUB_LAUNCH_TIMEOUT_SECONDS: '3', FAKE_QUEUE_DIR: QUEUE_DIR };
 const credential = crypto.randomBytes(32).toString('hex');
 const tmpdir = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-board-')));
 const git = (dir, args) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' }).toString().trim();
@@ -158,7 +159,7 @@ test('boards over HTTP: stamping from a role, a self-enrolled coordinator and it
     assert.equal(roleStatus.scope, 'run'); assert.equal(roleStatus.scopeId, run.id); assert.equal(roleStatus.role, 'implementer'); assert.equal(roleStatus.label, 'implementer');
     assert.equal(roleStatus.agentId, null); assert.equal(roleStatus.runtime, 'claude'); assert.equal(roleStatus.sessionId, 'claude:bi'); assert.equal(roleStatus.authorKey, 'claude:bi');
     assert.equal(roleStatus.cwd, repoA); assert.equal(roleStatus.expiresAt, null, 'private posts never expire');
-    assert.equal(roleStatus.repos.length, 1); assert.equal(roleStatus.repos[0].root, repoA); assert.equal(roleStatus.repos[0].commit, headOf(repoA)); assert.equal(roleStatus.repos[0].branch, 'main'); assert.equal(roleStatus.repos[0].remote, `local:${repoA}`);
+    assert.equal(roleStatus.repos.length, 1); assert.equal(roleStatus.repos[0].root, repoA); assert.equal(roleStatus.repos[0].commit, headOf(repoA)); assert.equal(roleStatus.repos[0].branch, run.gitPlan.branch); assert.equal(roleStatus.repos[0].remote, `local:${repoA}`);
     assert.equal(roleStatus.workspace, work); assert.equal(roleStatus.org, null);
     // the role's refusals: another kind of board, another run, a private kind on the shared board, a pin on a private board, stamped fields
     r = await post(client, handleI, { scope: 'tree:x' }); assert.equal(r.status, 403); assert.equal(r.body.code, 'not_agent');
@@ -324,7 +325,7 @@ test('the bridge lists the four board tools after the agent tools, advertises th
   try {
     mcp = new Client({ name: 'board-test', version: '1' });
     await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'mcp', 'agenthub-mcp.mjs'), '--home', hubHome], env: { ...process.env, AGENTHUB_URL: H.base }, stderr: 'pipe' }));
-    assert.equal(mcp.getServerVersion().version, BRIDGE_VERSION); assert.equal(BRIDGE_VERSION, '0.12.0');
+    assert.equal(mcp.getServerVersion().version, BRIDGE_VERSION); assert.equal(BRIDGE_VERSION, '0.13.0');
     assert.equal(mentions(mcp.getInstructions(), 'agenthub_board_post'), 1);
     const names = (await mcp.listTools()).tools.map((t) => t.name);
     assert.equal(names.length, 25); assert.deepEqual(names.slice(-6), ['agenthub_board_post', 'agenthub_board_list', 'agenthub_board_get', 'agenthub_board_retract', 'agenthub_board_claim', 'agenthub_board_rate']); assert.equal(names.indexOf('agenthub_agent_status'), 18);
@@ -405,7 +406,7 @@ test('boards switch removes discovery and access, preserves posts through restar
     await mcp.connect(transport);
   };
   try {
-    const cwd = makeRepo(path.join(home, 'repo'));
+    const cwd = makeRepo(path.join(home, 'board-repo'));
     const C = await enrollTicket(H, client, { sid: 'switch-coord', cwd });
     assert.match(C.context, /AgentHub also keeps boards/);
     await checkOperations(true, C.handle);

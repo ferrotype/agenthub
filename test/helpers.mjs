@@ -25,6 +25,8 @@ export async function startHub({ env = {}, home, noHomeEnv = false, port: fixedP
   const bin = path.join(tmp, 'test-bin');
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(path.join(bin, 'codex'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  // Repository discovery must not invoke the installed GitHub CLI or leave its state writer behind on hub exit.
+  fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const childEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('AGENT_HUB_') && !k.startsWith('AGENTHUB_')));
   const child = spawn(process.execPath, [path.join(ROOT, 'server', 'core', 'hub.mjs'), `test${port}`], {
     env: { ...childEnv, PATH: `${bin}${path.delimiter}${childEnv.PATH || ''}`, HOME: fakeHome, AGENTHUB_PORT: String(port), ...(noHomeEnv ? {} : { AGENTHUB_HOME: path.join(tmp, 'hub') }), AGENTHUB_MODEL: 'faux/none', ...env },

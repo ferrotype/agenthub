@@ -28,7 +28,7 @@ import { RoleIdentity, PROTOCOL as MCP_PROTOCOL, fail as apiFail } from './ident
 import { Agents } from './delegation.mjs';
 import { AgentBootstrap } from './agent-bootstrap.mjs';
 import { Board, BOARD_SENTENCE } from './board.mjs';
-import { Snapshots } from '../flows/evidence/snapshots.mjs';
+import { gitReviewContext } from '../flows/evidence/git-context.mjs';
 import { ReviewDrafts } from '../flows/evidence/review-drafts.mjs';
 import { Brain } from '../brain/brain.mjs';
 import { LLM } from '../brain/llm.mjs';
@@ -171,7 +171,6 @@ class Hub {
     this.runTitles = new RunTitles(this, this.llm);
     this.artifacts = new Artifacts(this, SCHEMAS); // immutable plan / review / design revisions (server/flows/artifacts.mjs)
     this.mcp = new RoleIdentity(this, { home: HOME, enrollTtlMs: Number(env('ENROLL_SECONDS', 900)) * 1000 }); // MCP role identity: credential, enrollment, handles, probes (server/core/identity.mjs)
-    this.snapshots = new Snapshots(this, { home: HOME }); // review evidence: workspace baselines, immutable snapshots and their blobs (server/flows/evidence/snapshots.mjs)
     this.reviewDrafts = new ReviewDrafts(this); // the owner's working copy at a review pause, kept across reloads and tabs (server/flows/evidence/review-drafts.mjs)
     this.flows = new FlowEngine(this, this.brain, {
       userDir: path.join(HOME, 'flows'),
@@ -1076,7 +1075,7 @@ class Hub {
   stateView() {
     const sessions = Object.values(this.sessions).filter((s) => !s.helper && !s.codexArchived).map((s) => this.publicSession(s)).sort((a, b) => (b.lastEventAt || 0) - (a.lastEventAt || 0));
     return {
-      hub: { features: { boards: this.boardsEnabled }, usage: this.usage.session('hub'), version: VERSION, startedAt: this.startedAt, home: HOME, archivePending: this.archiveQueue.length, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], liveStreams: this.sse.size, hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status(), mcp: { configured: this.mcp.configured(), fingerprint: this.mcp.credential.fingerprint(), file: this.mcp.credential.file }, evidence: this.snapshots.status() },
+      hub: { features: { boards: this.boardsEnabled }, usage: this.usage.session('hub'), version: VERSION, startedAt: this.startedAt, home: HOME, archivePending: this.archiveQueue.length, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], liveStreams: this.sse.size, hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status(), mcp: { configured: this.mcp.configured(), fingerprint: this.mcp.credential.fingerprint(), file: this.mcp.credential.file } },
       sessions,
       runs: Object.values(this.runs).map((r) => this.flows.publicRun(r)).sort((a, b) => b.createdAt - a.createdAt),
       agents: this.agents.list().map((a) => this.agents.publicAgent(a)).sort((a, b) => b.createdAt - a.createdAt),
@@ -1120,7 +1119,7 @@ function authKind(req, url) {
   if (!TOKEN) return 'owner';
   return bearer === TOKEN ? 'owner' : null;
 }
-const CLIENT_PATHS = /^\/(healthz|api\/mcp\/(connect|agent-enroll|probe|whoami|instructions)|api\/board(\/[\w-]+(\/(rate|claim|retract))?)?|api\/artifacts(\/[\w-]+(\/findings(\/[^/]+)?)?)?|api\/snapshots\/[\w-]+(\/(source|diff))?|api\/runs\/[\w-]+\/(context|artifacts|snapshots|executions(\/[\w-]+(\/complete)?)?)|api\/agents\/(spawn|peers|deliveries|inbox|me|ag[\w-]*(\/cancel)?|tasks\/[\w-]+\/complete|deliveries\/[\w-]+\/acknowledge))$/; // owner enrollment/list/stop stay separate from hook-proven self-enrollment
+const CLIENT_PATHS = /^\/(healthz|api\/mcp\/(connect|agent-enroll|probe|whoami|instructions)|api\/board(\/[\w-]+(\/(rate|claim|retract))?)?|api\/artifacts(\/[\w-]+(\/findings(\/[^/]+)?)?)?|api\/runs\/[\w-]+\/(context|artifacts|review-(files|source|diff)|executions(\/[\w-]+(\/complete)?)?)|api\/agents\/(spawn|peers|deliveries|inbox|me|ag[\w-]*(\/cancel)?|tasks\/[\w-]+\/complete|deliveries\/[\w-]+\/acknowledge))$/; // owner enrollment/list/stop stay separate from hook-proven self-enrollment
 
 function serveStatic(res, rel) {
   const file = path.normalize(path.join(ROOT, 'ui', rel));
@@ -1445,19 +1444,12 @@ const server = http.createServer(async (req, res) => {
       if ((m = p.match(/^\/api\/board\/([\w-]+)$/)) && req.method === 'GET') return send(res, 200, await hub.board.get(principal, m[1], Object.fromEntries(url.searchParams)));
       if ((m = p.match(/^\/api\/board\/([\w-]+)\/retract$/)) && req.method === 'POST') { const body = await json(req); return send(res, 200, hub.board.retract(principal, m[1], body)); }
     }
-    // ---- review evidence: immutable workspace snapshots (docs/api.md: Review evidence); a role handle reads its own run's only
-    if ((m = p.match(/^\/api\/snapshots\/([\w-]+)$/)) && req.method === 'GET') {
-      const meta = hub.snapshots.meta(m[1]);
-      if (!meta) return send(res, 404, { error: 'unknown snapshot', code: 'unknown_snapshot' });
-      ownRun(meta.runId);
-      return send(res, 200, hub.snapshots.get(m[1], { after: url.searchParams.get('after'), limit: url.searchParams.get('limit') }));
-    }
-    if ((m = p.match(/^\/api\/snapshots\/([\w-]+)\/(source|diff)$/)) && req.method === 'GET') {
-      const meta = hub.snapshots.meta(m[1]);
-      if (!meta) return send(res, 404, { error: 'unknown snapshot', code: 'unknown_snapshot' });
-      ownRun(meta.runId);
-      const r = hub.snapshots[m[2]](m[1], url.searchParams);
-      return send(res, r.status, r.body);
+    // Git source belongs to the recorded execution; role handles can read only their own run.
+    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/review-(files|source|diff)$/)) && req.method === 'GET') {
+      ownRun(m[1]);
+      const run = hub.flows.run(m[1]); if (!run) return send(res, 404, { error: 'unknown run' });
+      const result = await gitReviewContext(hub, run, m[2], url.searchParams);
+      return send(res, result.status, result.body);
     }
     // ---- the owner's review draft (docs/api.md: Review workspace): read by key, saved with the revision it was based on
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/review-draft$/)) && (req.method === 'GET' || req.method === 'PUT')) {
@@ -1470,11 +1462,6 @@ const server = http.createServer(async (req, res) => {
       let body;
       try { body = await json(req, DRAFT_BODY_MAX); } catch (err) { if (/body too large/.test(err.message)) return send(res, 413, { error: `the draft is larger than the hub accepts (${DRAFT_BODY_MAX} bytes of JSON)`, code: 'too_large', limit: DRAFT_BODY_MAX }); throw err; }
       return send(res, 200, hub.reviewDrafts.save(m[1], body));
-    }
-    if ((m = p.match(/^\/api\/runs\/([\w-]+)\/snapshots$/)) && req.method === 'GET') {
-      if (!hub.db.runRow(m[1])) return send(res, 404, { error: 'unknown run' });
-      ownRun(m[1]);
-      return send(res, 200, { items: hub.snapshots.list(m[1]), workspaces: hub.runs[m[1]]?.workspaces || null });
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/enroll$/)) && req.method === 'POST') { const body = await json(req); return send(res, 200, hub.flows.publicRun(await hub.flows.reissueEnrollment(m[1], body.role))); }
     // ---- artifact revisions and step executions (docs/api.md: Artifact revision, Step execution)
@@ -1646,7 +1633,6 @@ server.listen(PORT, HOST, async () => {
   // Agents (docs/api.md: Agents): attempts that died with the hub, stale reservations, and agents whose pending deliveries have nobody alive to receive them.
   hub.agents.reconcile('startup').catch((err) => hub.log(`agents: startup reconcile failed: ${err.message}`));
   setInterval(() => hub.agents.reconcile('interval').catch((err) => hub.log(`agents: reconcile failed: ${err.message}`)), AGENT_RECONCILE_MS).unref();
-  hub.snapshots.sweep(); setInterval(() => hub.snapshots.sweep(), 6 * 3600_000).unref(); // evidence blobs nothing references any more (after a day) and leftovers of interrupted captures
   hub.refreshRepos().catch(() => {});
   setInterval(() => { hub.refreshRepos().catch(() => {}); if (hub.boardsEnabled) hub.board.checkDrift().catch(e => hub.log(`board check: ${e.message}`)); }, REPO_REFRESH_MS).unref();
 });

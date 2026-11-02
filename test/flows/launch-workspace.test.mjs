@@ -1,9 +1,10 @@
+import { startCodeHub as startHub } from '../code-fixture.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { startHub, makeRepo } from '../helpers.mjs';
+import { makeRepo } from '../helpers.mjs';
 import { canonicalPath } from '../../server/integrations/git.mjs';
 
 test('launched roles keep checks, prompt paths and review context in their launch workspace after shell cd', async () => {
@@ -81,8 +82,8 @@ test('launched roles keep checks, prompt paths and review context in their launc
     const afterRetry = (await H.api(`/api/runs/${run.id}`)).body;
     assert.deepEqual(afterRetry.checkState, checkStateBeforeRetry, 'a refused retry creates no attempt or failure');
     assert.equal(afterRetry.history.length, blocked.history.length);
-    assert.equal(blocked.gate.extra.fromSession, sid);
-    assert.equal(blocked.gate.extra.fromStep, 'work');
+    assert.equal(blocked.gate.extra.fromSession, 'claude:reviewer');
+    assert.equal(blocked.gate.extra.fromStep, 'review', 'workspace resume retains the handoff that opened this visit');
     assert.equal(blocked.gate.extra.message, undefined);
     assert.equal(blocked.gate.extra.checksText, undefined);
     await H.hook('codex', 'launched-workspace', 'UserPromptSubmit', { prompt: 'Correct project', cwd: child });
@@ -91,8 +92,8 @@ test('launched roles keep checks, prompt paths and review context in their launc
     assert.equal(resumed.body.visits.work, blocked.visits.work, 'workspace correction does not spend another repair round');
     const session = (await H.api('/api/sessions/' + sid)).body;
     const redelivered = session.outbox.at(-1);
-    assert.equal(redelivered.text, `Implement from round ${blocked.visits.work}`);
-    assert.equal(session.messages.find(m => m.id === redelivered.id).meta.from, sid, 'the repeated prompt retains its sender provenance');
+    assert.equal(redelivered.text, `Implement from round ${blocked.visits.review}`);
+    assert.equal(session.messages.find(m => m.id === redelivered.id).meta.from, 'claude:reviewer', 'the repeated prompt retains its original sender provenance');
     assert.equal((await H.api('/api/state')).body.alerts.some(a => a.key?.startsWith('workspace-gate:' + run.id) && !a.resolved), false);
   } finally { await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); }
 });

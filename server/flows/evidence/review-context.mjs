@@ -13,7 +13,7 @@ export async function reviewContext(hub, run, kind, query) {
     const sid = run.bindings?.[role];
     const launch = sid ? Object.values(run.launch || {}).find((l) => l.sessionId === sid) : run.launch?.[role];
     meta.sessionId = sid || launch?.sessionId || null;
-    const cwd = (sid && hub.flows.cwdOfSession(run, sid)) || launch?.cwd;
+    const cwd = (role === run.flow.git?.role ? run.git?.cwd : null) || (sid && hub.flows.cwdOfSession(run, sid)) || launch?.cwd;
     if (!cwd) throw fail(404, 'no_workspace', `No workspace known for role ${role}`);
     meta.cwd = cwd;
     const workspace = sid && hub.flows.workspaceStatus?.(run, sid);

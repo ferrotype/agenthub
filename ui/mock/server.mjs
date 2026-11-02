@@ -146,9 +146,8 @@ addFlow({
   },
   steps: [
     { id: 'spec', role: 'architect', label: 'Write spec', prompt: 'Write a one-page spec for: {{params.feature}}', next: 'build' },
-    { id: 'build', role: 'builder', label: 'Build', prompt: 'Implement this spec:\n\n{{message}}', checks: ['build', 'tests'], route: { checks: { fail: 'repair' }, default: 'verify' } },
-    { id: 'repair', role: 'builder', label: 'Repair', prompt: 'Checks failed:\n\n{{checks}}', next: 'build' },
-    { id: 'verify', role: 'architect', label: 'Verify', prompt: 'Verify the build against your spec. Answer APPROVED or REJECTED with reasons.', route: { verdict: [{ pattern: '^\\s*APPROVED', to: 'ship' }, { pattern: '^\\s*REJECTED', to: 'spec' }], default: 'repair' }, maxVisits: '{{params.maxRounds}}', onExhausted: 'stuck' },
+    { id: 'build', role: 'builder', label: 'Build', prompt: 'Implement this spec:\n\n{{message}}', checks: ['build', 'tests'], retry: { tests: { max: 3, prompt: 'Fix the failed checks:\n\n{{checks}}' } }, next: 'verify', onExhausted: 'stuck' },
+    { id: 'verify', role: 'architect', label: 'Verify', prompt: 'Verify the build against your spec. Answer APPROVED or REJECTED with reasons.', route: { verdict: [{ pattern: '^\\s*APPROVED', to: 'ship' }, { pattern: '^\\s*REJECTED', to: 'spec' }], default: 'build' }, maxVisits: '{{params.maxRounds}}', onExhausted: 'stuck' },
     { id: 'ship', role: 'builder', label: 'Ship', terminal: true },
     { id: 'stuck', role: 'architect', label: 'Stuck', terminal: true, outcome: 'failed' },
   ],
@@ -413,6 +412,13 @@ function seedEdgeRuns() {
       { ts: ago(2), step: 'review', role: 'reviewer', event: 'paused', note: 'waiting for the owner: changes_requested with 2 item(s)' },
     ],
   });
+  const paused = runs.get('r5');
+  const git = { cwd: LEDGER, branch: 'feat/rate-limit', base: 'main', commit: 'a'.repeat(40), baseCommit: 'b'.repeat(40) };
+  Object.assign(paused.gate, { executionId: 'xmockgate', git });
+  Object.assign(paused.artifacts.reviews[0], { executionId: 'xmockgate', git });
+  const reviews = runs.get('r2').artifacts.reviews;
+  reviews[0].legacyGit = { ...git, cwd: STORE, sourceKind: 'legacy-commit-context', exactReviewedSource: false, sourceNote: 'Recorded commit context only. The original reviewed workspace may have included uncommitted changes.' };
+  reviews.at(-1).git = { ...git, cwd: STORE };
   runSeq = 5;
 }
 
@@ -1152,7 +1158,7 @@ async function route(req, res, url) {
       const ids = new Set(body.steps.map((x) => x.id));
       for (const st of body.steps) {
         if (!st.id) throw new HttpError(400, 'every step needs an id');
-        if (!body.roles[st.role]) throw new HttpError(400, `step "${st.id}": unknown role "${st.role}"`);
+        if (!st.human && !body.roles[st.role]) throw new HttpError(400, `step "${st.id}": unknown role "${st.role}"`);
         if (st.next && !ids.has(st.next)) throw new HttpError(400, `step "${st.id}": next → unknown step "${st.next}"`);
       }
       const flow = { ...body, id, builtin: false };
@@ -1193,6 +1199,27 @@ async function route(req, res, url) {
     return send(res, 200, { ...meta, path: url.searchParams.get('path'), from, to, start, end, total: end + 10, truncated: false,
       lines: Array.from({ length: end - start + 1 }, (_, i) => ({ n: start + i, text: start + i === from ? '  mailbox.post(event); // mock source' : '  // mock context', hit: start + i >= from && start + i <= to })) });
   }
+  // Committed review readers use the same execution selector and pagination contract as the hub.
+  if ((m = p.match(/^\/api\/runs\/([^/]+)\/review-(files|diff|source)$/)) && M === 'GET') {
+    const run = getRun(m[1]), executionId = url.searchParams.get('execution');
+    const entry = [run.gate, ...(run.artifacts?.reviews || [])].find(e => e?.executionId === executionId && (e.git || e.legacyGit));
+    if (!entry) return send(res, 404, { error: 'No Git handoff was recorded for this execution', code: 'source_unavailable' });
+    const git = entry.git || entry.legacyGit, rel = 'server/core/hub.mjs';
+    const meta = { ...git, executionId, diffBase: git.baseCommit, sourceKind: entry.git ? 'git-handoff' : 'legacy-commit-context', exactReviewedSource: !!entry.git };
+    const before = Array.from({ length: 430 }, (_, i) => `  // mock context ${i + 1}`); before[400] = '  const BUCKET_SIZE = 60;'; before[411] = '  mailbox.post(event);';
+    const after = [...before]; after[411] = '  bucket.check(event);';
+    if (m[2] === 'files') return send(res, 200, { ...meta, files: [{ path: rel, oldPath: null, status: 'modified', binary: false, lines: { added: 1, removed: 1 } }], truncated: false });
+    if (url.searchParams.get('path') !== rel) return send(res, 422, { error: 'File is not in this Git change', code: 'file_not_changed' });
+    if (m[2] === 'diff') {
+      const patch = ['diff --git a/' + rel + ' b/' + rel, '--- a/' + rel, '+++ b/' + rel, '@@ -410,5 +410,5 @@', ' ' + before[409], ' ' + before[410], '-' + before[411], '+' + after[411], ' ' + before[412], ' ' + before[413]];
+      const from = Math.max(1, Number(url.searchParams.get('from')) || 1), limit = Math.min(2000, Math.max(1, Number(url.searchParams.get('limit')) || 800));
+      return send(res, 200, { ...meta, path: rel, status: 'modified', from, total: patch.length, hasMore: from - 1 + limit < patch.length, lines: patch.slice(from - 1, from - 1 + limit).map((text, i) => ({ n: from + i, text })) });
+    }
+    const lines = url.searchParams.get('side') === 'before' ? before : after;
+    const from = Math.max(1, Number(url.searchParams.get('from')) || 1), to = Math.min(lines.length, Number(url.searchParams.get('to')) || from);
+    if (from > lines.length) return send(res, 416, { error: 'Line is past the end of the file', code: 'line_out_of_range' });
+    return send(res, 200, { ...meta, path: rel, total: lines.length, from, to, lines: lines.slice(from - 1, to).map((text, i) => ({ n: from + i, text })) });
+  }
   // the owner's review draft (docs/api.md: Review workspace): kept in memory, with the same revision rule as the hub
   if ((m = p.match(/^\/api\/runs\/([^/]+)\/review-draft$/)) && (M === 'GET' || M === 'PUT')) {
     const run = getRun(m[1]); const drafts = run.reviewDrafts || (run.reviewDrafts = new Map());
@@ -1202,7 +1229,6 @@ async function route(req, res, url) {
     const next = { key: body.key, rev: (cur?.rev || 0) + 1, data: body.data, client: body.client || null, updatedAt: Date.now() };
     drafts.set(body.key, next); return send(res, 200, { key: next.key, rev: next.rev, updatedAt: next.updatedAt });
   }
-  if ((m = p.match(/^\/api\/runs\/([^/]+)\/snapshots$/)) && M === 'GET') { getRun(m[1]); return send(res, 200, { items: [], workspaces: null }); }
   if ((m = p.match(/^\/api\/runs\/([^/]+)\/task-summary$/)) && M === 'POST') { const body = await readJson(req); return send(res, 200, requestTaskSummary(getRun(m[1]), !!body.retry)); }
   if ((m = p.match(/^\/api\/runs\/([^/]+)\/title$/)) && M === 'POST') { const r = renameRun(getRun(m[1]), await readJson(req)); return send(res, r.status, r.body); }
   if ((m = p.match(/^\/api\/runs\/([^/]+)\/title\/generate$/)) && M === 'POST') {

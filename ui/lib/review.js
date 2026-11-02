@@ -1,5 +1,5 @@
 /**
- * Data behind the review workspace (docs/api.md: Review workspace): the immutable snapshot a review was given (its
+ * Data behind the review workspace (docs/api.md: Review workspace): the Git commit handed to a review (its
  * file list, each file's patch by page, source lines for expanded context), the live workspace as an explicit
  * alternative (the hub's /diff and /code readers, refreshed by hand), and the owner's draft — item decisions and
  * edits, summary, note, viewed files — saved on the hub under the review revision with a revision counter, so a
@@ -10,13 +10,12 @@ import { st, invalidate, loadPref, savePref } from './store.js';
 import { api, enc } from './api.js';
 
 export const PATCH_PAGE = 800; // patch lines per request (the hub allows up to 2000)
-export const SNAPSHOT_PAGE = 2000; // files per manifest page
 export const CONTEXT_STEP = 20; // lines one "expand" reveals
 export const CONTEXT_MAX = 240; // the hub's bound per source request
 const SAVE_DELAY_MS = 700;
 const READ_RETRIES = 4; // a read that failed for a passing reason is tried again this many times, 2 s, 4 s, 8 s, 16 s apart
 const SAVE_RETRIES = 5; // a save likewise, 5 s to 80 s apart
-const CACHE_MAX = { snapshots: 12, patches: 1000, sources: 400, live: 400 }; // entries kept per cache; the oldest go first (never a whole-tree diff: it is read again only on Refresh)
+const CACHE_MAX = { git: 12, patches: 1000, sources: 400, live: 400 }; // entries kept per cache; the oldest go first (never a whole-tree diff: it is read again only on Refresh)
 
 /** This tab's name on the drafts it saves (so a conflict can say who saved last). */
 export const CLIENT = (() => {
@@ -27,7 +26,7 @@ export const CLIENT = (() => {
   } catch { return `tab-${Math.random().toString(36).slice(2, 8)}`; }
 })();
 
-const R = () => st.review || (st.review = { snapshots: {}, patches: {}, sources: {}, live: {} });
+const R = () => st.review || (st.review = { git: {}, patches: {}, sources: {}, live: {} });
 const settle = (p) => p.catch(() => {}).finally(() => invalidate());
 /** Unreachable hub, a gateway in between, an overloaded hub: worth trying again by itself. A 4xx is an answer and stays until Retry. */
 const transient = (status) => !status || status === 429 || status >= 500;
@@ -49,7 +48,7 @@ function failed(e, err, cache) {
 function entry(cache, kind, key, fields, run) {
   const e = { kind, key, loading: false, error: null, status: null, code: null, body: null, attempts: 0, retryAt: null, transient: false, ...fields };
   e.load = () => { e.loading = true; e.error = null; settle(run(e).catch((err) => failed(e, err, cache)).finally(() => { e.loading = false; })); };
-  cache[key] = e; e.load(); prune(cache, CACHE_MAX[kind === 'snapshot' ? 'snapshots' : kind === 'patch' ? 'patches' : kind === 'source' ? 'sources' : 'live']);
+  cache[key] = e; e.load(); prune(cache, CACHE_MAX[kind === 'git' ? 'git' : kind === 'patch' ? 'patches' : kind === 'source' ? 'sources' : 'live']);
   return e;
 }
 /** A read's name for a Retry control (its kind and key, attribute-safe: keys hold NUL separators). */
@@ -57,7 +56,7 @@ export const readToken = (e) => (e ? `${e.kind}:${encodeURIComponent(e.key)}` : 
 /** Forget a read (a failed one, usually) by its token: the next render asks the hub again. */
 export function forgetRead(token) {
   const i = String(token || '').indexOf(':'); if (i < 0) return;
-  const cache = { snapshot: R().snapshots, patch: R().patches, source: R().sources, live: R().live }[token.slice(0, i)];
+  const cache = { git: R().git, patch: R().patches, source: R().sources, live: R().live }[token.slice(0, i)];
   const key = decodeURIComponent(token.slice(i + 1));
   if (cache && key in cache) delete cache[key];
 }
@@ -75,39 +74,30 @@ export function setPref(k, v) {
   savePref({ view: 'reviewView', ws: 'reviewWs', railWidth: 'reviewRailW', railOpen: 'reviewRailOpen', railMode: 'reviewRailMode' }[k], v);
 }
 
-// ------------------------------------------------------------------ snapshots
-/** The snapshot's manifest with every file (pages followed until the end); loads once. */
-export function snapshotFor(id) {
+// ------------------------------------------------------------------ committed Git reviews
+export { reviewTarget } from './review-target.js';
+const reviewUrl = (target, part) => { const [run, execution] = target.split('/'); return `/api/runs/${enc(run)}/review-${part}?execution=${enc(execution)}`; };
+export function gitReviewFor(id) {
   if (!id) return null;
-  const S = R().snapshots;
-  return S[id] || entry(S, 'snapshot', id, { id, data: null }, async (e) => {
-    let after = null; let files = []; let meta = null;
-    for (let i = 0; i < 50; i += 1) {
-      const page = await api(`/api/snapshots/${enc(id)}?limit=${SNAPSHOT_PAGE}${after ? `&after=${enc(after)}` : ''}`);
-      const { files: f, hasMore, next, ...rest } = page;
-      meta = rest; files = files.concat(f || []);
-      if (!hasMore) break;
-      after = next;
-    }
-    e.data = { ...meta, files };
-  });
+  const G = R().git;
+  return G[id] || entry(G, 'git', id, { id, data: null }, async e => { e.data = await api(reviewUrl(id, 'files')); });
 }
 
-export const patchKey = (snapshotId, path) => `${snapshotId}\u0000${path}`;
+export const patchKey = (targetId, path) => `${targetId}\u0000${path}`;
 /** One file's stored patch, by page: { lines, total, hasMore, meta, loading, error }. Loads the first page on first use. */
-export function patchFor(snapshotId, path, { load = true } = {}) {
-  const P = R().patches; const k = patchKey(snapshotId, path);
+export function patchFor(targetId, path, { load = true } = {}) {
+  const P = R().patches; const k = patchKey(targetId, path);
   if (P[k] || !load) return P[k] || null;
-  return entry(P, 'patch', k, { lines: [], total: null, hasMore: false, meta: null, parsed: null, parsedFor: null }, (e) => loadPatchPage(e, snapshotId, path, e.lines.length + 1)); // the next page it lacks: page 1 at first, and a failed later page is tried again as that page
+  return entry(P, 'patch', k, { lines: [], total: null, hasMore: false, meta: null, parsed: null, parsedFor: null }, (e) => loadPatchPage(e, targetId, path, e.lines.length + 1)); // the next page it lacks: page 1 at first, and a failed later page is tried again as that page
 }
 /** The next page of a file's patch (or the page that failed, again). */
-export function loadMorePatch(snapshotId, path) {
-  const e = patchFor(snapshotId, path);
+export function loadMorePatch(targetId, path) {
+  const e = patchFor(targetId, path);
   if (!e || e.loading || (!e.hasMore && !e.error)) return;
   e.load();
 }
-async function loadPatchPage(e, snapshotId, path, from) {
-  const r = await api(`/api/snapshots/${enc(snapshotId)}/diff?path=${enc(path)}&from=${from}&limit=${PATCH_PAGE}`);
+async function loadPatchPage(e, targetId, path, from) {
+  const r = await api(`${reviewUrl(targetId, 'diff')}&path=${enc(path)}&from=${from}&limit=${PATCH_PAGE}`);
   const text = (r.lines || []).map((l) => l.text);
   e.lines = from === 1 ? text : e.lines.concat(text);
   e.total = r.total ?? e.lines.length; e.hasMore = !!r.hasMore;
@@ -115,17 +105,17 @@ async function loadPatchPage(e, snapshotId, path, from) {
   e.error = null; e.code = null; e.attempts = 0;
 }
 
-/** Lines `from`..`to` of a file at the snapshot (`side` after | before), bounded by the hub (240 lines a request). */
-export function sourceFor(snapshotId, path, { side = 'after', from, to }) {
-  const k = `${snapshotId}\u0000${path}\u0000${side}\u0000${from}-${to}`;
+/** Lines `from`..`to` of a file at the Git commit (`side` after | before), bounded by the hub (240 lines a request). */
+export function sourceFor(targetId, path, { side = 'after', from, to }) {
+  const k = `${targetId}\u0000${path}\u0000${side}\u0000${from}-${to}`;
   const S = R().sources;
   return S[k] || entry(S, 'source', k, { lines: null, total: null }, async (e) => {
-    const r = await api(`/api/snapshots/${enc(snapshotId)}/source?path=${enc(path)}&side=${side}&from=${from}&to=${to}&context=0`);
+    const r = await api(`${reviewUrl(targetId, 'source')}&path=${enc(path)}&side=${side}&from=${from}&to=${to}&context=0`);
     e.lines = r.lines || []; e.total = r.total ?? null;
   });
 }
 
-// ------------------------------------------------------------------ the live workspace (an explicit alternative, never the evidence)
+// ------------------------------------------------------------------ current uncommitted workspace changes
 const liveKey = (run, role, sid, cwd, path) => `${run.id}\u0000${role}\u0000${sid || ''}\u0000${cwd || ''}\u0000${path || ''}`;
 /** The role's working tree as the hub reads it now (/diff); refreshed only by `refreshLive`. */
 export function liveDiffFor(run, { role = 'implementer', sid = null, cwd = null, path = null } = {}) {
@@ -134,7 +124,7 @@ export function liveDiffFor(run, { role = 'implementer', sid = null, cwd = null,
   const q = new URLSearchParams({ role }); if (sid) q.set('sessionId', sid); if (cwd) q.set('cwd', cwd); if (path) q.set('path', path);
   return entry(L, 'live', k, { what: 'diff', data: null, readAt: null, parsed: null, parsedFor: null }, async (e) => { e.data = await api(`/api/runs/${enc(run.id)}/diff?${q}`); e.readAt = Date.now(); });
 }
-/** Lines of a file in the live workspace (/code), bounded like the snapshot reader. */
+/** Lines of a file in the live workspace (/code), bounded like the Git commit reader. */
 export function liveSourceFor(run, { role = 'implementer', sid = null, cwd = null, path, from = 1, to = null, context = 0 }) {
   const L = R().live; const k = `${liveKey(run, role, sid, cwd, path)}\u0000code\u0000${from}-${to ?? ''}-${context}`;
   if (L[k]) return L[k];

@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 380" width="960" height="380" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 370" width="960" height="370" role="img" aria-labelledby="title desc">
 <title id="title">The implement-review flow</title>
-<desc id="desc">The implementer works; failed tests return to the implementer in Fix tests. Only passing tests, or no configured command, allow review on a snapshot of the code. Changes requested goes to Fix and the same test loop. Approval ends the run. A blocked verdict, review limit or failed test-repair limit ends the run as needing help.</desc>
+<desc id="desc">Implementation commits to a feature branch. Tests stay inside Implement; failures return there. Review receives the branch and commit. Format corrections repeat Review. Findings return to Implement, through Your review when enabled. Approval ends the run; blocked results and exhausted retries end Blocked.</desc>
 <style>
 :root{--bg:#fff;--surface:#f6f8fa;--line:#d0d7de;--text:#1f2328;--muted:#59636e;--arrow:#59636e;--blue:#0969da;--blue-bg:#ddf4ff;--green:#1a7f37;--green-bg:#dafbe1;--amber:#9a6700;--amber-bg:#fff8c5;--purple:#8250df;--purple-bg:#fbefff;--red:#cf222e;--red-bg:#ffebe9}
 @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--surface:#161b22;--line:#3d444d;--text:#e6edf3;--muted:#9198a1;--arrow:#9198a1;--blue:#58a6ff;--blue-bg:#121d2f;--green:#3fb950;--green-bg:#12261e;--amber:#d29922;--amber-bg:#272115;--purple:#ab7df8;--purple-bg:#1f1a33;--red:#f85149;--red-bg:#25171c}}
@@ -16,37 +16,32 @@ text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helveti
 .dot{fill:var(--bg);stroke:var(--arrow);stroke-width:1.5}
 </style>
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ah" d="M0 0L10 5L0 10z"/></marker><marker id="arrow-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ahg" d="M0 0L10 5L0 10z"/></marker><marker id="arrow-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ahr" d="M0 0L10 5L0 10z"/></marker><marker id="arrow-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path class="ahb" d="M0 0L10 5L0 10z"/></marker></defs>
-<rect class="panel" x="0.5" y="0.5" width="959" height="379" rx="12"/>
-<rect class="box" x="30" y="60" width="180" height="84" rx="10"/>
-<text class="h" x="120" y="98.5" text-anchor="middle">Implement</text>
-<text class="s" x="120" y="116.5" text-anchor="middle">implementer</text>
-<path class="a" d="M210 102H338" marker-end="url(#arrow)"/>
-<text class="t" x="274" y="92" text-anchor="middle">tests pass*</text>
-<rect class="box blue" x="340" y="60" width="190" height="84" rx="10"/>
-<text class="h" x="435" y="98.5" text-anchor="middle">Review</text>
-<text class="s" x="435" y="116.5" text-anchor="middle">reviewer, on a code snapshot</text>
-<path class="a ag" d="M530 102H738" marker-end="url(#arrow-g)"/>
-<text class="t tg" x="634" y="92" text-anchor="middle">approve</text>
-<rect class="box green" x="740" y="60" width="190" height="84" rx="10"/>
-<text class="h" x="835" y="98.5" text-anchor="middle">Approved</text>
-<text class="s" x="835" y="116.5" text-anchor="middle">run ends</text>
-<path class="a" d="M400 144V228" marker-end="url(#arrow)"/>
-<text class="t" x="392" y="180" text-anchor="end">changes</text>
-<text class="t" x="392" y="198" text-anchor="end">requested</text>
-<path class="a" d="M470 230V146" marker-end="url(#arrow)"/>
-<text class="t" x="478" y="190">tests pass*</text>
-<rect class="box" x="340" y="230" width="190" height="84" rx="10"/>
-<text class="h" x="435" y="268.5" text-anchor="middle">Fix</text>
-<text class="s" x="435" y="286.5" text-anchor="middle">implementer</text>
-<path class="a ar" d="M530 130L738 250" marker-end="url(#arrow-r)"/>
-<text class="t tr" x="668" y="170">blocked, or</text>
-<text class="t tr" x="668" y="188">round limit</text>
-<rect class="box red" x="740" y="230" width="190" height="84" rx="10"/>
-<text class="h" x="835" y="268.5" text-anchor="middle">Needs a human</text>
-<text class="s" x="835" y="286.5" text-anchor="middle">run ends as failed</text>
-<rect class="box amber" x="340" y="16" width="190" height="30" rx="15"/>
-<text class="s" x="435" y="36" text-anchor="middle">optional pause for your review</text>
-<path class="a" d="M435 46V60"/>
-<text class="s" x="480" y="342" text-anchor="middle">Failed tests return to the implementer in Fix tests; the test-repair limit ends the run as Tests need help.</text>
-<text class="s" x="480" y="361" text-anchor="middle">* If no test command is configured or detected, the test check is skipped and review proceeds.</text>
+<rect class="panel" x="0.5" y="0.5" width="959" height="369" rx="12"/>
+<rect class="box " x="30" y="70" width="180" height="70" rx="10"/>
+<text class="h" x="120.0" y="99" text-anchor="middle">Implement</text>
+<text class="s" x="120.0" y="119" text-anchor="middle">commit · run tests</text>
+<rect class="box blue" x="290" y="70" width="180" height="70" rx="10"/>
+<text class="h" x="380.0" y="99" text-anchor="middle">Review</text>
+<text class="s" x="380.0" y="119" text-anchor="middle">branch / base / commit</text>
+<rect class="box amber" x="550" y="70" width="180" height="70" rx="10"/>
+<text class="h" x="640.0" y="99" text-anchor="middle">Your review</text>
+<text class="s" x="640.0" y="119" text-anchor="middle">optional human stage</text>
+<rect class="box green" x="790" y="70" width="140" height="70" rx="10"/>
+<text class="h" x="860.0" y="99" text-anchor="middle">Approved</text>
+<text class="s" x="860.0" y="119" text-anchor="middle">run complete</text>
+<path class="a " d="M210 105H290" marker-end="url(#arrow)"/>
+<path class="a " d="M470 105H550" marker-end="url(#arrow)"/>
+<path class="a " d="M730 105H790" marker-end="url(#arrow)"/>
+<path class="a " d="M470 85L490 85V45H860V70" marker-end="url(#arrow)"/>
+<text class="s" x="667" y="37" text-anchor="middle">bypass when this review does not pause</text>
+<path class="a " d="M380 140V176H120V140" marker-end="url(#arrow)"/>
+<path class="a " d="M640 140V176H380" marker-end="url(#arrow)"/>
+<text class="s" x="300" y="195" text-anchor="middle">Findings → Implement on the same branch</text>
+<path class="a " d="M30 120H14V45H120V70" marker-end="url(#arrow)"/>
+<text class="s" x="120" y="37" text-anchor="middle">Failed tests repeat here</text>
+<rect class="box red" x="550" y="215" width="180" height="70" rx="10"/>
+<text class="h" x="640.0" y="244" text-anchor="middle">Blocked</text>
+<text class="s" x="640.0" y="264" text-anchor="middle">retry limit / blocked agent</text>
+<text class="s" x="270" y="257" text-anchor="middle">Invalid review format repeats Review, preserving its Git handoff.</text>
+<text class="s" x="480" y="348" text-anchor="middle">No test command: show No tests configured. Every attempt remains in History.</text>
 </svg>

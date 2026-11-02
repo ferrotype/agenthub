@@ -12,15 +12,16 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { detectTestCommand, planWorkspace, createPlannedWorktrees, inspectTreeSync, retainedTrees, canonicalPath } from '../integrations/git.mjs';
+import { detectTestCommand, planWorkspace, createPlannedWorktrees, inspectTreeSync, retainedTrees, canonicalPath, headOf } from '../integrations/git.mjs';
 import { normalizeLaunch, launchCommand, readyPrompt, startProcess, newLaunchId, newUuid, killGroup, alive, commandOf, logTail, desktopLink, launchToken } from '../transport/launch.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUILTIN_DIR = path.join(__dirname, '..', '..', 'flows');
 import { loadSchemas, loadBlueprints, validate as validateArtifact, extractJson, consistency, renderArtifact } from './schema.mjs';
-import { emptyCheckState, checkKey, applyChecks, waiveCheck, openFailures, effectOf } from './checks.mjs';
+import { emptyCheckState, checkKey, applyChecks, waiveCheck, openFailures, effectOf, attemptIdOf } from './checks.mjs';
 import { initialTitle } from '../brain/run-titles.mjs';
 import { summaryOf } from './artifacts.mjs';
+import { planGitHandoff, validateGitHandoff, parseGitHandoff, existingGitHandoff, gitInstructions } from './git-handoff.mjs';
 import { enrollmentText } from '../core/identity.mjs';
 import { Comparisons, expandComparison } from './comparisons.mjs';
 import { Collaborations, expandCollaboration, collaborationPlanErrors } from './collaborations.mjs';
@@ -51,6 +52,12 @@ const MCP_BLUEPRINTS = Object.fromEntries(Object.entries(BLUEPRINTS).filter(([k]
 function lookup(ctx, p) { return p.split('.').reduce((o, k) => (o == null ? undefined : o[k]), ctx); }
 function truthy(v) { return !(v === undefined || v === null || v === '' || v === false || (Array.isArray(v) && !v.length)); }
 function resolve(ctx, expr) { for (const alt of expr.split('|')) { const v = lookup(ctx, alt.trim()); if (truthy(v)) return v; } return undefined; }
+/** Plain verdicts belong on the first or last nonempty line; both format checks and routes use these boundaries. */
+function matchesVerdict(pattern, flags, message, artifact = null) {
+  const lines = String(message || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const candidates = artifact?.verdict ? [{ approve: 'APPROVED', changes_requested: 'CHANGES REQUESTED', blocked: 'BLOCKED' }[artifact.verdict] || String(artifact.verdict)] : [lines[0] || '', lines.at(-1) || ''];
+  return candidates.some(text => new RegExp(pattern, flags || '').test(text));
+}
 const INNERMOST_IF = /\{\{#if ([\w.|]+)\}\}((?:(?!\{\{#if [\w.|]+\}\}|\{\{\/if\}\})[\s\S])*)\{\{\/if\}\}/g;
 /** `{{a.b}}`, `{{a|b}}` (first non-empty), `{{#if a.b}}…{{/if}}`, which may nest */
 export function render(tpl, ctx) {
@@ -61,18 +68,21 @@ export function render(tpl, ctx) {
   return text.replace(/\{\{([\w.|]+)\}\}/g, (_, expr) => { const v = resolve(ctx, expr); return v == null ? '' : String(v); });
 }
 
-function runShell(cmd, cwd, timeoutMs = 300_000) {
+function runShell(cmd, cwd, timeoutMs = 300_000, signal = null) {
   return new Promise((resolve) => {
-    let output = ''; let timedOut = false; let done = false;
+    let output = ''; let timedOut = false; let cancelled = false; let done = false;
     const env = { ...process.env, CI: '1' }; delete env.AGENTHUB_TOKEN; delete env.AGENT_HUB_TOKEN;
     let child;
     try { child = spawn('/bin/sh', ['-c', cmd], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true }); }
     catch (err) { return resolve({ code: -1, output: err.message, timedOut: false }); }
-    const finish = (code) => { if (done) return; done = true; clearTimeout(timer); try { child.stdout.destroy(); child.stderr.destroy(); } catch { /* */ } resolve({ code, output, timedOut }); };
+    const finish = (code) => { if (done) return; done = true; clearTimeout(timer); signal?.removeEventListener('abort', cancel); try { child.stdout.destroy(); child.stderr.destroy(); } catch { /* */ } resolve({ code, output, timedOut, cancelled }); };
     const killTree = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } } };
+    const cancel = () => { cancelled = true; killTree(); output += '\nCheck cancelled'; finish(-1); };
     const take = (c) => { output += c.toString(); if (output.length > 64_000) output = output.slice(-64_000); };
     child.stdout.on('data', take); child.stderr.on('data', take);
     const timer = setTimeout(() => { timedOut = true; killTree(); finish(-1); }, timeoutMs);
+    signal?.addEventListener('abort', cancel, { once: true });
+    if (signal?.aborted) cancel();
     child.on('exit', (code, signal) => { if (!timedOut) killTree(); finish(code ?? (signal ? -1 : 0)); }); // exit, not close: grandchildren may keep pipes open
     child.on('error', (err) => { output += err.message; finish(-1); });
   });
@@ -81,7 +91,7 @@ function runShell(cmd, cwd, timeoutMs = 300_000) {
 export function formatChecks(checks) {
   if (!checks?.length) return '';
   return checks.map((c) => {
-    const verdict = c.skipped ? 'SKIPPED' : c.pass ? 'PASS' : 'FAIL';
+    const verdict = c.cancelled ? 'CANCELLED' : c.interrupted ? 'UNKNOWN' : c.waived ? 'WAIVED' : c.skipped ? 'SKIPPED' : c.pass ? 'PASS' : 'FAIL';
     if (c.pass || c.skipped) return `- ${c.label}: ${verdict}${c.ms ? ` (${(c.ms / 1000).toFixed(1)}s)` : ''}${c.skipped && c.detail ? ` — ${c.detail.split('\n')[0].slice(0, 200)}` : ''}`;
     let detail = c.detail || '';
     const header = [];
@@ -118,13 +128,14 @@ export function validateFlow(flow) {
   }
   if (!flow.comparison && flow.steps?.some(s => s.userChoice)) errors.push('userChoice steps need a comparison flow');
   if (!flow.comparison && !flow.collaboration && flow.steps?.some(s => s.parallel)) errors.push('parallel steps need a comparison or collaboration flow');
+  if (flow.git && (!flow.roles?.[flow.git.role] || !['implementation','review'].includes(flow.git.mode))) errors.push('git needs a role and implementation or review mode');
   if (!flow.roles || typeof flow.roles !== 'object' || !Object.keys(flow.roles).length) errors.push('roles required');
   if (!Array.isArray(flow.steps) || !flow.steps.length) errors.push('steps required');
   const ids = new Set();
   for (const s of flow.steps || []) {
     if (!s.id) errors.push('every step needs an id');
     if (ids.has(s.id)) errors.push(`duplicate step id ${s.id}`); ids.add(s.id);
-    if (!flow.roles?.[s.role] && s.role !== '$partner' && s.role !== '$speaker') errors.push(`step ${s.id}: unknown role ${s.role}`);
+    if (!s.human && !flow.roles?.[s.role] && s.role !== '$partner' && s.role !== '$speaker') errors.push(`step ${s.id}: unknown role ${s.role}`);
     for (const c of s.checks || []) if (!flow.checks?.[c]) errors.push(`step ${s.id}: unknown check ${c}`);
     for (const r of s.listen || []) if (!flow.roles?.[r]) errors.push(`step ${s.id}: listen names unknown role ${r}`);
   }
@@ -142,13 +153,20 @@ export function validateFlow(flow) {
     if (r.field !== undefined && (typeof r.field !== 'object' || typeof r.field.path !== 'string' || !r.field.map || typeof r.field.map !== 'object')) errors.push(`step ${s.id}: route.field needs { path, map }`);
     if (s.listen !== undefined && !Array.isArray(s.listen)) errors.push(`step ${s.id}: listen must be an array of roles`);
     if (s.gate !== undefined && s.gate !== true && (typeof s.gate !== 'object' || typeof s.gate.param !== 'string' || (s.gate.values !== undefined && !Array.isArray(s.gate.values)))) errors.push(`step ${s.id}: gate must be true or { param, values? }`);
-    if (s.evidence !== undefined && (!s.evidence || typeof s.evidence !== 'object' || typeof s.evidence.role !== 'string' || !flow.roles?.[s.evidence.role] || (s.evidence.exclude !== undefined && !(Array.isArray(s.evidence.exclude) && s.evidence.exclude.every((p) => typeof p === 'string'))))) errors.push(`step ${s.id}: evidence must be { role: <a role of this flow>, exclude?: [glob…] }`);
+    if (s.git !== undefined && !['commit', 'review', 'prepare'].includes(s.git)) errors.push(`step ${s.id}: git must be commit, review or prepare`);
+    if (s.git && !flow.git) errors.push(`step ${s.id}: git requires the flow.git capability`);
+    if (s.gate?.step && !ids.has(s.gate.step)) errors.push(`step ${s.id}: unknown human stage ${s.gate.step}`);
+    if (s.retry && (!s.retry || typeof s.retry !== 'object' || Object.entries(s.retry).some(([k,v]) => !['tests','format','handoff','findings'].includes(k) || !v || typeof v.prompt !== 'string'))) errors.push(`step ${s.id}: invalid retry policy`);
+    for (const [reason, policy] of Object.entries(s.retry || {})) {
+      if (policy?.max !== undefined && (!Number.isSafeInteger(policy.max) || policy.max < 0)) errors.push(`step ${s.id}: ${reason} retry max must be a non-negative integer`);
+      if (reason !== 'findings' && !ids.has(s.onExhausted || 'exhausted')) errors.push(`step ${s.id}: ${reason} retry needs an exhaustion target`);
+    }
     if (s.checks !== undefined && !Array.isArray(s.checks)) errors.push(`step ${s.id}: checks must be an array of check ids`);
     if (s.progress !== undefined && !Array.isArray(s.progress)) errors.push(`step ${s.id}: progress must be an array of step ids`);
     if (s.budgetOf !== undefined && (typeof s.budgetOf !== 'string' || !ids.has(s.budgetOf))) errors.push(`step ${s.id}: budgetOf must name a step`);
     const targets = [s.next, s.onExhausted, r.default, r.checks?.all_pass, r.checks?.any_fail, ...(Array.isArray(s.progress) ? s.progress : []), ...(Array.isArray(r.verdict) ? r.verdict : []).map((v) => v.to), ...Object.values(r.bySpeaker && typeof r.bySpeaker === 'object' ? r.bySpeaker : {}), ...Object.keys(r.llm?.options && typeof r.llm.options === 'object' ? r.llm.options : {}), ...Object.values(r.field?.map && typeof r.field.map === 'object' ? r.field.map : {})].filter(Boolean);
     for (const t of targets) if (!ids.has(t)) errors.push(`step ${s.id}: route target ${t} does not exist`);
-    if (!s.terminal && !targets.length) errors.push(`step ${s.id}: no next/route and not terminal`);
+    if (!s.human && !s.terminal && !targets.length) errors.push(`step ${s.id}: no next/route and not terminal`);
   }
   for (const [k, def] of Object.entries(flow.params || {})) {
     if (def?.type === 'select' && !(Array.isArray(def.options) && def.options.length && def.options.every((o) => typeof o === 'string' || (o && typeof o.value === 'string')))) errors.push(`param ${k}: a select needs an options array of strings or { value, label }`);
@@ -157,6 +175,10 @@ export function validateFlow(flow) {
     if (!c || !CHECK_TYPES.includes(c.type)) { errors.push(`check ${id}: type must be one of ${CHECK_TYPES.join(', ')}`); continue; }
     if (c.type === 'regex') { try { new RegExp(String(c.pattern), c.flags || ''); } catch (e) { errors.push(`check ${id}: bad regex: ${e.message}`); } }
     if (c.type === 'schema' && !SCHEMAS.has(c.schema)) errors.push(`check ${id}: unknown schema "${c.schema}" (known: ${[...SCHEMAS.keys()].join(', ')})`);
+    if (c.fallbackPattern !== undefined) {
+      if (c.type !== 'schema' || typeof c.fallbackPattern !== 'string') errors.push(`check ${id}: fallbackPattern must be a schema-check regex string`);
+      else try { new RegExp(c.fallbackPattern, 'im'); } catch (e) { errors.push(`check ${id}: bad fallbackPattern: ${e.message}`); }
+    }
   }
   return errors;
 }
@@ -173,6 +195,7 @@ export class FlowEngine {
     this.entering = new Set(); // runs whose next step prompt is being delivered right now
     this.settled = new Map();  // runId -> { promise, resolve }: resolves once the run is neither routing nor entering
     this.launchTimers = new Map(); // runId -> startup watchdog
+    this.checkControllers = new Map();
     this.retrying = new Map(); // runId -> promise of the check retry in progress (one per run)
     this.ending = new Set();     // runs entering a successful end right now (decided; its final prompt being delivered)
     this.checkLocks = new Map(); // runId -> tail of its check rounds: a run's rounds (turns and retries) run one at a time
@@ -304,9 +327,6 @@ export class FlowEngine {
     const ws = await this.planWorkspace(flow, workspace, Object.keys(flow.roles).filter((r) => launch[r] && !bindings[r]));
     if (internal.parent && (internal.parent.status !== 'running' || !this.stepOf(internal.parent, internal.parent.step)?.parallel)) throw Object.assign(new Error('The parent run is no longer dispatching workers'), { status: 409 });
     if (ws?.errors.length) throw Object.assign(new Error(`workspace: ${ws.errors.join('; ')}`), { status: 400, plan: ws });
-    // In folder mode an explicit `base` names the commit the run's changes are measured from (docs/api.md: Review evidence); resolved once per workspace when the role starts.
-    const explicitBase = workspace && typeof workspace === 'object' && !Array.isArray(workspace) && (workspace.mode == null || workspace.mode === 'folder') && typeof workspace.base === 'string' && workspace.base.trim() ? workspace.base.trim() : null;
-    if (explicitBase && (!/^[\w./@^~-]+$/.test(explicitBase) || explicitBase.startsWith('-'))) throw badRequest(`workspace.base ${JSON.stringify(explicitBase)} is not a valid ref`);
     const clean = {};
     const fresh = {};
     for (const role of Object.keys(flow.roles)) {
@@ -325,10 +345,13 @@ export class FlowEngine {
     }
     const speakerSensitive = flow.steps.some((st) => st.role === '$partner' || st.role === '$speaker' || st.route?.bySpeaker);
     if (speakerSensitive && new Set(Object.values(clean)).size < Object.keys(clean).length) throw Object.assign(new Error('this flow needs a different session per role (it routes by speaker)'), { status: 400 });
+    let id; do { id = crypto.randomBytes(3).toString('hex'); } while (this.runs[id] || this.hub.db?.runRow(id));
     const p = {};
     for (const [k, def] of Object.entries(flow.params || {})) {
       const v = params?.[k];
       p[k] = v === undefined || v === null || v === '' ? (def.default ?? '') : (def.type === 'number' ? Number(v) : def.type === 'boolean' ? (v === true || v === 'true') : String(v));
+      // Forms submit the displayed default too. Resolve run-specific text defaults once, before saving the run.
+      if (def.type === 'text' && typeof p[k] === 'string' && p[k] === def.default) p[k] = p[k].replaceAll('{{run.id}}', id);
       if (def.type === 'number' && !(Number.isFinite(p[k]) && p[k] >= 0)) throw Object.assign(new Error(`param ${k} must be a non-negative number`), { status: 400 });
       if (def.type === 'select') {
         const allowed = (def.options || []).map((o) => (typeof o === 'string' ? o : o?.value));
@@ -338,18 +361,27 @@ export class FlowEngine {
     }
     bindings = clean;
     const freshRoles = Object.keys(fresh);
-    let id; do { id = crypto.randomBytes(3).toString('hex'); } while (this.runs[id] || this.hub.db?.runRow(id));
     const { builtin, ...snapshot } = flow;
     const run = {
       id, flowId, ...(internal.parent ? { parentRunId: internal.parent.id, parentRole: internal.parentRole, ...(internal.collaborationStage ? { collaborationRound: internal.collaborationRound, collaborationStage: internal.collaborationStage } : {}) } : {}), flow: structuredClone(snapshot), status: freshRoles.length ? 'starting' : 'running', outcome: null,
       bindings: { ...bindings }, params: p, step: null, expecting: null, visits: {},
       createdAt: Date.now(), endedAt: null, hold: hold ?? flow.hold === true, history: [], lastMessage: '', lastChecks: null, checkState: emptyCheckState(), stepMessages: {},
       artifacts: { plan: null, design: null, reviews: [] }, lastArtifact: null, execution: null,
-      workspaces: {}, evidenceBase: explicitBase ? { ref: explicitBase } : null,
+      git: null, gitPlan: null, rounds: {}, retries: {}, checkActivity: null,
       transport, ...(transport === 'mcp' ? { enrollment: {}, capabilities: {}, awaiting: null } : {}),
       launch: freshRoles.length ? {} : null,
       workspace: ws ? { mode: ws.mode, root: ws.root, repoName: ws.repoName, base: ws.base, baseCommit: ws.baseCommit, branch: ws.branch, trees: ws.trees.map((t) => ({ roles: t.roles, branch: t.branch, path: t.path, state: 'planned' })) } : null,
     };
+    if (flow.git) {
+      const role = flow.git.role; const tree = ws?.trees.find((t) => t.roles.includes(role)) || internal.parent?.workspace?.trees.find(t => t.roles.includes(internal.parentRole));
+      const cwd = tree ? (ws?.root || tree.path) : p.cwd || fresh[role]?.cwd || this.hub.sessions[bindings[role]]?.cwd;
+      run.gitPlan = await planGitHandoff({ cwd, branch: tree?.branch || p.branch || workspace?.branch || internal.parent?.gitPlan?.branch, base: p.base || workspace?.base || internal.parent?.gitPlan?.base || internal.parent?.workspace?.base, id, flowId: flow.id, mode: flow.git.mode, provisioned: !!tree });
+      if (tree) {
+        if (run.gitPlan.projectCwd) run.gitPlan.projectCwd = path.join(tree.path, path.relative(run.gitPlan.cwd, run.gitPlan.projectCwd));
+        run.gitPlan.cwd = tree.path;
+      }
+      if (flow.git.mode === 'review' && !ws) run.git = await existingGitHandoff(run.gitPlan);
+    }
     run.title = initialTitle(run, flow.name); // a deterministic title from the first write; the hub's LLM may replace it (server/brain/run-titles.mjs)
     for (const role of freshRoles) {
       const L = fresh[role];
@@ -562,30 +594,27 @@ export class FlowEngine {
       const cwd = this.cwdOfSession(run, sid) || undefined;
       roles[role] = { id: sid, agent: s.agent, name: s.name, cwd, project: s.project, branch: s.branch, repoRoot: s.repoRoot, status: s.status, testCommand: detectTestCommand(cwd) };
     }
-    const primary = roles.implementer || roles[step.role] || Object.values(roles)[0] || {};
+    const handoff = extra.git || this.currentExecution(run)?.effects?.git || run.git;
+    const writer = handoff || run.gitPlan;
+    if (writer && run.flow.git) {
+      const writers = new Set([run.flow.git.role, ...run.flow.steps.filter(s => ['commit', 'prepare'].includes(s.git)).map(s => s.role)]);
+      const cwd = writer.projectCwd || writer.cwd;
+      for (const role of writers) if (roles[role]) Object.assign(roles[role], { cwd, branch: writer.branch, repoRoot: writer.cwd, testCommand: detectTestCommand(cwd) });
+    }
+    const primary = roles[run.flow.git?.role] || roles.implementer || roles[step.role] || Object.values(roles)[0] || {};
     return {
       params: run.params, roles, comparison: this.comparisons.context(run), collaboration: this.collaborations.context(run),
-      auto: { testCommand: primary.testCommand || Object.values(roles).map((r) => r.testCommand).find(Boolean) || '' },
-      run: { id: run.id, round: run.visits[step.id] || 0, fromRound: extra.fromStep ? (run.visits[extra.fromStep] || 0) : 0, exchanges: run.history.filter((h) => h.event === 'message').length, step: step.id },
+      auto: { testCommand: primary.testCommand || (!run.flow.git && Object.values(roles).map((r) => r.testCommand).find(Boolean)) || '' },
+      run: { id: run.id, round: run.rounds?.[step.id] || run.visits[step.id] || 0, fromStep: extra.fromStep || '', fromRound: extra.fromStep ? (run.rounds?.[extra.fromStep] || run.visits[extra.fromStep] || 0) : 0, exchanges: run.history.filter((h) => h.event === 'message').length, step: step.id },
       step: { id: step.id, label: step.label }, flow: { id: run.flow.id, name: run.flow.name },
       message: extra.message || '', checks: extra.checksText || '',
       artifacts: this.artifactsCtx(run, extra), artifact: run.lastArtifact ? renderArtifact(run.lastArtifact.kind, run.lastArtifact.value) : '',
       artifactId: run.lastArtifact?.revisionId || '',
       execution: { id: run.execution?.state === 'open' ? run.execution.id : '' },
-      snapshot: this.snapshotCtx(run),
+      git: handoff || run.gitPlan || {},
       mcp: run.transport === 'mcp' ? 'mcp' : '',
       blueprint: run.transport === 'mcp' ? MCP_BLUEPRINTS : BLUEPRINTS,
     };
-  }
-
-  /** The review snapshot of the current execution for prompts ({{snapshot.id}}, {{snapshot.summary}}): empty when the step reviews no workspace. */
-  snapshotCtx(run) {
-    const ev = this.currentExecution(run)?.evidence;
-    if (!ev) return { id: '', state: '', summary: '' };
-    if (!ev.snapshotId) return { id: '', state: ev.state || 'failed', summary: `no snapshot: ${ev.error || 'not captured'}` };
-    const ws = run.workspaces?.[ev.workspaceId];
-    const base = ws?.base?.kind === 'commit' ? `base ${String(ws.base.commit).slice(0, 8)} (${ws.base.source})` : ws?.base?.kind === 'empty-tree' ? 'the empty tree (unborn branch)' : ws?.base?.kind === 'file-manifest' ? 'the folder as it was when the run started (not a Git repository)' : 'an unknown base';
-    return { id: ev.snapshotId, state: ev.state, summary: `${ev.files ?? 0} changed file(s) since ${base}; ${ev.state}${ev.incomplete ? `: ${ev.incomplete.reason}` : ''}` };
   }
 
   /**
@@ -636,10 +665,9 @@ export class FlowEngine {
   recordArtifact(run, step, session, kind, value, rev = null, { execution = null } = {}) {
     run.artifacts ||= { plan: null, design: null, reviews: [] };
     const ids = rev ? { revisionId: rev.id, hash: rev.hash, bytes: rev.bytes, executionId: rev.executionId || null } : {};
-    // A review keeps the id of the snapshot it was given (docs/api.md: Review evidence), so it can be reopened on that code later:
-    // the evidence of the execution that produced it (the run may have moved to another visit while a slow check ran).
-    const ev = kind === 'review' ? (execution || this.currentExecution(run))?.evidence : null;
-    const entry = { kind, step: step.id, role: this.roleOf(run, session.id), sessionId: session.id, round: run.visits[step.id] || 0, ts: Date.now(), ...ids, ...(ev ? { snapshotId: ev.snapshotId || null, evidenceState: ev.state } : {}), value };
+    const effects = kind === 'review' ? (execution || this.currentExecution(run))?.effects : null;
+    const git = effects?.git;
+    const entry = { kind, step: step.id, role: this.roleOf(run, session.id), sessionId: session.id, round: run.rounds?.[step.id] || run.visits[step.id] || 0, ts: Date.now(), ...ids, ...(git ? { git, reviewedCommit: value.reviewedCommit || null } : {}), ...(effects?.legacyGit ? { legacyGit: effects.legacyGit } : {}), value };
     if (kind === 'review') { run.artifacts.reviews.push({ ...entry, subject: value.subject || null, verdict: value.verdict, items: Array.isArray(value.items) ? value.items.length : 0 }); if (run.artifacts.reviews.length > 50) run.artifacts.reviews.splice(0, run.artifacts.reviews.length - 50); }
     else run.artifacts[kind] = entry;
     run.lastArtifact = { kind, step: step.id, ...(rev ? { revisionId: rev.id } : {}), value };
@@ -667,6 +695,7 @@ export class FlowEngine {
   async enter(run, stepId, extra = {}) {
     const step = this.stepOf(run, stepId);
     if (!step) return this.fail(run, `step ${stepId} does not exist`);
+    if (step.human) throw badRequest('Human stages are entered by their review gate, not as agent steps');
     if (step.parallel || step.userChoice) return (run.flow.collaboration ? this.collaborations : this.comparisons).enter(run, step);
     // A successful end needs every failed check resolved (passed again or waived): otherwise the run waits at a check gate.
     // A retry in progress decides first; the run may have been stopped meanwhile.
@@ -679,6 +708,9 @@ export class FlowEngine {
     if (!(step.terminal && UNSUCCESSFUL.has(step.outcome)) && this.workspaceMismatches(run).length) return this.pauseWorkspace(run, step, extra);
     if (this.endBlocked(run, step)) return this.checkGate(run, step, extra);
     if (!extra.repeatWorkspaceVisit) run.visits[stepId] = (run.visits[stepId] || 0) + 1;
+    run.rounds ||= {}; run.retries ||= {};
+    if (!extra.repeatWorkspaceVisit && !['format','tests','handoff'].includes(extra.retryReason)) run.rounds[stepId] = (run.rounds[stepId] || 0) + 1;
+    if (extra.retryReason && !extra.repeatWorkspaceVisit) { run.retries[stepId] ||= {}; run.retries[stepId][extra.retryReason] = (run.retries[stepId][extra.retryReason] || 0) + 1; }
     const role = extra.workspaceRole || this.resolveRole(run, step, extra);
     const sid = run.bindings[role];
     // step and expectation change together, before any await: a save (or a restart) in between stays consistent
@@ -692,17 +724,15 @@ export class FlowEngine {
     run.awaiting = null; // a new step supersedes an instruction held for a connection
     // The visit's identity: what its answer (a Stop, or a completion through the API) completes. A terminal step waits for nothing.
     if (step.terminal) this.closeExecution(run, 'cancelled', `the run moved to the terminal step "${stepId}"`);
-    else this.openExecution(run, step, role, sid, { kind: extra.executionKind || 'visit', parentId: extra.executionParent || null, note: extra.executionNote || null });
-    this.history(run, { step: stepId, role, sessionId: sid, event: 'entered', round: run.visits[stepId], execution: run.execution?.id || null });
+    else this.openExecution(run, step, role, sid, { kind: extra.executionKind || 'visit', parentId: extra.executionParent || null, note: extra.executionNote || extra.retryReason || null, retryReason: extra.retryReason || null, feedback: extra });
+    this.history(run, { step: stepId, role, sessionId: sid, event: 'entered', round: run.rounds[stepId] || run.visits[stepId], attempt: run.visits[stepId], retryReason: extra.retryReason || null, execution: run.execution?.id || null });
     // Decided with no await since the check above: until the run has ended no retry is admitted.
     if (success) this.ending.add(run.id);
     this.entering.add(run.id); this.busy(run.id);
     try {
-    // A step that reviews a workspace gets its snapshot now, before its role is prompted (docs/api.md: Review evidence).
-    // The capture reads disk and Git: the run may have been stopped, advanced or swapped meanwhile, and then nothing is sent.
-    const g0 = this.genOf(run); const x0 = run.execution?.id || null;
-    if (!step.terminal) await this.captureEvidence(run, step, extra);
-    if (run.status !== 'running' || this.genOf(run) !== g0 || run.expecting?.stepId !== stepId || (run.execution?.id || null) !== x0) { this.hub.log(`run ${run.id}: changed while the evidence of "${stepId}" was captured; its prompt is not sent`); return run; }
+    const generation = this.genOf(run);
+    if (!step.terminal) await this.attachGit(run, step, extra);
+    if (run.status !== 'running' || generation !== this.genOf(run)) return run;
     const ctx = this.ctxFor(run, step, extra);
     if (step.terminal) {
       if (step.prompt) {
@@ -791,13 +821,12 @@ export class FlowEngine {
    */
   async deliverStep(run, step, role, sid, ctx, extra = {}) {
     const xid = run.execution?.state === 'open' ? run.execution.id : null;
-    // The role's workspace gets its baseline before its first instruction (docs/api.md: Review evidence); a failure is recorded, never a substitute base.
-    const g0 = this.genOf(run);
-    try { await this.hub.snapshots?.ensureBaseline(run, role, sid); } catch (err) { this.hub.log(`run ${run.id}: the baseline of the ${role}'s workspace could not be recorded: ${err.message}`); }
-    if (run.status !== 'running' || this.genOf(run) !== g0 || (xid && run.execution?.id !== xid)) { this.hub.log(`run ${run.id}: changed while the baseline of the ${role}'s workspace was recorded; the prompt of "${step.id}" is not sent`); this.persistAll(); return; }
-    const skip = step.skipPromptIfEmpty && !truthy(resolve(ctx, step.skipPromptIfEmpty));
-    if (step.prompt && !skip) {
-      const transport = await this.hub.deliver(sid, { kind: 'partner', text: render(step.prompt, ctx), meta: { runId: run.id, type: 'step', step: step.id, from: extra.fromSession || null, passive: !!step.passive, ...(xid ? { execution: xid } : {}) } });
+    const retryReason = extra.retryReason || this.currentExecution(run)?.effects?.retryReason;
+    const skip = !retryReason && step.skipPromptIfEmpty && !truthy(resolve(ctx, step.skipPromptIfEmpty));
+    const prompt = (retryReason && step.retry?.[retryReason]?.prompt) || step.prompt;
+    const gitPrompt = gitInstructions(run, step, this.currentExecution(run)?.effects?.git);
+    if (prompt && !skip || gitPrompt) {
+      const transport = await this.hub.deliver(sid, { kind: 'partner', text: (prompt && !skip ? render(prompt, ctx) : '') + gitPrompt, meta: { runId: run.id, type: 'step', step: step.id, from: extra.fromSession || null, passive: !!step.passive, ...(xid ? { execution: xid } : {}) } });
       this.history(run, { step: step.id, role, sessionId: sid, event: 'delivered', transport, ...(xid ? { execution: xid } : {}) });
     } else {
       this.history(run, { step: step.id, role, sessionId: sid, event: 'waiting', note: 'no prompt sent; waiting for this role to end a turn', ...(xid ? { execution: xid } : {}) });
@@ -820,7 +849,8 @@ export class FlowEngine {
     if (run.flow.collaboration) { this.collaborations.stopChildren(run, 'parent run ended'); if (['stopped','failed'].includes(run.status)) this.killLaunched(run, 'cooperative run stopped'); }
     this.closeExecution(run, 'cancelled', `the run ${run.status === 'done' ? 'ended' : run.status}`);
     if (run.transport === 'mcp') { try { this.hub.mcp?.revoke(run, null, `run ${run.status === 'done' ? 'ended' : run.status}`); } catch (err) { this.hub.log(`run ${run.id}: revoking its MCP handles failed: ${err.message}`); } run.awaiting = null; }
-    this.hub.snapshots?.closeMemberships(run);
+    this.checkControllers?.get(run.id)?.abort();
+    run.checkActivity = null;
     this.bump(run);
     this.hub.dropRunMessages(run.id);
     // Last transcript pass while the bindings are known (late flushes are picked up by delayed passes).
@@ -902,9 +932,9 @@ export class FlowEngine {
    * for, the round and the engine generation. The run's projection (`run.execution`) and the row are written in
    * one transaction; an execution still open (a visit that never got its answer) is superseded first.
    */
-  openExecution(run, step, role, sid, { kind = 'visit', parentId = null, note = null } = {}) {
+  openExecution(run, step, role, sid, { kind = 'visit', parentId = null, note = null, retryReason = null, feedback = null } = {}) {
     if (run.execution?.state === 'open') this.closeExecution(run, 'superseded', `superseded by a new visit of "${step.id}"`);
-    const x = { id: newExecutionId(), runId: run.id, step: step.id, role, sessionId: sid || null, round: run.visits[step.id] || 0, generation: this.genOf(run), kind: step.budgetOf && kind === 'visit' ? 'repair' : kind, parentId, state: 'open', startedAt: Date.now(), endedAt: null, completion: null, effects: null, note };
+    const x = { id: newExecutionId(), runId: run.id, step: step.id, role, sessionId: sid || null, round: run.rounds?.[step.id] || run.visits[step.id] || 0, generation: this.genOf(run), kind: step.budgetOf && kind === 'visit' ? 'repair' : kind, parentId, state: 'open', startedAt: Date.now(), endedAt: null, completion: null, effects: { retryReason, feedback }, note };
     this.executions.set(run.id, x);
     run.execution = this.executionView(x);
     this.hub.db?.tx(() => { this.hub.db.insertExecution(x); this.hub.db.saveRun(run); });
@@ -915,67 +945,23 @@ export class FlowEngine {
   executionView(x) {
     return { id: x.id, step: x.step, role: x.role, sessionId: x.sessionId, round: x.round, kind: x.kind, parentId: x.parentId, state: x.state, startedAt: x.startedAt,
       ...(x.completion ? { completedAt: x.completion.at, by: x.completion.by, artifactId: x.completion.artifactId || null } : {}), ...(x.effects ? { effects: x.effects.state } : {}),
-      ...(x.evidence ? { evidence: this.evidenceView(x.evidence) } : {}) };
+      ...(x.effects?.git ? { git: x.effects.git } : {}), ...(x.effects?.legacyGit ? { legacyGit: x.effects.legacyGit } : {}), ...(x.effects?.retryReason ? { retryReason: x.effects.retryReason } : {}) };
   }
 
-  /** An execution's review evidence as the API shows it (the handoff it keeps for a re-review stays on the row). */
-  evidenceView(ev) {
-    const v = ev.verification;
-    return { role: ev.role, sessionId: ev.sessionId || null, workspaceId: ev.workspaceId || null, snapshotId: ev.snapshotId || null, state: ev.state, files: ev.files ?? null, bytes: ev.bytes ?? null, incomplete: ev.incomplete || null, error: ev.error || null, inherited: ev.inherited || null,
-      verification: v ? { state: v.state, at: v.at, changed: v.changed || [], error: v.error || null, head: v.head || null } : null, accepted: ev.accepted || null };
-  }
-
-  /**
-   * The new execution reviews the same code as `parent` (a repair, a returned review, a swap): it gets that snapshot and,
-   * when the owner already accepted a warning about it, that decision (the same snapshot is not warned about twice);
-   * its own comparison is made and recorded when it completes.
-   */
-  inheritEvidence(run, x, parent) {
-    if (!parent?.evidence) return false;
-    const { verification, ...rest } = parent.evidence;
-    this.setEvidence(run, x, { ...rest, inherited: parent.id });
-    return true;
-  }
-
-  /** Record (and publish) what an execution carries as evidence, in one transaction with the run. */
-  setEvidence(run, x, evidence) {
-    x.evidence = evidence;
-    if (run.execution?.id === x.id) run.execution = this.executionView(x);
-    this.hub.db?.tx(() => { this.hub.db.updateExecution(x.id, { evidence }); this.hub.db.saveRun(run); });
-  }
-
-  /**
-   * The evidence a step reviews (docs/api.md: Review evidence): a snapshot of `step.evidence.role`'s workspace taken
-   * now, before the step's role is prompted, so the review is given exactly this code and is checked against it when
-   * it completes. A format repair or a review the owner returned inherits its parent's snapshot: the same code is
-   * reviewed. What the capture leaves out, and a capture that fails, is recorded, never papered over.
-   */
-  async captureEvidence(run, step, extra = {}) {
+  /** Keep the Git references passed to this review, including during format corrections. */
+  async attachGit(run, step, extra = {}) {
+    if (run.gitPlan?.mode === 'review' && !run.git) run.git = await existingGitHandoff(run.gitPlan);
     const x = this.currentExecution(run);
-    if (!x || x.state !== 'open' || !this.hub.snapshots) return;
-    let parent = null;
-    if (x.parentId && (x.kind === 'repair' || x.kind === 'returned')) { try { parent = this.execution(run.id, x.parentId); } catch { parent = null; } }
-    if (this.inheritEvidence(run, x, parent)) {
-      this.history(run, { step: step.id, role: x.evidence.role, sessionId: x.evidence.sessionId || null, event: 'snapshot', execution: x.id, snapshot: x.evidence.snapshotId || null, note: `${x.kind === 'repair' ? 'the format repair' : 'the returned review'} reviews the same code: ${x.evidence.snapshotId ? `snapshot ${x.evidence.snapshotId}` : 'no snapshot'} of execution ${parent.id}` });
-      return;
+    if (!x || x.state !== 'open') return;
+    let git = run.git;
+    if (extra.executionParent && ['format','returned'].includes(extra.retryReason || extra.executionKind)) {
+      try { git = this.execution(run.id, extra.executionParent)?.effects?.git || git; } catch { /* no earlier target */ }
     }
-    if (!step.evidence) return;
-    const role = step.evidence.role; const sid = run.bindings[role] || null; const cwd = this.cwdOfSession(run, sid);
-    const handoff = { fromStep: extra.fromStep || null, fromSession: extra.fromSession || null, message: String(extra.message || '').slice(0, HISTORY_MESSAGE_MAX), checksText: String(extra.checksText || '').slice(0, HISTORY_MESSAGE_MAX) };
-    let evidence;
-    if (!cwd) evidence = { role, sessionId: sid, state: 'failed', error: `no workspace is known for the ${role}`, snapshotId: null, handoff };
-    else {
-      try {
-        const s = await this.hub.snapshots.capture(run, { role, sessionId: sid, cwd, execution: x, exclude: step.evidence.exclude, wanted: () => run.status === 'running' && x.state === 'open' && this.currentExecution(run)?.id === x.id });
-        if (!s) return; // the run was stopped or moved on while the capture ran: nothing is recorded for an execution that is gone
-        evidence = { role, sessionId: sid, workspaceId: s.workspaceId, snapshotId: s.id, state: s.state, files: s.files, bytes: s.bytes, incomplete: s.manifest.incomplete || null, handoff };
-      } catch (err) { evidence = { role, sessionId: sid, state: 'failed', error: err.message, snapshotId: null, handoff }; this.hub.log(`run ${run.id}: the snapshot for "${step.id}" could not be taken: ${err.message}`); }
-    }
-    if (this.currentExecution(run)?.id !== x.id || x.state !== 'open') return; // the run moved on while the capture ran
-    this.setEvidence(run, x, evidence);
-    this.history(run, { step: step.id, role, sessionId: sid, event: 'snapshot', execution: x.id, snapshot: evidence.snapshotId, note: evidence.snapshotId
-      ? `snapshot ${evidence.snapshotId} of ${cwd}: ${evidence.state}, ${evidence.files} changed file(s), ${evidence.bytes} bytes${evidence.incomplete ? ` (${evidence.incomplete.reason}: ${evidence.incomplete.detail})` : ''}`
-      : `no snapshot of the ${role}'s workspace: ${evidence.error}` });
+    if (git && step.git === 'review') this.saveEffects(run, x, { git });
+  }
+
+  inheritGit(run, x, parent) {
+    if (parent?.effects?.git) this.saveEffects(run, x, { git: parent.effects.git });
   }
 
   /** The live copy of the run's current execution (read from its row after a restart). */
@@ -1003,7 +989,7 @@ export class FlowEngine {
    */
   saveEffects(run, x, fields, { sessions = false } = {}) {
     x.effects = { ...(x.effects || {}), ...fields };
-    if (run.execution?.id === x.id) run.execution.effects = x.effects.state;
+    if (run.execution?.id === x.id) run.execution = this.executionView(x);
     this.hub.db?.tx(() => { this.hub.db.updateExecution(x.id, { effects: x.effects }); this.hub.db.saveRun(run); if (sessions) this.hub.persistNow?.(); });
   }
 
@@ -1015,22 +1001,22 @@ export class FlowEngine {
    * in) and the run's record of the turn are committed before any effect runs: a crash afterwards resumes the
    * effects (resumeExecutions) instead of losing the turn, and the same answer is never accepted twice.
    */
-  completeExecution(run, x, step, { by, session, role, message, summary = null, artifactId = null, requestId = null, messageId = null, turn = null, apiTurn = null }) {
+  completeExecution(run, x, step, { by, session, role, message, summary = null, artifactId = null, requestId = null, messageId = null, turn = null, apiTurn = null, git = null }) {
     const now = Date.now();
     const sid = session?.id || null;
     // Everything below is published only once the receipt is committed: a failed write puts it all back, so a retry
     // of the request starts from an execution that is still open (never from a receipt that was never stored).
     const before = { state: x.state, endedAt: x.endedAt, completion: x.completion, effects: x.effects, execution: run.execution, lastMessage: run.lastMessage, history: run.history.slice(), stepMessages: run.stepMessages, apiTurns: run.apiTurns };
     x.state = 'completed'; x.endedAt = now;
-    x.completion = { by, at: now, requestId, sessionId: sid, role, summary, artifactId, messageId, turn, chars: message.length };
-    x.effects = { state: 'pending', since: now };
+    x.completion = { by, at: now, requestId, sessionId: sid, role, summary, artifactId, messageId, turn, chars: message.length, ...(git ? { git } : {}) };
+    x.effects = { ...x.effects, state: 'pending', since: now };
     run.execution = this.executionView(x);
     run.lastMessage = message;
     if (apiTurn && sid) run.apiTurns = { ...(run.apiTurns || {}), [sid]: apiTurn };
     this.history(run, { step: step.id, role, sessionId: sid, event: 'message', message: message.slice(0, HISTORY_MESSAGE_MAX), execution: x.id, ...(by === 'api' ? { via: 'api', ...(artifactId ? { artifact: artifactId } : {}) } : {}) });
     // What a later retry of this step's checks reads: the whole turn (checks see all of it), unless it is huge;
     // `chars` says how long it was, so a retry never judges a clipped copy. An API completion's artifact goes with it.
-    run.stepMessages = { ...(run.stepMessages || {}), [step.id]: { sessionId: sid, role, cwd: this.cwdOfSession(run, sid) || session?.cwd || null, ts: now, message: message.slice(0, STEP_MESSAGE_MAX), chars: message.length, execution: x.id, ...(artifactId ? { artifactId } : {}) } };
+    run.stepMessages = { ...(run.stepMessages || {}), [step.id]: { sessionId: sid, role, cwd: this.cwdOfSession(run, sid) || session?.cwd || null, ts: now, message: message.slice(0, STEP_MESSAGE_MAX), chars: message.length, execution: x.id, ...(x.effects.git ? { git: x.effects.git } : {}), ...(artifactId ? { artifactId } : {}) } };
     try {
       this.hub.db?.tx(() => { this.hub.db.updateExecution(x.id, { state: 'completed', endedAt: now, completion: x.completion, effects: x.effects }); this.hub.db.saveRun(run); });
     } catch (err) {
@@ -1064,10 +1050,26 @@ export class FlowEngine {
         if (this.genOf(run) !== gen || run.status !== 'running') return null;
         const started = x.effects.checksStartedAt;
         if (!started) this.saveEffects(run, x, { checksStartedAt: Date.now() });
-        // An evidence step reached its answer without a capture outcome (a row from before snapshots, a lost capture): a gap to show, never a pass; recorded before the checks record the review.
-        if (step.evidence && !x.evidence && this.hub.snapshots) this.setEvidence(run, x, { role: step.evidence.role, sessionId: run.bindings[step.evidence.role] || null, state: 'failed', error: 'no snapshot was recorded for this review (the step was entered without a capture outcome)', snapshotId: null, handoff: { fromStep: null, fromSession: null, message: '', checksText: '' } });
+        if (['commit','prepare'].includes(step.git) && !x.effects.git) {
+          try {
+            const git = await validateGitHandoff(x.completion.git || parseGitHandoff(message), run.gitPlan);
+            this.collaborations.validateHandoff(run, git);
+            if (this.genOf(run) !== gen || run.status !== 'running') return null;
+            run.git = git;
+            if (run.stepMessages?.[step.id]) Object.assign(run.stepMessages[step.id], { cwd: git.cwd, git });
+            this.saveEffects(run, x, { git });
+            this.history(run, { event: 'git-handoff', step: step.id, execution: x.id, git, note: `${git.branch} against ${git.base} at ${git.commit.slice(0, 12)}` });
+          } catch (err) {
+            const seq = ++this.checkState(run).seq;
+            const context = { role }; const check = { id: 'git-handoff', label: 'Git handoff', type: 'git-handoff', pass: false, skipped: false, detail: err.message, attempt: `a${seq}`, seq, basis: x.completion.at, context, key: checkKey('git-handoff', 'git-handoff', context) };
+            this.recordChecks(run, step, [check], { sessionId: sid, execution: x.id });
+            this.saveEffects(run, x, { state: 'checked', checksAt: Date.now() });
+            return [check];
+          }
+        }
         const interrupted = recovered && started ? 'the hub restarted while this check was running: its result is unknown (run it again from the Checks tab if it matters)' : null;
         const res = await this.runChecks(run, step, message, session, { basis: x.completion.at, artifactId: x.completion.artifactId || null, execution: x, interrupted });
+        if (['commit','prepare'].includes(step.git) && x.effects.git) { const seq = ++this.checkState(run).seq; const context = { role }; res.unshift({ id: 'git-handoff', label: 'Git handoff', type: 'git-handoff', pass: true, skipped: false, detail: `${x.effects.git.branch} at ${x.effects.git.commit}`, attempt: `a${seq}`, seq, basis: x.completion.at, context, key: checkKey('git-handoff', 'git-handoff', context) }); }
         this.recordChecks(run, step, res, { sessionId: sid, execution: x.id });
         this.saveEffects(run, x, { state: 'checked', checksAt: Date.now() });
         return res;
@@ -1080,6 +1082,12 @@ export class FlowEngine {
     if (this.genOf(run) !== gen || run.status !== 'running') return dropped('changed while its checks ran');
     let route = x.effects.route || null;
     if (x.effects.state === 'checked') {
+      if (checks.some(c => c.interrupted)) {
+        run.status = 'paused'; run.expecting = null; run.checkActivity = null;
+        run.gate = { kind: 'check-interrupted', step: step.id, since: Date.now(), executionId: x.id, sessionId: sid, message, checks, checksText: formatChecks(checks) };
+        this.bump(run); this.history(run, { event: 'paused', step: step.id, note: 'Check interrupted by a hub restart; retry or waive it in Checks, then continue.' });
+        done('check-interrupted'); this.touch(run); return { hold: false };
+      }
       // Each transition below is made in memory first and committed by the stage that records it (one transaction
       // with the run's new status and gate), so a restart never finds a finished stage beside a run that did not move.
       if (checks.some((c) => c.workspaceMismatch) || this.workspaceStatus(run, sid)?.matches === false) {
@@ -1087,6 +1095,7 @@ export class FlowEngine {
         done('workspace-gate');
         return { hold: false };
       }
+      this.resetRetries(run, step, checks);
       route = await this.route(run, step, message, checks, { id: sid });
       if (this.genOf(run) !== gen || run.status !== 'running') return dropped('changed while routing');
       if (!route) {
@@ -1097,29 +1106,7 @@ export class FlowEngine {
         if (this.endBlocked(run, null)) { this.checkGate(run, null, { message, checksText: formatChecks(checks), fromSession: sid, fromStep: step.id }); done('check-gate'); return { hold: false }; }
         this.finishDone(run, step.id); done('ended'); return { hold: false };
       }
-      // A review of a workspace is checked against the snapshot it was given (docs/api.md: Review evidence) once it is a
-      // review (not a format failure on its way to repair): a difference still present, or a workspace that cannot be
-      // read, holds the run for the owner before the review goes anywhere. Recorded on the execution, so a restart never
-      // compares twice; an accepted warning is not raised again.
-      const toRepair = route.by === 'checks' && checks.some((c) => c.type === 'schema' && c.pass === false);
-      if (step.evidence && !x.evidence && !toRepair && this.hub.snapshots) {
-        // Entered without a recorded capture (a row from before evidence existed, or a restart that lost it): that is a coverage gap to show, never a pass.
-        this.setEvidence(run, x, { role: step.evidence.role, sessionId: run.bindings[step.evidence.role] || null, state: 'failed', error: 'no snapshot was recorded for this review (the step was entered without a capture outcome)', snapshotId: null, handoff: { fromStep: null, fromSession: null, message: '', checksText: '' } });
-      }
-      if (x.evidence && !toRepair && this.hub.snapshots) {
-        if (!x.evidence.verification) {
-          const v = await this.hub.snapshots.verify(run, x);
-          if (this.genOf(run) !== gen || run.status !== 'running') return dropped('changed while its evidence was checked');
-          this.setEvidence(run, x, { ...x.evidence, verification: v });
-          this.history(run, { step: step.id, role, sessionId: sid, event: 'evidence', execution: x.id, snapshot: x.evidence.snapshotId || null, note: v.state === 'verified' ? `the workspace still matches snapshot ${x.evidence.snapshotId}${v.head?.moved ? ' (HEAD moved; the files are the same)' : ''}` : v.state === 'drift' ? `files changed during the review: ${v.changed.map((c) => `${c.path} (${c.change})`).join(', ')}` : `could not check for file changes: ${v.error}` });
-        }
-        if (x.evidence.verification.state !== 'verified' && !x.evidence.accepted) {
-          this.pauseEvidence(run, step, x, route, message, checks);
-          done('evidence-gate', { route });
-          return { hold: false };
-        }
-      }
-      if (run.lastArtifact?.kind === 'review' && run.lastArtifact.step === step.id && this.gateActive(run, step, run.lastArtifact.value)) {
+      if (checks.some(c => c.type === 'schema' && c.pass === true) && run.lastArtifact?.kind === 'review' && run.lastArtifact.step === step.id && this.gateActive(run, step, run.lastArtifact.value)) {
         const paused = this.pause(run, step, { id: sid }, route, message, checks, x.id);
         done('review-gate', { route });
         return paused;
@@ -1131,8 +1118,8 @@ export class FlowEngine {
     // Routed: after a restart the next step may already have been entered (its own execution is open) or not yet;
     // entered without its prompt recorded (the restart came first), the prompt is delivered now, the step not entered again.
     // A visit entered because this turn's block failed its schema check is a format repair.
-    const repair = route.by === 'checks' && checks.some((c) => c.type === 'schema' && c.pass === false);
-    const handoff = { message, checksText: formatChecks(checks), fromSession: sid, fromStep: step.id };
+    const repair = route.retryReason === 'format' || route.by === 'checks' && checks.some((c) => c.type === 'schema' && c.pass === false);
+    const handoff = { message, checksText: formatChecks(checks), fromSession: sid, fromStep: step.id, retryReason: route.retryReason || null };
     if (recovered && run.execution && run.execution.id !== x.id && run.execution.step === route.to) {
       const nx = run.execution;
       if (run.history.some((h) => h.execution === nx.id && (h.event === 'delivered' || h.event === 'waiting'))) this.hub.log(`run ${run.id}: "${route.to}" was entered before the restart; not entered again`);
@@ -1140,13 +1127,11 @@ export class FlowEngine {
         this.hub.log(`run ${run.id}: "${route.to}" was entered before the restart but its prompt was not recorded; delivering it`);
         const ns = this.stepOf(run, route.to);
         if (ns && nx.state === 'open') {
-          // The restart came before the step's snapshot was recorded: it is taken now, before the prompt that names it.
-          if (!this.currentExecution(run)?.evidence) await this.captureEvidence(run, ns, handoff);
-          if (run.status === 'running' && run.execution?.id === nx.id && run.execution.state === 'open') await this.deliverStep(run, ns, nx.role, nx.sessionId, this.ctxFor(run, ns, handoff), handoff);
-          else this.hub.log(`run ${run.id}: changed while the evidence of "${route.to}" was captured after the restart; its prompt is not sent`);
+          await this.attachGit(run, ns, { ...handoff, executionParent: x.id });
+          await this.deliverStep(run, ns, nx.role, nx.sessionId, this.ctxFor(run, ns, handoff), handoff);
         }
       }
-    } else await this.enter(run, route.to, { ...handoff, executionKind: repair ? 'repair' : 'visit', executionParent: repair ? x.id : null });
+    } else await this.enter(run, route.to, { ...handoff, executionKind: repair ? 'repair' : 'visit', executionParent: route.retryReason || repair ? x.id : null });
     done('routed');
     const next = this.stepOf(run, route.to);
     const nextSid = next ? run.bindings[this.resolveRole(run, next, { fromSession: sid })] : null;
@@ -1185,7 +1170,7 @@ export class FlowEngine {
   /** The completion receipt of an execution, as the API returns it. */
   receiptOf(x) {
     return { executionId: x.id, runId: x.runId, step: x.step, role: x.role, state: x.state, completion: x.completion ? { by: x.completion.by, requestId: x.completion.requestId, at: x.completion.at, sessionId: x.completion.sessionId, artifactId: x.completion.artifactId || null, summary: x.completion.summary || null } : null, effects: x.effects ? { state: x.effects.state, ...(x.effects.route ? { route: x.effects.route } : {}), ...(x.effects.outcome ? { outcome: x.effects.outcome } : {}), ...(x.effects.why ? { why: x.effects.why } : {}) } : null,
-      evidence: x.evidence ? this.evidenceView(x.evidence) : null };
+      git: x.effects?.git || null, ...(x.effects?.legacyGit ? { legacyGit: x.effects.legacyGit } : {}) };
   }
 
   /** The execution this role already completed through the API with this requestId (the live one, else its row), or null. */
@@ -1218,7 +1203,7 @@ export class FlowEngine {
    * the step's schema. The receipt is committed and acknowledged before the effects (checks, routing, the next
    * prompt) run; a repeat with the same requestId returns the same receipt, whatever happened since.
    */
-  async completeByApi(runId, xid, { requestId, role, sessionId = null, artifactId = null, summary = '' } = {}, principal = null) {
+  async completeByApi(runId, xid, { requestId, role, sessionId = null, artifactId = null, summary = '', git = null } = {}, principal = null) {
     const run = this.run(runId); if (!run) throw apiError(404, 'unknown_run', 'unknown run');
     if (typeof requestId !== 'string' || !requestId.trim() || requestId.length > 128) throw apiError(400, 'request_id', 'requestId required: a string (at most 128 characters) that identifies this completion request, reused on a retry');
     if (principal) {
@@ -1270,7 +1255,7 @@ export class FlowEngine {
     run.lastArtifact = null;
     this.routing.add(run.id); this.busy(run.id);
     try {
-      this.completeExecution(run, x, step, { by: 'api', requestId, session, role, message, summary: text || null, artifactId: rev?.id || null, turn, apiTurn: turn ? { executionId: x.id, turn, handoffN: session.handoff?.n || 0, at: Date.now() } : null });
+      this.completeExecution(run, x, step, { by: 'api', requestId, session, role, message, git, summary: text || null, artifactId: rev?.id || null, turn, apiTurn: turn ? { executionId: x.id, turn, handoffN: session.handoff?.n || 0, at: Date.now() } : null });
     } catch (err) { this.routing.delete(run.id); this.maybeSettled(run.id); throw apiError(503, 'not_recorded', `the completion could not be recorded (${err.message}); the execution is still open, repeat the request`); }
     this.hub.log(`run ${run.id}: ${role} (${sid}) completed "${step.id}" through the API${rev ? ` with ${rev.kind} ${rev.id}` : ''}`);
     // Acknowledged now that the receipt is committed; the effects follow (GET /api/runs/:id/executions/:xid shows their state).
@@ -1316,7 +1301,7 @@ export class FlowEngine {
       run: { id: run.id, flowId: run.flowId, name: run.flow?.name || run.flowId, status: run.status, step: run.step, transport: run.transport || 'message', expecting: run.expecting ? { step: run.expecting.stepId, sessionId: run.expecting.sessionId } : null },
       role, sessionId: run.bindings[role] || null,
       ...(run.transport === 'mcp' ? { connection: { verified: !!run.capabilities?.[role]?.verifiedAt, awaiting: run.awaiting?.role === role ? run.awaiting.stepId : null } } : {}),
-      execution: x ? { id: x.id, step: x.step, label: step?.label || x.step, round: x.round, kind: x.kind, startedAt: x.startedAt, expects, evidence: x.evidence || null } : null,
+      execution: x ? { id: x.id, step: x.step, label: step?.label || x.step, round: x.round, kind: x.kind, startedAt: x.startedAt, expects, git: x.git || null, ...(x.legacyGit ? { legacyGit: x.legacyGit } : {}) } : null,
       inputs: { plan: ref(a.plan), design: ref(a.design), review: ref(Array.isArray(a.reviews) ? a.reviews.at(-1) : null) },
     };
   }
@@ -1335,11 +1320,29 @@ export class FlowEngine {
     }
     let changed = 0;
     for (const run of Object.values(this.runs)) {
+      if (run.checkActivity) {
+        const a = run.checkActivity; run.checkActivity = null;
+        if (a.retry) {
+          const seq = ++this.checkState(run).seq; const context = { cwd: a.cwd, command: a.command };
+          this.recordChecks(run, this.stepOf(run, a.step), [{ id: a.id, label: a.label, type: a.type, pass: null, skipped: false, interrupted: true, detail: 'The hub restarted during this manual retry; its result is unknown.', attempt: `a${seq}`, seq, basis: a.startedAt, startedAt: a.startedAt, endedAt: Date.now(), context, key: checkKey(a.id, a.type, context) }], { retry: true });
+        }
+        changed += 1;
+      }
       if (run.status === 'running' && run.expecting && !run.execution) {
         const step = this.stepOf(run, run.expecting.stepId);
         if (step && !step.terminal && !step.parallel && !step.userChoice) { this.openExecution(run, step, this.roleOf(run, run.expecting.sessionId) || step.role, run.expecting.sessionId, { note: 'opened at startup: this visit was recorded before step executions existed' }); changed += 1; }
       }
       changed += this.importLegacyArtifacts(run);
+      const legacyFor = entry => {
+        const xid = entry?.executionId || entry?.id;
+        return (xid ? this.hub.db.execution?.(xid)?.effects?.legacyGit : null)
+          || run.history?.find(h => h.legacyGit && (xid && h.execution === xid || entry?.snapshotId && (h.snapshot === entry.snapshotId || h.snapshotId === entry.snapshotId)))?.legacyGit;
+      };
+      for (const entry of [run.execution, run.gate, ...(run.artifacts?.reviews || [])].filter(Boolean)) {
+        if (entry.git || entry.legacyGit) continue;
+        const legacyGit = legacyFor(entry);
+        if (legacyGit) { entry.legacyGit = legacyGit; changed++; }
+      }
     }
     if (changed) this.hub.save();
   }
@@ -1363,8 +1366,24 @@ export class FlowEngine {
     return n;
   }
 
+  /** A legacy source-drift gate adds no decision now. Preserve and route its submitted review. */
+  async retireSourceGates() {
+    for (const run of Object.values(this.runs)) {
+      if (run.status !== 'paused' || run.gate?.kind !== 'evidence') continue;
+      const g = run.gate, step = this.stepOf(run, g.step);
+      if (!step || !g.route?.to) { this.fail(run, 'The retired source gate has no recorded review route; the review remains in History.'); continue; }
+      this.endCheckGate(run, 'source-gate-retired');
+      run.gate = null; run.status = 'running'; run.lastArtifact = g.artifact || run.lastArtifact; this.bump(run);
+      this.history(run, { event: 'source-gate-retired', step: step.id, execution: g.executionId, note: 'Source-change pauses were removed. Continuing with the submitted review and its existing human-review setting.' });
+      if (run.lastArtifact?.kind === 'review' && this.gateActive(run, step, run.lastArtifact.value)) this.pause(run, step, { id: g.sessionId }, g.route, g.message, g.checks, g.executionId);
+      else await this.enter(run, g.route.to, { message: g.message, checksText: g.checksText, fromSession: g.sessionId, fromStep: step.id, retryReason: g.route.retryReason || (this.stepOf(run, g.route.to)?.retry?.findings ? 'findings' : null) });
+      this.persistAll(); this.touch(run);
+    }
+  }
+
   /** After a restart: continue the effects of completed executions that were not recorded as finished (once the hub listens). */
   async resumeExecutions() {
+    await this.retireSourceGates();
     const pending = this.hub.db?.pendingExecutions?.() || [];
     for (const x of pending) {
       const run = this.run(x.runId);
@@ -1390,7 +1409,7 @@ export class FlowEngine {
   // ------------------------------------------------------------------ human gate
   /** A step's gate is on when its param has one of the listed values (or is truthy when no list is given). */
   gateActive(run, step, artifact = null) {
-    const g = step.gate; if (!g) return false;
+    const g = step.gate; if (!g || artifact?.verdict === 'blocked') return false;
     if (g === true) return true;
     const v = run.params?.[g.param];
     const on = Array.isArray(g.values) ? g.values.includes(String(v)) : (v === true || v === 'true' || v === 'on' || v === 'all' || v === 'yes' || v === 'findings');
@@ -1406,7 +1425,8 @@ export class FlowEngine {
     const items = Array.isArray(art.items) ? art.items.length : 0;
     const x = executionId ? (() => { try { return this.execution(run.id, executionId); } catch { return null; } })() : null;
     run.status = 'paused'; run.expecting = null;
-    run.gate = { step: step.id, sessionId: session.id, role: this.roleOf(run, session.id), since: Date.now(), route, executionId, artifactId: run.lastArtifact.revisionId || null, message: (message || '').slice(0, 20_000), checks: Array.isArray(checks) ? checks : [], checksText: formatChecks(checks), original: structuredClone(art), review: structuredClone(art), evidence: x?.evidence ? this.evidenceView(x.evidence) : null };
+    if (step.gate?.step) run.step = step.gate.step;
+    run.gate = { step: step.id, sessionId: session.id, role: this.roleOf(run, session.id), since: Date.now(), route, executionId, artifactId: run.lastArtifact.revisionId || null, message: (message || '').slice(0, 20_000), checks: Array.isArray(checks) ? checks : [], checksText: formatChecks(checks), original: structuredClone(art), review: structuredClone(art), git: x?.effects?.git || null, ...(x?.effects?.legacyGit ? { legacyGit: x.effects.legacyGit } : {}) };
     this.bump(run);
     this.history(run, { step: step.id, role: run.gate.role, sessionId: session.id, event: 'paused', note: `waiting for the owner: ${art.verdict} with ${items} item(s)` });
     this.hub.log(`run ${run.id}: paused at "${step.id}" for the owner's review`);
@@ -1427,10 +1447,11 @@ export class FlowEngine {
     run.status = 'paused'; run.expecting = null;
     run.gate = { kind: 'checks', step: from, to: target.id, since: Date.now(), sessionId: extra.fromSession || null, role: extra.fromSession ? this.roleOf(run, extra.fromSession) : null, message: String(extra.message || '').slice(0, 20_000), checksText: extra.checksText || '', blockers: blockers.map((f) => f.attempt) };
     this.bump(run);
-    const names = blockers.map((f) => `${f.label} (${f.step})`).join(', ');
-    this.history(run, { step: from, event: 'paused', kind: 'checks', note: `"${target.label || target.id}" waits: ${blockers.length} failed check(s) unresolved: ${names}` });
-    this.hub.log(`run ${run.id}: "${target.id || 'end'}" held back by ${blockers.length} unresolved failed check(s)`);
-    this.hub.alert({ level: 'warn', runId: run.id, title: `Run ${run.id} cannot finish: ${blockers.length} failed check(s) unresolved`, detail: `${names}. Retry the checks, or waive each failure with a reason, then continue to ${target.label || target.id}.`, key: `checks-gate:${run.id}:${run.gate.since}` });
+    const names = blockers.map((f) => `${f.label} (${f.step}${f.interrupted ? ', result unknown' : ''})`).join(', ');
+    const label = blockers.some(f => f.interrupted) ? 'check result(s)' : 'failed check(s)';
+    this.history(run, { step: from, event: 'paused', kind: 'checks', note: `"${target.label || target.id}" waits: ${blockers.length} ${label} unresolved: ${names}` });
+    this.hub.log(`run ${run.id}: "${target.id || 'end'}" held back by ${blockers.length} unresolved ${label}`);
+    this.hub.alert({ level: blockers.every(f => f.interrupted) ? 'info' : 'warn', runId: run.id, title: `Run ${run.id} cannot finish: ${blockers.length} ${label} unresolved`, detail: `${names}. Retry the checks, or waive each unresolved result with a reason, then continue to ${target.label || target.id}.`, key: `checks-gate:${run.id}:${run.gate.since}` });
     this.touch(run);
     return run;
   }
@@ -1465,55 +1486,6 @@ export class FlowEngine {
     if (g?.kind === 'evidence') this.hub.resolveAlerts?.((a) => a.runId === run.id && a.key === `evidence-gate:${run.id}:${g.since}`, { by });
   }
 
-  /**
-   * Hold the run at a review whose evidence does not stand: files changed during the review (`drift`, the paths), or
-   * the workspace could not be compared (`unverifiable`, why). The review and its snapshot are kept as submitted; the
-   * owner accepts (an optional note) or asks for a re-review (docs/api.md: Review evidence).
-   */
-  pauseEvidence(run, step, x, route, message, checks) {
-    const v = x.evidence.verification; const drift = v.state === 'drift';
-    run.status = 'paused'; run.expecting = null;
-    run.gate = { kind: 'evidence', step: step.id, sessionId: x.completion?.sessionId || null, role: x.completion?.role || x.role, since: Date.now(), route, executionId: x.id, snapshotId: x.evidence.snapshotId || null, verification: v,
-      message: (message || '').slice(0, 20_000), checks: Array.isArray(checks) ? checks : [], checksText: formatChecks(checks), artifact: run.lastArtifact && run.lastArtifact.step === step.id ? structuredClone(run.lastArtifact) : null };
-    this.bump(run);
-    const what = drift ? `${v.changed.length} file(s) changed during the review: ${v.changed.slice(0, 10).map((c) => c.path).join(', ')}${v.changed.length > 10 ? ', …' : ''}` : `could not check for file changes: ${v.error}`;
-    this.history(run, { step: step.id, role: run.gate.role, sessionId: run.gate.sessionId, event: 'paused', kind: 'evidence', execution: x.id, snapshot: run.gate.snapshotId, note: what });
-    this.hub.log(`run ${run.id}: paused at "${step.id}": ${what}`);
-    this.hub.alert({ level: 'warn', runId: run.id, sessionId: run.gate.sessionId, title: drift ? `Run ${run.id}: files changed during the review` : `Run ${run.id}: the review could not be checked against its snapshot`, detail: `${what}. The review and its snapshot are kept as submitted. Accept to continue with the review as it stands (a note is optional), or ask for a re-review on a new snapshot.`, key: `evidence-gate:${run.id}:${run.gate.since}` });
-    this.touch(run);
-  }
-
-  /** accept: the review goes on as submitted (the warning and the snapshot stay in history); re-review: a new snapshot and a new review of the same step, under its round limit. */
-  async resolveEvidenceGate(run, { action, note }) {
-    const g = run.gate; const step = this.stepOf(run, g.step);
-    if (!['accept', 're-review'].includes(action)) throw badRequest('the run waits for your decision on the review evidence: accept the review as submitted, or ask for a re-review');
-    const noteText = String(note || '').trim().slice(0, 4000);
-    let x = null; if (g.executionId) { try { x = this.execution(run.id, g.executionId); } catch { x = null; } }
-    if (action === 'accept') {
-      if (x) this.setEvidence(run, x, { ...x.evidence, accepted: { at: Date.now(), note: noteText || null } });
-      this.endCheckGate(run, 'accepted');
-      run.gate = null; run.status = 'running'; this.bump(run);
-      this.history(run, { step: step.id, role: g.role, sessionId: g.sessionId, event: 'evidence-accepted', execution: g.executionId, snapshot: g.snapshotId, note: noteText ? `the owner accepted the review as submitted: ${noteText}` : 'the owner accepted the review as submitted' });
-      this.hub.log(`run ${run.id}: owner accepted the review evidence at "${step.id}"${noteText ? ` (${noteText.split('\n')[0].slice(0, 120)})` : ''}`);
-      // The review goes on exactly as it would have: the owner's review gate if it is on, else the route already decided.
-      run.lastArtifact = g.artifact || null;
-      if (g.artifact?.kind === 'review' && this.gateActive(run, step, g.artifact.value)) { this.pause(run, step, { id: g.sessionId }, g.route, g.message, g.checks, g.executionId); return run; }
-      this.history(run, { step: step.id, event: 'routed', route: g.route, execution: g.executionId });
-      this.hub.log(`run ${run.id}: "${step.id}" → "${g.route.to}" by ${g.route.by} (evidence accepted)`);
-      await this.enter(run, g.route.to, { message: g.message, checksText: g.checksText, fromSession: g.sessionId, fromStep: step.id });
-      this.touch(run); return run;
-    }
-    const visits = run.visits[step.id] || 0; const max = Number(render(String(step.maxVisits ?? ''), this.ctxFor(run, step))) || 0;
-    if (max && visits >= max) throw conflict(`"${step.id}" was visited ${visits}× (max ${max}): no further review round is allowed; accept the review or stop the run`);
-    const h = x?.evidence?.handoff || {};
-    this.endCheckGate(run, 're-review');
-    run.gate = null; run.status = 'running'; this.bump(run);
-    this.history(run, { step: step.id, role: g.role, sessionId: g.sessionId, event: 'evidence-rereview', execution: g.executionId, snapshot: g.snapshotId, note: noteText ? `the owner asked for a re-review on a new snapshot: ${noteText}` : 'the owner asked for a re-review on a new snapshot' });
-    this.hub.log(`run ${run.id}: owner asked for a re-review at "${step.id}"`);
-    await this.enter(run, step.id, { message: h.message || g.message || '', checksText: h.checksText || '', fromSession: h.fromSession || null, fromStep: h.fromStep || null, executionKind: 'rereview', executionParent: g.executionId || null, executionNote: 'the owner asked for a re-review on a new snapshot' });
-    this.touch(run); return run;
-  }
-
   /** pass: the edited review goes on as if the reviewer had sent it; approve: verdict set to approve; return: back to the reviewer with a note; continue: a check gate's pending step. */
   async resolveGate(id, { action = 'pass', review = null, note = '', since = null } = {}) {
     const run = this.run(id); if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
@@ -1535,6 +1507,30 @@ export class FlowEngine {
       await this.enter(run, g.step, { ...g.extra, message: run.lastMessage || '', checksText: formatChecks(run.lastChecks || []) });
       this.touch(run); return run;
     }
+    if (run.gate.kind === 'check-interrupted') {
+      if (action !== 'continue') throw badRequest('Retry or waive the interrupted checks, then continue');
+      const g = run.gate; const step = this.stepOf(run, g.step);
+      const original = g.checks || run.history.find(h => h.event === 'checks' && h.execution === g.executionId)?.checks || [];
+      const retries = run.history.filter(h => h.event === 'checks' && h.step === step.id && h.retry && h.ts >= g.since).flatMap(h => h.checks);
+      const state = this.checkState(run);
+      const checks = original.map(c => {
+        const latest = retries.findLast(r => r.id === c.id && r.key === c.key && !r.cancelled && (!r.skipped || r.lenient)) || c;
+        const waived = state.items[latest.key]?.closed.some(f => f.attempt === latest.attempt && f.resolution?.by === 'waiver');
+        return latest.interrupted && waived ? { ...latest, pass: null, skipped: true, interrupted: false, waived: true, detail: 'Unknown result waived by the owner.' } : latest;
+      });
+      if (checks.some(c => c.interrupted)) throw conflict('Retry or waive all interrupted checks first');
+      this.resetRetries(run, step, checks);
+      const route = await this.route(run, step, g.message, checks, { id: g.sessionId });
+      if (!route) throw conflict('No route after the check retry');
+      run.gate = null; run.status = 'running'; run.lastChecks = checks; this.bump(run);
+      if (checks.some(c => c.type === 'schema' && c.pass === true) && run.lastArtifact?.kind === 'review' && run.lastArtifact.step === step.id && this.gateActive(run, step, run.lastArtifact.value)) {
+        this.pause(run, step, { id: g.sessionId }, route, g.message, checks, g.executionId);
+        this.touch(run); return run;
+      }
+      this.history(run, { event: 'routed', step: step.id, route, execution: g.executionId, note: 'continued after retrying interrupted checks' });
+      await this.enter(run, route.to, { message: g.message, checksText: formatChecks(checks), fromStep: step.id, fromSession: g.sessionId, retryReason: route.retryReason, executionParent: g.executionId });
+      this.touch(run); return run;
+    }
     if (run.gate.kind === 'checks') {
       if (action !== 'continue') throw badRequest('the run waits for failed checks: retry them or waive them, then continue');
       if (this.checksPending(run)) throw conflict('checks of this run are still running; continue once their result is in');
@@ -1548,17 +1544,17 @@ export class FlowEngine {
       await this.enter(run, target.id, { message: g.message, checksText: g.checksText, fromSession: g.sessionId, fromStep: g.step });
       this.touch(run); return run;
     }
-    if (run.gate.kind === 'evidence') return this.resolveEvidenceGate(run, { action, note });
     if (!['pass', 'approve', 'return'].includes(action)) throw Object.assign(new Error('action must be pass, approve or return'), { status: 400 });
     const g = run.gate; const step = this.stepOf(run, g.step);
     const noteText = String(note || '').trim().slice(0, 4000);
     if (action === 'return') {
       run.gate = null; run.status = 'running'; this.bump(run);
       const sid = g.sessionId;
+      run.step = step.id;
       run.expecting = { stepId: step.id, sessionId: sid, listen: (step.listen || [g.role]).map((r) => run.bindings[r]).filter(Boolean), since: Date.now() };
       const nx = this.openExecution(run, step, g.role, sid, { kind: 'returned', parentId: g.executionId || null, note: noteText ? 'the owner returned the review with a note' : 'the owner returned the review' });
       let prior = null; if (g.executionId) { try { prior = this.execution(run.id, g.executionId); } catch { prior = null; } }
-      this.inheritEvidence(run, nx, prior); // the reviewer looks at the same code again
+      this.inheritGit(run, nx, prior); // the reviewer looks at the same code again
       this.history(run, { step: step.id, event: 'returned', sessionId: sid, execution: run.execution?.id || null, note: noteText || 'returned to the reviewer' });
       const text = `[agent-hub] The owner returned your review${noteText ? ` with this note:\n---\n${noteText}\n---` : '.'}\nSend a revised review in the same format (review.v1); keep the ids of the items you keep.`;
       const transport = await this.hub.deliver(sid, { kind: 'hub', text, meta: { runId: run.id, type: 'step', step: step.id } });
@@ -1595,7 +1591,7 @@ export class FlowEngine {
     const route = { ...computed, by: 'owner', reason: `${action}: ${computed.by}${computed.reason ? ` (${computed.reason})` : ''}` };
     this.history(run, { step: step.id, event: 'routed', route });
     this.hub.log(`run ${run.id}: owner ${action} at "${step.id}" → "${route.to}"`);
-    await this.enter(run, route.to, { message: g.message, checksText: g.checksText, fromSession: g.sessionId, fromStep: step.id });
+    await this.enter(run, route.to, { message: g.message, checksText: g.checksText, fromSession: g.sessionId, fromStep: step.id, retryReason: computed.retryReason || (this.stepOf(run, route.to)?.retry?.findings && run.visits[route.to] ? 'findings' : null) });
     this.touch(run); return run;
   }
 
@@ -1739,10 +1735,17 @@ export class FlowEngine {
 
   pauseWorkspace(run, step, extra = {}) {
     const mismatches = this.workspaceMismatches(run);
+    const current = this.currentExecution(run);
+    const prior = extra.repeatWorkspaceVisit && current?.step === step.id ? current.effects?.feedback || {} : {};
+    // A repeated visit resumes its original handoff, including its repair prompt and source review.
+    const feedback = extra.repeatWorkspaceVisit ? { ...extra, ...prior, workspaceRole: extra.workspaceRole, repeatWorkspaceVisit: true } : extra;
     run.status = 'paused'; run.expecting = null; run.step = step.id;
     // Resume from the run's retained message/checks rather than duplicating large payloads in every gate event.
-    const resume = { fromSession: extra.fromSession || null, fromStep: extra.fromStep || null,
-      workspaceRole: extra.workspaceRole || null, repeatWorkspaceVisit: !!extra.repeatWorkspaceVisit };
+    const resume = { fromSession: feedback.fromSession || null, fromStep: feedback.fromStep || null,
+      workspaceRole: feedback.workspaceRole || null, repeatWorkspaceVisit: !!feedback.repeatWorkspaceVisit,
+      retryReason: feedback.retryReason || current?.effects?.retryReason || null,
+      executionKind: feedback.executionKind || (current?.kind === 'repair' ? 'repair' : null),
+      executionParent: feedback.executionParent || current?.parentId || null, executionNote: feedback.executionNote || null };
     run.gate = { kind: 'workspace', step: step.id, since: Date.now(), mismatches, extra: resume };
     this.bump(run);
     const note = this.workspaceMismatchText(mismatches);
@@ -1764,7 +1767,7 @@ export class FlowEngine {
     for (const ch of changes) {
       if (ch.type === 'opened') {
         const c = checks.find((x) => x.attempt === ch.failure.attempt) || {};
-        this.hub.alert({ level: 'warn', runId: run.id, sessionId, title: `Check "${ch.item.label}" failed in run ${run.id}`, detail: (c.detail || '').split('\n').slice(0, 3).join(' '), key: `check:${run.id}:${ch.failure.attempt}`, check: { key: ch.item.key, checkId: ch.item.id, attempt: ch.failure.attempt, step: step.id } });
+        this.hub.alert({ level: c.interrupted ? 'info' : 'warn', runId: run.id, sessionId, title: c.interrupted ? `Check "${ch.item.label}" result is unknown in run ${run.id}` : `Check "${ch.item.label}" failed in run ${run.id}`, detail: (c.detail || '').split('\n').slice(0, 3).join(' '), key: `check:${run.id}:${ch.failure.attempt}`, check: { key: ch.item.key, checkId: ch.item.id, attempt: ch.failure.attempt, step: step.id } });
       } else if (ch.type === 'resolved') this.resolveCheckAlerts(run, ch.item, ch.failure, ch.resolution);
     }
     return changes;
@@ -1780,44 +1783,62 @@ export class FlowEngine {
 
   /** Startup and legacy runs: build missing check states, then resolve check alerts whose failure is no longer open. */
   reconcileChecks() {
-    let inferred = 0;
+    let inferred = 0, normalized = 0;
     for (const run of Object.values(this.runs)) {
       if (!run.checkState?.items) inferred += 1;
       const state = this.checkState(run);
+      const interrupted = new Set((run.history || []).filter(h => h.event === 'checks').flatMap(h => (h.checks || []).flatMap((c, i) => c?.interrupted ? [attemptIdOf(h, c, i)] : [])));
+      for (const item of Object.values(state.items)) {
+        if (interrupted.has(item.last?.attempt) && item.last.verdict !== 'unknown') { item.last.verdict = 'unknown'; normalized++; }
+        for (const result of [item.open, ...item.closed].filter(Boolean)) if (interrupted.has(result.attempt) && !result.interrupted) { result.interrupted = true; result.verdict = 'unknown'; normalized++; }
+      }
       for (const item of Object.values(state.items)) for (const f of item.closed) this.resolveCheckAlerts(run, item, f, f.resolution);
     }
-    if (inferred) this.hub.save(); // the inferred states are kept with their runs from now on
+    if (inferred || normalized) this.hub.save(); // inferred states and corrected legacy interruption labels persist
   }
 
   /** `contexts`: checkId -> { cwd, command } to run a shell / git-clean check exactly where an earlier attempt ran (a retry). */
   /** `basis`: when the message the message checks read was written (a retry re-reads an older one); command checks use their start. */
   /** `artifactId`: the turn was completed through the API with that published revision, which the schema checks judge instead of the message; `interrupted`: command checks are not run (the hub restarted while they ran) and record this text as their unknown result. */
-  async runChecks(run, step, message, session, { retry = false, only = null, role = null, contexts = {}, basis = null, artifactId = null, execution = null, interrupted = null } = {}) {
+  async runChecks(run, step, message, session, { retry = false, only = null, role = null, contexts = {}, basis = null, artifactId = null, execution = null, interrupted = null, git = execution?.effects?.git || null } = {}) {
     const results = [];
+    const generation = this.genOf(run);
     const state = this.checkState(run);
     const who = role || this.roleOf(run, session?.id) || this.resolveRole(run, step, { fromSession: session?.id });
     for (const id of step.checks || []) {
+      if (this.genOf(run) !== generation) break; // stop/advance cancels the remaining commands as well
       if (only && !only.includes(id)) continue;
       const def = run.flow.checks?.[id];
       const t0 = Date.now();
       const seq = ++state.seq; // taken when the attempt starts: a slower older attempt never overrides a newer one
       const command = def?.type === 'shell' || def?.type === 'git-clean';
       // verifies: a command check runs in a working tree as it is now (`workspace`); a message check judges the recorded turn (`message`).
-      const res = { id, label: def?.label || id, type: def?.type, pass: null, skipped: false, detail: '', ms: 0, attempt: `a${seq}`, seq, basis: command ? t0 : (basis || t0), round: run.visits[step.id] || 0, context: { role: who }, ...(def ? { verifies: command ? 'workspace' : 'message' } : {}) };
+      const res = { startedAt: t0, ...(!command && git?.commit ? { commit: git.commit } : {}), id, label: def?.label || id, type: def?.type, pass: null, skipped: false, detail: '', ms: 0, attempt: `a${seq}`, seq, basis: command ? t0 : (basis || t0), round: run.visits[step.id] || 0, context: { role: who }, ...(def ? { verifies: command ? 'workspace' : 'message' } : {}) };
       const keyed = () => { res.key = checkKey(id, res.type, res.context); };
       if (!def) { res.skipped = true; res.detail = 'unknown check'; keyed(); results.push(res); continue; }
-      const ctx = this.ctxFor(run, step, { message });
+      const ctx = this.ctxFor(run, step, { message, git });
+      const commitMatches = async cwd => {
+        // The owner's manual retry explicitly tests today's checkout, not the earlier handoff.
+        if (retry) { const head = await headOf(cwd); if (head?.commit) res.commit = head.commit; return true; }
+        if (!git?.commit) return true;
+        const head = await headOf(cwd);
+        if (head?.commit === git.commit) { res.commit = git.commit; return true; }
+        res.skipped = true; res.commitMismatch = true;
+        res.detail = `Check not run: checkout HEAD ${head?.commit || 'unavailable'} differs from selected review commit ${git.commit}. Run verification in a checkout of that commit, then retry; AgentHub does not switch branches.`;
+        return false;
+      };
       try {
         if (def.type === 'shell') {
           const cmd = contexts[id]?.command || render(def.command, ctx).trim();
           const cwd = contexts[id]?.cwd || render(def.cwd || '', ctx) || this.cwdOfSession(run, session?.id) || session?.cwd;
           res.context = { cwd: canonicalDir(cwd), command: cmd }; keyed();
           const mismatches = this.workspaceMismatches(run).filter((m) => m.sessionId === session?.id);
-          if (interrupted) { res.skipped = true; res.interrupted = true; res.detail = interrupted; }
+          if (interrupted) { res.interrupted = true; res.detail = interrupted; }
           else if (mismatches.length) { res.skipped = true; res.workspaceMismatch = true; res.detail = this.workspaceMismatchText(mismatches); }
-          else if (!cmd) { if (def.required) res.pass = false; else res.skipped = true; res.detail = def.required ? 'A final verification command is required; configure testCommand for this flow.' : def.skipIfEmpty ? 'no command configured' : 'empty command'; }
+          else if (!cmd) { if (def.required) res.pass = false; else res.skipped = true; res.detail = def.required ? 'A final verification command is required; configure testCommand for this flow.' : def.skipIfEmpty ? 'No tests configured' : 'empty command'; }
           else if (!cwd || !fs.existsSync(cwd)) { res.pass = false; res.detail = `cwd missing: ${cwd}`; }
-          else { const r = await runShell(cmd, cwd, (def.timeoutSec || 300) * 1000); res.pass = r.code === 0; res.detail = `$ ${cmd}\nexit ${r.code}${r.timedOut ? ' (timed out)' : ''}\n${r.output.slice(-1500)}`; }
+          else if (!await commitMatches(cwd)) { /* no result from another commit */ }
+          else { const r = await this.runCommandCheck(run, step, res, cmd, cwd, (def.timeoutSec || 300) * 1000, { retry, execution }); res.pass = r.cancelled ? null : r.code === 0; res.skipped = !!r.cancelled; res.cancelled = !!r.cancelled; res.detail = r.cancelled ? 'Check cancelled.' : `$ ${cmd}\nexit ${r.code}${r.timedOut ? ' (timed out)' : ''}\n${r.output.slice(-1500)}`; }
         } else if (def.type === 'regex') {
           keyed();
           res.pass = new RegExp(def.pattern, def.flags || '').test(message); res.detail = res.pass ? `matched /${def.pattern}/` : `no match for /${def.pattern}/`;
@@ -1845,7 +1866,7 @@ export class FlowEngine {
               else { res.pass = true; if (!retry) this.recordArtifact(run, step, session, schema.kind, rev.content, rev, { execution }); res.detail = `${def.schema} ok (artifact ${rev.id})${schema.kind === 'review' ? ` — ${rev.content.verdict}, ${(rev.content.items || []).length} item(s)` : schema.kind === 'plan' ? ` — ${(rev.content.steps || []).length} step(s)` : ''}`; }
             }
           } else if (!ex) {
-            if (def.strict === false) { res.skipped = true; res.lenient = true; res.detail = `no \`\`\`json block in the message (lenient: not required)`; }
+            if (def.strict === false && (!def.fallbackPattern || matchesVerdict(def.fallbackPattern, 'i', message))) { res.skipped = true; res.lenient = true; res.detail = `no \`\`\`json block in the message (lenient: not required)`; }
             else { res.pass = false; res.detail = `no \`\`\`json block found. End the message with one fenced json block that follows ${def.schema}.`; }
           } else if (ex.error) {
             res.pass = false; res.detail = `${ex.error}. Resend the complete ${def.schema} block; it is the final fenced block that counts.`;
@@ -1862,29 +1883,59 @@ export class FlowEngine {
           const cwd = contexts[id]?.cwd || render(def.cwd || '', ctx) || this.cwdOfSession(run, session?.id) || session?.cwd;
           res.context = { cwd: canonicalDir(cwd) }; keyed();
           const mismatches = this.workspaceMismatches(run).filter((m) => m.sessionId === session?.id);
-          if (interrupted) { res.skipped = true; res.interrupted = true; res.detail = interrupted; }
+          if (interrupted) { res.interrupted = true; res.detail = interrupted; }
           else if (mismatches.length) { res.skipped = true; res.workspaceMismatch = true; res.detail = this.workspaceMismatchText(mismatches); }
           else if (!cwd || !fs.existsSync(cwd)) { res.pass = false; res.detail = `cwd missing: ${cwd}`; }
+          else if (!await commitMatches(cwd)) { /* no result from another commit */ }
           else {
-            const r = await runShell('git status --porcelain', cwd, 20_000);
-            if (r.code !== 0) { res.skipped = true; res.pass = null; res.detail = `git status failed (exit ${r.code}): ${r.output.slice(0, 300)}`; }
+            const r = await this.runCommandCheck(run, step, res, 'git status --porcelain', cwd, 20_000, { retry, execution });
+            if (r.cancelled) { res.cancelled = true; res.skipped = true; res.pass = null; res.detail = 'Check cancelled.'; }
+            else if (r.code !== 0) { res.skipped = true; res.pass = null; res.detail = `git status failed (exit ${r.code}): ${r.output.slice(0, 300)}`; }
             else { res.pass = r.output.trim() === ''; res.detail = r.output.trim() ? `uncommitted:\n${r.output.slice(0, 800)}` : 'clean'; }
           }
         } else { keyed(); res.skipped = true; res.detail = `unsupported type ${def.type}`; }
       } catch (err) { if (!res.key) keyed(); res.pass = false; res.detail = err.message; }
-      res.ms = Date.now() - t0;
+      if (run.status === 'stopped' && this.genOf(run) !== generation) { res.pass = null; res.skipped = true; res.cancelled = true; res.detail = 'Check cancelled.'; }
+      res.endedAt = Date.now(); res.ms = res.endedAt - t0;
       results.push(res);
     }
     return results;
   }
 
+  /** The same durable activity drives automatic checks and manual retries in every client. */
+  async runCommandCheck(run, step, result, command, cwd, timeout, { retry, execution }) {
+    const controller = new AbortController();
+    this.checkControllers.set(run.id, controller);
+    run.checkActivity = { step: step.id, id: result.id, label: result.label, type: result.type, command, cwd: canonicalDir(cwd), startedAt: Date.now(), attempt: result.attempt, executionId: execution?.id || null, retry, commit: result.commit || null };
+    this.persistAll(); this.touch(run);
+    try { return await runShell(command, cwd, timeout, controller.signal); }
+    finally {
+      if (this.checkControllers.get(run.id) === controller) this.checkControllers.delete(run.id);
+      if (run.checkActivity?.attempt === result.attempt) { run.checkActivity = null; this.persistAll(); this.touch(run); }
+    }
+  }
+
+  resetRetries(run, step, checks) {
+    run.retries ||= {}; run.retries[step.id] ||= {};
+    for (const [reason, types] of [['tests', ['shell','git-clean']], ['format', ['schema']], ['handoff', ['git-handoff']]]) {
+      const relevant = checks.filter(c => types.includes(c.type));
+      if (relevant.length && !relevant.some(c => c.pass === false || c.interrupted)) run.retries[step.id][reason] = 0;
+    }
+  }
+
   async route(run, step, text, checks, speaker) {
     const r = step.route || {};
     const ctx = this.ctxFor(run, step, { message: text });
-    const visits = run.visits[step.id] || 0;
+    const visits = step.retry ? (run.rounds?.[step.id] || run.visits[step.id] || 0) : run.visits[step.id] || 0;
     const maxVisits = Number(render(String(step.maxVisits ?? ''), ctx)) || 0;
     // An artifact was present but invalid: the format must be repaired first; a verdict regex or the LLM must not approve over it.
     const schemaFailed = checks.some((c) => c.type === 'schema' && c.pass === false);
+    if (!schemaFailed && run.lastArtifact?.step === step.id && run.lastArtifact.value?.verdict === 'blocked' && r.field?.path === 'verdict' && r.field.map?.blocked) return { to: r.field.map.blocked, by: 'field', reason: 'verdict = blocked' };
+    const reason = checks.some(c => c.type === 'git-handoff' && c.pass === false) ? 'handoff' : schemaFailed ? 'format' : checks.some(c => ['shell','git-clean'].includes(c.type) && c.pass === false) ? 'tests' : null;
+    if (reason && step.retry?.[reason]) {
+      const limit = step.retry[reason].max ?? 3; const used = run.retries?.[step.id]?.[reason] || 0;
+      return used >= limit ? { to: step.onExhausted || 'exhausted', by: 'exhausted', reason: `${reason} repair limit (${limit}) reached` } : { to: step.id, by: 'checks', retryReason: reason, reason: formatChecks(checks.filter(c => c.pass === false)) };
+    }
     const checkRoute = () => {
       const ran = checks.filter(c => !c.skipped), failed = ran.filter(c => c.pass === false);
       if (failed.length && r.checks?.any_fail) return { to: r.checks.any_fail, by: 'checks', reason: `failed: ${failed.map(c => c.label).join(', ')}` };
@@ -1893,13 +1944,14 @@ export class FlowEngine {
     };
     let d = r.checksFirst ? checkRoute() : null;
     if (!d && r.bySpeaker) { const role = this.roleOf(run, speaker.id); if (role && r.bySpeaker[role]) d = { to: r.bySpeaker[role], by: 'speaker', reason: `${role} spoke` }; }
-    if (!d && r.field && run.lastArtifact && run.lastArtifact.step === step.id) {
-      const v = lookup(run.lastArtifact.value, r.field.path);
+    const currentArtifact = !schemaFailed && !checks.some(c => c.type === 'schema' && c.skipped) && run.lastArtifact?.step === step.id ? run.lastArtifact.value : null;
+    if (!d && r.field && currentArtifact) {
+      const v = lookup(currentArtifact, r.field.path);
       const to = v !== undefined && v !== null ? r.field.map[String(v)] : undefined;
       if (to) d = { to, by: 'field', reason: `${r.field.path} = ${JSON.stringify(v)}` };
     }
     if (!d && !schemaFailed && Array.isArray(r.verdict)) {
-      for (const v of r.verdict) if (new RegExp(v.pattern, v.flags || 'i').test(text.slice(0, 400))) { d = { to: v.to, by: 'verdict', reason: `matched /${v.pattern}/` }; break; }
+      for (const v of r.verdict) if (matchesVerdict(v.pattern, v.flags || 'i', text, currentArtifact)) { d = { to: v.to, by: 'verdict', reason: `matched /${v.pattern}/` }; break; }
     }
     if (!d) d = checkRoute();
     if (!d && !schemaFailed && r.llm && this.brain?.enabled) {
@@ -1922,6 +1974,7 @@ export class FlowEngine {
       d = { to, by: 'exhausted', reason: `"${step.id}" visited ${visits}× (max ${maxVisits})` };
       if (!this.stepOf(run, to)) { this.fail(run, d.reason); return null; }
     }
+    if (this.stepOf(run, d.to)?.retry?.findings && run.visits[d.to] && !['exhausted','checks'].includes(d.by)) d.retryReason = 'findings';
     return d;
   }
 
@@ -1948,6 +2001,7 @@ export class FlowEngine {
     const run = this.run(id); if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
     if (run.status !== 'running' && run.status !== 'paused') throw Object.assign(new Error('run is not running'), { status: 409 });
     const step = this.stepOf(run, stepId); if (!step) throw Object.assign(new Error('unknown step'), { status: 400 });
+    if (step.human) throw badRequest('Human stages are entered by their review gate, not as agent steps');
     this.notRetrying(run);
     // A successful end is never forced while a check round may still fail: nothing is released, the run is unchanged.
     if (step.terminal && !UNSUCCESSFUL.has(step.outcome || 'done') && this.checksPending(run)) throw conflict('checks of this run are still running; advance to a successful end once their result is in');
@@ -1990,7 +2044,7 @@ export class FlowEngine {
       this.closeExecution(run, 'reassigned', `${a} ⇄ ${b}`);
       if (step) {
         const nx = this.openExecution(run, step, role, run.bindings[role], { kind: 'reassigned', parentId: prev, note: `${role} is now ${run.bindings[role]} (${a} ⇄ ${b})` });
-        this.inheritEvidence(run, nx, old); // the same code is still under review: the new session gets the snapshot the step was entered with
+        this.inheritGit(run, nx, old); // the same code is still under review: the new session gets the same Git references
       }
     }
     this.history(run, { event: 'swapped', note: `${a} ⇄ ${b}` });
@@ -2071,7 +2125,7 @@ export class FlowEngine {
       if (!cwd || !fs.existsSync(cwd)) throw conflict(`check ${c} has no working directory to run in (${cwd || 'its session and launch folder are unknown'})`);
     }
     const gen = this.genOf(run); const wasStep = run.step; const wasStatus = run.status;
-    const checks = await this.runChecks(run, step, src?.message || '', session, { retry: true, only: ids, role, contexts, basis: src?.ts || null, artifactId: src?.artifactId || null });
+    const checks = await this.runChecks(run, step, src?.message || '', session, { retry: true, only: ids, role, contexts, basis: src?.ts || null, artifactId: src?.artifactId || null, git: src?.git || null });
     if (this.runs[run.id] !== run) { this.hub.log(`run ${run.id}: deleted while its checks were retried; result dropped`); return { checks, dropped: true }; }
     const changes = this.recordChecks(run, step, checks, { sessionId: fromSid, retry: true, note: `manual retry of ${step.id}${checkId ? ` / ${checkId}` : ''}` });
     const effects = checks.map((c) => ({ id: c.id, attempt: c.attempt, ...effectOf(this.checkState(run), changes, c, step.id) }));

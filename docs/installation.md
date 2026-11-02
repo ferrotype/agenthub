@@ -10,7 +10,7 @@ How to install the hub, connect your agents and verify the result.
 | --- | --- |
 | Node | 22.19 or later. The managed launchers require Node 24. |
 | Agents | Claude Code, Codex CLI or the ChatGPT desktop app, at least one |
-| git | For repository status, worktrees and review snapshots |
+| git | For repository status, worktrees and branch reviews |
 | `gh` | Optional, for pull request details |
 
 ## Hub

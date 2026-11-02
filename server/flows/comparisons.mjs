@@ -32,8 +32,13 @@ export function expandComparison(flow, workers) {
 export class Comparisons {
   constructor(engine) { this.engine = engine; this.locks = new Set(); }
   get hub() { return this.engine.hub; }
-  validate(flow, bindings, launch, workspace) {
+  validate(flow, bindings, launch, workspace, params) {
     if (!flow.comparison) return;
+    if (flow.comparison.mode === 'discussion' && flow.params?.rounds) {
+      const raw = params?.rounds;
+      const rounds = raw == null || raw === '' ? flow.params.rounds.default : raw;
+      if (!['number', 'string'].includes(typeof rounds) || !Number.isInteger(Number(rounds)) || Number(rounds) < 1) throw error('rounds must be a positive integer');
+    }
     if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) throw error('bindings must be an object');
     const ids = Object.values(bindings).filter(Boolean);
     if (new Set(ids).size !== ids.length) throw error('Independent alternatives need a different session for every role');
@@ -144,7 +149,8 @@ export class Comparisons {
       const children = run.flow.comparison.workers.map(w => this.current(run, w.role, round));
       // Every worker of the round has settled: the step after the parallel one reads the results (a comparison, or a discussion's synthesis).
       if (run.status === 'running' && run.step === step.id && children.every(c => c && !active(c))) {
-        await this.engine.enter(run, step.next);
+        // Frozen pre-round definitions may have route.default, or rely on the original compare stage.
+        await this.engine.enter(run, step.next || step.route?.default || (run.flow.comparison.mode !== 'discussion' ? 'compare' : undefined));
       }
     } catch (err) {
       run.comparison ||= {};

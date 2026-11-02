@@ -124,7 +124,7 @@ export function validateFlow(flow) {
     // A discussion ends in whatever its coordinator writes (a plan, say): it has no choice to make.
     for (const id of ['brief', 'workers', 'done', ...(mode === 'discussion' ? [] : ['compare', 'choice'])]) if (!flow.steps?.some(s => s.id === id)) errors.push(`comparison needs the ${id} step`);
     const workers = flow.steps?.find(s => s.id === 'workers');
-    if (workers && !(workers.parallel && workers.next)) errors.push('the workers step needs parallel: true and a next step');
+    if (workers && !(workers.parallel && (workers.next || workers.route?.default))) errors.push('the workers step needs parallel: true and a next step or route.default');
   }
   if (flow.collaboration) {
     if (flow.comparison || !['coordinator', 'board'].includes(flow.collaboration.mode) || !flow.roles?.planner || (flow.collaboration.mode === 'coordinator' && !flow.roles?.coordinator)) errors.push('collaboration needs a planner and coordinator or board mode');
@@ -325,7 +325,7 @@ export class FlowEngine {
     if (launch == null) launch = {};
     if (typeof launch !== 'object' || Array.isArray(launch)) throw Object.assign(new Error('launch must be an object of role → { provider, cwd, … }'), { status: 400 });
     for (const role of [...Object.keys(bindings), ...Object.keys(launch)]) if (!Object.hasOwn(flow.roles, role)) throw Object.assign(new Error(`unknown role ${role}`), { status: 400 });
-    this.comparisons.validate(flow, bindings, launch, workspace);
+    this.comparisons.validate(flow, bindings, launch, workspace, params);
     this.collaborations.validate(flow, bindings, launch, workspace, transport, params);
     // Validated before anything is created or launched: a bad workspace is a 400 with nothing left behind.
     const ws = await this.planWorkspace(flow, workspace, Object.keys(flow.roles).filter((r) => launch[r] && !bindings[r]));

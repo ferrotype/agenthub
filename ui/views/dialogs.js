@@ -289,7 +289,7 @@ function paramField(key, spec, value) {
     return field(label, html`<select id="${id}" class="input" ${bind}>${options.map(opt).map((o) => html`<option value="${o.value}"${String(value) === o.value ? raw(' selected') : ''}>${o.label}</option>`)}</select>`, { id, required: !!spec?.required, hint: spec?.hint });
   }
   if (type === 'number') {
-    return field(label, html`<input id="${id}" class="input" type="number" ${bind} value="${value ?? ''}"${attr('min', spec?.min)}${attr('max', spec?.max)} inputmode="numeric">`, { id, required: !!spec?.required, hint: spec?.hint });
+    return field(label, html`<input id="${id}" class="input" type="number" ${bind} data-rerender value="${value ?? ''}"${attr('min', spec?.min)}${attr('max', spec?.max)} inputmode="numeric">`, { id, required: !!spec?.required, hint: spec?.hint });
   }
   const long = spec?.multiline || /task|prompt|instruction|description|message|topic|feature/i.test(key);
   const placeholder = spec?.placeholder || (spec?.default ? `default: ${spec.default}` : '');
@@ -413,6 +413,11 @@ function runCheck(flow, f) {
     const v = f.params[k];
     if (p?.required && (v === undefined || v === null || String(v).trim() === '')) errors.push(`Fill in “${paramLabel(k, p).short}”.`);
     if (p?.type === 'number' && v !== '' && v != null && !Number.isFinite(Number(v))) errors.push(`“${paramLabel(k, p).short}” must be a number.`);
+  }
+  if (flow.comparison?.mode === 'discussion' && flow.params?.rounds) {
+    const value = f.params.rounds;
+    const rounds = Number(value == null || value === '' ? flow.params.rounds.default : value);
+    if (!Number.isInteger(rounds) || rounds < 1) errors.push('Rounds must be a positive integer.');
   }
   if (flow.collaboration) {
     if (st.hub?.features?.boards === false) errors.push('Enable boards to use cooperative flows.');

@@ -25,7 +25,8 @@
     "rounds": {
       "type": "number",
       "label": "Rounds at most",
-      "default": 3
+      "default": 3,
+      "min": 1
     }
   },
   "hold": false,

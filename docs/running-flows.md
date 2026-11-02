@@ -127,7 +127,7 @@ saying what it must address, or declares the discussion converged and writes a `
 | --- | --- | --- |
 | `task` | required | The question |
 | `context` | empty | Context, constraints, prior decisions |
-| `rounds` | `3` | Rounds at most; at the limit the coordinator writes the plan |
+| `rounds` | `3` | Positive integer; rounds at most. At the limit the coordinator writes the plan. |
 
 The rules of [Parallel alternatives](#parallel-alternatives) apply: every role needs its own session, fresh roles start
 read-only, **Retry** asks a stopped participant again, and stopping the parent stops its children. The run page lists

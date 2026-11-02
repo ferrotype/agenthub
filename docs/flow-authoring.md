@@ -267,8 +267,12 @@ A flow with `comparison` runs independent workers as child runs.
 
 - `mode` is `research`, `implementation` or `discussion`.
 - It needs a `coordinator` role and steps named `brief`, `workers` and `done`; `research` and `implementation` also need `compare` and `choice`.
-- The `workers` step has `parallel: true`; its `next` is the step that gets the results once every child run has ended. The `choice` step has `userChoice: true`. `userChoice` is comparison-only; `parallel` is also used by the cooperative experiments.
+- The `workers` step has `parallel: true`; its `next` gets the results once every child run has ended.
+  `route.default` remains supported when `next` is absent, including in frozen running definitions.
+  New definitions must name one of these targets; older frozen research/implementation runs with neither still go to `compare`.
+  The `choice` step has `userChoice: true`. `userChoice` is comparison-only; `parallel` is also used by the cooperative experiments.
 - A run starts with `workers: [{ label?, instructions? }]`, which expand into roles `worker1`, `worker2` and so on.
 - Routing back to `workers` starts a new round: every worker gets a child run again. In a `discussion` its prompt carries the coordinator's last message and the results of the round before. Bound the loop with `maxVisits` on the step that routes back; `{{comparison.round}}` is the round number.
+- When a discussion declares a `rounds` parameter, it must resolve to a positive integer before the run starts; empty values use its default.
 
 See [`flows/parallel-research.json`](../flows/parallel-research.json) and [`flows/brainstorm.json`](../flows/brainstorm.json).

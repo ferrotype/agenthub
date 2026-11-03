@@ -744,12 +744,12 @@ function archiveSection(run) {
   const latest = tab === 'messages' ? page?.items.findLast((it) => it.kind === 'assistant' && it.text?.trim() && !it.meta?.launchReady) : null;
   const tabBtn = (v, label, ic) => html`<button type="button" class="${cls('seg-btn', tab === v && 'is-on')}" data-act="arch-tab" data-run="${run.id}" data-v="${v}" aria-pressed="${tab === v ? 'true' : 'false'}">${icon(ic, 15)}${label}</button>`;
   const hint = tab === 'messages'
-    ? "Claude progress updates, final assistant replies, submitted prompts and flow instructions from the hub's archive. Progress is ordinary assistant text during tool use; thinking stays in Transcript. Tools fold by default. Summarized messages and flow instructions show a two-line original preview; expand to read the full original. Delivery state distinguishes queued instructions from delivered ones."
+    ? "Claude and Codex progress updates, final assistant replies, submitted prompts and flow instructions from the hub's archive. Progress is ordinary assistant commentary during work; thinking stays in Transcript. Tools fold by default. Summarized messages and flow instructions show a two-line original preview; expand to read the full original. Delivery state distinguishes queued instructions from delivered ones."
     : "Text and tool entries copied from the sessions' transcripts while they were in this run; a final message the transcript had not written yet comes from the Stop hook.";
   let body;
   if (!page || (!page.loaded && !page.error)) body = skeleton(3);
   else if (page.error && !page.items.length) body = empty("Couldn't load the run archive.", page.error, btn('Try again', { act: 'arch-reload', data: { run: run.id } }));
-  else if (!page.items.length) body = html`<p class="dim">${tab === 'messages' ? 'No messages recorded for this run yet.' : 'No transcript entries cached yet. Claude transcripts are copied while working; all bound sessions are copied after turns end.'}</p>`;
+  else if (!page.items.length) body = html`<p class="dim">${tab === 'messages' ? 'No messages recorded for this run yet.' : 'No transcript entries cached yet. Transcripts are copied while sessions are working and after turns end.'}</p>`;
   else {
     const tools = page.items.filter((it) => (tab === 'messages' ? it.kind === 'tool' : it.kind === 'tool_use')).length;
     // "Load older" sits outside the list: folding or hiding tool calls can never hide it.

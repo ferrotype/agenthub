@@ -62,21 +62,24 @@ test('conversation separates live status, old summaries, flow prompts and collap
   } finally { await browser?.close(); await H.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('Claude progress arrives live in run Messages and conversations without exposing thinking or becoming a final reply', { skip: available ? false : 'Chromium unavailable', timeout: 30000 }, async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-progress-ui-'));
-  const file = path.join(dir, 'claude.jsonl');
+for (const agent of ['claude', 'codex']) test(`${agent} progress arrives live in run Messages and conversations without exposing thinking or becoming a final reply`, { skip: available ? false : 'Chromium unavailable', timeout: 30000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `${agent}-progress-ui-`));
+  const file = path.join(dir, `${agent}.jsonl`);
   const H = await startHub({ home: path.join(dir, 'hub') });
   let browser;
-  const append = text => fs.appendFileSync(file, JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), message: {
+  const append = text => fs.appendFileSync(file, agent === 'claude' ? JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), message: {
     stop_reason: 'tool_use', content: [{ type: 'thinking', thinking: 'Hidden thinking text' }, { type: 'text', text }],
-  } }) + '\n');
+  } }) + '\n' : [
+    { type: 'reasoning', summary: [{ text: 'Hidden thinking text' }] },
+    { type: 'message', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text }] },
+  ].map(payload => JSON.stringify({ type: 'response_item', timestamp: new Date().toISOString(), payload }) + '\n').join(''));
   try {
     fs.writeFileSync(file, '');
-    await H.hook('claude', 'worker', 'SessionStart', { transcript_path: file });
+    await H.hook(agent, 'worker', 'SessionStart', { transcript_path: file });
     await H.hook('claude', 'reviewer', 'SessionStart');
-    const run = await H.api('/api/runs', { flowId: 'relay', bindings: { a: 'claude:worker', b: 'claude:reviewer' } });
+    const run = await H.api('/api/runs', { flowId: 'relay', bindings: { a: `${agent}:worker`, b: 'claude:reviewer' } });
     assert.equal(run.status, 200);
-    await H.hook('claude', 'worker', 'UserPromptSubmit', { transcript_path: file, prompt: 'Implement this task' });
+    await H.hook(agent, 'worker', 'UserPromptSubmit', { transcript_path: file, prompt: 'Implement this task' });
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     const errors = []; page.on('pageerror', e => errors.push(e.message));
@@ -92,11 +95,11 @@ test('Claude progress arrives live in run Messages and conversations without exp
     assert.equal(await page.getByText('Hidden thinking text', { exact: true }).count(), 0);
     assert.equal(await card.locator('.hubsum').count(), 0, 'no per-update summary');
 
-    await page.goto(H.base + '/#/conversations/claude%3Aworker');
+    await page.goto(H.base + `/#/conversations/${agent}%3Aworker`);
     await page.locator('.msg-progress').getByText('Progress', { exact: true }).waitFor();
     append('Now implementing the fix.');
     await page.locator('.msg-progress').getByText('Now implementing the fix.', { exact: true }).waitFor();
-    assert.equal(await page.locator('.msg-progress.ag-claude').count(), 2);
+    assert.equal(await page.locator(`.msg-progress.ag-${agent}`).count(), 2);
     assert.equal(await page.getByText('Hidden thinking text', { exact: true }).count(), 0);
     assert.deepEqual(errors, []);
   } finally { await browser?.close(); await H.stop(); fs.rmSync(dir, { recursive: true, force: true }); }

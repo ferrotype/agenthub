@@ -620,7 +620,7 @@ class Hub {
       try { recordStopEntry(this.db, s, { messageId: msg.id, text, runId: run.id, role: this.flows.roleOf(run, s.id) }); }
       catch (err) { this.log(`run ${run.id}: could not cache the final message of ${s.id}: ${err.message}`); }
     }
-    if (run || s.agent === 'claude') this.scheduleCapture(s.id, run?.id, CAPTURE_DELAYS_MS);
+    this.scheduleCapture(s.id, run?.id, CAPTURE_DELAYS_MS);
   }
 
   scheduleCapture(sessionId, runId, delays) {
@@ -658,7 +658,7 @@ class Hub {
   /** Progress is visible during a long turn, including before its next tool hook. */
   captureActiveTranscripts() {
     for (const s of Object.values(this.sessions)) {
-      if (s.agent === 'claude' && !s.helper && s.status === 'working' && s.transcriptPath) this.captureTranscript(s.id, s.runId, { maxPasses: 1 });
+      if (!s.helper && !s.codexArchived && s.status === 'working' && s.transcriptPath) this.captureTranscript(s.id, s.runId, { maxPasses: 1 });
     }
   }
 
@@ -811,7 +811,7 @@ class Hub {
     this.bootstrap.observe(s, input);
 
     // Read before the hook message so commentary precedes its tool call/final reply.
-    if (s.agent === 'claude' && !s.helper && ['pretooluse', 'posttooluse', 'stop', 'interrupt', 'sessionend'].includes(key)) this.captureTranscript(s.id, s.runId, { maxPasses: 1 });
+    if (!s.helper && ['pretooluse', 'posttooluse', 'stop', 'interrupt', 'sessionend'].includes(key)) this.captureTranscript(s.id, s.runId, { maxPasses: 1 });
     switch (key) {
       case 'sessionstart': {
         s.endedAt = null; s.endReason = null; s.source = input.source;

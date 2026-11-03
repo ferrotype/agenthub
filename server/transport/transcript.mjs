@@ -217,7 +217,7 @@ export function attributor(bindings, now = Date.now()) {
  * file, so every pass serves every run the session was in: each entry is attributed by its
  * timestamp to the run/role binding interval it falls in (run_sessions, including swaps and
  * unbinds), never to whichever run happened to trigger the pass. Returns { added, byRun, rotated }
- * or { error }. With onProgress, new Claude tool-use text is also cached outside runs and copied
+ * or { error }. With onProgress, new assistant progress text is also cached outside runs and copied
  * by that callback inside the same transaction; callers publish it only after commit.
  */
 export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = INGEST_CHUNK_BYTES, maxLineBytes = MAX_LINE_BYTES, onProgress = null } = {}) {
@@ -260,11 +260,12 @@ export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = ING
           const ts = Date.parse(e.ts || '') || null;
           if (agent === 'codex') { if (isTwin(prev, d.type, e)) continue; prev = twinKey(e) ? { key: twinKey(e), rec: d.type } : null; }
           const b = owner(ts);
-          // Claude's ordinary text in a tool-use response is commentary, not thinking
-          // or the final reply. Do not guess when stop_reason is absent: Stop remains
-          // the authority for a final reply and for advancing the flow.
-          const progress = !!onProgress && agent === 'claude' && e.role === 'assistant' && e.kind === 'text'
-            && d.message?.stop_reason === 'tool_use' && ts != null && ts >= (session.createdAt || 0);
+          // Use each provider's explicit progress marker. Unmarked legacy messages
+          // stay in Transcript; Stop remains the authority for final replies/routing.
+          const markedProgress = agent === 'claude' ? d.message?.stop_reason === 'tool_use'
+            : d.payload?.phase === 'commentary' && (d.type === 'event_msg' || d.payload?.role === 'assistant');
+          const progress = !!onProgress && e.role === 'assistant' && e.kind === 'text'
+            && markedProgress && ts != null && ts >= (session.createdAt || 0);
           if (!b && !progress) continue;
           put(b, { pos: line.pos, dedupKey: `${hash}:${i}`, ts, entryRole: e.role, kind: e.kind, tool: e.tool, callId: e.callId, text: e.text, chars: e.text.length, isError: e.isError }, progress);
         }

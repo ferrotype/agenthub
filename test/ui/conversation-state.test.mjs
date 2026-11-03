@@ -61,3 +61,43 @@ test('conversation separates live status, old summaries, flow prompts and collap
     assert.deepEqual(errors, []);
   } finally { await browser?.close(); await H.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('Claude progress arrives live in run Messages and conversations without exposing thinking or becoming a final reply', { skip: available ? false : 'Chromium unavailable', timeout: 30000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-progress-ui-'));
+  const file = path.join(dir, 'claude.jsonl');
+  const H = await startHub({ home: path.join(dir, 'hub') });
+  let browser;
+  const append = text => fs.appendFileSync(file, JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), message: {
+    stop_reason: 'tool_use', content: [{ type: 'thinking', thinking: 'Hidden thinking text' }, { type: 'text', text }],
+  } }) + '\n');
+  try {
+    fs.writeFileSync(file, '');
+    await H.hook('claude', 'worker', 'SessionStart', { transcript_path: file });
+    await H.hook('claude', 'reviewer', 'SessionStart');
+    const run = await H.api('/api/runs', { flowId: 'relay', bindings: { a: 'claude:worker', b: 'claude:reviewer' } });
+    assert.equal(run.status, 200);
+    await H.hook('claude', 'worker', 'UserPromptSubmit', { transcript_path: file, prompt: 'Implement this task' });
+    browser = await chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+    const errors = []; page.on('pageerror', e => errors.push(e.message));
+    await page.goto(H.base + '/#/runs/' + run.body.id);
+    await page.getByRole('tab', { name: /^Messages/ }).click();
+    await page.getByText('Implement this task', { exact: true }).waitFor();
+    append('Checking **existing tests** before changing the implementation.');
+    const card = page.locator('.arch-progress');
+    await card.getByText('Progress', { exact: true }).waitFor();
+    assert.equal(await card.locator('strong').innerText(), 'existing tests', 'progress renders as assistant Markdown');
+    assert.equal(await page.getByText('Final reply', { exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Latest reply', exact: true }).count(), 0);
+    assert.equal(await page.getByText('Hidden thinking text', { exact: true }).count(), 0);
+    assert.equal(await card.locator('.hubsum').count(), 0, 'no per-update summary');
+
+    await page.goto(H.base + '/#/conversations/claude%3Aworker');
+    await page.locator('.msg-progress').getByText('Progress', { exact: true }).waitFor();
+    append('Now implementing the fix.');
+    await page.locator('.msg-progress').getByText('Now implementing the fix.', { exact: true }).waitFor();
+    assert.equal(await page.locator('.msg-progress.ag-claude').count(), 2);
+    assert.equal(await page.getByText('Hidden thinking text', { exact: true }).count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await browser?.close(); await H.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

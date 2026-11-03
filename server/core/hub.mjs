@@ -468,6 +468,11 @@ class Hub {
     this.archiveQueue.push({ ...msg, text: full, meta: archiveMeta ? { ...(msg.meta || {}), ...archiveMeta } : msg.meta, sessionId: s.id, runId, runRole: run ? this.flows.roleOf(run, s.id) : null, source: msg.direction === 'in' ? 'hub' : 'hook' });
     this.drainArchive();
     if (runId) this.summaries.onArchived({ id: msg.id, run_id: runId, kind: msg.kind, text: full, meta: msg.meta }); // queued only; never waits for the model
+    this.publishMessage(s, msg);
+    return msg;
+  }
+
+  publishMessage(s, msg) {
     s.messages.push(msg);
     while (s.messages.length > MAX_MESSAGES) {
       // Evict tool/event chatter first so the conversation (prompts, answers, relayed instructions) survives longer.
@@ -476,7 +481,6 @@ class Hub {
     }
     this.emit('message', { sessionId: s.id, message: msg });
     this.save();
-    return msg;
   }
 
   setStatus(s, status) {
@@ -612,10 +616,11 @@ class Hub {
    */
   captureStop(s, msg, text) {
     const run = (msg.meta?.completionPromptId && this.runs[msg.meta.runId]) || this.flows.runOf(s.id);
-    if (!run) return;
-    try { recordStopEntry(this.db, s, { messageId: msg.id, text, runId: run.id, role: this.flows.roleOf(run, s.id) }); }
-    catch (err) { this.log(`run ${run.id}: could not cache the final message of ${s.id}: ${err.message}`); }
-    this.scheduleCapture(s.id, run.id, CAPTURE_DELAYS_MS);
+    if (run) {
+      try { recordStopEntry(this.db, s, { messageId: msg.id, text, runId: run.id, role: this.flows.roleOf(run, s.id) }); }
+      catch (err) { this.log(`run ${run.id}: could not cache the final message of ${s.id}: ${err.message}`); }
+    }
+    if (run || s.agent === 'claude') this.scheduleCapture(s.id, run?.id, CAPTURE_DELAYS_MS);
   }
 
   scheduleCapture(sessionId, runId, delays) {
@@ -630,17 +635,31 @@ class Hub {
    * `runId` only says which run asked (for the log): entries go to the run whose binding interval
    * contains them, so a delayed pass of an ended run never takes a later run's entries.
    */
-  captureTranscript(sessionId, runId) {
+  captureTranscript(sessionId, runId, { maxPasses = 64 } = {}) {
     const s = this.sessions[sessionId];
     if (!s) return null;
+    const context = runId ? `run ${runId}: ` : '';
     try {
-      const r = ingestTranscript(this.db, s);
-      if (r.error) { if (this.captureErrors.get(sessionId) !== r.error) { this.captureErrors.set(sessionId, r.error); this.log(`run ${runId}: transcript of ${sessionId} not cached yet (${r.error})`); } }
+      const r = ingestTranscript(this.db, s, { maxPasses, onProgress: (e) => {
+        const msg = { id: ++this.msgSeq, ts: e.ts, kind: 'progress', source: 'transcript', text: clip(e.text),
+          meta: { file: e.file, pos: e.pos, ...(e.runId ? { runId: e.runId } : {}) } };
+        if (e.text.length > MAX_TEXT) msg.fullChars = e.text.length;
+        this.db.insertMessage({ ...msg, text: e.text, sessionId, runId: e.runId, runRole: e.runRole });
+        this.db.onCommit(() => this.publishMessage(s, msg));
+      } });
+      if (r.error) { if (this.captureErrors.get(sessionId) !== r.error) { this.captureErrors.set(sessionId, r.error); this.log(`${context}transcript of ${sessionId} not cached yet (${r.error})`); } }
       else this.captureErrors.delete(sessionId);
       if (r.rotated) this.log(`transcript of ${sessionId} was replaced or truncated; re-read from the top (duplicates skipped)`);
       for (const [rid, added] of Object.entries(r.byRun || {})) this.emit('archive', { runId: rid, sessionId, added });
       return r;
-    } catch (err) { this.log(`run ${runId}: transcript capture for ${sessionId} failed: ${err.message}`); return null; }
+    } catch (err) { this.log(`${context}transcript capture for ${sessionId} failed: ${err.message}`); return null; }
+  }
+
+  /** Progress is visible during a long turn, including before its next tool hook. */
+  captureActiveTranscripts() {
+    for (const s of Object.values(this.sessions)) {
+      if (s.agent === 'claude' && !s.helper && s.status === 'working' && s.transcriptPath) this.captureTranscript(s.id, s.runId, { maxPasses: 1 });
+    }
   }
 
   /** Every bound session now; with `final`, a couple of delayed passes for late flushes. */
@@ -791,6 +810,8 @@ class Hub {
     if (!externalObserved) { try { this.agents.onHook(s, input); } catch (err) { this.log(`agent registration for ${s.id}: ${err.message}`); } }
     this.bootstrap.observe(s, input);
 
+    // Read before the hook message so commentary precedes its tool call/final reply.
+    if (s.agent === 'claude' && !s.helper && ['pretooluse', 'posttooluse', 'stop', 'interrupt', 'sessionend'].includes(key)) this.captureTranscript(s.id, s.runId, { maxPasses: 1 });
     switch (key) {
       case 'sessionstart': {
         s.endedAt = null; s.endReason = null; s.source = input.source;
@@ -1624,6 +1645,7 @@ server.listen(PORT, HOST, async () => {
   setInterval(() => hub.syncRegistry(), 5000).unref();
   hub.observeModels({ limit: 200 }); // sessions known before this start: their models without a new turn
   setInterval(() => hub.observeModels({ limit: 20 }), 5000).unref();
+  setInterval(() => hub.captureActiveTranscripts(), 2000).unref();
   setInterval(() => hub.checkStalls(), 60_000).unref();
   setInterval(() => hub.brain.refreshActive().catch((err) => hub.log(`brain: refresh failed: ${err.message}`)), 15_000).unref();
   if (MIGRATION_NOTE) hub.log(MIGRATION_NOTE);

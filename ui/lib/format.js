@@ -209,7 +209,7 @@ export function routeLabel(key, pattern) {
   return p ? `${humanize(key).toLowerCase()}: ${p}` : humanize(key).toLowerCase();
 }
 
-export const KIND_LABEL = { user: 'Prompt', assistant: 'Reply', tool: 'Tool', event: 'Event', partner: 'Partner', hub: 'Hub' };
+export const KIND_LABEL = { user: 'Prompt', assistant: 'Reply', progress: 'Progress', tool: 'Tool', event: 'Event', partner: 'Partner', hub: 'Hub' };
 
 export function countBy(list, fn) {
   const out = {};

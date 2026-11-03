@@ -217,9 +217,10 @@ export function attributor(bindings, now = Date.now()) {
  * file, so every pass serves every run the session was in: each entry is attributed by its
  * timestamp to the run/role binding interval it falls in (run_sessions, including swaps and
  * unbinds), never to whichever run happened to trigger the pass. Returns { added, byRun, rotated }
- * or { error }.
+ * or { error }. With onProgress, new Claude tool-use text is also cached outside runs and copied
+ * by that callback inside the same transaction; callers publish it only after commit.
  */
-export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = INGEST_CHUNK_BYTES, maxLineBytes = MAX_LINE_BYTES } = {}) {
+export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = INGEST_CHUNK_BYTES, maxLineBytes = MAX_LINE_BYTES, onProgress = null } = {}) {
   const file = session.transcriptPath;
   if (!file) return { added: 0, error: 'no transcript path yet' };
   if (!fs.existsSync(file)) return { added: 0, error: 'transcript not found' };
@@ -227,7 +228,15 @@ export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = ING
   const owner = attributor(db.sessionBindings(session.id));
   const byRun = {};
   let added = 0; let rotated = false; let more = false;
-  const put = (b, e) => { if (db.insertTranscriptEntry({ sessionId: session.id, agent, runId: b.runId, runRole: b.role, source: 'transcript', file, ...e })) { added += 1; byRun[b.runId] = (byRun[b.runId] || 0) + 1; } };
+  const put = (b, e, progress = false) => {
+    const entry = { sessionId: session.id, agent, runId: b?.runId || null, runRole: b?.role || null, source: 'transcript', file, ...e };
+    if (!db.insertTranscriptEntry(entry)) return;
+    added += 1;
+    if (b) byRun[b.runId] = (byRun[b.runId] || 0) + 1;
+    // The message copy and cursor commit together. A failed copy is retried; neither a
+    // repeated capture nor a hub restart can publish the same progress entry twice.
+    if (progress) onProgress(entry);
+  };
   // One transaction per chunk: a large backlog is copied in bounded steps, each with its cursor.
   for (let pass = 0; pass < maxPasses; pass += 1) {
     more = db.tx(() => {
@@ -251,8 +260,13 @@ export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = ING
           const ts = Date.parse(e.ts || '') || null;
           if (agent === 'codex') { if (isTwin(prev, d.type, e)) continue; prev = twinKey(e) ? { key: twinKey(e), rec: d.type } : null; }
           const b = owner(ts);
-          if (!b) continue; // written while the session was in no run
-          put(b, { pos: line.pos, dedupKey: `${hash}:${i}`, ts, entryRole: e.role, kind: e.kind, tool: e.tool, callId: e.callId, text: e.text, chars: e.text.length, isError: e.isError });
+          // Claude's ordinary text in a tool-use response is commentary, not thinking
+          // or the final reply. Do not guess when stop_reason is absent: Stop remains
+          // the authority for a final reply and for advancing the flow.
+          const progress = !!onProgress && agent === 'claude' && e.role === 'assistant' && e.kind === 'text'
+            && d.message?.stop_reason === 'tool_use' && ts != null && ts >= (session.createdAt || 0);
+          if (!b && !progress) continue;
+          put(b, { pos: line.pos, dedupKey: `${hash}:${i}`, ts, entryRole: e.role, kind: e.kind, tool: e.tool, callId: e.callId, text: e.text, chars: e.text.length, isError: e.isError }, progress);
         }
       }
       db.setCursor({ sessionId: session.id, file, pos: r.pos, size: r.size, ino: r.ino, headLen: r.headLen, headHash: r.headHash, lastSig: prev ? `${prev.rec}\u0000${prev.key}` : null });

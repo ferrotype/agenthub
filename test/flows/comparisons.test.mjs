@@ -198,6 +198,13 @@ test('a discussion needs no choice step; comparisons accept next or route.defaul
     delete workers.route;
     assert.ok(validateFlow(legacy).some(e => /next step or route.default/.test(e)));
   }
+  // Number params: min and max are numbers, min does not exceed max, and the default lies inside them.
+  const withRounds = (rounds) => ({ ...brainstorm, params: { ...brainstorm.params, rounds: { ...brainstorm.params.rounds, ...rounds } } });
+  assert.deepEqual(validateFlow(withRounds({ max: 12 })), []);
+  assert.ok(validateFlow(withRounds({ default: 0 })).some(e => /param rounds: the default 0 is outside min\/max/.test(e)));
+  assert.ok(validateFlow(withRounds({ max: 2, default: 3 })).some(e => /the default 3 is outside/.test(e)));
+  assert.ok(validateFlow(withRounds({ min: 5, max: 2, default: 3 })).some(e => /min must not exceed max/.test(e)));
+  assert.ok(validateFlow(withRounds({ min: 'one' })).some(e => /param rounds: min must be a number/.test(e)));
   const f = expandComparison(brainstorm, [{}, { label: 'Skeptic' }]);
   assert.equal(f.roles.worker1.label, 'Participant 1'); assert.equal(f.roles.worker2.label, 'Skeptic'); assert.equal(f.roles.worker1.hint, 'Brainstorm participant');
 });
@@ -265,17 +272,18 @@ test('a brainstorm repeats the parallel step per round with the synthesis and th
   assert.equal(kids(state).length, 4);
 });
 
-test('brainstorm rejects invalid round limits before reserving roles or creating runs and keeps empty defaults', async t => {
+test('the rounds bound is enforced through the param’s min: 0 is refused before roles are reserved, empty values use the default', async t => {
   const h = await startHub(); t.after(async () => { await h.stop(); fs.rmSync(h.tmp, { recursive: true, force: true }); });
   for (const sid of ['c', 'a', 'b']) await h.hook('claude', sid, 'SessionStart');
   const request = { flowId: 'brainstorm', bindings: { coordinator: 'claude:c', worker1: 'claude:a', worker2: 'claude:b' }, workers: [{}, {}] };
-  for (const rounds of [0, '0', -1, 1.5, 'invalid', true, [], [1]]) {
+  for (const rounds of [0, '0', -1, 'invalid', true, [], [1]]) {
     const r = await h.api('/api/runs', { ...request, params: { task: 'Bounded discussion', rounds } });
-    assert.equal(r.status, 400, JSON.stringify({ rounds, response: r.body })); assert.match(r.body.error, /rounds must be a positive integer/);
+    assert.equal(r.status, 400, JSON.stringify({ rounds, response: r.body })); assert.match(r.body.error, /param rounds must be (at least 1|a non-negative number)/);
   }
+  // A default below the bound is refused when the flow is saved, since an empty field would start an unbounded run.
   const invalidDefault = structuredClone(brainstorm); invalidDefault.id = 'invalid-round-default'; invalidDefault.params.rounds.default = 0;
-  assert.equal((await h.api(`/api/flows/${invalidDefault.id}`, invalidDefault, 'PUT')).status, 200);
-  assert.equal((await h.api('/api/runs', { ...request, flowId: invalidDefault.id, params: { task: 'Invalid default' } })).status, 400);
+  const saved = await h.api(`/api/flows/${invalidDefault.id}`, invalidDefault, 'PUT');
+  assert.equal(saved.status, 400); assert.match(saved.body.error, /param rounds: the default 0 is outside min\/max/);
   const state = (await h.api('/api/state')).body;
   assert.equal(state.runs.length, 0); assert.ok(state.sessions.every(s => !s.run && !s.pendingCount));
   for (const rounds of [undefined, null, '', 1, '2']) {

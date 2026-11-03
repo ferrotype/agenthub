@@ -26,7 +26,8 @@
     "maxRounds": {
       "type": "number",
       "label": "Max design review rounds",
-      "default": 3
+      "default": 3,
+      "min": 1
     },
     "humanReview": {
       "type": "select",

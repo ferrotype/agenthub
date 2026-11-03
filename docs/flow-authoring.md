@@ -90,7 +90,7 @@ A flow with the same id as a built-in replaces it. Built-ins cannot be deleted. 
 | `options` | For `select`: strings, or `{ value, label }`. Run creation refuses other values. |
 | `hint`, `placeholder` | Form hints |
 | `multiline` | Use a text area for `text` |
-| `min`, `max` | Input bounds for `number` in the form |
+| `min`, `max` | Bounds for `number`: the form shows them, run creation refuses a value outside them, and saving the flow refuses a default outside them |
 
 A number parameter must be a non-negative number.
 
@@ -107,7 +107,7 @@ A number parameter must be a non-negative number.
 | `checks` | Check ids to run after the answer |
 | `terminal` | The run ends here |
 | `outcome` | On a terminal step: `approved`, `done`, `failed`, `changes-requested` or `stopped`; default `done`. The last three are not successful ends, so open check failures do not hold them. |
-| `maxVisits` | Visit limit, a number or a template |
+| `maxVisits` | Visit limit, a number or a template. 0 is no limit, so give a parameter it reads `min: 1` |
 | `onExhausted` | The step to go to at the limit |
 | `progress` | Step ids `maxVisits` does not block, such as forward progress or a format repair |
 | `budgetOf` | On a repair step: the step whose round budget it spends |
@@ -273,6 +273,5 @@ A flow with `comparison` runs independent workers as child runs.
   The `choice` step has `userChoice: true`. `userChoice` is comparison-only; `parallel` is also used by the cooperative experiments.
 - A run starts with `workers: [{ label?, instructions? }]`, which expand into roles `worker1`, `worker2` and so on.
 - Routing back to `workers` starts a new round: every worker gets a child run again. In a `discussion` its prompt carries the coordinator's last message and the results of the round before. Bound the loop with `maxVisits` on the step that routes back; `{{comparison.round}}` is the round number.
-- When a discussion declares a `rounds` parameter, it must resolve to a positive integer before the run starts; empty values use its default.
 
 See [`flows/parallel-research.json`](../flows/parallel-research.json) and [`flows/brainstorm.json`](../flows/brainstorm.json).

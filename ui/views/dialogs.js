@@ -412,12 +412,13 @@ function runCheck(flow, f) {
   for (const [k, p] of Object.entries(F.obj(flow.params))) {
     const v = f.params[k];
     if (p?.required && (v === undefined || v === null || String(v).trim() === '')) errors.push(`Fill in “${paramLabel(k, p).short}”.`);
-    if (p?.type === 'number' && v !== '' && v != null && !Number.isFinite(Number(v))) errors.push(`“${paramLabel(k, p).short}” must be a number.`);
-  }
-  if (flow.comparison?.mode === 'discussion' && flow.params?.rounds) {
-    const value = f.params.rounds;
-    const rounds = Number(value == null || value === '' ? flow.params.rounds.default : value);
-    if (!Number.isInteger(rounds) || rounds < 1) errors.push('Rounds must be a positive integer.');
+    if (p?.type === 'number' && v !== '' && v != null) {
+      // An empty field takes the default, which the flow's own validation keeps inside the bounds.
+      const n = Number(v), label = paramLabel(k, p).short;
+      if (!Number.isFinite(n)) errors.push(`“${label}” must be a number.`);
+      else if (p.min !== undefined && n < p.min) errors.push(`“${label}” must be at least ${p.min}.`);
+      else if (p.max !== undefined && n > p.max) errors.push(`“${label}” must be at most ${p.max}.`);
+    }
   }
   if (flow.collaboration) {
     if (st.hub?.features?.boards === false) errors.push('Enable boards to use cooperative flows.');

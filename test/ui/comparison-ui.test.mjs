@@ -6,7 +6,7 @@ import { chromium } from 'playwright-core';
 import { startHub } from '../helpers.mjs';
 
 const available = fs.existsSync(chromium.executablePath());
-test('browser: brainstorm requires positive integer rounds and immediately recovers after correction', { skip: !available }, async t => {
+test('browser: the form refuses rounds below the param’s min and recovers as soon as it is corrected', { skip: !available }, async t => {
   const h = await startHub();
   t.after(async () => { await h.stop(); fs.rmSync(h.tmp, { recursive: true, force: true }); });
   const browser = await chromium.launch({ headless: true }); t.after(() => browser.close());
@@ -22,9 +22,9 @@ test('browser: brainstorm requires positive integer rounds and immediately recov
   }
   await dialog.locator('#rp-task').fill('Compare cache strategies');
   assert.equal(await dialog.locator('#rp-rounds').getAttribute('min'), '1');
-  for (const value of ['0', '-1', '1.5']) {
+  for (const value of ['0', '-1']) {
     await dialog.locator('#rp-rounds').fill(value);
-    await dialog.getByText('Rounds must be a positive integer.', { exact: true }).waitFor();
+    await dialog.getByText('“Rounds” must be at least 1.', { exact: true }).waitFor();
     assert.equal(await dialog.getByRole('button', { name: 'Start run', exact: true }).isDisabled(), true);
     await dialog.locator('#rp-rounds').fill('1');
     await page.waitForFunction(() => document.querySelector('[role=dialog] button[type=submit]')?.disabled === false);

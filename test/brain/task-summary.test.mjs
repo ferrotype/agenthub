@@ -54,7 +54,7 @@ test('real hub: a new run is summarized once in the background; reads, repeat re
   const home = H.tmp;
   let id;
   try {
-    const params = { task: TASK, testCommand: 'npm test -- --grep "audit log"', maxRounds: 0, postToGithub: false };
+    const params = { task: TASK, testCommand: 'npm test -- --grep "audit log"', maxRounds: 1, postToGithub: false };
     const run = await newRun(H, 'a', params);
     id = run.id;
     assert.ok(['pending', 'done'].includes(run.taskSummary.status), run.taskSummary.status);

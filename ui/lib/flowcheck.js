@@ -45,6 +45,12 @@ export function checkFlow(flow) {
       if (!p || typeof p !== 'object') { errors.push(`params.${k}: must be an object like { "type": "text" }.`); continue; }
       if (p.type && !PARAM_TYPES.has(p.type)) warnings.push(`params.${k}.type "${p.type}" is unusual; the UI shows it as a text field.`);
       if (p.type === 'select' && !Array.isArray(p.options) && !Array.isArray(p.enum)) errors.push(`params.${k}: a select needs an "options" array.`);
+      if (p.type === 'number') {
+        for (const b of ['min', 'max']) if (p[b] !== undefined && !Number.isFinite(p[b])) errors.push(`params.${k}.${b}: must be a number.`);
+        if (Number.isFinite(p.min) && Number.isFinite(p.max) && p.min > p.max) errors.push(`params.${k}: min must not exceed max.`);
+        const d = Number(p.default);
+        if (p.default !== undefined && p.default !== '' && Number.isFinite(d) && ((p.min !== undefined && d < p.min) || (p.max !== undefined && d > p.max))) errors.push(`params.${k}: the default ${p.default} is outside min/max.`);
+      }
     }
   }
   const checks = flow.checks == null ? {} : flow.checks;
@@ -143,7 +149,7 @@ export const NEW_FLOW_TEMPLATE = {
   },
   params: {
     task: { type: 'text', label: 'Task', required: true },
-    maxRounds: { type: 'number', label: 'Max rounds', default: 3 },
+    maxRounds: { type: 'number', label: 'Max rounds', default: 3, min: 1 },
   },
   steps: [
     { id: 'work', role: 'worker', label: 'Work', prompt: '{{params.task}}', next: 'check' },

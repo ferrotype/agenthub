@@ -26,7 +26,8 @@
     "maxRounds": {
       "type": "number",
       "label": "Max review rounds",
-      "default": 5
+      "default": 5,
+      "min": 1
     },
     "postToGithub": {
       "type": "boolean",

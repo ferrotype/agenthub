@@ -51,6 +51,9 @@ const MCP_BLUEPRINTS = Object.fromEntries(Object.entries(BLUEPRINTS).filter(([k]
 // ---------------------------------------------------------------- templating
 function lookup(ctx, p) { return p.split('.').reduce((o, k) => (o == null ? undefined : o[k]), ctx); }
 function truthy(v) { return !(v === undefined || v === null || v === '' || v === false || (Array.isArray(v) && !v.length)); }
+/** Number params: `min` and `max` bound the value when a run starts, not only in the form. A loop bound of 0 would mean no bound at all. */
+function outOfBounds(n, def) { return (def.min !== undefined && n < def.min) || (def.max !== undefined && n > def.max); }
+function boundsText(def) { return def.min !== undefined && def.max !== undefined ? `between ${def.min} and ${def.max}` : def.min !== undefined ? `at least ${def.min}` : `at most ${def.max}`; }
 function resolve(ctx, expr) { for (const alt of expr.split('|')) { const v = lookup(ctx, alt.trim()); if (truthy(v)) return v; } return undefined; }
 /** Plain verdicts belong on the first or last nonempty line; both format checks and routes use these boundaries. */
 function matchesVerdict(pattern, flags, message, artifact = null) {
@@ -174,6 +177,12 @@ export function validateFlow(flow) {
   }
   for (const [k, def] of Object.entries(flow.params || {})) {
     if (def?.type === 'select' && !(Array.isArray(def.options) && def.options.length && def.options.every((o) => typeof o === 'string' || (o && typeof o.value === 'string')))) errors.push(`param ${k}: a select needs an options array of strings or { value, label }`);
+    if (def?.type === 'number') {
+      for (const b of ['min', 'max']) if (def[b] !== undefined && !Number.isFinite(def[b])) errors.push(`param ${k}: ${b} must be a number`);
+      if (Number.isFinite(def.min) && Number.isFinite(def.max) && def.min > def.max) errors.push(`param ${k}: min must not exceed max`);
+      // A run started with the field empty uses the default, so the default must pass the same bounds.
+      if (def.default !== undefined && def.default !== '' && Number.isFinite(Number(def.default)) && outOfBounds(Number(def.default), def)) errors.push(`param ${k}: the default ${def.default} is outside min/max`);
+    }
   }
   for (const [id, c] of Object.entries(flow.checks || {})) {
     if (!c || !CHECK_TYPES.includes(c.type)) { errors.push(`check ${id}: type must be one of ${CHECK_TYPES.join(', ')}`); continue; }
@@ -325,7 +334,7 @@ export class FlowEngine {
     if (launch == null) launch = {};
     if (typeof launch !== 'object' || Array.isArray(launch)) throw Object.assign(new Error('launch must be an object of role → { provider, cwd, … }'), { status: 400 });
     for (const role of [...Object.keys(bindings), ...Object.keys(launch)]) if (!Object.hasOwn(flow.roles, role)) throw Object.assign(new Error(`unknown role ${role}`), { status: 400 });
-    this.comparisons.validate(flow, bindings, launch, workspace, params);
+    this.comparisons.validate(flow, bindings, launch, workspace);
     this.collaborations.validate(flow, bindings, launch, workspace, transport, params);
     // Validated before anything is created or launched: a bad workspace is a 400 with nothing left behind.
     const ws = await this.planWorkspace(flow, workspace, Object.keys(flow.roles).filter((r) => launch[r] && !bindings[r]));
@@ -353,10 +362,11 @@ export class FlowEngine {
     const p = {};
     for (const [k, def] of Object.entries(flow.params || {})) {
       const v = params?.[k];
-      p[k] = v === undefined || v === null || v === '' ? (def.default ?? '') : (def.type === 'number' ? Number(v) : def.type === 'boolean' ? (v === true || v === 'true') : String(v));
+      p[k] = v === undefined || v === null || v === '' ? (def.default ?? '') : (def.type === 'number' ? (typeof v === 'number' || typeof v === 'string' ? Number(v) : NaN) : def.type === 'boolean' ? (v === true || v === 'true') : String(v));
       // Forms submit the displayed default too. Resolve run-specific text defaults once, before saving the run.
       if (def.type === 'text' && typeof p[k] === 'string' && p[k] === def.default) p[k] = p[k].replaceAll('{{run.id}}', id);
       if (def.type === 'number' && !(Number.isFinite(p[k]) && p[k] >= 0)) throw Object.assign(new Error(`param ${k} must be a non-negative number`), { status: 400 });
+      if (def.type === 'number' && outOfBounds(p[k], def)) throw Object.assign(new Error(`param ${k} must be ${boundsText(def)}`), { status: 400 });
       if (def.type === 'select') {
         const allowed = (def.options || []).map((o) => (typeof o === 'string' ? o : o?.value));
         if (!allowed.includes(p[k])) throw Object.assign(new Error(`param ${k} must be one of ${allowed.join(', ')}`), { status: 400 });

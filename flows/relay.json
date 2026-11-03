@@ -14,7 +14,8 @@
     "maxMessages": {
       "type": "number",
       "label": "Stop after this many forwarded messages per side",
-      "default": 50
+      "default": 50,
+      "min": 1
     }
   },
   "hold": false,

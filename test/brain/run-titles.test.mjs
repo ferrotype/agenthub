@@ -69,7 +69,7 @@ test('real hub: a new run answers with a fallback title at once, is named once i
   const home = H.tmp;
   let id;
   try {
-    const run = await newRun(H, 'a', { task: TASK, testCommand: 'npm test -- --grep "audit log"', maxRounds: 0, postToGithub: false });
+    const run = await newRun(H, 'a', { task: TASK, testCommand: 'npm test -- --grep "audit log"', maxRounds: 1, postToGithub: false });
     id = run.id;
     assert.equal(run.title.text, 'Add an audit log for admin actions.', 'the fallback is in the first reply');
     assert.equal(run.title.source, 'fallback');

@@ -23,7 +23,7 @@ import { initialTitle } from '../brain/run-titles.mjs';
 import { summaryOf } from './artifacts.mjs';
 import { planGitHandoff, validateGitHandoff, parseGitHandoff, existingGitHandoff, gitInstructions } from './git-handoff.mjs';
 import { enrollmentText } from '../core/identity.mjs';
-import { Comparisons, expandComparison } from './comparisons.mjs';
+import { Comparisons, expandComparison, MODES as COMPARISON_MODES } from './comparisons.mjs';
 import { Collaborations, expandCollaboration, collaborationPlanErrors } from './collaborations.mjs';
 
 const CHECK_TYPES = ['shell', 'regex', 'llm', 'git-clean', 'schema'];
@@ -51,6 +51,9 @@ const MCP_BLUEPRINTS = Object.fromEntries(Object.entries(BLUEPRINTS).filter(([k]
 // ---------------------------------------------------------------- templating
 function lookup(ctx, p) { return p.split('.').reduce((o, k) => (o == null ? undefined : o[k]), ctx); }
 function truthy(v) { return !(v === undefined || v === null || v === '' || v === false || (Array.isArray(v) && !v.length)); }
+/** Number params: `min` and `max` bound the value when a run starts, not only in the form. A loop bound of 0 would mean no bound at all. */
+function outOfBounds(n, def) { return (def.min !== undefined && n < def.min) || (def.max !== undefined && n > def.max); }
+function boundsText(def) { return def.min !== undefined && def.max !== undefined ? `between ${def.min} and ${def.max}` : def.min !== undefined ? `at least ${def.min}` : `at most ${def.max}`; }
 function resolve(ctx, expr) { for (const alt of expr.split('|')) { const v = lookup(ctx, alt.trim()); if (truthy(v)) return v; } return undefined; }
 /** Plain verdicts belong on the first or last nonempty line; both format checks and routes use these boundaries. */
 function matchesVerdict(pattern, flags, message, artifact = null) {
@@ -119,8 +122,12 @@ export function validateFlow(flow) {
   if (!flow.id || !/^[\w-]+$/.test(flow.id)) errors.push('id must be a slug');
   if (!flow.name) errors.push('name required');
   if (flow.comparison) {
-    if (!['research','implementation'].includes(flow.comparison.mode) || !flow.roles?.coordinator) errors.push('comparison needs a coordinator and research or implementation mode');
-    for (const id of ['brief','workers','compare','choice','done']) if (!flow.steps?.some(s => s.id === id)) errors.push(`comparison needs the ${id} step`);
+    const mode = flow.comparison.mode;
+    if (!COMPARISON_MODES.includes(mode) || !flow.roles?.coordinator) errors.push('comparison needs a coordinator and research, implementation or discussion mode');
+    // A discussion ends in whatever its coordinator writes (a plan, say): it has no choice to make.
+    for (const id of ['brief', 'workers', 'done', ...(mode === 'discussion' ? [] : ['compare', 'choice'])]) if (!flow.steps?.some(s => s.id === id)) errors.push(`comparison needs the ${id} step`);
+    const workers = flow.steps?.find(s => s.id === 'workers');
+    if (workers && !(workers.parallel && (workers.next || workers.route?.default))) errors.push('the workers step needs parallel: true and a next step or route.default');
   }
   if (flow.collaboration) {
     if (flow.comparison || !['coordinator', 'board'].includes(flow.collaboration.mode) || !flow.roles?.planner || (flow.collaboration.mode === 'coordinator' && !flow.roles?.coordinator)) errors.push('collaboration needs a planner and coordinator or board mode');
@@ -170,6 +177,12 @@ export function validateFlow(flow) {
   }
   for (const [k, def] of Object.entries(flow.params || {})) {
     if (def?.type === 'select' && !(Array.isArray(def.options) && def.options.length && def.options.every((o) => typeof o === 'string' || (o && typeof o.value === 'string')))) errors.push(`param ${k}: a select needs an options array of strings or { value, label }`);
+    if (def?.type === 'number') {
+      for (const b of ['min', 'max']) if (def[b] !== undefined && !Number.isFinite(def[b])) errors.push(`param ${k}: ${b} must be a number`);
+      if (Number.isFinite(def.min) && Number.isFinite(def.max) && def.min > def.max) errors.push(`param ${k}: min must not exceed max`);
+      // A run started with the field empty uses the default, so the default must pass the same bounds.
+      if (def.default !== undefined && def.default !== '' && Number.isFinite(Number(def.default)) && outOfBounds(Number(def.default), def)) errors.push(`param ${k}: the default ${def.default} is outside min/max`);
+    }
   }
   for (const [id, c] of Object.entries(flow.checks || {})) {
     if (!c || !CHECK_TYPES.includes(c.type)) { errors.push(`check ${id}: type must be one of ${CHECK_TYPES.join(', ')}`); continue; }
@@ -349,10 +362,11 @@ export class FlowEngine {
     const p = {};
     for (const [k, def] of Object.entries(flow.params || {})) {
       const v = params?.[k];
-      p[k] = v === undefined || v === null || v === '' ? (def.default ?? '') : (def.type === 'number' ? Number(v) : def.type === 'boolean' ? (v === true || v === 'true') : String(v));
+      p[k] = v === undefined || v === null || v === '' ? (def.default ?? '') : (def.type === 'number' ? (typeof v === 'number' || typeof v === 'string' ? Number(v) : NaN) : def.type === 'boolean' ? (v === true || v === 'true') : String(v));
       // Forms submit the displayed default too. Resolve run-specific text defaults once, before saving the run.
       if (def.type === 'text' && typeof p[k] === 'string' && p[k] === def.default) p[k] = p[k].replaceAll('{{run.id}}', id);
       if (def.type === 'number' && !(Number.isFinite(p[k]) && p[k] >= 0)) throw Object.assign(new Error(`param ${k} must be a non-negative number`), { status: 400 });
+      if (def.type === 'number' && outOfBounds(p[k], def)) throw Object.assign(new Error(`param ${k} must be ${boundsText(def)}`), { status: 400 });
       if (def.type === 'select') {
         const allowed = (def.options || []).map((o) => (typeof o === 'string' ? o : o?.value));
         if (!allowed.includes(p[k])) throw Object.assign(new Error(`param ${k} must be one of ${allowed.join(', ')}`), { status: 400 });
@@ -363,7 +377,7 @@ export class FlowEngine {
     const freshRoles = Object.keys(fresh);
     const { builtin, ...snapshot } = flow;
     const run = {
-      id, flowId, ...(internal.parent ? { parentRunId: internal.parent.id, parentRole: internal.parentRole, ...(internal.collaborationStage ? { collaborationRound: internal.collaborationRound, collaborationStage: internal.collaborationStage } : {}) } : {}), flow: structuredClone(snapshot), status: freshRoles.length ? 'starting' : 'running', outcome: null,
+      id, flowId, ...(internal.parent ? { parentRunId: internal.parent.id, parentRole: internal.parentRole, ...(internal.collaborationStage ? { collaborationRound: internal.collaborationRound, collaborationStage: internal.collaborationStage } : {}), ...(internal.comparisonRound ? { comparisonRound: internal.comparisonRound } : {}) } : {}), flow: structuredClone(snapshot), status: freshRoles.length ? 'starting' : 'running', outcome: null,
       bindings: { ...bindings }, params: p, step: null, expecting: null, visits: {},
       createdAt: Date.now(), endedAt: null, hold: hold ?? flow.hold === true, history: [], lastMessage: '', lastChecks: null, checkState: emptyCheckState(), stepMessages: {},
       artifacts: { plan: null, design: null, reviews: [] }, lastArtifact: null, execution: null,

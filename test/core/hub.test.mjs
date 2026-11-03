@@ -124,6 +124,9 @@ test('run start validation', async () => {
   assert.equal(r.status, 400);
   r = await H.api('/api/runs', { flowId: 'plan-implement-review', bindings: { planner: 'claude:v1', implementer: 'claude:v1', reviewer: 'codex:v2' }, params: {} });
   assert.equal(r.status, 400); assert.match(r.body.error, /task is required/);
+  // maxRounds feeds maxVisits, where 0 would mean no limit: the param's min refuses it before anything is reserved.
+  r = await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: 'claude:v1', reviewer: 'codex:v2' }, params: { maxRounds: 0 } });
+  assert.equal(r.status, 400); assert.match(r.body.error, /param maxRounds must be at least 1/);
   r = await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: 'claude:v1', reviewer: 'codex:v2' }, params: { maxRounds: '2' } });
   assert.equal(r.status, 200); assert.equal(r.body.params.maxRounds, 2); assert.equal(r.body.params.postToGithub, false);
   const dup = await H.api('/api/runs', { flowId: 'ping-pong', bindings: { a: 'claude:v1', b: 'codex:v2' } });

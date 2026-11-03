@@ -109,6 +109,30 @@ Each session's final message reaches the other as context at its next turn. If s
 
 See [Parallel alternatives](#parallel-alternatives).
 
+### brainstorm
+
+A coordinator poses a question to 2–12 participants. In every round all participants answer at the same time,
+each in its own child run. The coordinator then synthesizes the round and either asks for another round,
+saying what it must address, or declares the discussion converged and writes a `plan.v1` plan. Nobody touches files.
+
+| Stage | Who | What happens |
+| --- | --- | --- |
+| **brief** | Coordinator | Writes the brief every participant receives |
+| **workers** | 2–12 participants | One child run each per round. From round 2 the prompt carries the synthesis and the contributions of the round before |
+| **synthesize** | Coordinator | Gets the round's contributions; starts its answer with `CONVERGED` or `ANOTHER ROUND` |
+| **plan** | Coordinator | Writes the plan that follows from the discussion |
+| **done** | | The plan is stored on the run |
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `task` | required | The question |
+| `context` | empty | Context, constraints, prior decisions |
+| `rounds` | `3` | Rounds at most, at least 1; at the limit the coordinator writes the plan |
+
+The rules of [Parallel alternatives](#parallel-alternatives) apply: every role needs its own session, fresh roles start
+read-only, **Retry** asks a stopped participant again, and stopping the parent stops its children. The run page lists
+the earlier rounds with a link to every contribution.
+
 ### cooperative-coordinator and cooperative-board (experimental)
 
 Both flows split an implementation across 2–12 workers in one shared folder or
@@ -418,6 +442,7 @@ Plan and design reviews show their committed documents and repository context th
 ## Parallel alternatives
 
 `parallel-research` and `parallel-implementation` run independent workers on one task, then wait for your choice.
+[`brainstorm`](#brainstorm) runs the same workers once per round and ends in a plan instead of a choice.
 
 ![A coordinator briefs workers, compares their results and waits for your choice](assets/flow-parallel.svg)
 
@@ -439,7 +464,7 @@ Plan and design reviews show their committed documents and repository context th
 
 - Each worker can have a label and up to 20,000 characters of extra instructions.
 - Every role needs its own session. Implementation workers need separate folders, so the wizard defaults to *Worktree per role*.
-- Fresh research roles start read-only.
+- Fresh research and brainstorm roles start read-only.
 - Selecting an alternative records your decision and keeps its files. It never merges.
 - The coordinator's brief goes to each worker verbatim. Existing sessions keep their folders, and may start from different revisions.
 - **Retry** sends a stopped or failed worker's session a new assignment, keeps finished peers and regenerates the report. An inactive session must be resumed.

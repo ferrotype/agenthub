@@ -34,12 +34,14 @@
     "planRounds": {
       "type": "number",
       "label": "Max plan review rounds",
-      "default": 3
+      "default": 3,
+      "min": 1
     },
     "maxRounds": {
       "type": "number",
       "label": "Max code review rounds",
-      "default": 4
+      "default": 4,
+      "min": 1
     },
     "humanReview": {
       "type": "select",

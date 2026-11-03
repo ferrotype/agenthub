@@ -585,7 +585,7 @@ test('real hub: an archived run is summarized only when opened (after a restart 
   try {
     await H.hook('claude', 'li', 'SessionStart', { source: 'startup' });
     await H.hook('codex', 'lr', 'SessionStart', { source: 'startup' });
-    const a = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: 'claude:li', reviewer: 'codex:lr' }, params: { task: LONG_TASK, testCommand: 'npm test -- --grep "a long shell command that is not a task"', maxRounds: 0, postToGithub: false } })).body;
+    const a = (await H.api('/api/runs', { flowId: 'implement-review', bindings: { implementer: 'claude:li', reviewer: 'codex:lr' }, params: { task: LONG_TASK, testCommand: 'npm test -- --grep "a long shell command that is not a task"', maxRounds: 1, postToGithub: false } })).body;
     assert.equal(a.taskSummary.status, 'unavailable');
     await H.api(`/api/runs/${a.id}/stop`, {});
     await H.hook('claude', 'li2', 'SessionStart', { source: 'startup' });
@@ -610,7 +610,7 @@ test('real hub: an archived run is summarized only when opened (after a restart 
       await page.locator('#runtab-params').click();
       await page.locator('.params-kv').waitFor();
       assert.deepEqual(await page.locator('.params-kv dt .param-l').allInnerTexts(), ['Test command', 'Max rounds', 'Post review', 'Pause for your review', 'Branch', 'Base ref']);
-      assert.match(await page.locator('.params-kv .kv-row', { hasText: 'Max rounds' }).innerText(), /\b0\b/);
+      assert.match(await page.locator('.params-kv .kv-row', { hasText: 'Max rounds' }).innerText(), /\b1\b/);
       assert.match(await page.locator('.params-kv .kv-row', { hasText: 'Post review' }).innerText(), /\bno\b/);
     });
     assert.equal(llm.calls().length, 1, 'only the opened run');

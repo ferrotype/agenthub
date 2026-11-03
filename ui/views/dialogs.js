@@ -89,13 +89,17 @@ export function openSendTo(targetId = null) {
 
 function comparisonWorkers(f, flow) {
   const n = Math.max(2, Math.min(12, Math.floor(Number(f.workerCount) || 2)));
-  return Array.from({ length: n }, (_, i) => ({ label: `${flow?.collaboration ? 'Worker' : 'Option'} ${i + 1}`, instructions: f.workerNotes?.[`worker${i + 1}`] || '' }));
+  return Array.from({ length: n }, (_, i) => ({ label: `${flow?.collaboration ? 'Worker' : flow?.comparison?.mode === 'discussion' ? 'Participant' : 'Option'} ${i + 1}`, instructions: f.workerNotes?.[`worker${i + 1}`] || '' }));
 }
 function setupFlow(flow, f) {
   if (!flow?.comparison && !flow?.collaboration) return flow;
   const roles = { ...flow.roles };
-  comparisonWorkers(f, flow).forEach((w, i) => { roles[`worker${i + 1}`] = { label: w.label, hint: flow.collaboration ? 'Shared checkout; claimed task and file ownership' : 'Independent alternative' }; });
+  comparisonWorkers(f, flow).forEach((w, i) => { roles[`worker${i + 1}`] = { label: w.label, hint: flow.collaboration ? 'Shared checkout; claimed task and file ownership' : flow.comparison?.mode === 'discussion' ? 'Brainstorm participant' : 'Independent alternative' }; });
   return { ...flow, roles };
+}
+/** Roles that only read: planners, coordinators, and the workers of a research or discussion. */
+function readOnlyRole(flow, r) {
+  return flow.collaboration && r === 'planner' || flow.comparison && (r === 'coordinator' || ['research', 'discussion'].includes(flow.comparison.mode));
 }
 function defaultParams(flow) {
   const out = {};
@@ -285,7 +289,7 @@ function paramField(key, spec, value) {
     return field(label, html`<select id="${id}" class="input" ${bind}>${options.map(opt).map((o) => html`<option value="${o.value}"${String(value) === o.value ? raw(' selected') : ''}>${o.label}</option>`)}</select>`, { id, required: !!spec?.required, hint: spec?.hint });
   }
   if (type === 'number') {
-    return field(label, html`<input id="${id}" class="input" type="number" ${bind} value="${value ?? ''}"${attr('min', spec?.min)}${attr('max', spec?.max)} inputmode="numeric">`, { id, required: !!spec?.required, hint: spec?.hint });
+    return field(label, html`<input id="${id}" class="input" type="number" ${bind} data-rerender value="${value ?? ''}"${attr('min', spec?.min)}${attr('max', spec?.max)} inputmode="numeric">`, { id, required: !!spec?.required, hint: spec?.hint });
   }
   const long = spec?.multiline || /task|prompt|instruction|description|message|topic|feature/i.test(key);
   const placeholder = spec?.placeholder || (spec?.default ? `default: ${spec.default}` : '');
@@ -408,7 +412,13 @@ function runCheck(flow, f) {
   for (const [k, p] of Object.entries(F.obj(flow.params))) {
     const v = f.params[k];
     if (p?.required && (v === undefined || v === null || String(v).trim() === '')) errors.push(`Fill in “${paramLabel(k, p).short}”.`);
-    if (p?.type === 'number' && v !== '' && v != null && !Number.isFinite(Number(v))) errors.push(`“${paramLabel(k, p).short}” must be a number.`);
+    if (p?.type === 'number' && v !== '' && v != null) {
+      // An empty field takes the default, which the flow's own validation keeps inside the bounds.
+      const n = Number(v), label = paramLabel(k, p).short;
+      if (!Number.isFinite(n)) errors.push(`“${label}” must be a number.`);
+      else if (p.min !== undefined && n < p.min) errors.push(`“${label}” must be at least ${p.min}.`);
+      else if (p.max !== undefined && n > p.max) errors.push(`“${label}” must be at most ${p.max}.`);
+    }
   }
   if (flow.collaboration) {
     if (st.hub?.features?.boards === false) errors.push('Enable boards to use cooperative flows.');
@@ -451,7 +461,7 @@ function startRunDialog(d) {
   const body = html`${step1}
     ${workspaceStep(d, flow, anyFresh)}
     <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">3</span>Roles</h3>
-      ${flow.comparison || flow.collaboration ? field(flow.collaboration ? 'Cooperative workers' : 'Independent workers', html`<input class="input" id="worker-count" type="number" min="2" max="12" data-bind="ui.dialog.form.workerCount" data-rerender value="${f.workerCount || 2}">`, { id: 'worker-count', hint: flow.collaboration ? 'Workers divide the plan using task and file claims in one worktree.' : 'Each receives the shared brief plus its own instructions.' }) : ''}
+      ${flow.comparison || flow.collaboration ? field(flow.collaboration ? 'Cooperative workers' : flow.comparison.mode === 'discussion' ? 'Participants' : 'Independent workers', html`<input class="input" id="worker-count" type="number" min="2" max="12" data-bind="ui.dialog.form.workerCount" data-rerender value="${f.workerCount || 2}">`, { id: 'worker-count', hint: flow.collaboration ? 'Workers divide the plan using task and file claims in one worktree.' : 'Each receives the shared brief plus its own instructions.' }) : ''}
       <div class="role-setups">${roles.map(([r, def], i) => roleSetup(flow, f, r, def, candidates, i === 0 && f.pickedFlow, d))}</div>
       ${st.providers !== null && !providerList().some(launchable) ? html`<p class="dim">This hub cannot launch sessions (no claude or codex CLI on its PATH, or an older hub). Bind existing sessions instead.</p>` : ''}
     </section>
@@ -532,7 +542,7 @@ function roleSetup(flow, f, r, def, candidates, focus, d) {
   } else {
     const L = roleLaunch(f, flow, r);
     const p = providerById(L.provider);
-    const comparisonReadOnly = flow.collaboration && r === 'planner' || flow.comparison && (r === 'coordinator' || flow.comparison.mode === 'research');
+    const comparisonReadOnly = readOnlyRole(flow, r);
     const cli = providerList().filter((x) => x.kind === 'cli');
     const desk = providerList().filter((x) => x.kind !== 'cli');
     const opt = (x) => html`<option value="${x.id}"${x.id === L.provider ? raw(' selected') : ''}>${x.label}${x.assisted ? ' — you press Send' : !x.available ? ' — not found' : ''}</option>`;
@@ -580,8 +590,8 @@ async function submitStartRun(d) {
     if (L.model) launch[r].model = L.model;
     if (L.effort) launch[r].effort = L.effort;
     if (L.sandbox) launch[r].sandbox = L.sandbox;
-    if (flow.collaboration && r === 'planner' || flow.comparison && (r === 'coordinator' || flow.comparison.mode === 'research')) { if (providerById(L.provider)?.agent === 'codex') launch[r].sandbox = 'read-only'; else launch[r].permissionMode = 'plan'; }
-    if (L.permissionMode && !(flow.collaboration && r === 'planner' || flow.comparison && (r === 'coordinator' || flow.comparison.mode === 'research'))) launch[r].permissionMode = L.permissionMode;
+    if (readOnlyRole(flow, r)) { if (providerById(L.provider)?.agent === 'codex') launch[r].sandbox = 'read-only'; else launch[r].permissionMode = 'plan'; }
+    if (L.permissionMode && !readOnlyRole(flow, r)) launch[r].permissionMode = L.permissionMode;
   }
   const body = { flowId: flow.id, bindings, params, hold: !!f.hold, ...((flow.comparison || flow.collaboration) ? { workers: comparisonWorkers(f, flow) } : {}) };
   if (f.artifacts === 'mcp' || flow.collaboration) body.artifacts = 'mcp';

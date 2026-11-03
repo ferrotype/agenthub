@@ -6,6 +6,35 @@ import { chromium } from 'playwright-core';
 import { startHub } from '../helpers.mjs';
 
 const available = fs.existsSync(chromium.executablePath());
+test('browser: the form refuses rounds below the param’s min and recovers as soon as it is corrected', { skip: !available }, async t => {
+  const h = await startHub();
+  t.after(async () => { await h.stop(); fs.rmSync(h.tmp, { recursive: true, force: true }); });
+  const browser = await chromium.launch({ headless: true }); t.after(() => browser.close());
+  for (const sid of ['c', 'a', 'b']) await h.hook('claude', sid, 'SessionStart');
+  const page = await browser.newPage();
+  await page.goto(h.base + '/#/runs');
+  await page.getByRole('button', { name: 'Start a run', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('.flowpick').filter({ has: page.locator('input[value="brainstorm"]') }).click();
+  for (const [role, sid] of [['coordinator', 'c'], ['worker1', 'a'], ['worker2', 'b']]) {
+    await dialog.locator(`#rm-${role}-existing`).check({ force: true });
+    await dialog.locator(`#rb-${role}`).selectOption(`claude:${sid}`);
+  }
+  await dialog.locator('#rp-task').fill('Compare cache strategies');
+  assert.equal(await dialog.locator('#rp-rounds').getAttribute('min'), '1');
+  for (const value of ['0', '-1']) {
+    await dialog.locator('#rp-rounds').fill(value);
+    await dialog.getByText('“Rounds” must be at least 1.', { exact: true }).waitFor();
+    assert.equal(await dialog.getByRole('button', { name: 'Start run', exact: true }).isDisabled(), true);
+    await dialog.locator('#rp-rounds').fill('1');
+    await page.waitForFunction(() => document.querySelector('[role=dialog] button[type=submit]')?.disabled === false);
+  }
+  await dialog.getByRole('button', { name: 'Start run', exact: true }).click();
+  await page.waitForURL(/#\/runs\/[a-f0-9]+$/);
+  const run = (await h.api(`/api/runs/${page.url().split('/').at(-1)}`)).body;
+  assert.equal(run.params.rounds, 1); assert.equal(run.flowId, 'brainstorm');
+});
+
 test('browser: configure independent workers, compare their results, inspect usage, and choose an option', {skip:!available}, async t => {
   const h = await startHub();
   t.after(async()=>{await h.stop();fs.rmSync(h.tmp,{recursive:true,force:true});});

@@ -1291,10 +1291,18 @@ Nothing is truncated. The CLI reader needs local access to the archive; it opens
 - Tool calls keep their one-line summary, plus full input and response.
 - A failed write is queued and retried every 2 s. Queued rows are lost only if the hub stops before writes work again.
 - Messages stay when the session is forgotten and when the run is deleted. Nothing is pruned.
+- Claude's ordinary assistant text in `tool_use` responses and Codex assistant messages marked `phase: "commentary"`
+  are also archived as `kind: "progress"`, `source: "transcript"`, with `meta.file` and `meta.pos` provenance.
+  They appear in Messages and conversations during the turn. Thinking, final text and unmarked legacy messages
+  are not copied as progress; progress never advances a flow or gets a per-message LLM summary.
 
 **Transcript cache: best effort, for sessions in a run.**
 
 - Copied after each Stop (at once and after 1.5, 5 and 15 s), at `SessionEnd`, and when the run ends (at once, 2 and 10 s).
+- Working Claude and Codex sessions are also read every 2 s and before tool hooks, with one 8 MiB pass per read.
+  New progress is copied even outside a run, starting when the hub first registered the session;
+  other transcript entries still require a run binding. Partial JSONL lines wait for the next read.
+  Capture resumes from its persisted cursor after a restart.
 - Attributed by timestamp to the run and role whose binding interval contains it, else the nearest within 2 s.
 - Read incrementally in 8 MiB passes, up to 64 per capture. A line over 256 MiB is not cached; an `event` entry records the skip.
 - Duplicates are skipped by a hash of the line. Entries have no size cap, and only complete lines are read.
@@ -1368,6 +1376,7 @@ Nothing is truncated. The CLI reader needs local access to the archive; it opens
 | --- | --- |
 | `user` | A prompt or injected context |
 | `assistant` | A turn-final message |
+| `progress` | Ordinary assistant progress text from Claude or Codex, separate from thinking and final replies |
 | `tool` | One tool call |
 | `event` | Lifecycle |
 | `partner` | Delivered from another session or a run step |
@@ -1380,7 +1389,7 @@ Nothing is truncated. The CLI reader needs local access to the archive; it opens
 
 ### ArchivedMessage
 
-A [Message](#message) with the **full** text, plus `sessionId`, `runId`, `role`, `chars` and `source` (`hook`, `hub` or `import`). Tool messages carry `meta.input` and `meta.response`. List pages shorten these to 4,000 characters and give `meta.inputChars` and `meta.responseChars`; `GET /api/messages/:id` returns them whole.
+A [Message](#message) with the **full** text, plus `sessionId`, `runId`, `role`, `chars` and `source` (`hook`, `hub`, `transcript` or `import`). Tool messages carry `meta.input` and `meta.response`. List pages shorten these to 4,000 characters and give `meta.inputChars` and `meta.responseChars`; `GET /api/messages/:id` returns them whole.
 
 Run message pages and `GET /api/messages/:id` add `summary` where one applies.
 

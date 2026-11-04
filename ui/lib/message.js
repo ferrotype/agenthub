@@ -10,7 +10,7 @@ export function messagePresentation(it) {
   const label = automatic ? (meta.type === 'final' ? 'Flow completion' : meta.from ? 'Flow handoff' : 'Flow prompt')
     : manual ? 'Coordinator message' : hub ? 'Hub message'
       : it.kind === 'assistant' ? (it.meta?.launchReady ? 'Startup reply' : it.text?.trim() ? 'Final reply' : 'Reply unavailable')
-        : it.kind === 'user' ? (startup ? 'Startup prompt' : 'Prompt') : it.kind;
+        : it.kind === 'progress' ? 'Progress' : it.kind === 'user' ? (startup ? 'Startup prompt' : 'Prompt') : it.kind;
   // Older archives retain the queue transport after takeOutbox: deliveredAt is authoritative.
   const delivery = !hub ? null : ['cancelled', 'superseded'].includes(it.transport) ? it.transport
     : it.deliveredAt ? 'delivered' : 'queued';

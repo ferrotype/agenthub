@@ -519,7 +519,7 @@ h3.sec-title { font-size: 13px; }
 .tl > :last-child::before { bottom: auto; height: 14px; }
 .tl > :first-child:last-child::before { display: none; }
 .tl > .msg::after { content: ""; position: absolute; left: -28px; top: 13px; width: 12px; height: 12px; border-radius: 50%; border: 2.5px solid var(--text-3); background: var(--bg); }
-.tl > .msg-assistant::after { border-color: var(--agent-c); background: var(--agent-c); }
+.tl > .msg-assistant::after, .tl > .msg-progress::after { border-color: var(--agent-c); background: var(--agent-c); }
 .tl > .msg-user::after { border-color: var(--text); }
 .tl > .msg-partner::after { border-color: var(--agent-c); }
 .tl > .msg-hub::after { border-radius: 3px; border-color: var(--text-2); }
@@ -539,7 +539,7 @@ h3.sec-title { font-size: 13px; }
 .msg-notification > summary { cursor: pointer; font-size: 12px; }
 .msg-notification .msg-body { margin-top: 8px; }
 .msg-user { border-color: var(--line-strong); background: var(--surface-2); }
-.msg-assistant { border-color: color-mix(in srgb, var(--agent-c) 30%, var(--line)); }
+.msg-assistant, .msg-progress { border-color: color-mix(in srgb, var(--agent-c) 30%, var(--line)); }
 .msg-partner { border-style: dashed; border-color: color-mix(in srgb, var(--agent-c) 55%, var(--line)); background: color-mix(in srgb, var(--agent-c) 5%, var(--surface)); }
 .msg-hub { border-style: dashed; border-color: var(--line-strong); background: transparent; }
 .msg.is-queued { border-color: color-mix(in srgb, var(--wait) 60%, transparent); }

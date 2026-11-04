@@ -66,7 +66,8 @@ function whoLine(m, s) {
     case 'user':
       return html`<span class="who who-user">${icon('user', 14)}<span>Prompt</span></span>`;
     case 'assistant':
-      return html`<span class="who">${agentBadge(s.agent)}<span class="who-sub">turn reply</span></span>`;
+    case 'progress':
+      return html`<span class="who">${agentBadge(s.agent)}<span class="who-sub">${m.kind === 'progress' ? 'Progress' : 'turn reply'}</span></span>`;
     case 'partner': {
       const p = partnerOf(m);
       return html`<span class="who who-partner"><span class="who-sub">from</span>${p ? html`${agentBadge(p.agent)}<a class="who-link" href="${convHref(p.id)}">${F.sessionTitle(p)}</a>` : html`<span>another session</span>`}</span>`;
@@ -110,7 +111,7 @@ function msgItem(m, s, freshAfter) {
   const open = !!st.ui.conv.expanded[m.id];
   const queued = m.direction === 'in' && !m.deliveredAt && m.transport !== 'superseded';
   const notification = agentNotification(m, s.agent);
-  return html`<article class="${cls('msg', `msg-${m.kind}`, `ag-${F.agentKey(m.kind === 'assistant' ? s.agent : partnerOf(m)?.agent)}`, fresh && 'is-fresh', queued && 'is-queued', m.transport === 'superseded' && 'is-superseded')}" data-key="${key}">
+  return html`<article class="${cls('msg', `msg-${m.kind}`, `ag-${F.agentKey(['assistant', 'progress'].includes(m.kind) ? s.agent : partnerOf(m)?.agent)}`, fresh && 'is-fresh', queued && 'is-queued', m.transport === 'superseded' && 'is-superseded')}" data-key="${key}">
     <header class="msg-head">${whoLine(m, s)}<span class="msg-chips">${msgChips(m)}</span><span class="grow"></span><time title="${F.stamp(m.ts)}">${F.clock(m.ts)}</time></header>
     ${notification ? html`<p class="msg-body">${notification.preview}</p><details class="msg-notification" data-key="${key}-notification"><summary>Show notification details</summary><div class="msg-body md">${raw(md(m.text))}</div></details>` : html`<div class="${cls('msg-body', 'md', long && !open && 'is-clamped')}">${raw(md(m.text))}</div>
     ${long ? html`<button type="button" class="linkbtn msg-more" data-act="toggle-msg" data-id="${m.id}" aria-expanded="${open ? 'true' : 'false'}">${open ? 'Show less' : 'Show the whole message'}</button>` : ''}`}

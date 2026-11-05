@@ -262,3 +262,25 @@ test('review round two: an unclosed final fence is an error; the repair step\'s 
     assert.equal(runOf(st, run3.id).status, 'running');
   } finally { await H.stop(); }
 });
+
+test('plan-implement-review: the owner note on an approved plan review reaches the implementer', async () => {
+  const H = await startHub();
+  try {
+    const P = 'pn-p', I = 'pn-i', R = 'pn-r';
+    for (const [a, id] of [['claude', P], ['claude', I], ['codex', R]]) await H.hook(a, id, 'SessionStart', { source: 'startup' });
+    const run = (await H.api('/api/runs', { flowId: 'plan-implement-review', bindings: { planner: `claude:${P}`, implementer: `claude:${I}`, reviewer: `codex:${R}` }, params: { task: 'Add rate limiting', humanReview: 'plan-all' } })).body;
+    await H.hook('claude', P, 'UserPromptSubmit', { prompt: 'p1' });
+    await H.hook('claude', P, 'Stop', { last_assistant_message: block(plan('Rate limit')) });
+    await reach(H, run.id, 'plan-review', `codex:${R}`);
+    await H.hook('codex', R, 'UserPromptSubmit', { prompt: 'r1' });
+    await H.hook('codex', R, 'Stop', { last_assistant_message: block(review('approve', 'plan', [])) });
+    const paused = await H.until((s) => runOf(s, run.id)?.status === 'paused');
+    assert.equal(runOf(paused, run.id).gate.step, 'plan-review');
+    const ok = await H.api(`/api/runs/${run.id}/gate`, { action: 'approve', note: 'Only the plugin build is needed; do not run the full build.' });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body)); assert.equal(ok.body.step, 'implement');
+    await reach(H, run.id, 'implement', `claude:${I}`);
+    const ctx = ctxOf(await H.hook('claude', I, 'UserPromptSubmit', { prompt: 'i1' }));
+    assert.match(ctx, /Note from the owner:\n---\nOnly the plugin build is needed; do not run the full build\.\n---/);
+    assert.equal(ctx.split('Only the plugin build is needed').length, 2, 'the note appears once');
+  } finally { await H.stop(); }
+});

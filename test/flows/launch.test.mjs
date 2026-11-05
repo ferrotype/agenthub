@@ -291,8 +291,8 @@ test('codex sandbox: a configured mode that is not allowed is never inherited', 
 });
 
 test('launched comparison workers stay held through a slow check and survive their child runs ending', async () => {
-  // A worker's turn in its child run used to be unheld (the child has no launch record), so the one-shot CLI exited while the
-  // child's shell check ran, and the exit failed the child. The session is launched by the parent: held in the child, kept after it.
+  // The one-shot CLI of a launched worker is held in its child run and stays alive once that child has ended, until the
+  // parent delivers its next instruction or ends; the in-process cases are in launched-children.test.mjs.
   const dirA = workdir({ claude: { reply: 'alternative A' } }), dirB = workdir({ claude: { reply: 'alternative B' } });
   await H.hook('claude', 'cmp-c', 'SessionStart', { source: 'startup' });
   const res = await H.api('/api/runs', { flowId: 'parallel-implementation', bindings: { coordinator: 'claude:cmp-c' }, launch: { worker1: { provider: 'claude-cli', cwd: dirA }, worker2: { provider: 'claude-cli', cwd: dirB } }, params: { task: 'Try two ways', testCommand: 'sleep 1' }, workers: [{}, {}] });

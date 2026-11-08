@@ -165,6 +165,7 @@ const TRANSPORTS = {
   'outbox-at-stop': 'queued for its next Stop',
   'outbox-next-prompt': 'queued for its next prompt',
   'outbox-muted': 'held while muted',
+  'cli-resume-prompt': 'resumed with it as the prompt',
   muted: 'held while muted',
   cancelled: 'cancelled (run ended)',
   outbox: 'outbox',

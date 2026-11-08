@@ -14,7 +14,7 @@ import { messagePresentation, senderRole, agentNotification } from '../lib/messa
 import { st, invalidate, sessionById, runById, flowForRun, runTitle, toast, isBusy, setBusy, savePref } from '../lib/store.js';
 import { api, enc, token as apiToken } from '../lib/api.js';
 import { attempt, loadRun, refreshSoon, runArchive, loadRunArchive, requestSummary, requestTaskSummary, reconcileRunTitle } from '../lib/ops.js';
-import { agentMark, btn, chip, empty, secHead, sessionChip, skeleton, timeAgo, lamp, transportChip, runHref, convHref, modelInfo, helpTip } from './components.js';
+import { agentMark, btn, chip, copyBtn, empty, secHead, sessionChip, skeleton, timeAgo, lamp, transportChip, runHref, convHref, modelInfo, helpTip } from './components.js';
 import { flowDiagram, pipelineStrip, routesText, roleLabel } from './diagram.js';
 import { openDialog, openStartRun } from './dialogs.js';
 import { reviewWorkspace, findingsToolbar, reviewOpenSection, reviewActions, visibleFinding, selectFinding, cardId } from './review-workspace.js';
@@ -608,7 +608,7 @@ function roleCard(run, flow, role) {
   const did = domId('launch', run.id, role);
   const L = v.L;
   return html`<li class="${cls('cast-row', v.expecting && 'is-expecting')}" data-key="${`role-${role}`}">
-    <div class="cast-head"><span class="cast-role-l">${roleLabel(flow, role)}</span>${agentMark(v.agent)}<span class="cast-prov">${v.provider || 'no session'}</span>${v.sid && v.s ? sessionChip(v.sid) : v.sid ? html`<span class="schip schip-unknown mono" title="${v.sid}">${F.shortId({ id: v.sid })}</span>` : ''}${chip(v.state.label, v.state.kind, v.state.title)}${folderWarning(v)}${v.expecting ? html`<span class="chip chip-live">${lamp('working')}its turn</span>` : ''}${roleHeld(run, role) ? chip('held between steps', 'muted') : ''}</div>
+    <div class="cast-head"><span class="cast-role-l">${roleLabel(flow, role)}</span>${agentMark(v.agent)}<span class="cast-prov">${v.provider || 'no session'}</span>${v.sid && v.s ? sessionChip(v.sid) : v.sid ? html`<span class="schip schip-unknown mono" title="${v.sid}">${F.shortId({ id: v.sid })}</span>` : ''}${v.sid ? copyBtn(v.sid) : ''}${chip(v.state.label, v.state.kind, v.state.title)}${folderWarning(v)}${v.expecting ? html`<span class="chip chip-live">${lamp('working')}its turn</span>` : ''}${roleHeld(run, role) ? chip('held between steps', 'muted') : ''}</div>
     <div class="cast-model">${roleModel(v)}</div>
     ${mcpLine(run, flow, role)}
     ${assistedOpen(L) ? html`<p class="launch-line">${assistedOpen(L)}</p>` : ''}

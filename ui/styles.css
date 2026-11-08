@@ -1246,6 +1246,9 @@ a.rkid-name:hover .rkid-sess { text-decoration: underline; }
 .param-pre { width: 100%; max-height: 18em; overflow: auto; margin: 0; padding: 6px 8px; border-radius: 6px; background: var(--bg-sunk); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .help-btn { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--text-3); cursor: pointer; }
 .help-btn:hover, .help-btn[aria-expanded="true"] { background: var(--hover); color: var(--text); }
+.copy-id { display: inline-flex; align-items: center; gap: 2px; }
+.copy-btn { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--text-3); cursor: pointer; align-self: center; }
+.copy-btn:hover { background: var(--hover); color: var(--text); }
 .help-text { display: block; margin-top: 2px; padding: 4px 8px; border-left: 2px solid var(--line-strong); color: var(--text-2); font-size: 12px; line-height: 1.45; }
 .help-key { display: block; margin-top: 2px; color: var(--text-3); }
 

@@ -301,7 +301,7 @@ After a reconnect, refetch `/api/state`, and use `GET /api/runs/:id/summaries` t
 | --- | --- |
 | `muted` | Queued for a muted session |
 | `superseded` | A newer step instruction of the run replaced it |
-| `cli-resume-prompt` | Sent in a recovery prompt to a resumed agent |
+| `cli-resume-prompt` | Sent as the prompt of a resumed agent or launched run role |
 | `receive` | Read with `agenthub_agent_receive` |
 | `dropped` | An agent's delivery was dropped |
 | `acknowledged` | Agent attempt record: the recipient acknowledged it |
@@ -388,6 +388,8 @@ Explicit effort is passed as Claude's `--effort` or Codex's `-c model_reasoning_
 A launch registers by its first hook: Claude by the hub-chosen session id, Codex by `AGENTHUB_LAUNCH_ID`, desktop roles by a prompt containing their `agenthub-launch:<id>` token.
 
 **An inactive session.** A bound session with status `ended` gets a `bound-inactive` history entry. The hub does not resume it; its instructions wait until it does.
+
+**A launched role whose process exited.** A launched CLI role stays alive only while its Stop hook is held. The hook can time out during a long gate, the process can crash, or the hub can restart. When the running or paused run then delivers to that role, the hub resumes the same runtime session with what is queued for it as the prompt (`claude -p --resume <uuid>`, `codex exec … resume <thread>`), in the launch folder and with the launch settings. The delivery's transport is `cli-resume-prompt`, and the run history gets `process-resumed`, or `resume-failed` with the message left queued. Desktop roles are never resumed.
 
 ### Preview a workspace
 

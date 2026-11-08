@@ -8,7 +8,7 @@ import { reviewKeydown, reviewAfterRender } from './views/review-workspace.js';
 import { noteDraftEditByPath } from './lib/review.js';
 import { icon } from './lib/icons.js';
 import * as F from './lib/format.js';
-import { st, invalidate, setRenderer, setPath, savePref, saveTheme, dismissToast, runById } from './lib/store.js';
+import { st, invalidate, setRenderer, setPath, savePref, saveTheme, dismissToast, runById, toast } from './lib/store.js';
 import { token } from './lib/api.js';
 import { loadState, loadLog, loadLlm, loadSession, loadRun, loadRunArchive, ensureTaskSummary, connectLive, releaseLive, liveVisibilityChanged, clearUnread, isOpenConversation } from './lib/ops.js';
 import { visibleViews, parseRoute, navView } from './views/nav.js';
@@ -57,6 +57,14 @@ const ACTIONS = {
     saveTheme(st.ui.theme);
     applyTheme();
     invalidate();
+  },
+  'copy-text': async (el) => {
+    try {
+      await navigator.clipboard.writeText(el.dataset.text);
+      toast(`Copied ${el.dataset.text}`, { kind: 'ok' });
+    } catch (err) {
+      toast(err.message || String(err), { kind: 'error', title: "Couldn't copy" });
+    }
   },
   'toast-close': (el) => dismissToast(Number(el.dataset.id)),
   'rail-toggle': () => toggleRail(),

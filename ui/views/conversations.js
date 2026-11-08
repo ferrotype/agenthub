@@ -7,7 +7,7 @@ import * as F from '../lib/format.js';
 import { st, invalidate, sessionById, flowForRun, runTitle, toast, isBusy, savePref } from '../lib/store.js';
 import { api, enc } from '../lib/api.js';
 import { attempt, loadTranscript, loadSession, refreshSessionSoon, refreshSoon, persistUnreadSoon, loadOlderMessages, loadFullMessage, archiveLeft } from '../lib/ops.js';
-import { agentBadge, agentMark, statusPill, whereLine, runBadge, timeAgo, chip, transportChip, btn, empty, skeleton, lamp, convHref, runHref, unreadBadge, modelInfo } from './components.js';
+import { agentBadge, agentMark, statusPill, whereLine, runBadge, timeAgo, chip, transportChip, btn, empty, skeleton, lamp, convHref, runHref, unreadBadge, modelInfo, copyId } from './components.js';
 import { foldTools, toolFromMessage, itemsFromTranscript, toolSwitches } from './tools.js';
 import { pipelineStrip } from './diagram.js';
 import { messagePresentation, agentNotification, summaryIsStale } from '../lib/message.js';
@@ -232,7 +232,7 @@ function pane(s) {
         <span class="meta-item"><span class="meta-k">tools</span>${F.num(s.toolCalls ?? 0)}</span>
         ${s.pid ? html`<span class="meta-item"><span class="meta-k">pid</span><span class="mono">${s.pid}</span></span>` : ''}
         <span class="meta-item"><span class="meta-k">last event</span>${s.lastEvent ? html`<span class="mono">${s.lastEvent}</span>` : ''} ${timeAgo(s.lastEventAt)}</span>
-        <span class="meta-item"><span class="meta-k">id</span><span class="mono" title="${s.id}">${F.shortId(s)}</span></span>
+        <span class="meta-item"><span class="meta-k">id</span>${copyId(s.id)}</span>
       </div>
     </header>
     ${s.attention ? html`<div class="banner banner-attn" role="status">${icon('alert')}<div><strong>${F.humanize(s.attention.type || 'needs you')}</strong><p>${s.attention.message || ''}</p></div><span class="grow"></span><span class="dim">${timeAgo(s.attention.ts)}</span></div>` : ''}

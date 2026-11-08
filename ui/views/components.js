@@ -95,6 +95,20 @@ export function runBadge(s, { link = true } = {}) {
   return '';
 }
 
+/** The id the tool itself resumes by (`claude --resume`, `codex resume`): the session id without its agent prefix. */
+const toolId = (id) => String(id || '').replace(/^\w+:/, '');
+
+export function copyBtn(id) {
+  const full = toolId(id);
+  return html`<button type="button" class="copy-btn" data-act="copy-text" data-text="${full}" title="${`Copy ${full}`}" aria-label="Copy the session id">${icon('copy', 13)}</button>`;
+}
+
+/** Short session id with a button that copies it in full. */
+export function copyId(id) {
+  const full = toolId(id);
+  return html`<span class="copy-id"><span class="mono" title="${full}">${full.slice(0, 8)}</span>${copyBtn(id)}</span>`;
+}
+
 export function sessionChip(id, { showStatus = true } = {}) {
   const s = sessionById(id);
   if (!s) return html`<span class="schip schip-unknown mono" title="${id}">${String(id).slice(0, 14)}…</span>`;

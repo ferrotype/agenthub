@@ -29,10 +29,12 @@ test('conversation separates live status, old summaries, flow prompts and collap
     await H.hook('claude', 'speaker', 'UserPromptSubmit', { prompt: notification });
     await H.hook('claude', 'speaker', 'UserPromptSubmit', { prompt: '<task-notification><summary>Background tests completed</summary><output>83 passed</output></task-notification>' });
     browser = await chromium.launch({ headless: true });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'] });
     const errors = []; page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(H.base + '/#/conversations/claude%3Aspeaker');
     await page.getByText('Earlier summary', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Copy the session id' }).first().click();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'speaker', 'copies the id the agent resumes by, without the hub prefix');
     const box = page.getByLabel('LLM summary');
     assert.match(await box.locator('summary').innerText(), /working/i);
     assert.doesNotMatch(await box.locator('summary').innerText(), /idle/i);

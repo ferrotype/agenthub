@@ -742,6 +742,10 @@ class Hub {
     if (meta.deliveryId && !this.agents.deliveryPending(meta.deliveryId)) return queued('settled-before-outbox');
     s.outbox.push({ ...item, transport: 'outbox-next-prompt' });
     this.save(); this.emit('session', s);
+    if (!meta.passive && s.status === 'ended') {
+      const resumed = await this.flows.resumeLaunched(s);
+      if (resumed) { this.emit('session', s); this.log(`→ ${sessionId} via ${resumed}: ${preview(text, 80)}`); return resumed; }
+    }
     this.log(`→ ${sessionId} queued; injected at its next prompt${meta.passive ? '' : ' (or picked up by a mailbox poll)'}`);
     if (meta.runId && !meta.passive) {
       const inactive = s.status === 'ended';

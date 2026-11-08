@@ -208,6 +208,7 @@ export class FlowEngine {
     this.entering = new Set(); // runs whose next step prompt is being delivered right now
     this.settled = new Map();  // runId -> { promise, resolve }: resolves once the run is neither routing nor entering
     this.launchTimers = new Map(); // runId -> startup watchdog
+    this.resuming = new Set(); // sessions of launched roles whose resumed process is being started
     this.checkControllers = new Map();
     this.retrying = new Map(); // runId -> promise of the check retry in progress (one per run)
     this.ending = new Set();     // runs entering a successful end right now (decided; its final prompt being delivered)
@@ -551,6 +552,43 @@ export class FlowEngine {
     if (workerRun && ['starting','running','paused'].includes(workerRun.status)) this.fail(workerRun, `Worker process exited before completing its alternative (${code ?? signal})`);
     this.history(run, { event: 'process-exited', role, sessionId: L.sessionId, note: `${L.provider} pid ${L.pid} exited with ${code ?? signal}${L.killed ? ` (${L.killed.why})` : ''}` });
     this.touch(run);
+  }
+
+  /**
+   * A message is queued for a launched CLI role whose process has exited (its held Stop hook timed out during a long
+   * gate, it crashed, the hub restarted): resume the same runtime session with what is queued as the prompt.
+   * Returns the transport, or null when this session is not such a role (the message stays queued).
+   */
+  async resumeLaunched(s) {
+    const run = this.runOf(s.id);
+    if (!run || (run.status !== 'running' && run.status !== 'paused')) return null;
+    const L = this.launchOf(run, s.id);
+    if (!L || L.assisted || !L.sessionId || this.resuming.has(s.id)) return null;
+    if (L.pid && !L.exit && alive(L.pid) && commandOf(L.pid).includes(L.agent)) return null;
+    const key = Object.keys(run.launch).find((k) => run.launch[k] === L);
+    const items = this.hub.pruneSettledOutbox(s);
+    if (!items.length) return null;
+    const text = this.hub.deliveryText(s, items);
+    const resume = { sessionId: L.sessionId.split(':').slice(1).join(':') };
+    const cmd = launchCommand(L, { hookClient: this.launchOpts.hookClient, hubUrl: this.launchOpts.hubUrl, launchId: L.launchId, sessionUuid: L.sessionUuid, prompt: text, resume, stdinPrompt: true });
+    this.resuming.add(s.id);
+    try {
+      // Taken from the outbox before stdin is released, so the resumed session's own hooks cannot inject it a second time.
+      const onSpawn = (p) => {
+        this.hub.takeOutbox(s, 'cli-resume-prompt', items, text);
+        Object.assign(L, { pid: p.pid, logFile: p.logFile, command: p.command, exit: null, killed: null, resumes: (L.resumes || 0) + 1, resumedAt: Date.now() });
+      };
+      await startProcess(cmd, { cwd: L.cwd, logDir: this.launchOpts.logDir, label: `run-${run.id}-${key}-resume`, onSpawn, onExit: (x) => this.onLaunchExit(run.id, key, x) });
+    } catch (err) {
+      this.history(run, { event: 'resume-failed', role: key, sessionId: s.id, note: `${L.provider}: ${err.message}` });
+      this.hub.log(`run ${run.id}: could not resume ${key} (${s.id}): ${err.message}`);
+      this.touch(run);
+      return null;
+    } finally { this.resuming.delete(s.id); }
+    this.history(run, { event: 'process-resumed', role: key, sessionId: s.id, note: `${L.provider} pid ${L.pid} resumed ${resume.sessionId} with ${items.length} queued message(s)` });
+    this.hub.log(`run ${run.id}: resumed ${key} (${L.provider}, pid ${L.pid}) in ${L.cwd}; log ${L.logFile}`);
+    this.touch(run);
+    return 'cli-resume-prompt';
   }
 
   /** Stop every process this run launched that is still running (startup failure, stop during startup, restart recovery). */

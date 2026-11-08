@@ -77,7 +77,7 @@ export const st = {
     },
     rail: { collapsed: loadPref('railCollapsed', null) }, // null: follow the window width
     // Tool calls and events: one setting for the conversation timeline and the run archive.
-    conv: { q: '', sumOpen: loadPref('summaryOpen', true) !== false, showTools: !!loadPref('showTools', false), showEvents: !!loadPref('showEvents', false), drafts: {}, expanded: {}, groups: {}, tools: {}, lastSend: {}, freshAfter: {}, last: loadPref('lastConversation', null) },
+    conv: { q: '', sumOpen: loadPref('summaryOpen', true) !== false, usageOpen: loadPref('usageOpen', false) === true, showTools: !!loadPref('showTools', false), showEvents: !!loadPref('showEvents', false), drafts: {}, expanded: {}, groups: {}, tools: {}, lastSend: {}, freshAfter: {}, last: loadPref('lastConversation', null) },
     flows: { selected: null },
     // compose: runId -> { role, text } so a draft never follows you to another run.
     // listHidden: the runs list collapsed by hand on a wide window (saved; separate from the sidebar).

@@ -189,7 +189,7 @@ export function foldTools(items, { render, groupKey, isOpen, toggleAct = 'tool-g
     const preview = tools.length ? tools[tools.length - 1].tool.preview : events[events.length - 1].text;
     const ts0 = (first.tool || first).ts; const ts1 = (last.tool || last).ts;
     const attrs = Object.entries({ k: key, ...data }).map(([k, v]) => html` data-${k}="${v}"`);
-    push(`g-${key}`, html`<div class="${cls('tgroup', open && 'is-open')}" data-key="${`g-${key}`}">
+    push(`g-${key}`, html`<div class="${cls('tgroup', open && 'is-open', !tools.length && 'tgroup-events')}" data-key="${`g-${key}`}">
       <button type="button" class="tgroup-btn" data-act="${toggleAct}"${attrs} aria-expanded="${open ? 'true' : 'false'}">${icon(open ? 'chevD' : 'chevR', 14)}${attribution && whoItem(first) ? attribution(whoItem(first)) : ''}<span class="tgroup-label">${label}</span>${names ? html`<span class="tgroup-names mono">${names}</span>` : ''}<span class="tgroup-preview mono" title="${preview}">${preview}</span>${errors ? chip(F.plural(errors, 'error'), 'attn') : ''}<span class="grow"></span>${ts0 ? html`<time>${F.clock(ts0)}${ts1 && ts1 !== ts0 ? `–${F.clock(ts1)}` : ''}</time>` : ''}</button>
       ${open ? html`<div class="tgroup-body">${list.map((x) => (x.type === 'tool' ? toolRow(x.tool, { open: toolOpen(x.tool.key), act: toolAct, data }) : eventRow(x)))}</div>` : ''}
     </div>`);

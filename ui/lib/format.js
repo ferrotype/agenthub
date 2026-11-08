@@ -108,6 +108,20 @@ export function num(n) {
   return Number.isFinite(v) ? v.toLocaleString() : '—';
 }
 
+/** 1,284 · 12.9K · 220K · 40.4M: whole below 10,000, then three significant figures at most. */
+export function compact(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return '—';
+  const a = Math.abs(v);
+  if (a < 10_000) return Math.round(v).toLocaleString();
+  for (const [d, unit] of [[1e3, 'K'], [1e6, 'M'], [1e9, 'B'], [1e12, 'T']]) {
+    const x = a / d;
+    const r = x < 100 ? Math.round(x * 10) / 10 : Math.round(x);
+    if (r < 1000 || unit === 'T') return `${v < 0 ? '-' : ''}${r}${unit}`;
+  }
+  return String(v);
+}
+
 export const AGENTS = {
   claude: { label: 'Claude' },
   codex: { label: 'Codex' },

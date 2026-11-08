@@ -456,9 +456,9 @@ h3.sec-title { font-size: 13px; }
 .srow:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .srow.st-ended td { color: var(--text-3); }
 .col-agent { width: 96px; }
-.col-where { width: 21%; }
+.col-where { width: 19%; }
 .col-status { width: 164px; }
-.col-run { width: 176px; }
+.col-run { width: 152px; }
 .col-act { width: 96px; }
 .col-last { width: 116px; }
 .srow-name { display: flex; align-items: center; gap: 8px; font-weight: 620; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -535,7 +535,7 @@ h3.sec-title { font-size: 13px; }
 .outbox-text { color: var(--text-2); overflow-wrap: anywhere; }
 
 
-/* token usage of the open session: cost and totals, the input / cache / output split, per-model details */
+/* token usage (views/usage.js): cost and totals, the input / cache / output split, per-model details */
 .conv-head > .usage { flex: 1 1 100%; margin-top: 6px; }
 .usage { display: flex; flex-direction: column; gap: 9px; min-width: 0; padding: 10px 14px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .usage-part-input { --sw: var(--u-input); }
@@ -569,6 +569,37 @@ h3.sec-title { font-size: 13px; }
 .usage-none { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 7px 14px; border-style: dashed; background: transparent; }
 .usage-none-v { color: var(--text-2); font-size: 12.5px; font-weight: 600; }
 .usage-none-why { color: var(--text-3); font-size: 12px; }
+/* the same figures in lists, table cells and cards: cost first, then tokens, a flag when incomplete */
+.usage-fig { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.usage-fig-cost { color: var(--text); font-weight: 650; }
+.usage-fig-tokens { color: var(--text-3); }
+.usage-fig-flag { color: var(--wait); font-size: 11px; }
+.usage-fig.is-none { color: var(--text-3); }
+.col-usage { width: 104px; }
+.col-usage .usage-fig { flex-direction: column; align-items: flex-end; gap: 1px; }
+.srow-usage { display: none; margin-top: 3px; }
+/* a run's Usage tab: the total, each role's share with its own split bar, the hub's overhead */
+.run-usage { display: flex; flex-direction: column; gap: 10px; }
+.run-usage h3 { margin: 12px 0 0; font-size: 14px; }
+.run-usage > h3:first-child { margin-top: 0; }
+.usage-roles-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 16px; margin-top: 12px; }
+.usage-roles-head h3 { margin: 0; }
+.usage-legend { display: inline-flex; flex-wrap: wrap; gap: 4px 14px; }
+.usage-legend .usage-part-output { --sw: linear-gradient(90deg, var(--claude) 50%, var(--codex) 50%); }
+.usage-roles { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.usage-roles th, .usage-roles td { padding: 8px 14px 8px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; white-space: nowrap; }
+.usage-roles th:last-child, .usage-roles td:last-child { padding-right: 0; }
+.usage-roles thead th { padding-top: 0; color: var(--text-3); font-size: 11px; font-weight: 600; }
+.usage-roles tbody th { font-weight: 620; }
+.usage-roles .num { text-align: right; }
+.usage-roles .usage-fig { flex-wrap: nowrap; }
+.usage-roles-who a { display: inline-flex; align-items: center; gap: 7px; max-width: 260px; color: var(--text-2); text-decoration: none; }
+.usage-roles-who a > span { overflow: hidden; text-overflow: ellipsis; }
+.usage-roles-who a:hover { color: var(--text); text-decoration: underline; }
+.usage-roles-split { width: 32%; min-width: 120px; }
+.usage-bar-thin { height: 6px; }
+.usage-foot { margin: 0; color: var(--text-3); font-size: 12px; line-height: 1.5; }
+.comparison-usage { margin: 0 0 6px; }
 
 /* timeline: your words on the right, the agent's replies as cards, deliveries with a header band,
    progress and tool activity quiet, events as dividers; each prompt or delivery starts a turn */
@@ -1080,6 +1111,8 @@ a.pr:hover { border-color: var(--line-strong); }
 .rail-scrim { position: fixed; inset: 0; z-index: 39; background: rgb(0 0 0 / .35); }
 @media (max-width: 1180px) {
   .col-act { display: none; }
+  .col-usage { display: none; }
+  .srow-usage { display: block; }
   .split { grid-template-columns: 250px minmax(0, 1fr); gap: 22px; }
   .conv { grid-template-columns: 260px minmax(0, 1fr); }
   .act { grid-template-columns: minmax(0, 1fr); }
@@ -1605,21 +1638,16 @@ a.rkid-name:hover .rkid-sess { text-decoration: underline; }
   .topbar .search-btn kbd { display: none; }
 }
 
-/* Parallel comparison and provider usage */
+/* Parallel comparison; .usage-table also lays out the cooperative task list */
 .comparison-panel { margin:16px 0; }
 .comparison-options { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr)); gap:12px; margin:12px 0; }
 .comparison-option { border:1px solid var(--line); border-radius:8px; padding:12px; min-width:0; }
 .comparison-option header { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
 .comparison-option > .linkbtn, .comparison-option > .btn { margin:8px 8px 0 0; }
-.usage-compact { font-size:12px; color:var(--text-2); }
-.usage-detail { padding:8px 0; }
-.usage-numbers { display:grid; grid-template-columns:minmax(140px,1fr) auto; gap:4px 16px; }
-.usage-numbers dd { margin:0; font-variant-numeric:tabular-nums; }
 .usage-table { width:100%; border-collapse:collapse; }
 .usage-table th,.usage-table td { padding:10px; text-align:left; vertical-align:top; border-bottom:1px solid var(--line); }
 
 .usage-scroll { max-width:100%; overflow-x:auto; }
-.usage-detail { overflow-wrap:anywhere; }
 
 /* Pull-only board browsing and owner actions. */
 .board-view { max-width: 1800px; margin-inline: auto; }

@@ -87,7 +87,7 @@ test('browser: configure independent workers, compare their results, inspect usa
   await page.reload();
   await page.getByRole('tab',{name:'Usage',exact:true}).click();
   await page.locator('.run-usage').waitFor();
-  assert.match(await page.locator('#run-tabpanel').innerText(),/Session lifetime \(excludes subagents\)/);
+  assert.match(await page.locator('#run-tabpanel').innerText(),/Session lifetime[\s\S]*Both exclude subagents\./);
   assert.match(await page.locator('#run-tabpanel').innerText(),/83 tokens/);
   await page.waitForFunction(()=>!document.querySelector('[data-act=toast-close]'),{},{timeout:15000});
   assert.equal(await page.getByRole('button',{name:'Swap',exact:true}).count(),0);

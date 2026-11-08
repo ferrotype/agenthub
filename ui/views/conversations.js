@@ -394,7 +394,6 @@ export function renderConversations() {
 
 export const conversationsActions = {
   'toggle-summary': () => { st.ui.conv.sumOpen = st.ui.conv.sumOpen === false; savePref('summaryOpen', st.ui.conv.sumOpen); invalidate(); },
-  'toggle-usage': () => { st.ui.conv.usageOpen = !st.ui.conv.usageOpen; savePref('usageOpen', st.ui.conv.usageOpen); invalidate(); },
   'toggle-picker': () => { st.ui.conv.pickerFor = st.ui.conv.pickerFor === st.route.id ? null : st.route.id; invalidate(); },
   'toggle-msg': (el) => { const id = el.dataset.id; st.ui.conv.expanded[id] = !st.ui.conv.expanded[id]; invalidate(); },
   'mark-all-read': () => { st.unread = {}; persistUnreadSoon(); invalidate(); },

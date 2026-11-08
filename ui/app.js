@@ -19,6 +19,7 @@ import { renderConversations, conversationsActions, transcriptDrawer } from './v
 import { renderFlows, flowsActions } from './views/flows.js';
 import { renderRuns, runsActions, filteredRuns, isActiveRun, runTabsKey, runPicked, runsListToggle } from './views/runs.js';
 import { toolActions } from './views/tools.js';
+import { usageActions } from './views/usage.js';
 import { renderRepos, reposActions } from './views/repos.js';
 import { renderActivity, activityActions } from './views/activity.js';
 import { renderBoard, boardActions, boardRoute } from './views/board.js';
@@ -46,6 +47,7 @@ const ACTIONS = {
   ...flowsActions,
   ...runsActions,
   ...toolActions,
+  ...usageActions,
   ...reposActions,
   ...activityActions,
   ...boardActions,

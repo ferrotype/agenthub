@@ -215,7 +215,7 @@ function addSession(s) {
  * Mock of Usage.session() (server/core/usage.mjs): per-model token counts → session totals. A model
  * without a catalog price (estimatedCost null) leaves the session cost unknown, as in the hub.
  */
-function mockUsage(models = {}, { coverage = 'complete', updated = 2 } = {}) {
+function mockUsage(models = {}, { coverage = 'complete', updated = 2, hub = false } = {}) {
   const keys = ['input', 'cacheRead', 'cacheWrite', 'output', 'reasoning'];
   const t = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, total: 0, estimatedCost: null, pricedCost: 0, unpricedEvents: 0, events: 0, models: {} };
   for (const [name, m] of Object.entries(models)) {
@@ -229,7 +229,32 @@ function mockUsage(models = {}, { coverage = 'complete', updated = 2 } = {}) {
   }
   t.total = t.input + t.cacheRead + t.cacheWrite + t.output;
   if (t.events && !t.unpricedEvents) t.estimatedCost = t.pricedCost;
-  return { ...t, scope: 'direct-session', scopeLabel: 'Direct session usage; excludes subagents', coverage: t.events ? coverage : 'unavailable', updatedAt: t.events ? ago(updated) : null, source: 'provider transcripts', costLabel: 'Estimated API cost; not your subscription bill' };
+  const scope = hub ? { scope: 'hub', scopeLabel: 'Shared Hub requests', source: 'hub requests' } : { scope: 'direct-session', scopeLabel: 'Direct session usage; excludes subagents', source: 'provider transcripts' };
+  return { ...t, ...scope, coverage: t.events ? coverage : 'unavailable', updatedAt: t.events ? ago(updated) : null, costLabel: 'Estimated API cost; not your subscription bill' };
+}
+
+/**
+ * Mock of Usage.run(): each bound role's share of its session's usage while it was in the run (a
+ * fixed fraction here, as if from the time window), next to that session's lifetime usage.
+ */
+const RUN_SHARE = { implementer: 0.72, reviewer: 0.58 };
+function mockRunUsage(r) {
+  const scaled = (u, f) => Object.fromEntries(Object.entries(u?.models || {}).map(([name, m]) => [name, { input: Math.round(m.input * f), cacheRead: Math.round(m.cacheRead * f), cacheWrite: Math.round(m.cacheWrite * f), output: Math.round(m.output * f), reasoning: Math.round(m.reasoning * f), events: Math.max(1, Math.round(m.events * f)), estimatedCost: m.estimatedCost == null ? null : m.estimatedCost * f }]));
+  const roles = r.flow?.roles || flows.get(r.flowId)?.roles || {};
+  const all = {};
+  const list = Object.entries(r.bindings || {}).map(([role, sid]) => {
+    const lifetime = sessions.get(sid)?.usage || mockUsage({});
+    const own = scaled(lifetime, RUN_SHARE[role] ?? 0.6);
+    for (const [name, m] of Object.entries(own)) {
+      const a = all[name] ||= { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, events: 0, estimatedCost: 0 };
+      for (const k of ['input', 'cacheRead', 'cacheWrite', 'output', 'reasoning', 'events']) a[k] += m[k];
+      a.estimatedCost = a.estimatedCost == null || m.estimatedCost == null ? null : a.estimatedCost + m.estimatedCost;
+    }
+    const usage = mockUsage(own);
+    return { role, sessionId: sid, name: roles[role]?.label || role, usage: { ...usage, coverage: usage.events ? 'partial' : 'unavailable', attribution: 'time-window', updatedAt: undefined, source: undefined, costLabel: undefined }, lifetime };
+  });
+  const total = mockUsage(all);
+  return { ...total, sessions: list, coverage: total.events ? 'partial' : 'unavailable', attribution: 'Time-window estimate; requests crossing run boundaries may be partial. Direct session lifetime remains separate; subagents are excluded.', updatedAt: undefined, source: undefined, costLabel: undefined };
 }
 
 function addMsg(s, minutesAgo, kind, text, extra = {}) {
@@ -673,8 +698,8 @@ function renameRun(r, body) {
   emit('run', runFullView(r));
   return { status: 200, body: { title: titleOf(r) } };
 }
-const runSummaryView = (r) => { const { flow, history, taskSum, titleJob, ...rest } = r; return { ...rest, title: titleOf(r), taskSummary: taskSummaryOf(r) }; };
-const runFullView = (r) => { const { taskSum, titleJob, ...rest } = r; return { ...rest, flow: r.flow || flows.get(r.flowId) || null, title: titleOf(r), taskSummary: taskSummaryOf(r) }; };
+const runSummaryView = (r) => { const { flow, history, taskSum, titleJob, ...rest } = r; return { ...rest, title: titleOf(r), taskSummary: taskSummaryOf(r), usage: mockRunUsage(r) }; };
+const runFullView = (r) => { const { taskSum, titleJob, ...rest } = r; return { ...rest, flow: r.flow || flows.get(r.flowId) || null, title: titleOf(r), taskSummary: taskSummaryOf(r), usage: mockRunUsage(r) }; };
 function repoView(r) {
   const worktrees = r.worktrees.map((w) => ({
     ...w,
@@ -688,6 +713,7 @@ function hubInfo() {
     holds: [...sessions.values()].filter((s) => s.held).map((s) => s.id),
     mailboxes: [...sessions.values()].filter((s) => s.mailbox && s.status !== 'ended').map((s) => s.id),
     llm: { ...llm },
+    usage: mockUsage({ [LLM_MODEL]: { input: 412_806, output: 51_377, events: 318, estimatedCost: 0.1462 } }, { hub: true, updated: 1 }),
   };
 }
 function stateView() {

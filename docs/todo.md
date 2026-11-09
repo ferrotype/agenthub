@@ -14,6 +14,10 @@ of shipped features.
 
 ## Cross-runtime delegation (after milestone one)
 
+Draft exploration: [Claude CLI plus Remote Control launcher](agent-comm-astra-remote-control-draft-todo.md)
+could let AgentHub create GUI-accessible sessions without manual chat creation.
+This needs a separate launcher and real lifecycle tests; it is not implemented.
+
 What [the agent-comm plan](agent-comm-implementation-plan-milestone-one.md) leaves open, each
 discussed in section 4 of [the proposal](agent-comm-claude-proposal.md):
 

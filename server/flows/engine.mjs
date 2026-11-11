@@ -375,7 +375,7 @@ export class FlowEngine {
       const v = params?.[k];
       p[k] = v === undefined || v === null || v === '' ? (def.default ?? '') : (def.type === 'number' ? (typeof v === 'number' || typeof v === 'string' ? Number(v) : NaN) : def.type === 'boolean' ? (v === true || v === 'true') : String(v));
       // Forms submit the displayed default too. Resolve run-specific text defaults once, before saving the run.
-      if (def.type === 'text' && typeof p[k] === 'string' && p[k] === def.default) p[k] = p[k].replaceAll('{{run.id}}', id);
+      if (!internal.flow && def.type === 'text' && typeof p[k] === 'string' && p[k] === def.default) p[k] = p[k].replaceAll('{{run.id}}', id);
       if (def.type === 'number' && !(Number.isFinite(p[k]) && p[k] >= 0)) throw Object.assign(new Error(`param ${k} must be a non-negative number`), { status: 400 });
       if (def.type === 'number' && outOfBounds(p[k], def)) throw Object.assign(new Error(`param ${k} must be ${boundsText(def)}`), { status: 400 });
       if (def.type === 'select') {

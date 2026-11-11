@@ -49,19 +49,28 @@ test('a long row of tool names, or a long session name, is cut and never pushes 
     const names = page.locator('.run-archive .tgroup-names').first();
     await names.waitFor();
     assert.equal(await sideways(page), 0);
-    // What a long turn looks like on a real hub: dozens of different tools in one folded group.
-    await names.evaluate((el) => { el.textContent = Array.from({ length: 60 }, (_, i) => `mcp__server_${i}__some_tool ×${i + 1}`).join(' · '); });
-    assert.equal(await sideways(page), 0);
-    const cut = await names.evaluate((el) => ({ cut: el.scrollWidth > el.clientWidth, right: el.getBoundingClientRect().right, edge: el.closest('.tgroup-btn').getBoundingClientRect().right }));
-    assert.ok(cut.cut && cut.right <= cut.edge, 'the names end inside their row');
-    assert.equal(await page.locator('.run-archive .tgroup-btn time').first().isVisible(), true, 'the time of the group stays in view');
+    // What a long turn looks like on a real hub: dozens of different tools in one folded group. The text is
+    // put in and measured in one step, so a re-render in between cannot put the short text back.
+    const row = await names.evaluate((el) => {
+      el.textContent = Array.from({ length: 60 }, (_, i) => `mcp__server_${i}__some_tool ×${i + 1}`).join(' · ');
+      const view = document.getElementById('view');
+      const btn = el.closest('.tgroup-btn');
+      const time = btn.querySelector('time').getBoundingClientRect();
+      return { cut: el.scrollWidth > el.clientWidth, right: el.getBoundingClientRect().right, edge: btn.getBoundingClientRect().right, time: time.width > 0 && time.right <= btn.getBoundingClientRect().right, sideways: Math.max(view.scrollWidth - view.clientWidth, document.documentElement.scrollWidth - document.documentElement.clientWidth) };
+    });
+    assert.equal(row.sideways, 0);
+    assert.ok(row.cut && row.right <= row.edge, 'the names end inside their row');
+    assert.equal(row.time, true, 'the time of the group stays in view');
 
     await page.goto(`${base}/#/activity`);
     const chip = page.locator('.act-side .chiplist .schip-name').first();
     await chip.waitFor();
-    await chip.evaluate((el) => { el.textContent = 'A session with a very long name that does not fit beside its label in the side panel'; });
-    assert.equal(await sideways(page), 0);
-    const box = await chip.evaluate((el) => ({ right: el.closest('.schip').getBoundingClientRect().right, edge: el.closest('.panel, section').getBoundingClientRect().right }));
+    const box = await chip.evaluate((el) => {
+      el.textContent = 'A session with a very long name that does not fit beside its label in the side panel';
+      const view = document.getElementById('view');
+      return { right: el.closest('.schip').getBoundingClientRect().right, edge: el.closest('.panel, section').getBoundingClientRect().right, sideways: Math.max(view.scrollWidth - view.clientWidth, document.documentElement.scrollWidth - document.documentElement.clientWidth) };
+    });
+    assert.equal(box.sideways, 0);
     assert.ok(box.right <= box.edge, 'the chip ends inside its panel');
     assert.deepEqual(errors, []);
   } finally { await close(); }

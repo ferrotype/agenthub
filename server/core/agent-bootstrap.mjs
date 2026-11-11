@@ -8,6 +8,11 @@ import { newLaunchId } from '../transport/launch.mjs';
 
 export const TICKET_PREFIX = 'agenthub-bootstrap:';
 export const BOOTSTRAP_TTL_MS = 10 * 60_000;
+// The ticket rides on every prompt of every eligible session, so it is packed: newline-separated fields instead of
+// JSON, the first characters of the generation (enough to tell a replaced one from the current one) and a truncated HMAC.
+const TICKET_VERSION = '2';
+const GENERATION_CHARS = 12;
+const SIGNATURE_CHARS = 22; // 132 bits, base64url
 const KEY = 'agent-bootstrap.signing-key';
 const stateKey = id => `agent-bootstrap.session:${id}`;
 const receiptKey = id => `agent-bootstrap.receipt:${id}`;
@@ -60,17 +65,19 @@ export class AgentBootstrap {
     const previous = this.db.getMeta(stateKey(sessionId));
     if (previous) this.db.setMeta(stateKey(sessionId), { generation: rnd(16), pid: previous.pid, attemptId: previous.attemptId, observedAt: this.clock(), ended: true, reason });
   }
-  sign(body) { return crypto.createHmac('sha256', this.db.getMeta(KEY)).update(body).digest('base64url'); }
+  sign(body) { return crypto.createHmac('sha256', this.db.getMeta(KEY)).update(body).digest('base64url').slice(0, SIGNATURE_CHARS); }
   context(s) {
     if (!this.hub.mcp.configured() || !this.eligible(s) || s.status === 'ended' || this.hasLiveHandle(s)) return null;
     const state = this.db.getMeta(stateKey(s.id));
     if (!state || state.ended) return null;
-    const payload = { v: 1, id: rnd(16), sessionId: s.id, runtime: s.agent, generation: state.generation, pid: state.pid, expiresAt: this.clock() + this.ttlMs };
-    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    const expiresAt = this.clock() + this.ttlMs;
+    const body = Buffer.from([TICKET_VERSION, rnd(8), s.id, state.generation.slice(0, GENERATION_CHARS), state.pid ?? '', expiresAt.toString(36)].join('\n')).toString('base64url');
     const ticket = `${TICKET_PREFIX}${body}.${this.sign(body)}`;
     // The hook's session and the generation must survive a restart together.
     this.persist();
-    return `[agenthub] If this session needs to delegate work to Codex or Claude Code workers, call agenthub_agent_enroll with ticket "${ticket}" and a requestId of your choice (reuse it on retry). It returns this session's coordinator handle directly; keep it and pass it to subsequent agenthub tools. This ticket expires at ${new Date(payload.expiresAt).toISOString()}. Enrollment is optional and starts no worker. Use only the ticket supplied to this session by its own hook; do not copy or forward it to another agent. If it expires, ask for a new user turn so the hook can supply a fresh ticket.`;
+    const life = this.ttlMs >= 60_000 ? `${Math.round(this.ttlMs / 60_000)} min` : `${Math.round(this.ttlMs / 1000)} s`;
+    // One short sentence: agenthub_agent_enroll's own description covers the requestId, the handle it returns and expiry.
+    return `[agenthub] Only if you need to delegate work to Codex or Claude Code workers: call agenthub_agent_enroll with ticket "${ticket}" (this session only, valid ${life}).`;
   }
   parse(ticket) {
     if (typeof ticket !== 'string' || ticket.length > 4096 || !ticket.startsWith(TICKET_PREFIX)) throw fail(400, 'bootstrap_ticket', 'a hook-provided enrollment ticket is required; ensure this session has the AgentHub hooks installed and submit a new user turn');
@@ -78,9 +85,10 @@ export class AgentBootstrap {
     if (parts.length !== 2 || !parts.every(p => /^[A-Za-z0-9_-]+$/.test(p))) throw fail(400, 'bootstrap_ticket', 'invalid enrollment ticket');
     const expected = Buffer.from(this.sign(parts[0])); const actual = Buffer.from(parts[1]);
     if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) throw fail(403, 'bootstrap_ticket', 'invalid enrollment ticket');
-    let p; try { p = JSON.parse(Buffer.from(parts[0], 'base64url').toString()); } catch { throw fail(400, 'bootstrap_ticket', 'invalid enrollment ticket'); }
-    if (p?.v !== 1 || typeof p.id !== 'string' || typeof p.sessionId !== 'string' || !Number.isFinite(p.expiresAt)) throw fail(400, 'bootstrap_ticket', 'invalid enrollment ticket');
-    return p;
+    const [version, id, sessionId, generation, pid, expires, ...rest] = Buffer.from(parts[0], 'base64url').toString().split('\n');
+    const expiresAt = parseInt(expires, 36);
+    if (version !== TICKET_VERSION || rest.length || !id || !sessionId || !generation || !/^\d*$/.test(pid ?? 'x') || !Number.isFinite(expiresAt)) throw fail(400, 'bootstrap_ticket', 'invalid enrollment ticket');
+    return { id, sessionId, generation, pid: pid ? Number(pid) : null, expiresAt };
   }
   enroll({ ticket, requestId, capabilities, sessionId } = {}) {
     if (sessionId !== undefined) throw fail(400, 'bootstrap_ticket', 'sessionId is not accepted; identity comes only from this session\'s hook ticket');
@@ -89,14 +97,15 @@ export class AgentBootstrap {
     const p = this.parse(ticket);
     const s = this.hub.sessions[p.sessionId];
     const state = this.db.getMeta(stateKey(p.sessionId));
-    if (!state || state.ended || state.generation !== p.generation || state.pid !== p.pid) throw fail(409, 'bootstrap_generation', 'this ticket belongs to a session generation that ended or was replaced; use the latest hook ticket');
-    if (!s || s.agent !== p.runtime || s.status === 'ended' || !this.eligible(s)) throw fail(403, 'bootstrap_ineligible', 'only a live ordinary hooked session may enroll itself as a coordinator; workers, helpers and flow roles cannot promote themselves');
+    if (!state || state.ended || !state.generation.startsWith(p.generation) || (state.pid ?? null) !== p.pid) throw fail(409, 'bootstrap_generation', 'this ticket belongs to a session generation that ended or was replaced; use the latest hook ticket');
+    if (!s || s.status === 'ended' || !this.eligible(s)) throw fail(403, 'bootstrap_ineligible', 'only a live ordinary hooked session may enroll itself as a coordinator; workers, helpers and flow roles cannot promote themselves');
     const A = this.hub.agents;
     let a = this.agent(s);
     if (a && !A.live(a)) a = null; // only a later start/user hook can reopen the invalidated generation
     if ((a?.attemptId || null) !== state.attemptId) throw fail(409, 'bootstrap_generation', 'this ticket belongs to a replaced or stopped agent attempt; use the latest hook ticket');
     const previous = this.db.getMeta(receiptKey(p.id));
     if (previous) {
+      if (previous.receipt.sessionId !== p.sessionId) throw fail(403, 'bootstrap_ticket', 'invalid enrollment ticket'); // a receipt answers only the session it was issued to
       this.hub.mcp.resolve(previous.receipt.handle); // revocation and attempt fencing outrank replay
       if (previous.requestId !== requestId) throw fail(409, 'already_used', 'this ticket was already used by another enrollment request');
       return { receipt: this.hub.mcp.agentReceipt(previous.receipt, a), replayed: true };

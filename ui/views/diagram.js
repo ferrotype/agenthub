@@ -272,10 +272,10 @@ export function flowDiagram(flow, { run = null, key = 'flow', act = null } = {})
     const isCur = !!run && run.step === s.id;
     const { visits, label: countLabel, badge } = stepCounts(run, s);
     const bound = run?.bindings?.[s.role] ? sessionById(run.bindings[s.role]) : null;
-    const roleText = s.human ? 'You' : run?.checkActivity?.step === s.id ? 'Hub tests' : bound ? F.sessionTitle(bound) : roleLabel(flow, s.role);
+    const roleText = s.human ? 'You' : run?.checkActivity?.step === s.id ? 'Hub tests' : roleLabel(flow, s.role);
     const checks = F.arr(s.checks);
     const failed = s.terminal && s.outcome === 'failed';
-    const foot = run?.checkActivity?.step === s.id ? 'Testing' : s.human ? 'optional review pause' : checks.length ? `checks: ${checks.join(', ')}` : s.terminal ? (failed ? 'end · fails the run' : 'end of the run') : '';
+    const foot = run?.checkActivity?.step === s.id ? 'Testing' : s.human ? 'optional review pause' : s.terminal ? (failed ? 'end · fails the run' : 'end of the run') : bound ? F.sessionTitle(bound) : checks.length ? `checks: ${checks.join(', ')}` : '';
     const live = isCur && run?.status === 'running';
     const what = `${s.label || s.id} (step "${s.id}", role ${roleLabel(flow, s.role)}${bound ? `: ${F.sessionTitle(bound)}` : ''})${s.terminal ? ', ends the run' : ''}${visits ? `, ${countLabel}` : ''}`;
     return html`<g class="${cls('dg-step', isCur && 'is-cur', live && 'is-live', visits > 0 && 'is-visited', s.terminal && 'is-term', failed && 'is-fail', bound && `ag-${F.agentKey(bound.agent)}`)}" transform="${`translate(${x0} ${yTop})`}"${act ? raw(` data-act="${esc(act)}" data-step="${esc(s.id)}" tabindex="0" role="button" aria-label="${esc(`${what}. Show this step`)}"`) : ''}>

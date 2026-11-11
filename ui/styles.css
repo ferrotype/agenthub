@@ -319,12 +319,12 @@ kbd { display: inline-block; padding: 1px 5px; border-radius: 4px; border: 1px s
 .runbadge-flow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 a.runbadge:hover .runbadge-flow { text-decoration: underline; }
 
-.schip { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; height: 24px; padding: 0 9px 0 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); font-size: 12px; text-decoration: none; vertical-align: middle; }
+.schip { display: inline-flex; align-items: center; gap: 6px; max-width: min(240px, 100%); height: 24px; padding: 0 9px 0 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); font-size: 12px; text-decoration: none; vertical-align: middle; }
 .schip:hover { border-color: var(--line-strong); }
 .schip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .schip .lamp { width: 7px; height: 7px; }
 .schip-ended { color: var(--text-3); }
-.chiplist { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.chiplist { display: inline-flex; flex-wrap: wrap; gap: 6px; min-width: 0; max-width: 100%; }
 
 /* ------------------------------------------------------------------ panels, headings, states */
 .panel { --dg-bg: var(--surface); background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; min-width: 0; }
@@ -740,7 +740,7 @@ button.tab { border-top: 0; border-left: 0; border-right: 0; background: none; f
 .tab-live { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; color: var(--work); font-size: 12px; font-weight: 560; }
 .tabs > .btn { margin-bottom: 6px; }
 .split { display: grid; grid-template-columns: 272px minmax(0, 1fr); gap: 28px; align-items: start; }
-.split-list { position: sticky; top: 0; display: flex; flex-direction: column; gap: 10px; max-height: calc(100vh - 160px); overflow-y: auto; }
+.split-list { position: sticky; top: 0; display: flex; flex-direction: column; gap: 10px; max-height: calc(100vh - 96px); overflow-y: auto; overscroll-behavior: contain; }
 .flist, .runlist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .fitem, .ritem { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid transparent; border-radius: 10px; color: inherit; text-decoration: none; }
 .fitem:hover, .ritem:hover { background: var(--hover); }
@@ -748,7 +748,11 @@ button.tab { border-top: 0; border-left: 0; border-right: 0; background: none; f
 .fitem:hover .strip { --dg-bg: var(--hover); }
 .fitem-top, .ritem-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .fitem-name, .ritem-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 640; }
-.fitem-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; line-height: 1.3; }
+.fitem-name, .ritem-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; line-height: 1.3; }
+.ritem-top { align-items: flex-start; }
+.ritem-top > .lamp { flex: none; margin-top: 5px; }
+.ritem-top > .chip { margin-top: -1px; }
+.ritem-id { color: var(--text-3); }
 .fitem-sub, .ritem-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--text-3); font-size: 12px; }
 .fitem .stn-label { display: none; } /* the list shows a flow's shape; its step names are on the flow itself */
 .fitem .strip { padding-top: 2px; }
@@ -1373,8 +1377,9 @@ textarea.editor-prose { padding: 10px 12px; font-size: 13px; line-height: 1.6; w
 .tgroup-btn:hover { background: var(--hover); color: var(--text); }
 .tgroup.is-open > .tgroup-btn { border-color: var(--line); }
 .tgroup-label { white-space: nowrap; font-weight: 560; }
-.tgroup-names { white-space: nowrap; color: var(--text-3); font-size: 12px; }
+.tgroup-names { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 12px; }
 .tgroup-preview { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 12px; }
+.tgroup-btn > .tool-who, .tgroup-btn > .ic { flex: none; }
 .tgroup-btn time, .tool-line time, .tool-ev time { flex: none; color: var(--text-3); font-size: 11.5px; white-space: nowrap; }
 .tgroup-body { display: flex; flex-direction: column; gap: 2px; padding: 4px 0 4px 20px; }
 .tool-line { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 2px 6px; border: 0; border-radius: 6px; background: none; color: var(--text-2); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
@@ -1457,8 +1462,19 @@ a.rkid-name:hover .rkid-sess { text-decoration: underline; }
 .run-task { display: flex; align-items: baseline; gap: 8px; min-width: 0; margin: 0; color: var(--text); font-size: 13.5px; line-height: 1.5; }
 .run-task > .chip, .run-task > .linkbtn { flex: none; }
 .run-task-text { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.runs-split .run-tabs { position: relative; flex-wrap: nowrap; gap: 2px; margin: 4px 0 2px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
-.run-tabs .tab { position: relative; flex: none; gap: 6px; white-space: nowrap; }
+.runs-split .run-detail { container: run / inline-size; }
+.runs-split .run-tabs { position: sticky; top: 0; z-index: 3; flex-wrap: nowrap; gap: 2px; margin: 4px 0 2px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin;
+  background:
+    linear-gradient(to right, var(--bg) 45%, transparent) left / 32px 100% no-repeat local,
+    linear-gradient(to left, var(--bg) 45%, transparent) right / 32px 100% no-repeat local,
+    linear-gradient(to right, color-mix(in srgb, var(--text) 22%, var(--bg)), var(--bg)) left / 12px 100% no-repeat scroll,
+    linear-gradient(to left, color-mix(in srgb, var(--text) 22%, var(--bg)), var(--bg)) right / 12px 100% no-repeat scroll,
+    var(--bg); }
+.run-tabs .tab { position: relative; flex: none; gap: 6px; padding-left: 10px; padding-right: 10px; white-space: nowrap; }
+.run-tabs .tab .count { margin-left: 2px; }
+@container run (max-width: 900px) { .run-tabs .tab > .ic { display: none; } }
+.run-tabpanel .rv { top: 52px; } /* under the tab bar, which stays at the top */
+.run-tabpanel .rv-rail, .run-tabpanel .rv-files { max-height: calc(100vh - 274px); }
 /* Keep the whole keyboard focus ring inside the horizontal scroller. */
 .run-tabs .tab:focus-visible { outline-offset: -3px; border-radius: 4px 4px 0 0; }
 .run-tabpanel { min-width: 0; }
@@ -1564,6 +1580,23 @@ a.rkid-name:hover .rkid-sess { text-decoration: underline; }
 .run-archive .tgroup:not(.is-open) .tgroup-label { font-weight: 500; }
 /* the archive view switch is a real control */
 .arch-seg .seg-btn { height: 30px; padding: 0 12px; gap: 6px; font-size: 13px; font-weight: 600; }
+/* Messages: the same shapes as the Conversation view. A reply is a card with its agent's edge,
+   progress is quiet, and what a role was sent has a header band saying what it is and to whom. */
+.arch-main { min-width: 0; }
+.arch-reply { padding: 9px 14px 11px 16px; border-radius: 10px; background: var(--surface); box-shadow: inset 3px 0 0 var(--agent-c); }
+.arch-reply > .arch-head { margin-bottom: 5px; }
+.arch-quiet { margin-left: 3px; padding: 1px 0 1px 13px; border: 0; border-left: 2px solid color-mix(in srgb, var(--agent-c) 45%, transparent); border-radius: 0; background: none; }
+.arch-quiet > .arch-head { color: var(--text-2); }
+.arch-in { --src: var(--text-3); padding: 0; overflow: hidden; border-color: color-mix(in srgb, var(--src) 30%, var(--line)); border-radius: 10px; background: var(--surface); }
+.arch-in > .arch-head { padding: 6px 12px; border-bottom: 1px solid color-mix(in srgb, var(--src) 26%, var(--line)); background: color-mix(in srgb, var(--src) 10%, var(--surface)); }
+.arch-in > .arch-main { padding: 8px 12px 10px; }
+.arch-in > .arch-main:empty { display: none; }
+.arch-reply .hubsum, .arch-in .hubsum, .arch-quiet .hubsum { margin: 0 0 4px; padding: 0; border: 0; background: none; }
+.arch-reply .hubsum-text, .arch-in .hubsum-text { font-size: 13.5px; line-height: 1.6; }
+.arch-reply .hist-msg, .arch-in .hist-msg, .arch-quiet .hist-msg { margin-top: 0; padding: 0; border-left: 0; border-radius: 0; background: none; font-size: 13.5px; line-height: 1.6; }
+.arch-quiet .hist-msg { color: var(--text-2); font-size: 13px; line-height: 1.55; }
+.arch-item .hist-msg.is-preview { margin-top: 2px; padding-left: 10px; border-left: 2px solid var(--line-strong); color: var(--text-3); font-size: 12.5px; line-height: 1.5; }
+.arch-more { display: inline-block; margin-top: 6px; }
 .help-i { display: inline-flex; align-items: center; color: var(--text-3); cursor: help; }
 .help-i:hover, .help-i:focus-visible { color: var(--text); }
 

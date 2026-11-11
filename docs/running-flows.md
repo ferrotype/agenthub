@@ -287,7 +287,7 @@ In an MCP run, each role gets a one-use enrollment token in its first prompt. It
 
 ## Follow a run
 
-The header shows status, step, actions and each role's state. Below it:
+The header shows status, step, actions and each role's state. The tab bar under it stays at the top while its panel scrolls:
 
 | Tab | Shows |
 | --- | --- |
@@ -413,6 +413,7 @@ remain available even if their Git source is no longer accessible.
 ### Review workspace
 
 At a review pause, the run page shows the findings beside the code. Finished reviews reopen from the Artifacts section with *Open review*.
+While a review is on screen the list of runs steps aside, so the diff has the width; *Show runs* in the top bar brings it back for that run.
 
 | Source | Content |
 | --- | --- |

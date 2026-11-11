@@ -286,12 +286,20 @@ export class FlowEngine {
   runOf(sessionId) { return Object.values(this.runs).sort((a, b) => Number(!!b.parentRunId) - Number(!!a.parentRunId)).find((r) => (r.status === 'running' || r.status === 'starting' || r.status === 'paused') && Object.values(r.bindings).includes(sessionId)) || null; }
   roleOf(run, sessionId) { return Object.entries(run.bindings).find(([, sid]) => sid === sessionId)?.[0] || null; }
   stepOf(run, id) { return run.flow.steps.find((s) => s.id === id) || null; }
-  /** The launch record of a session the hub started for this run (follows the session across swaps). */
-  launchOf(run, sessionId) { return Object.values(run.launch || {}).find((L) => L.sessionId === sessionId && L.state === 'registered') || null; }
+  /** The launch record of a session the hub started for this run (follows the session across swaps); a child run of a launched role shares its parent's record. */
+  launchOf(run, sessionId) {
+    const find = (r) => Object.values(r?.launch || {}).find((L) => L.sessionId === sessionId && L.state === 'registered') || null;
+    return find(run) || (run?.parentRunId ? find(this.run(run.parentRunId)) : null);
+  }
   /** Is this session's Stop hook held between steps? (the run's hold, or a launched role's own hold) */
   holdsFor(run, sessionId) { return !!(run.hold || this.launchOf(run, sessionId)?.hold); }
   /** A launched, held session waits in its Stop hook whenever it is idle and the run is active (a one-shot CLI exits otherwise). */
   launchHold(run, sessionId) { return !!(run && (run.status === 'starting' || run.status === 'running' || run.status === 'paused') && this.launchOf(run, sessionId)?.hold); }
+  /** A child run's session that its active parent launched and holds: the parent delivers through that hold or releases it when it ends. */
+  heldByParent(run, sessionId) {
+    const parent = run.parentRunId ? this.run(run.parentRunId) : null;
+    return !!(parent && ['starting', 'running', 'paused'].includes(parent.status) && Object.values(parent.launch || {}).some((L) => L.sessionId === sessionId && L.state === 'registered' && L.hold));
+  }
   /**
    * Hold a Stop hook that routing did not hold: a launched held role whenever it is idle (so it
    * survives until its first assignment), and in a hold run any bound session that is not the one
@@ -331,6 +339,8 @@ export class FlowEngine {
     const transport = artifacts == null || artifacts === '' || artifacts === 'message' ? 'message' : artifacts === 'mcp' ? 'mcp' : null;
     if (!transport) throw badRequest('artifacts must be "message" (fenced blocks in the turn-final message) or "mcp" (published through the AgentHub MCP server)');
     if (transport === 'mcp' && !this.hub.mcp?.configured()) throw Object.assign(badRequest('MCP handoffs need the bridge credential on this hub: run `agenthub mcp install --client <codex|claude-code|claude-desktop>` first'), { code: 'mcp_not_installed' });
+    // Claude Code refuses MCP tools in plan mode: a role that must enrol and publish through the bridge cannot be read-only that way.
+    if (transport === 'mcp' && launch && typeof launch === 'object' && !Array.isArray(launch)) for (const [role, spec] of Object.entries(launch)) if (spec && typeof spec === 'object' && spec.permissionMode === 'plan') throw badRequest(`role ${role}: plan mode cannot call the AgentHub MCP tools this run hands artifacts through; use auto, acceptEdits or dontAsk`);
     if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) throw Object.assign(new Error('bindings must be an object'), { status: 400 });
     if (launch == null) launch = {};
     if (typeof launch !== 'object' || Array.isArray(launch)) throw Object.assign(new Error('launch must be an object of role → { provider, cwd, … }'), { status: 400 });
@@ -549,7 +559,12 @@ export class FlowEngine {
       return;
     }
     const workerRun = run.flow.comparison ? this.comparisons.current(run, role) : run.flow.collaboration ? this.collaborations.current(run, role) : null;
-    if (workerRun && ['starting','running','paused'].includes(workerRun.status)) this.fail(workerRun, `Worker process exited before completing its alternative (${code ?? signal})`);
+    if (workerRun && ['starting','running','paused'].includes(workerRun.status)) {
+      // A step completed through the API, or whose checks and routing are still in flight, is not abandoned by its process ending: the result decides.
+      const completing = !!this.currentExecution(workerRun)?.completion || !!workerRun.checkActivity || this.checksPending(workerRun);
+      if (completing) this.history(workerRun, { event: 'process-exited', role, sessionId: L.sessionId, note: `${L.provider} pid ${L.pid} exited with ${code ?? signal} after completing its step; its checks and routing continue` });
+      else this.fail(workerRun, `Worker process exited before completing its alternative (${code ?? signal})`);
+    }
     this.history(run, { event: 'process-exited', role, sessionId: L.sessionId, note: `${L.provider} pid ${L.pid} exited with ${code ?? signal}${L.killed ? ` (${L.killed.why})` : ''}` });
     this.touch(run);
   }
@@ -843,7 +858,7 @@ export class FlowEngine {
   /** The step's instruction waits until the role's probe succeeds; the owner sees why. */
   holdForConnect(run, step, role, sid, extra = {}) {
     const since = Date.now();
-    run.awaiting = { stepId: step.id, role, sessionId: sid, since, extra: { message: extra.message || '', checksText: extra.checksText || '', fromSession: extra.fromSession || null, fromStep: extra.fromStep || null } };
+    run.awaiting = { stepId: step.id, role, sessionId: sid, since, extra: { message: extra.message || '', checksText: extra.checksText || '', fromSession: extra.fromSession || null, fromStep: extra.fromStep || null, ownerNote: extra.ownerNote || '' } };
     this.history(run, { step: step.id, role, sessionId: sid, event: 'awaiting-connect', note: `the instruction of "${step.label || step.id}" waits until the ${role} connects through MCP and its probe succeeds` });
     this.hub.alert({ level: 'info', runId: run.id, sessionId: sid, title: `Run ${run.id} waits for the ${run.flow.roles?.[role]?.label || role} to connect through MCP`, detail: `Its enrollment token went with its first prompt. Once it calls agenthub_session_connect and agenthub_session_probe, the instruction of "${step.label || step.id}" is delivered. Reissue the token from the run page if it expired.`, key: `mcp-connect:${run.id}:${role}:${since}` });
     this.hub.log(`run ${run.id}: "${step.id}" waits for the ${role} (${sid}) to verify its MCP connection`);
@@ -866,6 +881,9 @@ export class FlowEngine {
     } finally { this.entering.delete(run.id); this.maybeSettled(run.id); }
   }
 
+  /** The owner's note from a review pause, for the role that gets the next step; a prompt that already renders the review carries it as "Owner note". */
+  withOwnerNote(text, note) { const n = String(note || '').trim(); return n && !text.includes(n) ? `${text}\n\nNote from the owner:\n---\n${n}\n---` : text; }
+
   /**
    * Deliver a step's prompt to its role (or record that the step waits without one) and make the record durable at
    * once: the instruction a session now holds in its outbox and the history entry that says so are committed
@@ -878,7 +896,7 @@ export class FlowEngine {
     const prompt = (retryReason && step.retry?.[retryReason]?.prompt) || step.prompt;
     const gitPrompt = gitInstructions(run, step, this.currentExecution(run)?.effects?.git);
     if (prompt && !skip || gitPrompt) {
-      const transport = await this.hub.deliver(sid, { kind: 'partner', text: (prompt && !skip ? render(prompt, ctx) : '') + gitPrompt, meta: { runId: run.id, type: 'step', step: step.id, from: extra.fromSession || null, passive: !!step.passive, ...(xid ? { execution: xid } : {}) } });
+      const transport = await this.hub.deliver(sid, { kind: 'partner', text: this.withOwnerNote((prompt && !skip ? render(prompt, ctx) : '') + gitPrompt, extra.ownerNote), meta: { runId: run.id, type: 'step', step: step.id, from: extra.fromSession || null, passive: !!step.passive, ...(xid ? { execution: xid } : {}) } });
       this.history(run, { step: step.id, role, sessionId: sid, event: 'delivered', transport, ...(xid ? { execution: xid } : {}) });
     } else {
       this.history(run, { step: step.id, role, sessionId: sid, event: 'waiting', note: 'no prompt sent; waiting for this role to end a turn', ...(xid ? { execution: xid } : {}) });
@@ -910,7 +928,7 @@ export class FlowEngine {
     for (const sid of Object.values(run.bindings)) {
       const s = this.hub.sessions[sid];
       if (s && s.runId === run.id) s.runId = null;
-      if (release) this.hub.releaseHold(sid, null);
+      if (release && !this.heldByParent(run, sid)) this.hub.releaseHold(sid, null);
     }
     this.hub.db?.unbindRun(run.id, run.endedAt || Date.now());
     this.touch(run);
@@ -1643,7 +1661,7 @@ export class FlowEngine {
     const route = { ...computed, by: 'owner', reason: `${action}: ${computed.by}${computed.reason ? ` (${computed.reason})` : ''}` };
     this.history(run, { step: step.id, event: 'routed', route });
     this.hub.log(`run ${run.id}: owner ${action} at "${step.id}" → "${route.to}"`);
-    await this.enter(run, route.to, { message: g.message, checksText: g.checksText, fromSession: g.sessionId, fromStep: step.id, retryReason: computed.retryReason || (this.stepOf(run, route.to)?.retry?.findings && run.visits[route.to] ? 'findings' : null) });
+    await this.enter(run, route.to, { message: g.message, checksText: g.checksText, fromSession: g.sessionId, fromStep: step.id, ownerNote: noteText, retryReason: computed.retryReason || (this.stepOf(run, route.to)?.retry?.findings && run.visits[route.to] ? 'findings' : null) });
     this.touch(run); return run;
   }
 

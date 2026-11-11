@@ -233,3 +233,11 @@ test('removing a planned task fails the run and stops its pool', async t => {
   assert.match((await f.wait(run.id, r => r?.status === 'failed')).collaboration.error, /removed or dropped/);
   assert.ok((await f.h.api('/api/state')).body.runs.filter(r => r.parentRunId === run.id).every(r => r.status === 'stopped'));
 });
+
+test('an MCP run refuses a Claude role in plan mode before launching anything', async t => {
+  const f = await cooperativeFixture(t);
+  for (const sid of ['claude:a', 'codex:b']) { const [runtime, id] = sid.split(':'); await f.h.hook(runtime, id, 'SessionStart', { cwd: f.repo }); }
+  const r = await f.h.api('/api/runs', { flowId: 'cooperative-board', bindings: { worker1: 'claude:a', worker2: 'codex:b' }, launch: { planner: { provider: 'claude-cli', cwd: f.repo, permissionMode: 'plan' } }, params: { task: 'Fixture task', testCommand: 'true' }, artifacts: 'mcp', workers: [{}, {}] });
+  assert.equal(r.status, 400, JSON.stringify(r.body)); assert.match(r.body.error, /role planner: plan mode cannot call the AgentHub MCP tools/);
+  assert.equal((await f.h.api('/api/state')).body.runs.length, 0);
+});

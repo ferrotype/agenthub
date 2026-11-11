@@ -353,6 +353,7 @@ The definition format is in [Flow authoring](flow-authoring.md).
 | `hold` | `false` to not hold | Held |
 
 `bypassPermissions` and `danger-full-access` are refused. Desktop providers ignore `model`, `sandbox` and `permissionMode`, reject `effort`, and are never held.
+In an MCP run (`artifacts: "mcp"`), `plan` is refused for every launched role: Claude Code does not call MCP tools in plan mode, so the role could never enrol.
 Explicit effort is passed as Claude's `--effort` or Codex's `-c model_reasoning_effort="…"`.
 
 **Workspace fields**

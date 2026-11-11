@@ -289,3 +289,26 @@ test('codex sandbox: a configured mode that is not allowed is never inherited', 
   assert.equal(R.sandbox, 'read-only');
   assert.ok(launchCommand(R, { launchId: 'x', prompt: 'p' }).args.join(' ').includes('--sandbox read-only'));
 });
+
+test('launched comparison workers stay held through a slow check and survive their child runs ending', async () => {
+  // The one-shot CLI of a launched worker is held in its child run and stays alive once that child has ended, until the
+  // parent delivers its next instruction or ends; the in-process cases are in launched-children.test.mjs.
+  const dirA = workdir({ claude: { reply: 'alternative A' } }), dirB = workdir({ claude: { reply: 'alternative B' } });
+  await H.hook('claude', 'cmp-c', 'SessionStart', { source: 'startup' });
+  const res = await H.api('/api/runs', { flowId: 'parallel-implementation', bindings: { coordinator: 'claude:cmp-c' }, launch: { worker1: { provider: 'claude-cli', cwd: dirA }, worker2: { provider: 'claude-cli', cwd: dirB } }, params: { task: 'Try two ways', testCommand: 'sleep 1' }, workers: [{}, {}] });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const run = res.body;
+  await H.until((s) => s.runs.find((r) => r.id === run.id)?.status === 'running', 20000);
+  await H.hook('claude', 'cmp-c', 'UserPromptSubmit', { prompt: 'go' });
+  await H.hook('claude', 'cmp-c', 'Stop', { last_assistant_message: 'Shared brief: build it two ways.' });
+  const st = await H.until((s) => s.runs.find((r) => r.id === run.id)?.step === 'compare', 40000);
+  const R = (await H.api(`/api/runs/${run.id}`)).body;
+  assert.equal(R.step, 'compare', JSON.stringify(R.history.map((h) => `${h.event}:${h.note || ''}`)));
+  const kids = st.runs.filter((r) => r.parentRunId === run.id);
+  assert.equal(kids.length, 2);
+  assert.ok(kids.every((k) => k.status === 'done' && k.outcome !== 'failed'), JSON.stringify(kids.map((k) => [k.status, k.outcome, k.history?.at(-1)?.note])));
+  assert.ok(!R.launch.worker1.exit && !R.launch.worker2.exit, 'the worker processes are still alive after their child runs ended');
+  for (const role of ['worker1', 'worker2']) assert.ok(st.hub.holds.includes(R.bindings[role]), `${role} stays held between steps: ${JSON.stringify(st.hub.holds)}`);
+  await H.api(`/api/runs/${run.id}/stop`, {});
+  assert.ok(await waitFor(async () => { const x = (await H.api(`/api/runs/${run.id}`)).body; return x.launch.worker1.exit && x.launch.worker2.exit; }), 'both worker processes exited once the run ended');
+});

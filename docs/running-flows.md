@@ -140,6 +140,7 @@ shared worktree. A planner creates or adapts a structured task list with file
 ownership, dependencies and verification. Boards and MCP bridge 0.13.0 are required.
 After updating AgentHub, run `agenthub mcp install` to refresh copied bridges and
 restart their client connections. Older bridges omit Git completion metadata.
+A Claude planner runs in auto mode: plan mode cannot call the MCP tools.
 
 The planner and final integrator must hand off the selected shared checkout.
 A handoff from another checkout is rejected and returned for correction before
@@ -359,7 +360,7 @@ The "all three" flows are `implement-review`, `plan-implement-review` and `desig
 | **Keep** / **Drop** | Decide on a finding; reversible until you submit |
 | **Edit** | Change a finding |
 | **Add an item** | Add your own finding |
-| Note | Your note, appended to the review |
+| Note | Your note, appended to the review and shown to the role that gets the next step |
 | **Pass on** | Send the kept findings and route on the verdict |
 | **Approve** | Select the approval route; failed checks still block the end |
 | **Return** | Ask the reviewer to revise, with your note |
@@ -464,7 +465,7 @@ Plan and design reviews show their committed documents and repository context th
 
 - Each worker can have a label and up to 20,000 characters of extra instructions.
 - Every role needs its own session. Implementation workers need separate folders, so the wizard defaults to *Worktree per role*.
-- Fresh research and brainstorm roles start read-only.
+- Fresh research and brainstorm roles start read-only: a Codex role gets the read-only sandbox, a Claude role plan mode, or auto in an MCP run, where plan mode cannot call the bridge.
 - Selecting an alternative records your decision and keeps its files. It never merges.
 - The coordinator's brief goes to each worker verbatim. Existing sessions keep their folders, and may start from different revisions.
 - **Retry** sends a stopped or failed worker's session a new assignment, keeps finished peers and regenerates the report. An inactive session must be resumed.

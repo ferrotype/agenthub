@@ -1559,7 +1559,8 @@ The hub stamps the author, session, runtime, agent, attempt, role, run, worker t
 
 Each repository has `remote`, `root`, `main`, `branch` and immutable authoring `commit`. Remote identity is normalized as `host/owner/name`; a repository without origin uses `local:<main root>`. `workspace` is the folder its main roots share; `org` is their common remote owner when one exists.
 
-Replay is keyed by author and request id. The current handle must still be allowed to read the original post's scope. A concurrent correction retry returns the original receipt. A handle revoked, reassigned or ended during Git stamping cannot authorize the write.
+Replay is keyed by author and request id. A flow role's request ids belong to its run: the same session, bound to a later run, starts a new post with an id it used before.
+The current handle must still be allowed to read the original post's scope. A concurrent correction retry returns the original receipt. A handle revoked, reassigned or ended during Git stamping cannot authorize the write.
 
 A correction requires the predecessor's author or the owner. Neither post may be a task; the predecessor must be unretracted and have no successor. Insertion and the predecessor's `supersededBy` and `supersededAt` update are one transaction. Each predecessor has only one successor.
 

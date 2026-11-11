@@ -113,6 +113,13 @@ export class Board {
     return { authorKey: a.id, sessionId: who.sessionId, runtime: a.runtime, agentId: a.id, attemptId: who.attemptId, label: a.name || a.label, runId: null, role: a.role, taskId: task?.id || null, coordinatorId: a.role === 'worker' ? a.delegatedBy : a.id, rootCoordinatorId: this.treeRootOf(a) };
   }
 
+  /**
+   * What a request id is stored and replayed under. A flow role's author key is its session, and a session can hold a
+   * role in one run after another: its ids belong to the run, so an id it used before starts a new post in a later run
+   * and never reaches the earlier run's post. Agents and the owner keep one id space.
+   */
+  requestKey(who, requestId) { return who?.runId ? `run:${who.runId}:${requestId}` : requestId; }
+
   /** A role writes to its run's board, a worker to its tree's, a coordinator to its tree's once it has delegated, the owner and a coordinator without tasks to the shared board. */
   defaultScope(who) {
     if (!who) return { scope: 'shared', scopeId: null };
@@ -240,11 +247,10 @@ export class Board {
     const author = this.authorOf(who);
     const sc = parseScope(body.scope) || this.defaultScope(who);
     this.authorize(who, sc);
+    const requestKey = this.requestKey(who, requestId);
     const replay = () => {
-      const prior = this.db.boardPostByRequest(author.authorKey, requestId);
+      const prior = this.db.boardPostByRequest(author.authorKey, requestKey);
       if (!prior) return null;
-      // A session can hold a role in a later run. Reusing its request id must never disclose a post
-      // from the previous run merely because the newly requested scope is authorized.
       this.authorize(who, prior);
       return { post: this.full(prior), replayed: true };
     };
@@ -266,7 +272,7 @@ export class Board {
     const pred = v.supersedes ? this.predecessor(v.supersedes, sc, author) : null;
     const now = this.now();
     const { authorKey, ...stamp } = author;
-    const row = { id: `bp${rnd(5)}`, createdAt: now, authorKey, requestId, scope: sc.scope, scopeId: sc.scopeId, kind: v.kind, title: v.title, body: v.body, tags: v.tags, paths: v.paths, evidence: v.evidence,
+    const row = { id: `bp${rnd(5)}`, createdAt: now, authorKey, requestId: requestKey, scope: sc.scope, scopeId: sc.scopeId, kind: v.kind, title: v.title, body: v.body, tags: v.tags, paths: v.paths, evidence: v.evidence,
       supersedes: pred?.id || null, pinned: v.pinned, ...stamp, cwd: place.cwd, workspace: place.workspace, org: place.org, state: v.kind === 'task' ? 'open' : null,
       expiresAt: sc.scope === 'shared' && !v.pinned ? now + this.expiryMs : null };
     try {
@@ -425,6 +431,8 @@ export class Board {
   }
   full(p, ctx = null) {
     const now = this.now();
-    return { ...p, scopeName: scopeName(p), repos: this.db.boardPostRepos(p.id), votes: this.db.boardVotes(p.id), freshness: this.freshness.freshness(p, ctx), git: this.freshness.view(p, ctx), rendered: renderPost(p) };
+    const prefix = p.runId ? `run:${p.runId}:` : null;
+    const requestId = prefix && p.requestId?.startsWith(prefix) ? p.requestId.slice(prefix.length) : p.requestId;
+    return { ...p, requestId, scopeName: scopeName(p), repos: this.db.boardPostRepos(p.id), votes: this.db.boardVotes(p.id), freshness: this.freshness.freshness(p, ctx), git: this.freshness.view(p, ctx), rendered: renderPost(p) };
   }
 }

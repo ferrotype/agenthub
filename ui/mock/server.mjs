@@ -10,7 +10,8 @@
  *   node ui/mock/server.mjs --proxy http://127.0.0.1:4777          UI from ui/, API from a real hub (GET only)
  *   node ui/mock/server.mjs --proxy http://127.0.0.1:4777 --proxy-write   also forward POST/PUT/DELETE
  *
- * Nothing is read from or written to disk except the files under ui/ that it serves.
+ * Nothing is written to disk. It reads the files under ui/ that it serves, and one built-in flow
+ * definition (flows/plan-implement-review.json) so the mock has a flow as large as the real ones.
  */
 import http from 'node:http';
 import fs from 'node:fs';
@@ -87,7 +88,7 @@ addFlow({
     task: { type: 'text', label: 'Task', required: false },
     testCommand: { type: 'text', label: 'Test command (shell check)', default: '' },
     maxRounds: { type: 'number', label: 'Max review rounds', default: 5 },
-    postToGithub: { mcp: { configured: true, fingerprint: 'deadbeef1234' }, type: 'boolean', label: 'Post each review on the GitHub PR', default: false },
+    postToGithub: { type: 'boolean', label: 'Post each review on the GitHub PR', default: false },
   },
   steps: [
     { id: 'implement', role: 'implementer', label: 'Implement', prompt: '{{params.task}}\n\nWhen you are done, end your turn with a short summary of what changed and how you tested it.', next: 'review' },
@@ -173,6 +174,9 @@ addFlow({
   ],
   checks: { actionable: { type: 'llm', label: 'Edit notes are actionable', prompt: 'Is this editorial feedback specific enough to act on?\n\n{{message}}' } },
 });
+
+// One of the hub's own flows, as shipped: nine steps, three roles and a route to a failed end from almost every step.
+addFlow({ ...JSON.parse(fs.readFileSync(path.join(UI_DIR, '..', 'flows', 'plan-implement-review.json'), 'utf8')), builtin: true });
 
 const BUILTIN_IDS = new Set([...flows.values()].filter((f) => f.builtin).map((f) => f.id));
 

@@ -79,7 +79,7 @@ export const st = {
     // Tool calls and events: one setting for the conversation timeline and the run archive.
     usageOpen: Object.fromEntries(['session', 'run', 'hub'].map((k) => [k, loadPref('usageDetails', {})?.[k] === true])), // usage panels with Details open, per kind (views/usage.js)
     conv: { q: '', sumOpen: loadPref('summaryOpen', true) !== false, showTools: !!loadPref('showTools', false), showEvents: !!loadPref('showEvents', false), drafts: {}, expanded: {}, groups: {}, tools: {}, lastSend: {}, freshAfter: {}, last: loadPref('lastConversation', null) },
-    flows: { selected: null },
+    flows: { q: '', allPrompts: false }, // the list filter, and every step's prompt shown at once
     // compose: runId -> { role, text } so a draft never follows you to another run.
     // listHidden: the runs list collapsed by hand on a wide window (saved; separate from the sidebar).
     // narrowOpen: on a narrow window the list starts collapsed and opens only when asked (not saved).

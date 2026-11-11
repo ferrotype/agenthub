@@ -9,10 +9,10 @@ import * as F from '../lib/format.js';
 import { st, invalidate, sessionById, flowById, toast } from '../lib/store.js';
 import { api, enc } from '../lib/api.js';
 import { refreshSoon, refreshSessionSoon, loadProviders, loadModels } from '../lib/ops.js';
-import { checkFlowText, NEW_FLOW_TEMPLATE } from '../lib/flowcheck.js';
+import { checkFlowText, jsonSpans, problemPath, spanOf, NEW_FLOW_TEMPLATE } from '../lib/flowcheck.js';
 import { paramLabel } from '../lib/task.js';
 import { agentBadge, agentMark, statusPill, whereLine, field, btn, modelInfo, modelText } from './components.js';
-import { pipelineStrip, roleLabel } from './diagram.js';
+import { flowEdges, pipelineStrip, roleLabel, stepRoutes } from './diagram.js';
 
 let seq = 0;
 export const confirmHandlers = {};
@@ -32,6 +32,41 @@ export function closeDialog() {
   st.ui.dialog = null;
   invalidate();
   if (prev && document.contains(prev)) setTimeout(() => { try { prev.focus({ preventScroll: true }); } catch { /* gone */ } }, 80);
+}
+
+// ------------------------------------------------------------------ closing a dialog that holds typed work
+/** True once a dialog holds something a stray click or Escape should not throw away. */
+const DIRTY = {
+  'flow-editor': (d) => d.form.text !== d.pristine || (!!d.promptEdit && d.promptEdit.text !== d.promptEdit.original),
+  'start-run': (d) => runFormTouched(d.form),
+  spawn: (d) => !!String(d.form.prompt || '').trim(),
+  'send-to': (d) => !!String(d.form.text || '').trim(),
+};
+
+/**
+ * Close the dialog, unless that would lose typed work: then a click outside it does nothing, and
+ * Escape, Cancel and the close button ask first (in the dialog's footer; Escape again keeps editing).
+ */
+export function requestCloseDialog(how = 'button') {
+  const d = st.ui.dialog;
+  if (!d || d.busy) return;
+  if (d.confirmClose) { if (how === 'escape') keepEditing(); return; }
+  if (!DIRTY[d.type]?.(d)) { closeDialog(); return; }
+  if (how === 'backdrop') return;
+  d.confirmClose = true;
+  d.confirmFrom = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  st.ui.focus = '[data-discard-focus]';
+  invalidate();
+}
+
+function keepEditing() {
+  const d = st.ui.dialog;
+  if (!d) return;
+  const back = d.confirmFrom;
+  d.confirmClose = false;
+  d.confirmFrom = null;
+  invalidate();
+  setTimeout(() => { try { if (back && document.contains(back) && !back.closest('[data-discard-focus]')) back.focus({ preventScroll: true }); else document.querySelector('.dlg [data-dialog-focus]')?.focus(); } catch { /* gone */ } }, 80);
 }
 
 // ------------------------------------------------------------------ openers
@@ -111,6 +146,16 @@ function defaultParams(flow) {
   return out;
 }
 
+/** True once the run form holds something worth keeping: a typed parameter, a chosen session, launch settings or worker notes. */
+function runFormTouched(f) {
+  const defaults = defaultParams(flowById(f.flowId));
+  return Object.entries(F.obj(f.params)).some(([k, v]) => String(v ?? '') !== String(defaults[k] ?? ''))
+    || Object.values(F.obj(f.bindings)).some(Boolean)
+    || Object.values(F.obj(f.launch)).some((L) => Object.keys(F.obj(L)).length > 0)
+    || Object.values(F.obj(f.workerNotes)).some((v) => String(v || '').trim())
+    || !!f.ws?.branch?.trim() || !!f.ws?.base?.trim();
+}
+
 function defaultCwd() {
   const live = F.sortSessions(st.sessions.filter(F.isLive));
   return st.repos[0]?.root || live.find((s) => s.cwd)?.cwd || '';
@@ -149,12 +194,15 @@ export function openFlowEditor(flow, mode = 'edit') {
       obj = { ...obj, id, name: `${flow.name || flow.id} (copy)` };
     }
   }
+  const text = JSON.stringify(obj, null, 2);
   openDialog({
     type: 'flow-editor',
     title: mode === 'edit' ? `Edit ${flow?.name || flow?.id}` : mode === 'duplicate' ? `Duplicate ${flow?.name || flow?.id}` : 'New flow',
     mode,
     originalId: mode === 'edit' ? flow?.id : null,
-    form: { text: JSON.stringify(obj, null, 2) },
+    pristine: text, // what closing without saving would not lose
+    promptEdit: null, // { path, label, text, original }: one prompt of the flow, being edited as plain text
+    form: { text },
   });
 }
 
@@ -164,11 +212,12 @@ function frame(d, body, foot, { wide = false, extra = '' } = {}) {
     <form class="${cls('dlg', wide && 'dlg-wide', extra)}" role="dialog" aria-modal="true" aria-labelledby="dlg-title" data-submit="dialog-submit" novalidate data-key="${`dlg-${d.seq}`}">
       <header class="dlg-head"><h2 id="dlg-title" class="dlg-title">${d.title}</h2><button type="button" class="btn btn-ghost btn-icon btn-sm" data-act="dialog-close" aria-label="Close dialog">${icon('x')}</button></header>
       <div class="dlg-body">${body}${d.error ? html`<p class="dlg-error" role="alert">${icon('alert', 14)}<span>${d.error}</span></p>` : ''}</div>
-      <footer class="dlg-foot">${foot}</footer>
+      <footer class="dlg-foot">${d.confirmClose ? html`<span class="dlg-foot-note dlg-discard" role="alert">${icon('alert', 14)}<span>${DISCARD[d.type] || 'Discard what you entered?'}</span></span><span class="grow"></span><button type="button" class="btn" data-act="dialog-keep" data-discard-focus>Keep editing</button><button type="button" class="btn btn-danger" data-act="dialog-discard">Discard</button>` : foot}</footer>
     </form>
   </div>`;
 }
 
+const DISCARD = { 'flow-editor': 'Discard your changes to this flow?', 'start-run': 'Discard this run setup?', spawn: 'Discard this prompt?', 'send-to': 'Discard this message?' };
 const cancelBtn = () => html`<button type="button" class="btn" data-act="dialog-close">Cancel</button>`;
 const submitBtn = (label, { disabled = false, danger = false, busy = false } = {}) => html`<button type="submit" class="${cls('btn', danger ? 'btn-danger' : 'btn-primary')}"${disabled || busy ? raw(' disabled') : ''}>${busy ? html`${icon('refresh', 16, 'spin')}<span>Working…</span>` : html`<span>${label}</span>`}</button>`;
 
@@ -616,30 +665,91 @@ async function submitStartRun(d) {
 }
 
 // ------------------------------------------------------------------ flow editor
+const lineOf = (text, pos) => { let n = 1; for (let i = text.indexOf('\n'); i >= 0 && i < pos; i = text.indexOf('\n', i + 1)) n++; return n; };
+
+/** The flow as the text now describes it: every step with its role and routes; a click goes to the step in the JSON. */
+function editorOutline(flow, text, spans) {
+  const graph = flowEdges(flow);
+  if (!graph.steps.length) return '';
+  const all = F.arr(flow.steps);
+  const edit = (path, label, what) => html`<button type="button" class="linkbtn" data-act="flow-edit-prompt" data-path="${JSON.stringify(path)}" data-label="${label}">${what}</button>`;
+  return html`<div class="ed-outline">
+    <p class="ed-head">Outline</p>
+    ${pipelineStrip(flow)}
+    <ol class="ed-steps">${graph.steps.map((s, i) => {
+      const n = all.indexOf(s);
+      const sp = spanOf(text, spans, ['steps', n]);
+      const name = s.label || s.id;
+      const prompts = [
+        typeof s.prompt === 'string' ? edit(['steps', n, 'prompt'], `Prompt of “${name}”`, 'Edit prompt') : '',
+        ...Object.entries(F.obj(s.retry)).filter(([, r]) => typeof r?.prompt === 'string').map(([k]) => edit(['steps', n, 'retry', k, 'prompt'], `Retry prompt of “${name}”: ${F.humanize(k).toLowerCase()}`, `retry: ${F.humanize(k).toLowerCase()}`)),
+      ].filter(Boolean);
+      return html`<li data-key="${s.id}">
+        <button type="button" class="ed-step" data-act="flow-goto" data-start="${sp?.start ?? 0}" data-end="${sp?.end ?? 0}" title="${`Go to this step in the JSON${sp ? ` (line ${lineOf(text, sp.start)})` : ''}`}"><span class="step-n">${i + 1}</span><span class="ed-step-name">${name}</span><span class="ed-step-role">${s.human ? 'You' : roleLabel(flow, s.role)}</span></button>
+        ${stepRoutes(graph, i)}
+        ${prompts.length ? html`<p class="ed-step-prompts">${prompts}</p>` : ''}
+      </li>`;
+    })}</ol>
+  </div>`;
+}
+
 function flowEditorDialog(d) {
-  const { flow, errors, warnings } = checkFlowText(d.form.text);
+  const text = d.form.text;
+  const { flow, errors, warnings, at } = checkFlowText(text);
   const builtinClash = flow?.id && st.flows.some((f) => f.builtin && f.id === flow.id);
   const allErrors = builtinClash ? [...errors, `“${flow.id}” is a built-in flow id. Save under another id.`] : errors;
   const renamed = d.mode === 'edit' && flow?.id && d.originalId && flow.id !== d.originalId;
   const exists = flow?.id && d.mode !== 'edit' && st.flows.some((f) => !f.builtin && f.id === flow.id);
-  const body = html`<div class="editor">
-    <div class="editor-main">
-      <label class="sr-only" for="flow-json">Flow definition (JSON)</label>
-      <textarea id="flow-json" class="input mono editor-text" spellcheck="false" autocomplete="off" data-bind="ui.dialog.form.text" data-rerender data-dialog-focus>${d.form.text}</textarea>
-    </div>
-    <aside class="editor-side" aria-live="polite">
-      ${allErrors.length ? html`<p class="ed-head ed-bad">${icon('alert', 14)}${F.plural(allErrors.length, 'problem')} to fix</p><ul class="ed-list ed-errors">${allErrors.map((e) => html`<li>${e}</li>`)}</ul>` : html`<p class="ed-head ed-good">${icon('check', 14)}Valid flow</p>`}
-      ${warnings.length ? html`<p class="ed-head ed-warn">${F.plural(warnings.length, 'warning')}</p><ul class="ed-list ed-warnings">${warnings.map((w) => html`<li>${w}</li>`)}</ul>` : ''}
+  // Where each problem is: its JSON path when the text parses, the syntax error's offset when it does not.
+  const spans = flow ? jsonSpans(text) : null;
+  const where = (msg) => (flow ? spanOf(text, spans, problemPath(msg)) : at != null ? { start: at, end: Math.min(text.length, at + 1) } : null);
+  const problems = [...allErrors.map((m) => ({ m, kind: 'bad' })), ...warnings.map((m) => ({ m, kind: 'warn' }))].map((p) => { const sp = where(p.m); return { ...p, sp, line: sp ? lineOf(text, sp.start) : null }; });
+  const marks = new Map();
+  for (const p of problems) if (p.line && marks.get(p.line) !== 'bad') marks.set(p.line, p.kind);
+  const item = (p) => html`<li>${p.sp ? html`<button type="button" class="ed-item" data-act="flow-goto" data-start="${p.sp.start}" data-end="${p.sp.end}" title="${`Go to line ${p.line}`}"><span>${p.m}</span> <span class="ed-line">line ${p.line}</span></button>` : p.m}</li>`;
+  const bad = problems.filter((p) => p.kind === 'bad');
+  const warn = problems.filter((p) => p.kind === 'warn');
+  const pe = d.promptEdit;
+  const main = pe
+    ? html`<div class="editor-main editor-prompt" data-key="ed-prompt">
+        <label class="ed-prompt-head" for="flow-prompt"><span class="strong">${pe.label}</span><span class="dim">Plain text, as the role will read it. Apply writes it back into the JSON.</span></label>
+        <textarea id="flow-prompt" class="input editor-text editor-prose" spellcheck="true" autocomplete="off" data-bind="ui.dialog.promptEdit.text" data-dialog-focus>${pe.text}</textarea>
+      </div>`
+    : html`<div class="editor-main" data-key="ed-json">
+        <div class="ed-gutter" id="flow-json-lines" aria-hidden="true">${Array.from({ length: text.split('\n').length }, (_, i) => html`<div class="${cls('ln', marks.has(i + 1) && `ln-${marks.get(i + 1)}`)}">${i + 1}</div>`)}</div>
+        <label class="sr-only" for="flow-json">Flow definition (JSON)</label>
+        <textarea id="flow-json" class="input mono editor-text" spellcheck="false" autocomplete="off" data-bind="ui.dialog.form.text" data-rerender data-dialog-focus>${text}</textarea>
+      </div>`;
+  const side = pe
+    ? html`<p class="ed-head">Placeholders</p>
+      <p class="ed-note">The hub fills these in when it sends the prompt.</p>
+      <ul class="ed-vars">${[...Object.keys(F.obj(flow?.params)).map((k) => `params.${k}`), 'message', 'checks', 'run.id', 'run.round', ...Object.keys(F.obj(flow?.roles)).map((r) => `roles.${r}.agent`), 'artifacts.plan', 'artifacts.review'].map((v) => html`<li class="mono">{{${v}}}</li>`)}</ul>
+      <p class="ed-note">The full list, <span class="mono">{{a|b}}</span> fallbacks and <span class="mono">{{#if a}}…{{/if}}</span> are in <span class="mono">docs/flow-authoring.md</span> → Templates.</p>`
+    : html`${bad.length ? html`<p class="ed-head ed-bad">${icon('alert', 14)}${F.plural(bad.length, 'problem')} to fix</p><ul class="ed-list ed-errors">${bad.map(item)}</ul>` : html`<p class="ed-head ed-good">${icon('check', 14)}Valid flow</p>`}
+      ${warn.length ? html`<p class="ed-head ed-warn">${F.plural(warn.length, 'warning')}</p><ul class="ed-list ed-warnings">${warn.map(item)}</ul>` : ''}
       ${renamed ? html`<p class="ed-note">The id changed: saving creates <span class="mono">${flow.id}</span> and keeps <span class="mono">${d.originalId}</span>.</p>` : ''}
       ${exists ? html`<p class="ed-note">A flow called <span class="mono">${flow.id}</span> exists; saving replaces it.</p>` : ''}
-      ${!allErrors.length && flow ? html`<div class="ed-preview"><p class="ed-head">Preview</p>${pipelineStrip(flow)}</div>` : ''}
-      <p class="ed-note">Shape: see <span class="mono">docs/api.md</span> → Flow. Saved to <span class="mono">~/.agenthub/flows/&lt;id&gt;.json</span>.</p>
-    </aside>
-  </div>`;
-  return frame(d, body, html`<button type="button" class="btn btn-ghost" data-act="flow-format"${flow ? '' : raw(' disabled')}>${icon('code')}<span>Format</span></button><span class="grow"></span>${cancelBtn()}${submitBtn('Save flow', { disabled: allErrors.length > 0, busy: d.busy })}`, { wide: true, extra: 'dlg-editor' });
+      ${flow ? editorOutline(flow, text, spans) : ''}
+      <p class="ed-note">Shape: see <span class="mono">docs/flow-authoring.md</span>. Saved to <span class="mono">~/.agenthub/flows/&lt;id&gt;.json</span>.</p>`;
+  const body = html`<div class="editor">${main}<aside class="editor-side" aria-live="polite">${side}</aside></div>`;
+  const foot = pe
+    ? html`<span class="grow"></span><button type="button" class="btn" data-act="flow-prompt-cancel">Back to the JSON</button>${submitBtn('Apply', { busy: d.busy })}`
+    : html`<button type="button" class="btn btn-ghost" data-act="flow-format"${flow ? '' : raw(' disabled')}>${icon('code')}<span>Format</span></button><span class="grow"></span>${cancelBtn()}${submitBtn('Save flow', { disabled: allErrors.length > 0, busy: d.busy })}`;
+  return frame(d, body, foot, { wide: true, extra: 'dlg-editor' });
+}
+
+/** Write the prompt being edited back into the JSON text, in place: the rest of the text keeps its formatting. */
+function applyPrompt(d) {
+  const pe = d.promptEdit;
+  const sp = jsonSpans(d.form.text).get(pe.path.join('\u0001'));
+  if (!sp) throw new Error('That prompt is no longer in the JSON. Go back and pick it again.');
+  d.form.text = `${d.form.text.slice(0, sp.start)}${JSON.stringify(pe.text)}${d.form.text.slice(sp.end)}`;
+  d.promptEdit = null;
+  st.ui.focus = '#flow-json';
 }
 
 async function submitFlowEditor(d) {
+  if (d.promptEdit) { applyPrompt(d); return false; }
   const { flow, errors } = checkFlowText(d.form.text);
   if (!flow || errors.length) throw new Error(errors[0] || 'Fix the problems first.');
   if (st.flows.some((f) => f.builtin && f.id === flow.id)) throw new Error(`“${flow.id}” is a built-in flow id. Save under another id.`);
@@ -652,6 +762,26 @@ async function submitFlowEditor(d) {
   location.hash = `#/flows/${enc(result.id)}`;
   refreshSoon();
   return true;
+}
+
+/** Keep the line numbers beside the lines they number (called after each render and when the text scrolls). */
+export function syncEditorGutter() {
+  const ta = document.getElementById('flow-json');
+  const gutter = document.getElementById('flow-json-lines');
+  if (ta && gutter && gutter.scrollTop !== ta.scrollTop) gutter.scrollTop = ta.scrollTop;
+}
+
+/** Select a range of the JSON and bring its line into view. */
+function gotoText(start, end) {
+  const ta = document.getElementById('flow-json');
+  if (!ta) return;
+  ta.focus({ preventScroll: true });
+  ta.setSelectionRange(start, Math.max(start, end));
+  const lh = parseFloat(getComputedStyle(ta).lineHeight) || 19;
+  const top = (lineOf(ta.value, start) - 1) * lh;
+  if (top < ta.scrollTop + lh || top > ta.scrollTop + ta.clientHeight - 3 * lh) ta.scrollTop = Math.max(0, top - ta.clientHeight / 3);
+  ta.scrollLeft = 0;
+  syncEditorGutter();
 }
 
 // ------------------------------------------------------------------ worktree / repo
@@ -707,11 +837,13 @@ export function renderDialog() {
 }
 
 export const dialogActions = {
-  'dialog-close': () => closeDialog(),
-  'dialog-backdrop': (el, ev) => { if (ev.target === el && !st.ui.dialog?.busy) closeDialog(); },
+  'dialog-close': () => requestCloseDialog('button'),
+  'dialog-backdrop': (el, ev) => { if (ev.target === el) requestCloseDialog('backdrop'); },
+  'dialog-keep': () => keepEditing(),
+  'dialog-discard': () => closeDialog(),
   'dialog-submit': async () => {
     const d = st.ui.dialog;
-    if (!d || d.busy) return;
+    if (!d || d.busy || d.confirmClose) return;
     d.busy = true;
     d.error = null;
     invalidate();
@@ -756,6 +888,20 @@ export const dialogActions = {
     if (!d) return;
     try { d.form.text = JSON.stringify(JSON.parse(d.form.text), null, 2); invalidate(); } catch { /* the editor already shows the parse error */ }
   },
+  'flow-goto': (el) => gotoText(Number(el.dataset.start), Number(el.dataset.end)),
+  'flow-edit-prompt': (el) => {
+    const d = st.ui.dialog;
+    if (!d) return;
+    let path;
+    let value;
+    try { path = JSON.parse(el.dataset.path); value = path.reduce((o, k) => o?.[k], JSON.parse(d.form.text)); } catch { return; }
+    if (typeof value !== 'string') return;
+    d.promptEdit = { path, label: el.dataset.label || 'Prompt', text: value, original: value };
+    d.error = null;
+    st.ui.focus = '#flow-prompt';
+    invalidate();
+  },
+  'flow-prompt-cancel': () => { const d = st.ui.dialog; if (!d) return; d.promptEdit = null; d.error = null; st.ui.focus = '#flow-json'; invalidate(); },
   'open-spawn': () => openSpawn(),
   'open-send-to': (el) => openSendTo(el?.dataset?.id || null),
 };

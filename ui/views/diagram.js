@@ -3,25 +3,34 @@
  *
  * flowDiagram(): steps are station plates on one line; an unlabelled "next" to the adjacent step
  * is a straight segment, every other forward route arcs above the line, routes that go back arc
- * below it, labels sit at each arc's apex. Terminal steps carry an end cap. With a run, the current
- * step is lit, visits are counted, routes the run took are inked and the last one is highlighted.
+ * below it, labels sit at each arc's apex. Routes into a failed end do not arc: they rise to one
+ * thin rail per failed end, above the arcs, so a flow where every step can fail stays readable.
+ * Terminal steps carry an end cap. With a run, the current step is lit, visits are counted, routes
+ * the run took are inked and the last one is highlighted. With `act`, each station is a button.
  *
  * pipelineStrip(): the compact one-line version used on the overview and in lists.
  */
-import { html, raw, cls } from '../lib/html.js';
+import { html, raw, cls, esc } from '../lib/html.js';
 import * as F from '../lib/format.js';
 import { sessionById } from '../lib/store.js';
 
-function visitLimitLabel(flow, step, run) {
+/** A step's visit limit: the number (the run's parameter, else the flow's default), the parameter it reads, and its unit. */
+export function visitLimit(flow, step, run = null) {
   const v = step.maxVisits;
   let n = null;
+  let param = null;
   if (typeof v === 'number') n = v;
   else if (typeof v === 'string') {
     const m = v.match(/\{\{\s*params\.(\w+)\s*\}\}/);
-    if (m) n = run?.params?.[m[1]] ?? flow?.params?.[m[1]]?.default ?? null;
+    if (m) { param = m[1]; n = run?.params?.[m[1]] ?? flow?.params?.[m[1]]?.default ?? null; }
     else if (/^\d+$/.test(v.trim())) n = Number(v);
   }
-  return n ? `after ${n} ${step.retry ? 'rounds' : 'visits'}` : `${step.retry ? 'round' : 'visit'} limit`;
+  return { n: n || null, param, unit: step.retry ? 'round' : 'visit' };
+}
+
+function visitLimitLabel(flow, step, run) {
+  const { n, unit } = visitLimit(flow, step, run);
+  return n ? `after ${n} ${unit}s` : `${unit} limit`;
 }
 
 function stepCounts(run, step) {
@@ -102,9 +111,12 @@ const PADX = 14;
 const ARC0 = 28;
 const ARCSTEP = 25;
 const LABEL = 16;
+const RAILSTEP = 26; // between two rails: a line and the labels above it
+const RAILR = 7;
 
-function assignLevels(list) {
-  const placed = [];
+/** Arc levels, shortest arcs innermost. `loops` are steps that route to themselves: their loop keeps level 1 at that step. */
+function assignLevels(list, loops = []) {
+  const placed = loops.map((e) => ({ lo: e.from - 0.5, hi: e.from + 0.5, level: 1 }));
   list.sort((a, b) => Math.abs(a.to - a.from) - Math.abs(b.to - b.from));
   for (const e of list) {
     const lo = Math.min(e.from, e.to);
@@ -144,8 +156,11 @@ function agentGlyph(agent, x, y) {
   return raw(`<circle class="dg-amark dg-amark-none" cx="${x}" cy="${y}" r="3"/>`);
 }
 
-/** Full diagram. `key` keeps marker ids stable between renders. */
-export function flowDiagram(flow, { run = null, key = 'flow' } = {}) {
+/**
+ * Full diagram. `key` keeps marker ids stable between renders. `act` names an action: every station
+ * then is a button that runs it with data-step (the Flows page uses it to open the step's details).
+ */
+export function flowDiagram(flow, { run = null, key = 'flow', act = null } = {}) {
   const { steps, edges, taken, last } = flowEdges(flow, run);
   if (!steps.length) return html`<div class="dg-empty">This flow has no steps yet.</div>`;
   const id = `dg-${String(key).replace(/[^\w-]/g, '_')}`;
@@ -153,23 +168,35 @@ export function flowDiagram(flow, { run = null, key = 'flow' } = {}) {
   const { PW, GAP } = geometry(n);
   const pitch = PW + GAP;
   const cx = (i) => PADX + PW / 2 + i * pitch;
+  const failEnd = (i) => !!steps[i].terminal && steps[i].outcome === 'failed';
 
   const straight = [];
   const above = [];
   const below = [];
   const self = [];
+  const exits = []; // forward routes into a failed end: drawn on a shared rail, not as arcs
   for (const e of edges) {
     if (e.from === e.to) self.push(e);
     else if (e.to === e.from + 1 && !e.labels.length) straight.push(e);
-    else if (e.to > e.from) above.push(e);
+    else if (e.to > e.from) (failEnd(e.to) ? exits : above).push(e);
     else below.push(e);
   }
   const maxUp = assignLevels(above);
-  const maxDown = assignLevels(below);
+  const maxDown = assignLevels(below, self);
   const arcH = (lv) => ARC0 + (lv - 1) * ARCSTEP;
-  const padTop = maxUp ? arcH(maxUp) + LABEL : 14;
-  const downLevels = Math.max(maxDown, self.length ? 1 : 0);
-  const padBot = downLevels ? arcH(downLevels) + LABEL : 14;
+  // One rail per failed end. The rail that starts furthest right is the lowest, so a riser crosses as few rails as possible.
+  const rails = [];
+  for (const e of exits) {
+    let r = rails.find((x) => x.to === e.to);
+    if (!r) rails.push(r = { to: e.to, lo: e.from, edges: [] });
+    r.edges.push(e);
+    r.lo = Math.min(r.lo, e.from);
+  }
+  rails.sort((a, b) => b.lo - a.lo || a.to - b.to);
+  const railH = (k) => (maxUp ? arcH(maxUp) + 18 : 22) + k * RAILSTEP;
+  const risers = exits.map((e) => cx(e.from));
+  const padTop = rails.length ? railH(rails.length - 1) + 20 : maxUp ? arcH(maxUp) + LABEL : 14;
+  const padBot = maxDown ? arcH(maxDown) + LABEL : 14;
   const W = PADX * 2 + n * PW + (n - 1) * GAP;
   const H = padTop + PH + padBot;
   const yTop = padTop;
@@ -179,10 +206,18 @@ export function flowDiagram(flow, { run = null, key = 'flow' } = {}) {
   const downAt = attachments(below, n, cx, PW);
 
   const state = (e) => (last === e.key ? 'last' : taken.has(e.key) ? 'taken' : 'base');
+  const rank = { base: 0, taken: 1, last: 2 };
   const edgeCls = (e) => cls('dg-edge', `dg-edge-${state(e)}`, e.kinds.has('exhausted') && 'dg-edge-exhaust', e.kinds.has('manual') && 'dg-edge-manual');
   const marker = (e) => `url(#${id}-${state(e)})`;
   const title = (e) => `${steps[e.from].label || steps[e.from].id} → ${steps[e.to].label || steps[e.to].id}${e.labels.length ? `: ${e.labels.join(', ')}` : ''}${e.notes?.length ? ` (${e.notes.join('; ')})` : ''}`;
   const maxChars = (e) => Math.max(9, Math.floor((Math.max(1, Math.abs(e.to - e.from)) * pitch + 24) / 6.4));
+  // A point on an arc (t = .5 is the apex). A label moves off the apex when a riser would run through it.
+  const along = (x1, x2, h, t) => ({ x: x1 + (x2 - x1) * (3 * t * t - 2 * t * t * t), dy: 4 * h * t * (1 - t) });
+  const labelSpot = (text, x1, x2, h) => {
+    const half = text.length * 2.95 + 5;
+    const t = [0.5, 0.3, 0.7, 0.2, 0.8].find((c) => risers.every((rx) => Math.abs(rx - along(x1, x2, h, c).x) > half)) ?? 0.5;
+    return along(x1, x2, h, t);
+  };
 
   const paths = [];
   const labels = [];
@@ -197,7 +232,11 @@ export function flowDiagram(flow, { run = null, key = 'flow' } = {}) {
     const h = arcH(e.level);
     const k = h / 0.75;
     paths.push(html`<path class="${edgeCls(e)}" d="${`M${x1} ${yTop}C${x1} ${yTop - k} ${x2} ${yTop - k} ${x2} ${yTop - 1.5}`}" marker-end="${marker(e)}"><title>${title(e)}</title></path>`);
-    if (e.labels.length) labels.push(html`<text class="${cls('dg-elabel', `dg-elabel-${state(e)}`)}" x="${(x1 + x2) / 2}" y="${yTop - h}">${F.clip(e.labels.join(' · '), maxChars(e))}<title>${title(e)}</title></text>`);
+    if (e.labels.length) {
+      const text = F.clip(e.labels.join(' · '), maxChars(e));
+      const at = labelSpot(text, x1, x2, h);
+      labels.push(html`<text class="${cls('dg-elabel', `dg-elabel-${state(e)}`)}" x="${Math.round(at.x * 10) / 10}" y="${Math.round((yTop - at.dy) * 10) / 10}">${text}<title>${title(e)}</title></text>`);
+    }
   }
   for (const e of below) {
     const x1 = downAt.get(`${e.key}:from`);
@@ -207,13 +246,26 @@ export function flowDiagram(flow, { run = null, key = 'flow' } = {}) {
     paths.push(html`<path class="${edgeCls(e)}" d="${`M${x1} ${yBot}C${x1} ${yBot + k} ${x2} ${yBot + k} ${x2} ${yBot + 1.5}`}" marker-end="${marker(e)}"><title>${title(e)}</title></path>`);
     if (e.labels.length) labels.push(html`<text class="${cls('dg-elabel', `dg-elabel-${state(e)}`)}" x="${(x1 + x2) / 2}" y="${yBot + h}">${F.clip(e.labels.join(' · '), maxChars(e))}<title>${title(e)}</title></text>`);
   }
+  // A step that routes to itself: a small loop under the middle of its plate, where no arc attaches.
   for (const e of self) {
-    const x1 = cx(e.from) + PW / 2 - 34;
-    const x2 = cx(e.from) + PW / 2 - 14;
+    const x1 = cx(e.from) + 8;
+    const x2 = cx(e.from) - 8;
     const k = ARC0 / 0.75;
     paths.push(html`<path class="${edgeCls(e)}" d="${`M${x1} ${yBot}C${x1} ${yBot + k} ${x2} ${yBot + k} ${x2} ${yBot + 1.5}`}" marker-end="${marker(e)}"><title>${title(e)}</title></path>`);
-    if (e.labels.length) labels.push(html`<text class="dg-elabel" x="${(x1 + x2) / 2}" y="${yBot + ARC0}">${F.clip(e.labels.join(' · '), 18)}</text>`);
+    if (e.labels.length) labels.push(html`<text class="${cls('dg-elabel', `dg-elabel-${state(e)}`)}" x="${cx(e.from)}" y="${yBot + ARC0}">${F.clip(e.labels.join(' · '), Math.floor(PW / 6.2))}<title>${title(e)}</title></text>`);
   }
+  rails.forEach((r, k) => {
+    const y = yTop - railH(k);
+    const xT = cx(r.to);
+    // routes the run took are drawn last, over the plain ones they share the rail with
+    for (const e of [...r.edges].sort((a, b) => rank[state(a)] - rank[state(b)] || a.from - b.from)) {
+      const x = cx(e.from);
+      paths.push(html`<path class="${cls(edgeCls(e), 'dg-rail')}" d="${`M${x} ${yTop}V${y + RAILR}Q${x} ${y} ${x + RAILR} ${y}H${xT - RAILR}Q${xT} ${y} ${xT} ${y + RAILR}V${yTop - 1.5}`}" marker-end="${marker(e)}"><title>${title(e)}</title></path>`);
+      if (!e.labels.length) continue;
+      const next = Math.min(xT, ...risers.filter((rx) => rx > x));
+      labels.push(html`<text class="${cls('dg-elabel', 'dg-rlabel', `dg-elabel-${state(e)}`)}" x="${x + 9}" y="${y - 9}">${F.clip(e.labels.join(' · '), Math.max(6, Math.floor((next - x - 18) / 5.9)))}<title>${title(e)}</title></text>`);
+    }
+  });
 
   const plates = steps.map((s, i) => {
     const x0 = cx(i) - PW / 2;
@@ -225,8 +277,9 @@ export function flowDiagram(flow, { run = null, key = 'flow' } = {}) {
     const failed = s.terminal && s.outcome === 'failed';
     const foot = run?.checkActivity?.step === s.id ? 'Testing' : s.human ? 'optional review pause' : checks.length ? `checks: ${checks.join(', ')}` : s.terminal ? (failed ? 'end · fails the run' : 'end of the run') : '';
     const live = isCur && run?.status === 'running';
-    return html`<g class="${cls('dg-step', isCur && 'is-cur', live && 'is-live', visits > 0 && 'is-visited', s.terminal && 'is-term', failed && 'is-fail', bound && `ag-${F.agentKey(bound.agent)}`)}" transform="${`translate(${x0} ${yTop})`}">
-      <title>${s.label || s.id} (step "${s.id}", role ${roleLabel(flow, s.role)}${bound ? `: ${F.sessionTitle(bound)}` : ''})${s.terminal ? ', ends the run' : ''}${visits ? `, ${countLabel}` : ''}</title>
+    const what = `${s.label || s.id} (step "${s.id}", role ${roleLabel(flow, s.role)}${bound ? `: ${F.sessionTitle(bound)}` : ''})${s.terminal ? ', ends the run' : ''}${visits ? `, ${countLabel}` : ''}`;
+    return html`<g class="${cls('dg-step', isCur && 'is-cur', live && 'is-live', visits > 0 && 'is-visited', s.terminal && 'is-term', failed && 'is-fail', bound && `ag-${F.agentKey(bound.agent)}`)}" transform="${`translate(${x0} ${yTop})`}"${act ? raw(` data-act="${esc(act)}" data-step="${esc(s.id)}" tabindex="0" role="button" aria-label="${esc(`${what}. Show this step`)}"`) : ''}>
+      <title>${what}${act ? '. Click to show this step.' : ''}</title>
       ${live ? raw(`<rect class="dg-ping" x="-4" y="-4" width="${PW + 8}" height="${PH + 8}" rx="13"/>`) : ''}
       <rect class="dg-plate" width="${PW}" height="${PH}" rx="10"/>
       ${s.terminal ? raw(`<rect class="dg-cap" x="${PW - 7}" y="10" width="3" height="${PH - 20}" rx="1.5"/>`) : ''}
@@ -240,12 +293,37 @@ export function flowDiagram(flow, { run = null, key = 'flow' } = {}) {
 
   const aria = `${flow?.name || 'Flow'}: ${steps.map((s) => s.label || s.id).join(', ')}${run ? `. Current step: ${steps.find((s) => s.id === run.step)?.label || run.step || 'none'}` : ''}`;
   const mk = (name) => raw(`<marker id="${id}-${name}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path class="dg-arrow dg-arrow-${name}" d="M0 1.2L10 5L0 8.8z"/></marker>`);
-  return html`<div class="dg-wrap"><svg class="dg" viewBox="${`0 0 ${W} ${H}`}" width="${W}" height="${H}" style="${`--dg-w:${W}px`}" role="img" aria-label="${aria}">
+  return html`<div class="dg-wrap"><svg class="dg" viewBox="${`0 0 ${W} ${H}`}" width="${W}" height="${H}" style="${`--dg-w:${W}px`}" role="${act ? 'group' : 'img'}" aria-label="${aria}">
     <defs>${mk('base')}${mk('taken')}${mk('last')}</defs>
     <g class="dg-edges">${paths}</g>
     <g class="dg-steps">${plates}</g>
     <g class="dg-labels">${labels}</g>
   </svg></div>`;
+}
+
+// The order the hub tries a step's rules in (docs/flow-authoring.md, Routing); the visit limit applies last.
+const RULE_ORDER = ['human', 'speaker', 'field', 'verdict', 'checks', 'llm', 'default', 'next', 'exhausted'];
+const ruleRank = (e) => Math.min(...[...e.kinds].map((k) => { const i = RULE_ORDER.indexOf(k); return i < 0 ? RULE_ORDER.length : i; }));
+const AS_IS = /^(after |otherwise$|round limit$|visit limit$|manual$|by )/;
+const whenText = (labels) => labels.map((l) => (AS_IS.test(l) ? l : l === 'your review (optional)' ? 'when the run pauses for your review' : `when ${l}`)).join(', or ');
+
+/**
+ * Where step `i` of a flowEdges() graph can go next, in the order the hub tries its rules. The arrows
+ * point along a vertical list of the steps: down is forward, up is back. With `act`, each target is a
+ * button that runs that action with data-step.
+ */
+export function stepRoutes(graph, i, { act = null } = {}) {
+  const { steps, edges } = graph;
+  const out = edges.filter((e) => e.from === i).sort((a, b) => ruleRank(a) - ruleRank(b));
+  if (!out.length) return '';
+  return html`<ul class="step-routes" aria-label="Routes">${out.map((e) => {
+    const t = steps[e.to];
+    const kind = e.to === i ? 'again' : t.terminal && t.outcome === 'failed' ? 'fail' : e.to < i ? 'back' : 'on';
+    const when = e.labels.length ? html` <span class="rt-when">${whenText(e.labels)}</span>` : '';
+    if (kind === 'again') return html`<li class="rt rt-again"><span class="rt-glyph" aria-hidden="true">↻</span><span class="rt-self">Repeats this step</span>${when}</li>`;
+    const name = t.label || t.id;
+    return html`<li class="${cls('rt', `rt-${kind}`)}"><span class="rt-glyph" aria-hidden="true">${kind === 'back' ? '↑' : '↓'}</span><span class="sr-only">${kind === 'back' ? 'back to' : 'on to'} </span>${act ? html`<button type="button" class="rt-to" data-act="${act}" data-step="${t.id}">${name}</button>` : html`<span class="rt-self">${name}</span>`}${when}</li>`;
+  })}</ul>`;
 }
 
 /** Text version of the same graph (for screen readers and for reading exact route rules). */

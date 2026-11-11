@@ -64,6 +64,12 @@ Save this in the UI (**Flows**, then *New flow*), or as `fix-and-check.json` in 
 
 A flow with the same id as a built-in replaces it. Built-ins cannot be deleted. A run keeps a frozen copy of its definition.
 
+The **Flows** page lists your flows before the built-ins. A flow shows its map, then every step with its role, prompt and routes.
+A station on the map opens its step. *Duplicate* copies any flow, and *Edit* opens one of yours.
+
+The editor checks the JSON as you type. A problem names its line and selects it when clicked, and the outline lists each step with its routes.
+*Edit prompt* opens one prompt as plain text and writes it back escaped. Closing with unsaved changes asks first.
+
 ## Flow fields
 
 | Field | Required | Meaning |

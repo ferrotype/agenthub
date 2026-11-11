@@ -341,9 +341,9 @@ test('field routes show up in the flow diagram and the route text on a real hub'
       assert.match(text, /verdict = approve/, 'the approve edge is labelled');
       assert.match(text, /verdict = changes requested/, 'the changes-requested edge is labelled');
       assert.match(text, /verdict = blocked/, 'the blocked edge is labelled');
-      const routes = await page.locator('.routes-text').textContent();
-      assert.match(routes, /Review design[\s\S]*→ Approved[\s\S]*verdict = approve/, 'route text lists design-review → approved');
-      assert.match(routes, /→ Design blocked[\s\S]*verdict = blocked/, 'route text lists design-review → stuck');
+      const routes = (await page.locator('#step-design-review .step-routes').innerText()).replace(/\s+/g, ' ');
+      assert.match(routes, /on to Approved when verdict = approve/, 'the step lists design-review → approved');
+      assert.match(routes, /on to Design blocked when verdict = blocked/, 'the step lists design-review → stuck');
     });
   } finally { await H.stop(); }
 });
@@ -486,7 +486,7 @@ test('navigation: Runs has its own entry, highlight and shortcut, separate from 
   await page.waitForURL(/#\/flows/);
   await sleep(200);
   assert.equal(await page.locator('.nav-item[aria-current=page]').getAttribute('href'), '#/flows');
-  assert.equal(await page.locator('.topbar-title').innerText(), 'Flow definitions');
+  assert.equal(await page.locator('.topbar-title').innerText(), 'Flows');
   await page.keyboard.press('Meta+k');
   await page.locator('.pal-input').fill('runs');
   await page.locator('.pal-item.is-on', { hasText: 'Runs' }).waitFor();

@@ -5,29 +5,170 @@
 const PARAM_TYPES = new Set(['text', 'number', 'boolean', 'select']);
 const CHECK_TYPES = new Set(['shell', 'llm', 'regex', 'git-clean', 'schema']);
 
-/** Position (line, column) of a JSON.parse error, when the engine reports one. */
-function parseErrorAt(text, err) {
-  const m = String(err.message).match(/position (\d+)/i);
-  if (m) {
-    const pos = Number(m[1]);
-    const before = text.slice(0, pos);
-    const line = before.split('\n').length;
-    const col = pos - before.lastIndexOf('\n');
-    return `line ${line}, column ${col}`;
+const NUMBER_OR_WORD = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/y;
+
+/** Offset of the first JSON syntax error, or null. (The engine's own message does not always say where.) */
+function jsonErrorAt(text) {
+  let i = 0;
+  const fail = () => { throw new RangeError(String(Math.min(i, text.length))); };
+  const ws = () => { while (i < text.length && ' \n\t\r'.includes(text[i])) i++; };
+  const string = () => {
+    i++;
+    for (;;) {
+      if (i >= text.length) fail();
+      const c = text[i];
+      if (c === '"') { i++; return; }
+      if (c < ' ') fail(); // a raw line break or control character inside a string
+      if (c !== '\\') { i++; continue; }
+      i++;
+      if (text[i] === 'u' && /^[0-9a-fA-F]{4}$/.test(text.slice(i + 1, i + 5))) i += 5;
+      else if (text[i] && '"\\/bfnrt'.includes(text[i])) i++;
+      else fail();
+    }
+  };
+  const value = () => {
+    ws();
+    const c = text[i];
+    if (c === '"') { string(); return; }
+    if (c === '{' || c === '[') {
+      const close = c === '{' ? '}' : ']';
+      i++; ws();
+      if (text[i] === close) { i++; return; }
+      for (;;) {
+        if (c === '{') {
+          ws();
+          if (text[i] !== '"') fail();
+          string(); ws();
+          if (text[i] !== ':') fail();
+          i++;
+        }
+        value(); ws();
+        if (text[i] === ',') { i++; continue; }
+        if (text[i] === close) { i++; return; }
+        fail();
+      }
+    }
+    NUMBER_OR_WORD.lastIndex = i;
+    const m = NUMBER_OR_WORD.exec(text);
+    if (!m) fail();
+    i += m[0].length;
+  };
+  try {
+    value(); ws();
+    if (i < text.length) fail();
+    return null;
+  } catch (err) {
+    if (err instanceof RangeError && /^\d+$/.test(err.message)) return Number(err.message);
+    throw err;
   }
-  const lc = String(err.message).match(/line (\d+) column (\d+)/i);
-  return lc ? `line ${lc[1]}, column ${lc[2]}` : null;
 }
 
+/** `at` is the offset of a JSON syntax error (null when the text parses). */
 export function checkFlowText(text) {
   let flow;
   try {
     flow = JSON.parse(text);
   } catch (err) {
-    const at = parseErrorAt(text, err);
-    return { flow: null, errors: [`Not valid JSON${at ? ` (${at})` : ''}: ${String(err.message).replace(/^JSON\.parse: /, '')}`], warnings: [] };
+    const pos = jsonErrorAt(text);
+    const before = pos == null ? '' : text.slice(0, pos);
+    const where = pos == null ? '' : ` (line ${before.split('\n').length}, column ${pos - before.lastIndexOf('\n')})`;
+    const why = String(err.message).replace(/^JSON\.parse: /, '').replace(/ (in JSON )?at (position \d+ ?)?(\(?line \d+ column \d+\)?)?( of the JSON data)?$/, '').replace(/\s+/g, ' ');
+    return { flow: null, errors: [`Not valid JSON${where}: ${why}`], warnings: [], at: pos };
   }
-  return { flow, ...checkFlow(flow) };
+  return { flow, ...checkFlow(flow), at: null };
+}
+
+// ------------------------------------------------------------------ where a problem is in the text
+const pathKey = (path) => path.join('\u0001');
+
+/**
+ * Offsets of every value in valid JSON text, by path: spans.get(pathKey(['steps', 0, 'id'])) is
+ * { start, end, key } with `key` the offset of the member's name (null for array items and the root).
+ */
+export function jsonSpans(text) {
+  const spans = new Map();
+  let i = 0;
+  const ws = () => { while (i < text.length && (text[i] === ' ' || text[i] === '\n' || text[i] === '\t' || text[i] === '\r')) i++; };
+  const string = () => {
+    const from = i;
+    i++;
+    while (i < text.length && text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
+    i++;
+    return JSON.parse(text.slice(from, i));
+  };
+  const value = (path, key) => {
+    ws();
+    const start = i;
+    if (text[i] === '{') {
+      i++; ws();
+      while (i < text.length && text[i] !== '}') {
+        const k = i;
+        const name = string();
+        ws(); i++; // the colon
+        value([...path, name], k);
+        ws(); if (text[i] === ',') i++;
+        ws();
+      }
+      i++;
+    } else if (text[i] === '[') {
+      i++; ws();
+      for (let n = 0; i < text.length && text[i] !== ']'; n++) {
+        value([...path, n], null);
+        ws(); if (text[i] === ',') i++;
+        ws();
+      }
+      i++;
+    } else if (text[i] === '"') string();
+    else while (i < text.length && !',]} \n\t\r'.includes(text[i])) i++;
+    spans.set(pathKey(path), { start, end: i, key });
+  };
+  try { value([], null); } catch { /* not valid JSON: whatever was read so far */ }
+  return spans;
+}
+
+const TOP_LEVEL = new Set(['id', 'name', 'description', 'roles', 'params', 'steps', 'checks', 'hold', 'comparison', 'collaboration', 'git']);
+
+/**
+ * The JSON path a problem's text starts with, as far as it can be read:
+ * 'steps[2] ("check").route.verdict[0].to: goes to …' → ['steps', 2, 'route', 'verdict', 0, 'to'].
+ */
+export function problemPath(message) {
+  let s = String(message);
+  if (/^No step has "terminal"/.test(s)) return ['steps'];
+  if (/is a built-in flow id/.test(s)) return ['id'];
+  const first = s.match(/^[A-Za-z_]\w*/);
+  if (!first || !TOP_LEVEL.has(first[0])) return null;
+  const out = [first[0]];
+  s = s.slice(first[0].length);
+  for (;;) {
+    let m;
+    if ((m = s.match(/^ \("[^"]*"\)/))) { /* the step id, shown for reading */ }
+    else if ((m = s.match(/^\[(\d+)\]/))) out.push(Number(m[1]));
+    else if ((m = s.match(/^\["((?:[^"\\]|\\.)*)"\]/))) out.push(m[1]);
+    else if ((m = s.match(/^\.([A-Za-z_][\w-]*)/))) out.push(m[1]);
+    else break;
+    s = s.slice(m[0].length);
+  }
+  return out;
+}
+
+/**
+ * The text range to select for a path: the member's name and the first line of its value, or the
+ * nearest enclosing value that exists (a missing "name" selects nothing more than the flow's start).
+ */
+export function spanOf(text, spans, path) {
+  if (!path) return null;
+  for (let n = path.length; n >= 0; n--) {
+    const sp = spans.get(pathKey(path.slice(0, n)));
+    if (!sp) continue;
+    const start = sp.key ?? sp.start;
+    // An array item that is an object opens with a bare "{": include its next line so the selection can be seen.
+    const lineEnd = (from) => { const nl = text.indexOf('\n', from); return nl < 0 ? text.length : nl; };
+    const first = lineEnd(start);
+    const end = Math.min(sp.end, sp.key == null && text.slice(start, first).trim().length <= 1 ? lineEnd(first + 1) : first);
+    return { start, end: Math.max(end, start + 1), exact: n === path.length, value: sp };
+  }
+  return null;
 }
 
 export function checkFlow(flow) {

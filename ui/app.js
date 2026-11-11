@@ -23,7 +23,7 @@ import { usageActions } from './views/usage.js';
 import { renderRepos, reposActions } from './views/repos.js';
 import { renderActivity, activityActions } from './views/activity.js';
 import { renderBoard, boardActions, boardRoute } from './views/board.js';
-import { renderDialog, dialogActions, confirmHandlers, closeDialog } from './views/dialogs.js';
+import { renderDialog, dialogActions, confirmHandlers, requestCloseDialog, syncEditorGutter } from './views/dialogs.js';
 import { renderPalette, paletteActions, openPalette, closePalette, movePalette, runPaletteItem, setPaletteRunner } from './views/palette.js';
 
 const root = document.getElementById('app');
@@ -77,14 +77,15 @@ Object.assign(confirmHandlers, ACTIONS);
 setPaletteRunner((name) => ACTIONS[name]?.(document.body, new Event('click')));
 
 // ------------------------------------------------------------------ shell
-const TITLES = { overview: 'Overview', sessions: 'Sessions', conversations: 'Conversations', flows: 'Flow definitions', runs: 'Runs', repos: 'Repos', activity: 'Activity', board: 'Boards' };
+const TITLES = { overview: 'Overview', sessions: 'Sessions', conversations: 'Conversations', flows: 'Flows', runs: 'Runs', repos: 'Repos', activity: 'Activity', board: 'Boards' };
 
 // ------------------------------------------------------------------ rail (sidebar)
 // Collapsed = icons only. Your choice is saved; until you make one it follows the window width.
 // On a narrow window the expanded rail opens over the page and closes again when you navigate.
 const mqMedium = window.matchMedia('(max-width: 1180px)');
 const mqNarrow = window.matchMedia('(max-width: 700px)');
-for (const mq of [mqMedium, mqNarrow]) mq.addEventListener?.('change', () => { st.ui.rail.peek = false; invalidate(); });
+const mqOneColumn = window.matchMedia('(max-width: 960px)'); // the Flows page shows its list or one flow, not both
+for (const mq of [mqMedium, mqNarrow, mqOneColumn]) mq.addEventListener?.('change', () => { st.ui.rail.peek = false; invalidate(); });
 function railMini() {
   if (mqNarrow.matches) return !st.ui.rail.peek;
   return st.ui.rail.collapsed ?? mqMedium.matches;
@@ -137,7 +138,9 @@ function topbar() {
   const attn = attentionItems().length;
   const dark = effectiveTheme() === 'dark';
   const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-  const selectedFlow = st.route.view === 'flows' ? st.flows.find((f) => f.id === st.route.id) || (!st.route.id ? F.sortFlows(st.flows)[0] : null) : null;
+  // On the Flows page the run action starts the flow on screen, and says so. (A narrow window at #/flows shows only the list.)
+  const selectedFlow = st.route.view === 'flows' ? st.flows.find((f) => f.id === st.route.id) || (!st.route.id && !mqOneColumn.matches ? F.sortFlows(st.flows)[0] : null) : null;
+  const startLabel = selectedFlow ? 'Start this flow' : 'Start a run';
   return html`<header class="topbar">
     ${st.route.view === 'runs' ? runsListToggle() : ''}
     <h1 class="topbar-title">${TITLES[st.route.view] || 'agent hub'}</h1>
@@ -149,7 +152,7 @@ function topbar() {
     </div>
     <div class="topbar-actions">
       ${st.route.view === 'flows' ? html`<button type="button" class="btn btn-sm btn-ghost" data-key="topbar-flow-new" data-act="flow-new" aria-label="New flow" title="New flow">${icon('plus')}<span class="hide-narrow">New flow</span></button>` : ''}
-      ${st.flows.length ? html`<button type="button" class="btn btn-sm btn-primary" data-key="topbar-open-start-run" data-act="open-start-run" data-flow="${selectedFlow?.id || ''}" aria-label="Start a run" title="${selectedFlow ? `Start ${selectedFlow.name || selectedFlow.id}` : 'Start a run'}">${icon('play')}<span class="hide-narrow">Start a run</span></button>` : ''}
+      ${st.flows.length ? html`<button type="button" class="btn btn-sm btn-primary" data-key="topbar-open-start-run" data-act="open-start-run" data-flow="${selectedFlow?.id || ''}" aria-label="${startLabel}" title="${selectedFlow ? `Start a run of ${selectedFlow.name || selectedFlow.id}` : 'Start a run'}">${icon('play')}<span class="hide-narrow">${startLabel}</span></button>` : ''}
       <button type="button" class="btn btn-sm" data-key="topbar-open-send-to" data-act="open-send-to" aria-label="Send to…" title="Send a message to any live session">${icon('send')}<span class="hide-narrow">Send to…</span></button>
       <button type="button" class="btn btn-sm search-btn" data-key="topbar-open-palette" data-act="open-palette" aria-label="Jump to…" title="Jump to…" aria-keyshortcuts="${mac ? 'Meta+K' : 'Control+K'}">${icon('search')}<span class="hide-narrow">Jump to…</span><kbd>${mac ? '⌘K' : 'Ctrl K'}</kbd></button>
       <button type="button" class="btn btn-ghost btn-icon btn-sm" data-key="topbar-toggle-theme" data-act="toggle-theme" aria-label="${dark ? 'Switch to light theme' : 'Switch to dark theme'}" title="${dark ? 'Light theme' : 'Dark theme'}">${icon(dark ? 'sun' : 'moon')}</button>
@@ -242,6 +245,7 @@ function afterRender() {
   if (log && st.ui.log.follow) log.scrollTop = log.scrollHeight;
   const on = document.querySelector('.pal-item.is-on');
   if (on) on.scrollIntoView({ block: 'nearest' });
+  syncEditorGutter(); // the flow editor's line numbers follow its text
   reviewAfterRender(); // the review workspace: scroll to a finding, load patches that came into view, the rail's grip
   ensureRouteData();
 }
@@ -267,6 +271,7 @@ function setFreshBaseline(id) {
 document.addEventListener('scroll', (e) => {
   const t = e.target;
   if (t && t.id === 'timeline') scroll.timeline.stick = t.scrollHeight - t.scrollTop - t.clientHeight < 48;
+  if (t && t.id === 'flow-json') syncEditorGutter();
 }, true);
 
 // ------------------------------------------------------------------ routing
@@ -365,7 +370,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (k === 'Escape') {
     if (st.ui.palette) { e.preventDefault(); closePalette(); return; }
-    if (st.ui.dialog) { e.preventDefault(); if (!st.ui.dialog.busy) closeDialog(); return; }
+    if (st.ui.dialog) { e.preventDefault(); requestCloseDialog('escape'); return; }
     const esc = e.target.closest?.('[data-escape]'); // an inline editor: Escape runs its cancel action
     if (esc) { e.preventDefault(); runAction(esc.dataset.escape, esc, e); return; }
     if (st.transcript && st.route.view === 'conversations') { e.preventDefault(); st.transcript = null; invalidate(); return; }

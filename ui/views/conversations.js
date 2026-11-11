@@ -1,4 +1,4 @@
-import { usageDetail } from './usage.js';
+import { usagePanel } from './usage.js';
 /** Conversations: session picker, message timeline, composer, full transcript drawer. */
 import { html, raw, cls } from '../lib/html.js';
 import { icon } from '../lib/icons.js';
@@ -10,7 +10,7 @@ import { attempt, loadTranscript, loadSession, refreshSessionSoon, refreshSoon, 
 import { agentBadge, agentMark, statusPill, whereLine, runBadge, timeAgo, chip, transportChip, btn, empty, skeleton, lamp, convHref, runHref, unreadBadge, modelInfo, copyId } from './components.js';
 import { foldTools, toolFromMessage, itemsFromTranscript, toolSwitches } from './tools.js';
 import { pipelineStrip } from './diagram.js';
-import { messagePresentation, agentNotification, summaryIsStale } from '../lib/message.js';
+import { messagePresentation, agentNotification, summaryIsStale, promptParts, shellInput, agentMessage, peerDelivery } from '../lib/message.js';
 import { openDialog } from './dialogs.js';
 
 const LONG_CHARS = 1400;
@@ -44,6 +44,7 @@ function picker() {
       <label class="search-field">${icon('search', 14)}<input class="input input-sm" type="search" placeholder="Find a session" aria-label="Find a session" data-bind="ui.conv.q" data-rerender data-search value="${st.ui.conv.q}"></label>
       ${btn('Send to…', { act: 'open-send-to', ic: 'send', size: 'sm', variant: 'ghost', title: 'Send a message to any live session', extra: 'picker-send' })}
     </div>
+    <button type="button" class="btn btn-ghost btn-sm picker-back" data-act="toggle-picker">${icon('chevR', 14, 'flip')}<span>Back to the conversation</span></button>
     ${unreadTotal ? html`<div class="picker-note"><span>${F.plural(unreadTotal, 'unread message')}</span><button type="button" class="linkbtn" data-act="mark-all-read">Mark all read</button></div>` : ''}
     <ul class="picker-list">${live.length ? live.map(pickerRow) : html`<li class="picker-empty">${q ? 'No live session matches.' : 'No live sessions.'}</li>`}</ul>
     ${ended.length ? html`<details class="picker-ended"${st.route.id && ended.some((s) => s.id === st.route.id) ? raw(' open') : ''}><summary>Ended <span class="count">${ended.length}</span></summary><ul class="picker-list">${ended.map(pickerRow)}</ul></details>` : ''}
@@ -57,46 +58,72 @@ function partnerOf(m) {
   return sessionById(from) || { id: from, agent: String(from).split(':')[0], name: null, sessionId: String(from).split(':')[1] };
 }
 
-function whoLine(m, s) {
+const sender = (p) => html`${agentBadge(p.agent, { compact: true })}<a class="who-link" href="${convHref(p.id)}">${F.sessionTitle(p)}</a>`;
+
+/**
+ * How one message reads in the timeline. type: own (your words) · reply · progress · in (an
+ * instruction or delivery from the hub, a flow, another session or agent) · note (a notification
+ * or app context with nothing typed). Labels come from persisted provenance (kind, direction,
+ * meta), never from a prefix in the text; only the hub's own delivery header is parsed.
+ */
+function entryOf(m, s) {
   const notification = agentNotification(m, s.agent);
-  if (notification) return html`<span class="who who-hub">${icon('hub', 14)}<span>${notification.label}</span></span>`;
-  const presentation = messagePresentation({ ...m, source: m.source || (m.direction === 'in' ? 'hub' : 'hook') });
-  if (presentation.automatic || presentation.manual || m.meta?.launchPrompt) return html`<span class="who who-hub">${icon(presentation.icon, 14)}<span>${presentation.label}</span></span>`;
-  switch (m.kind) {
-    case 'user':
-      return html`<span class="who who-user">${icon('user', 14)}<span>Prompt</span></span>`;
-    case 'assistant':
-    case 'progress':
-      return html`<span class="who">${agentBadge(s.agent)}<span class="who-sub">${m.kind === 'progress' ? 'Progress' : 'turn reply'}</span></span>`;
-    case 'partner': {
-      const p = partnerOf(m);
-      return html`<span class="who who-partner"><span class="who-sub">from</span>${p ? html`${agentBadge(p.agent)}<a class="who-link" href="${convHref(p.id)}">${F.sessionTitle(p)}</a>` : html`<span>another session</span>`}</span>`;
-    }
-    case 'hub':
-      return m.meta?.from === 'ui'
-        ? html`<span class="who who-hub">${icon('user', 14)}<span>You, via the hub</span></span>`
-        : html`<span class="who who-hub">${icon('hub', 14)}<span>Hub</span></span>`;
-    default:
-      return html`<span class="who">${F.KIND_LABEL[m.kind] || m.kind}</span>`;
+  if (notification) return { type: 'note', icon: 'hub', label: notification.label, preview: notification.preview, details: 'Show notification details' };
+  const p = messagePresentation({ ...m, source: m.source || (m.direction === 'in' ? 'hub' : 'hook') });
+  if (m.kind === 'peer') {
+    const d = peerDelivery(m.text);
+    return { type: 'in', icon: 'send', label: d?.result ? 'Peer result' : 'Peer delivery', from: d ? html`agent <span class="mono">${d.from}</span>` : null, task: d?.task || m.meta?.taskId || null, body: d ? d.body : m.text, blocks: d ? [{ label: 'Delivery header', text: d.header }] : [], fold: 'Delivery header the agent received' };
   }
+  if (p.manual) return { type: 'own', via: 'via the hub', body: m.text };
+  if (m.meta?.launchPrompt) return { type: 'in', icon: 'terminal', label: 'Startup prompt', body: m.text };
+  if (p.automatic) {
+    const from = String(m.meta?.from || '').includes(':') ? partnerOf(m) : null;
+    return { type: 'in', icon: 'flows', label: p.label, sender: from, from: from ? sender(from) : null, step: m.meta?.step, body: m.text };
+  }
+  if (m.kind === 'partner') {
+    const from = partnerOf(m);
+    return { type: 'in', icon: 'conversations', label: m.meta?.type ? F.humanize(m.meta.type) : 'Message', sender: from, from: from ? sender(from) : 'another session', body: m.text };
+  }
+  if (m.kind === 'hub') return { type: 'in', icon: 'hub', label: 'Hub message', body: m.text };
+  if (m.kind === 'assistant') return { type: 'reply', body: m.text };
+  if (m.kind === 'progress') return { type: 'progress', body: m.text };
+  if (m.kind === 'user') {
+    const sh = shellInput(m.text);
+    if (sh) return { type: 'own', via: 'ran a shell command', shell: sh };
+    const am = agentMessage(m.text);
+    if (am) return { type: 'in', icon: 'conversations', label: am.header ? 'Subagent report' : 'Agent message', from: am.from ? html`<span class="mono">${am.from}</span>` : null, body: am.body, blocks: am.header ? [{ label: 'Hand-back header', text: am.header }] : [], fold: 'Hand-back header' };
+    const parts = promptParts(m.text);
+    if (!parts.own && parts.blocks.length) return { type: 'note', icon: 'info', label: 'App context', preview: [...new Set(parts.blocks.map((b) => b.label))].join(' · '), blocks: parts.blocks };
+    return { type: 'own', body: parts.own || m.text, blocks: parts.blocks };
+  }
+  return { type: 'in', icon: 'info', label: F.KIND_LABEL[m.kind] || F.humanize(m.kind), body: m.text };
 }
 
-function msgChips(m) {
-  const out = [];
+function evalChips(m) {
   const ev = m.eval && typeof m.eval === 'object' ? m.eval : null;
-  if (m.kind === 'assistant' && ev) {
-    if (ev.state) out.push(chip(ev.state, 'state', 'State from the LLM evaluation'));
-    if (ev.gist) out.push(chip(ev.gist, 'gist', 'Gist from the LLM evaluation'));
-    if (ev.needsHuman) out.push(chip('needs you', 'attn'));
-    if (ev.concern) out.push(chip(`concern: ${ev.concern}`, 'warn'));
-  }
-  if (m.kind === 'partner' || m.kind === 'hub' || m.direction === 'in') {
-    const queued = m.direction === 'in' && !m.deliveredAt && m.transport !== 'superseded';
-    out.push(transportChip(m.transport, { queued }));
-  }
-  if (m.meta?.type) out.push(chip(F.humanize(m.meta.type).toLowerCase(), 'meta'));
-  if (m.meta?.runId) out.push(html`<a class="chip chip-run" href="${runHref(m.meta.runId)}">run ${m.meta.runId}</a>`);
-  return out;
+  if (!ev) return [];
+  return [
+    ev.state ? chip(ev.state, 'state', 'State from the LLM evaluation') : '',
+    ev.needsHuman ? chip('needs you', 'attn') : '',
+    ev.concern ? html`<span class="chip chip-warn msg-concern" title="${`Concern from the LLM evaluation: ${ev.concern}`}"><span>concern: ${ev.concern}</span></span>` : '',
+    ev.gist ? html`<span class="msg-gist" title="${`Gist from the LLM evaluation: ${ev.gist}`}">${ev.gist}</span>` : '',
+  ];
+}
+
+/** Waiting in the hub's outbox: not delivered, and not settled another way (read and acknowledged, cancelled, replaced). */
+const isQueued = (m) => m.direction === 'in' && !m.deliveredAt && !['superseded', 'cancelled', 'acknowledged'].includes(m.transport);
+/** An outbox transport names where a message waited; once delivered, say when it went out. */
+const DELIVERED = { 'outbox-at-stop': 'delivered at its next Stop', 'outbox-next-prompt': 'delivered with its next prompt', 'outbox-muted': 'delivered after unmute', outbox: 'delivered from the outbox' };
+
+function deliveryChips(m, e) {
+  return [
+    e.step ? chip(F.humanize(e.step), 'meta', 'Flow step') : '',
+    e.task ? chip(`task ${e.task}`, 'meta', 'Delegated task') : '',
+    m.transport === 'acknowledged' ? chip('acknowledged', 'transport', 'The agent read this delivery and acknowledged it')
+      : m.deliveredAt && DELIVERED[m.transport] ? chip(DELIVERED[m.transport], 'transport', 'How the hub delivered it')
+        : m.direction === 'in' || m.kind === 'peer' ? transportChip(m.transport, { queued: isQueued(m) }) : '',
+    m.meta?.runId ? html`<a class="chip chip-run" href="${runHref(m.meta.runId)}">run ${m.meta.runId}</a>` : '',
+  ];
 }
 
 function isLong(text) {
@@ -104,19 +131,54 @@ function isLong(text) {
   return t.length > LONG_CHARS || t.split('\n').length > LONG_LINES;
 }
 
+/** Markdown body, clamped when long, with the control that opens it. */
+function body(m, text) {
+  const t = String(text ?? '');
+  const long = isLong(t);
+  const open = !!st.ui.conv.expanded[m.id];
+  const lines = t.split('\n').length;
+  return html`<div class="${cls('msg-body', 'md', long && !open && 'is-clamped')}">${raw(md(t))}</div>
+    ${long ? html`<button type="button" class="msg-more" data-act="toggle-msg" data-id="${m.id}" aria-expanded="${open ? 'true' : 'false'}">${icon(open ? 'chevU' : 'chevD', 14)}<span>${open ? 'Show less' : 'Show the whole message'}</span><span class="dim">${lines > LONG_LINES ? F.plural(lines, 'line') : `${F.compact(t.length)} characters`}</span></button>` : ''}`;
+}
+
+/** Blocks folded out of a message (injected context, a delivery header): labelled, one click away. */
+function folded(m, blocks, summary = null) {
+  if (!blocks?.length) return '';
+  const labels = [...new Set(blocks.map((b) => b.label))];
+  return html`<details class="msg-ctx" data-key="${`ctx-m${m.id}`}"><summary>${icon('chevR', 13, 'msg-ctx-chev')}<span>${summary || 'Context'}</span>${summary ? '' : html`<span class="msg-ctx-labels">${blocks.length > 1 ? `${blocks.length} blocks: ` : ''}${labels.join(' · ')}</span>`}</summary>
+    ${blocks.map((b) => html`<div class="msg-ctx-block"><p class="msg-ctx-label">${b.label}</p><pre class="msg-ctx-pre">${b.text}</pre></div>`)}
+  </details>`;
+}
+
+function clipped(m, s) {
+  if (!m.fullChars) return '';
+  return html`<p class="msg-clipped">${icon('file', 14)}<span>Clipped: the hub keeps ${F.num(String(m.text || '').length)} of ${F.num(m.fullChars)} characters here; the archive has the rest.</span><button type="button" class="linkbtn" data-act="load-full-msg" data-session="${s.id}" data-id="${m.id}">Load the whole message</button></p>`;
+}
+
 function msgItem(m, s, freshAfter) {
   const key = `m${m.id}`;
   const fresh = typeof m.id === 'number' && typeof freshAfter === 'number' && m.id > freshAfter;
-  const long = isLong(m.text);
-  const open = !!st.ui.conv.expanded[m.id];
-  const queued = m.direction === 'in' && !m.deliveredAt && m.transport !== 'superseded';
-  const notification = agentNotification(m, s.agent);
-  return html`<article class="${cls('msg', `msg-${m.kind}`, `ag-${F.agentKey(['assistant', 'progress'].includes(m.kind) ? s.agent : partnerOf(m)?.agent)}`, fresh && 'is-fresh', queued && 'is-queued', m.transport === 'superseded' && 'is-superseded')}" data-key="${key}">
-    <header class="msg-head">${whoLine(m, s)}<span class="msg-chips">${msgChips(m)}</span><span class="grow"></span><time title="${F.stamp(m.ts)}">${F.clock(m.ts)}</time></header>
-    ${notification ? html`<p class="msg-body">${notification.preview}</p><details class="msg-notification" data-key="${key}-notification"><summary>Show notification details</summary><div class="msg-body md">${raw(md(m.text))}</div></details>` : html`<div class="${cls('msg-body', 'md', long && !open && 'is-clamped')}">${raw(md(m.text))}</div>
-    ${long ? html`<button type="button" class="linkbtn msg-more" data-act="toggle-msg" data-id="${m.id}" aria-expanded="${open ? 'true' : 'false'}">${open ? 'Show less' : 'Show the whole message'}</button>` : ''}`}
-    ${m.fullChars ? html`<button type="button" class="linkbtn msg-more" data-act="load-full-msg" data-session="${s.id}" data-id="${m.id}">Clipped here; load all ${F.num(m.fullChars)} characters from the archive</button>` : ''}
-  </article>`;
+  const queued = isQueued(m);
+  const e = entryOf(m, s);
+  const agent = e.type === 'reply' || e.type === 'progress' ? s.agent : e.sender?.agent;
+  const time = html`<time title="${F.stamp(m.ts)}">${F.clock(m.ts)}</time>`;
+  const classes = cls('msg', `msg-${m.kind}`, `is-${e.type}`, `ag-${F.agentKey(agent)}`, ['own', 'in'].includes(e.type) && 'is-turn', fresh && 'is-fresh', queued && 'is-queued', m.transport === 'superseded' && 'is-superseded');
+  let inner;
+  if (e.type === 'own') {
+    inner = html`<header class="msg-head"><span class="who who-you">You</span>${e.via ? html`<span class="who-sub">${e.via}</span>` : ''}<span class="msg-chips">${deliveryChips(m, e)}</span>${time}</header>
+      <div class="msg-bubble">${e.shell ? html`<pre class="msg-shell">$ ${e.shell.command}</pre>${e.shell.stdout || e.shell.stderr ? folded(m, [{ label: 'Output', text: [e.shell.stdout, e.shell.stderr && `[stderr]\n${e.shell.stderr}`].filter(Boolean).join('\n') }], 'Output') : ''}` : body(m, e.body)}${clipped(m, s)}</div>
+      ${folded(m, e.blocks)}`;
+  } else if (e.type === 'reply' || e.type === 'progress') {
+    inner = html`<header class="msg-head">${e.type === 'reply' ? agentBadge(s.agent) : html`<span class="who who-progress">${agentMark(s.agent)}<span>Progress</span></span>`}${m.meta?.launchReady ? html`<span class="who-sub">startup reply</span>` : ''}<span class="msg-chips">${e.type === 'reply' ? evalChips(m) : ''}</span><span class="grow"></span>${time}</header>
+      ${body(m, e.body)}${clipped(m, s)}`;
+  } else if (e.type === 'in') {
+    inner = html`<header class="msg-head"><span class="who">${icon(e.icon, 14)}<span>${e.label}</span></span>${e.from ? html`<span class="who-from"><span class="who-sub">from</span>${e.from}</span>` : ''}<span class="msg-chips">${deliveryChips(m, e)}</span><span class="grow"></span>${time}</header>
+      <div class="msg-main">${body(m, e.body)}${clipped(m, s)}${folded(m, e.blocks, e.fold)}</div>`;
+  } else {
+    inner = html`<header class="msg-head"><span class="who">${icon(e.icon, 14)}<span>${e.label}</span></span><span class="msg-note-preview">${e.preview}</span><span class="grow"></span>${time}</header>
+      ${e.details ? html`<details class="msg-notification msg-ctx" data-key="${key}-notification"><summary>${icon('chevR', 13, 'msg-ctx-chev')}<span>${e.details}</span></summary><div class="msg-body md">${raw(md(m.text))}</div></details>` : folded(m, e.blocks, 'Show context')}`;
+  }
+  return html`<article class="${classes}" data-key="${key}">${inner}</article>`;
 }
 
 function timeline(s, messages) {
@@ -213,7 +275,10 @@ function pane(s) {
   }
   return html`<section class="conv-main" aria-labelledby="conv-title">
     <header class="conv-head">
-      <div class="conv-id">${agentBadge(s.agent)}<h2 id="conv-title" class="conv-title" title="${F.sessionTitle(s)}">${F.sessionTitle(s)}</h2>${statusPill(s)}${s.run?.id || det?.runFull ? '' : runBadge(s)}</div>
+      <div class="conv-id">
+        <button type="button" class="btn btn-ghost btn-sm conv-pick-btn" data-act="toggle-picker" aria-expanded="${st.ui.conv.pickerFor === s.id ? 'true' : 'false'}">${icon('conversations', 16)}<span>Sessions</span></button>
+        ${agentBadge(s.agent)}<h2 id="conv-title" class="conv-title" title="${F.sessionTitle(s)}">${F.sessionTitle(s)}</h2>${statusPill(s)}${s.run?.id || det?.runFull ? '' : runBadge(s)}
+      </div>
       <div class="conv-actions">
         ${s.held ? btn('Release hold', { act: 'release', data: { id: s.id }, ic: 'unlock', size: 'sm', title: 'Answer the held Stop hook so the session goes idle', busyKey: `release:${s.id}` }) : ''}
         ${btn(s.muted ? 'Unmute' : 'Mute', { act: 'mute', data: { id: s.id, muted: s.muted ? '0' : '1' }, ic: s.muted ? 'play' : 'pause', size: 'sm', variant: s.muted ? '' : 'ghost', title: s.muted ? 'Relay its turns again and deliver what was queued' : 'Stop relaying its turns into flows; hub deliveries wait until unmuted', busyKey: `mute:${s.id}` })}
@@ -224,20 +289,22 @@ function pane(s) {
       </div>
       <div class="conv-meta">
         ${whereLine(s, { showCwd: true })}
-        <span class="meta-item"><span class="meta-k">model</span>${modelInfo(s)}</span>
+        ${modelInfo(s)}
         <span class="meta-item"><span class="meta-k">topic</span>${topicLabel(s)}<button type="button" class="linkbtn" data-act="topic-edit" data-id="${s.id}">${s.topic?.label ? 'Rename' : 'Set'}</button>${st.llm?.enabled || st.hub.llm?.enabled ? html`<button type="button" class="linkbtn" data-act="topic-refresh" data-id="${s.id}" title="Ask the hub's LLM for a new topic from this session's first prompts">${s.topic?.label ? 'Regenerate' : 'Generate'}</button>` : ''}</span>
+      </div>
+      <div class="conv-facts">
+        <span class="meta-item"><span class="meta-k">turns</span>${F.num(s.turns ?? 0)}</span>
+        <span class="meta-item"><span class="meta-k">tool calls</span>${F.num(s.toolCalls ?? 0)}</span>
         ${s.permissionMode ? html`<span class="meta-item"><span class="meta-k">mode</span><span class="mono">${s.permissionMode}</span></span>` : ''}
         ${s.entrypoint ? html`<span class="meta-item"><span class="meta-k">via</span><span class="mono">${s.entrypoint}</span></span>` : ''}
-        <span class="meta-item"><span class="meta-k">turns</span>${F.num(s.turns ?? 0)}</span>
-        <span class="meta-item"><span class="meta-k">tools</span>${F.num(s.toolCalls ?? 0)}</span>
         ${s.pid ? html`<span class="meta-item"><span class="meta-k">pid</span><span class="mono">${s.pid}</span></span>` : ''}
         <span class="meta-item"><span class="meta-k">last event</span>${s.lastEvent ? html`<span class="mono">${s.lastEvent}</span>` : ''} ${timeAgo(s.lastEventAt)}</span>
         <span class="meta-item"><span class="meta-k">id</span>${copyId(s.id)}</span>
       </div>
+      ${usagePanel(s.usage, { agent: s.agent, id: s.id, transcript: !!s.transcriptPath })}
     </header>
     ${s.attention ? html`<div class="banner banner-attn" role="status">${icon('alert')}<div><strong>${F.humanize(s.attention.type || 'needs you')}</strong><p>${s.attention.message || ''}</p></div><span class="grow"></span><span class="dim">${timeAgo(s.attention.ts)}</span></div>` : ''}
     ${s.muted ? html`<div class="banner banner-muted" role="status">${icon('pause')}<div><strong>Muted</strong><p>Its turn-final messages are not relayed into flows and hub deliveries wait in its outbox${s.pendingCount ? ` (${F.plural(s.pendingCount, 'message')} waiting)` : ''} until you unmute.</p></div></div>` : ''}
-    ${usageDetail(s.usage)}
     ${summaryBox(s)}
     ${runContext(s, det)}
     <div class="tl-bar">
@@ -320,11 +387,14 @@ export function renderConversations() {
   else if (id && !s) main = html`<section class="conv-main">${empty('This session is no longer known to the hub.', 'It may have been forgotten. Pick another session on the left.')}</section>`;
   else if (!s) main = html`<section class="conv-main">${st.sessions.length ? empty('Pick a session to read its conversation.', 'Prompts, replies, partner messages and hub deliveries appear in one timeline.') : empty('No sessions yet.', 'Start Claude Code or Codex with the hooks installed, or spawn an agent.', btn('Spawn an agent', { act: 'open-spawn', ic: 'terminal', variant: 'primary' }))}</section>`;
   else main = pane(s);
-  return html`<div class="conv">${picker()}${main}</div>`;
+  // A narrow window shows one column: the open conversation, or the picker when asked for (until you pick).
+  const pickerOpen = !s || (!!id && st.ui.conv.pickerFor === id);
+  return html`<div class="${cls('conv', s && 'has-session', pickerOpen && 'picker-open')}">${picker()}${main}</div>`;
 }
 
 export const conversationsActions = {
   'toggle-summary': () => { st.ui.conv.sumOpen = st.ui.conv.sumOpen === false; savePref('summaryOpen', st.ui.conv.sumOpen); invalidate(); },
+  'toggle-picker': () => { st.ui.conv.pickerFor = st.ui.conv.pickerFor === st.route.id ? null : st.route.id; invalidate(); },
   'toggle-msg': (el) => { const id = el.dataset.id; st.ui.conv.expanded[id] = !st.ui.conv.expanded[id]; invalidate(); },
   'mark-all-read': () => { st.unread = {}; persistUnreadSoon(); invalidate(); },
   'reload-session': (el) => { loadSession(el.dataset.id); },

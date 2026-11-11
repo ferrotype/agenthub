@@ -1,4 +1,4 @@
-import { runUsage, usageCompact } from './usage.js';
+import { runUsage, usageFigures } from './usage.js';
 /**
  * Runs: the list (search, active / finished, each run's agents beneath it) and one run: a compact
  * header (status, step, actions, one line per role with its model and state, and only actionable
@@ -930,7 +930,7 @@ function comparisonPanel(run) {
   const discussion = c.mode === 'discussion';
   return html`<section class="comparison-panel"><h3>${discussion ? `Brainstorm · round ${c.round || 1}` : 'Independent alternatives'}</h3>${c.error ? html`<p class="err-text">${c.error}</p>` : ''}
     <div class="comparison-options">${c.workers.map(w => html`<article class="comparison-option"><header><strong>${w.label}</strong><span class="chip">${w.status}</span>${c.selected === w.role ? html`<span class="chip">Selected</span>` : ''}</header>
-      ${usageCompact(run.usage?.sessions?.find(s => s.role === w.role)?.usage)}
+      <p class="comparison-usage">${usageFigures(run.usage?.sessions?.find(s => s.role === w.role)?.usage, { partial: false })}</p>
       ${w.runId ? html`<a class="linkbtn" href="${`#/runs/${w.runId}`}">Open worker run</a>` : ''}
       ${w.result ? html`<details><summary>${F.clip(w.result.split('\n').find(l => l.trim()) || 'Result', 180)}</summary><div class="md">${raw(md(w.result))}</div></details>` : html`<p class="dim">${discussion ? 'Awaiting contribution' : 'Awaiting result'}</p>`}
       ${w.error ? html`<p class="err-text">${w.error}</p>` : ''}

@@ -39,6 +39,79 @@ export function agentNotification(it, agent) {
   return { label: delivery ? 'Hook delivery' : 'Agent notification', preview: delivery ? 'AgentHub delivered an instruction through Claude’s Stop hook.' : title };
 }
 
+/**
+ * Blocks that apps and hooks add to a prompt around the words someone typed. They are folded,
+ * never dropped: the conversation shows each one under its label, one click away.
+ */
+const CONTEXT_TAGS = {
+  'system-reminder': 'System reminder',
+  'side-sessions-event': 'Side-session event',
+  'artifact-view-context': 'Artifact view',
+  'in-app-browser-context': 'In-app browser',
+  ide_opened_file: 'Opened file',
+  ide_selection: 'Editor selection',
+};
+const CONTEXT_RE = new RegExp(`(^|\\n)[ \\t]*<(${Object.keys(CONTEXT_TAGS).join('|')})(\\s[^>]*)?>([\\s\\S]*?)</\\2>[ \\t]*(?=\\n|$)`, 'g');
+// Codex apps send "# Files mentioned by the user: …" or "# Context from my IDE setup: …" before the request itself.
+const CODEX_REQUEST_RE = /^[ \t]*## My request(?: for Codex)?:[ \t]*$/m;
+
+/**
+ * A prompt split into what its author wrote (`own`) and the context blocks around it (`blocks`,
+ * each { label, text }). Text without such blocks comes back whole as `own`.
+ */
+export function promptParts(text) {
+  const blocks = [];
+  let rest = String(text ?? '').replace(CONTEXT_RE, (_, lead, tag, attrs, inner) => {
+    blocks.push({ tag, label: CONTEXT_TAGS[tag], text: inner.trim() });
+    return lead;
+  });
+  const req = rest.match(CODEX_REQUEST_RE);
+  if (req) {
+    const before = rest.slice(0, req.index).trim();
+    if (before) blocks.push({ tag: 'codex-context', label: before.match(/^#+\s*(.+?):?\s*$/m)?.[1] || 'Attached context', text: before });
+    rest = rest.slice(req.index + req[0].length);
+  }
+  return { own: rest.replace(/\n{3,}/g, '\n\n').trim(), blocks };
+}
+
+/** A shell command run from the prompt (Claude's `!` prefix): its command and output. */
+export function shellInput(text) {
+  const t = String(text ?? '').trim();
+  const m = t.match(/^<bash-input>([\s\S]*?)<\/bash-input>\s*(?:<bash-stdout>([\s\S]*?)<\/bash-stdout>)?\s*(?:<bash-stderr>([\s\S]*?)<\/bash-stderr>)?$/);
+  const out = (v) => (v || '').replace(/^\n+|\s+$/g, ''); // keep leading spaces: `git status --short` columns
+  return m ? { command: m[1].trim(), stdout: out(m[2]), stderr: out(m[3]) } : null;
+}
+
+/**
+ * A report a Claude subagent or teammate sent into the conversation: who sent it, the harness's
+ * one-line frame header (`header`, if any) and the report, without the indent the harness adds.
+ * A clipped message may have lost its closing tag.
+ */
+export function agentMessage(text) {
+  const m = String(text ?? '').trim().match(/^<agent-message(?:\s+from="([^"]*)")?[^>]*>\n?([\s\S]*?)(?:\n?<\/agent-message>)?$/);
+  if (!m) return null;
+  let body = m[2];
+  const header = body.match(/^\[Subagent hand-back\][^\n]*/)?.[0] || null;
+  if (header) body = body.slice(header.length).replace(/^\n/, '');
+  const lines = body.split('\n');
+  if (lines.some((l) => l.trim()) && lines.every((l) => !l.trim() || l.startsWith('  '))) body = lines.map((l) => l.slice(2)).join('\n');
+  body = body.replace(/^\s*<persisted-output>[ \t]*\n?/, '').replace(/\n?[ \t]*<\/persisted-output>\s*$/, '').trim();
+  return { from: m[1] || null, header, body };
+}
+
+/**
+ * A delegation delivery (server/core/delegation.mjs renderDelivery): its first line is the hub's
+ * header for the receiving agent; the rest is what the peer wrote.
+ */
+export function peerDelivery(text) {
+  const t = String(text ?? '');
+  const nl = t.indexOf('\n');
+  const header = nl < 0 ? t : t.slice(0, nl);
+  const m = header.match(/^\[agenthub peer\] Delivery (\S+) from agent (\S+): (?:the result of task (\S+?)|a message(?: about task (\S+?))?)\.(?:\s|$)/);
+  if (!m) return null;
+  return { id: m[1], from: m[2], task: m[3] || m[4] || null, result: !!m[3], header, body: nl < 0 ? '' : t.slice(nl + 1).trim() };
+}
+
 export function summaryIsStale(session, at = Date.now()) {
   const sum = session.summary;
   if (!sum || session.status !== 'working') return false;

@@ -77,6 +77,7 @@ export const st = {
     },
     rail: { collapsed: loadPref('railCollapsed', null) }, // null: follow the window width
     // Tool calls and events: one setting for the conversation timeline and the run archive.
+    usageOpen: Object.fromEntries(['session', 'run', 'hub'].map((k) => [k, loadPref('usageDetails', {})?.[k] === true])), // usage panels with Details open, per kind (views/usage.js)
     conv: { q: '', sumOpen: loadPref('summaryOpen', true) !== false, showTools: !!loadPref('showTools', false), showEvents: !!loadPref('showEvents', false), drafts: {}, expanded: {}, groups: {}, tools: {}, lastSend: {}, freshAfter: {}, last: loadPref('lastConversation', null) },
     flows: { selected: null },
     // compose: runId -> { role, text } so a draft never follows you to another run.

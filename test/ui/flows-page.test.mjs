@@ -50,6 +50,32 @@ const setJson = (page, fn) => page.evaluate((src) => {
   ta.dispatchEvent(new Event('input', { bubbles: true }));
 }, fn.toString());
 const selection = (page) => page.evaluate(() => { const ta = document.getElementById('flow-json'); return ta.value.slice(ta.selectionStart, ta.selectionEnd); });
+/** The first two route labels of the map that cover each other, or null. */
+const labelClash = (page) => page.locator('.flow-map .dg-elabel').evaluateAll((els) => {
+  const boxes = els.map((el) => el.getBoundingClientRect());
+  for (let a = 0; a < boxes.length; a++) for (let b = a + 1; b < boxes.length; b++) {
+    const x = Math.min(boxes[a].right, boxes[b].right) - Math.max(boxes[a].left, boxes[b].left);
+    const y = Math.min(boxes[a].bottom, boxes[b].bottom) - Math.max(boxes[a].top, boxes[b].top);
+    if (x > 2 && y > 2) return `${els[a].textContent} / ${els[b].textContent}`;
+  }
+  return null;
+});
+// Eight steps where three kinds of rule lead to the same ends, a check sends three steps to a repair step, and two ends fail.
+const ROUTES = { field: { path: 'verdict', map: { approve: 'finish', changes_requested: 'fix', blocked: 'exhausted' } }, verdict: [{ pattern: '^\\s*(\\*\\*)?\\s*(APPROVED|LGTM)\\b', to: 'finish' }, { pattern: 'CHANGES\\s+REQUESTED', to: 'fix' }], default: 'fix', checks: { any_fail: 'review-format' } };
+const REPAIR = { checks: { any_fail: 'fix-tests' }, default: 'review' };
+const MANY_ROUTES = {
+  id: 'many-routes', name: 'Many routes', roles: { implementer: { label: 'Implementer' }, reviewer: { label: 'Reviewer' } }, params: { maxRounds: { type: 'number', default: 5 } }, checks: {},
+  steps: [
+    { id: 'implement', role: 'implementer', label: 'Implement', route: REPAIR },
+    { id: 'review', role: 'reviewer', label: 'Review', maxVisits: '{{params.maxRounds}}', onExhausted: 'exhausted', route: { ...ROUTES, llm: { question: 'Approved or changes?', options: { finish: 'approved', fix: 'changes' } } } },
+    { id: 'review-format', role: 'reviewer', label: 'Fix review format', maxVisits: 3, onExhausted: 'exhausted', route: ROUTES },
+    { id: 'fix', role: 'implementer', label: 'Fix', route: REPAIR },
+    { id: 'fix-tests', role: 'implementer', label: 'Fix tests', maxVisits: 3, onExhausted: 'tests-failed', route: REPAIR },
+    { id: 'finish', role: 'implementer', label: 'Approved', terminal: true, outcome: 'approved' },
+    { id: 'exhausted', role: 'implementer', label: 'Needs a human', terminal: true, outcome: 'failed' },
+    { id: 'tests-failed', role: 'implementer', label: 'Tests need help', terminal: true, outcome: 'failed' },
+  ],
+};
 
 test('Flows list: your flows first, a filter, and the top-bar action starts the flow on screen', { skip }, async () => {
   const { page, errors, close } = await open('#/flows');
@@ -166,16 +192,14 @@ test('the map stays readable on a flow with many routes: failure routes share a 
     assert.ok(await page.locator('.flow-map .dg-wrap').evaluate((el) => el.scrollWidth > el.clientWidth));
     assert.equal(await overflows(page), false);
     // No two route labels cover each other.
-    const clash = await page.locator('.flow-map .dg-elabel').evaluateAll((els) => {
-      const boxes = els.map((el) => el.getBoundingClientRect());
-      for (let a = 0; a < boxes.length; a++) for (let b = a + 1; b < boxes.length; b++) {
-        const x = Math.min(boxes[a].right, boxes[b].right) - Math.max(boxes[a].left, boxes[b].left);
-        const y = Math.min(boxes[a].bottom, boxes[b].bottom) - Math.max(boxes[a].top, boxes[b].top);
-        if (x > 2 && y > 2) return `${els[a].textContent} / ${els[b].textContent}`;
-      }
-      return null;
-    });
-    assert.equal(clash, null);
+    assert.equal(await labelClash(page), null);
+    // Nor on a flow whose arcs cross more (an earlier built-in): a label that moves off its arc's apex keeps clear of the others.
+    assert.equal((await putFlow(MANY_ROUTES)).status, 200);
+    await page.goto(`${base}/#/flows/many-routes`);
+    await page.locator('.flow-detail .detail-title', { hasText: 'Many routes' }).waitFor();
+    assert.equal(await page.locator('.flow-map .dg-rail').count(), 3);
+    assert.equal(await labelClash(page), null);
+    assert.equal((await fetch(`${base}/api/flows/many-routes`, { method: 'DELETE' })).status, 200);
 
     // A small flow fits as it is, and its one failure route still reads.
     await page.goto(`${base}/#/flows/implement-review`);

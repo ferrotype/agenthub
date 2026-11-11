@@ -211,12 +211,17 @@ export function flowDiagram(flow, { run = null, key = 'flow', act = null } = {})
   const marker = (e) => `url(#${id}-${state(e)})`;
   const title = (e) => `${steps[e.from].label || steps[e.from].id} → ${steps[e.to].label || steps[e.to].id}${e.labels.length ? `: ${e.labels.join(', ')}` : ''}${e.notes?.length ? ` (${e.notes.join('; ')})` : ''}`;
   const maxChars = (e) => Math.max(9, Math.floor((Math.max(1, Math.abs(e.to - e.from)) * pitch + 24) / 6.4));
-  // A point on an arc (t = .5 is the apex). A label moves off the apex when a riser would run through it.
+  // A point on an arc (t = .5 is the apex). A label moves along its arc, off the apex, when a riser
+  // would run through it there or a label set before it (a shorter arc's) already has the place.
   const along = (x1, x2, h, t) => ({ x: x1 + (x2 - x1) * (3 * t * t - 2 * t * t * t), dy: 4 * h * t * (1 - t) });
+  const placed = [];
   const labelSpot = (text, x1, x2, h) => {
     const half = text.length * 2.95 + 5;
-    const t = [0.5, 0.3, 0.7, 0.2, 0.8].find((c) => risers.every((rx) => Math.abs(rx - along(x1, x2, h, c).x) > half)) ?? 0.5;
-    return along(x1, x2, h, t);
+    const free = (s) => risers.every((rx) => Math.abs(rx - s.x) > half) && placed.every((p) => Math.abs(p.x - s.x) > half + p.half - 6 || Math.abs(p.dy - s.dy) > 12);
+    const spots = [0.5, 0.3, 0.7, 0.4, 0.6, 0.2, 0.8].map((t) => along(x1, x2, h, t));
+    const at = spots.find(free) || spots[0];
+    placed.push({ ...at, half });
+    return at;
   };
 
   const paths = [];

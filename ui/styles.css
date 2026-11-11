@@ -1051,11 +1051,15 @@ a.pr:hover { border-color: var(--line-strong); }
 .wiz-title { display: flex; align-items: center; gap: 9px; margin: 0; font-size: 13.5px; font-weight: 680; }
 .wiz-n { display: inline-grid; place-items: center; width: 20px; height: 20px; border: 1.5px solid var(--text-2); border-radius: 50%; color: var(--text-2); font-size: 11px; font-weight: 700; }
 .flowpicks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.flowpick { --dg-bg: var(--surface-2); position: relative; display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface-2); cursor: pointer; }
+.flowpick { --dg-bg: var(--surface-2); position: relative; display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface-2); color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .flowpick:hover { border-color: var(--text-3); }
 .flowpick.is-on { border-color: var(--text); box-shadow: inset 0 0 0 1px var(--text); }
-.flowpick:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
 .flowpick.is-solo { align-items: flex-start; cursor: default; }
+.flowpick.is-solo:hover { border-color: var(--text); }
+textarea.wiz-task { min-height: 108px; font-size: 13.5px; line-height: 1.55; }
+.wiz-opt { display: flex; flex-direction: column; gap: 6px; }
+.wiz-again { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); color: var(--text-2); font-size: 12.5px; line-height: 1.5; }
+.wiz-again > .ic { flex: none; margin-top: 2px; }
 .flowpick.is-solo .strip { align-self: stretch; }
 .flowpick-name { font-weight: 660; }
 .flowpick-desc { color: var(--text-2); font-size: 12px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

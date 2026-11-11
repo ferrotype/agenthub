@@ -74,8 +74,10 @@ test('every view renders on the mock without console errors', { skip: skipNote }
 }));
 
 async function pickFlow(dlg, id) {
-  const card = dlg.locator(`label:has(input[type=radio][value="${id}"])`);
-  if (await card.count()) await card.first().click(); else await dlg.locator('label:has(input[type=radio][name=wiz-flow])').first().click();
+  const other = dlg.getByRole('button', { name: 'Choose another flow' }); // a picked flow stands alone until asked
+  if (await other.count()) await other.click();
+  const card = dlg.locator(`.flowpick[data-id="${id}"]`);
+  if (await card.count()) await card.first().click(); else await dlg.locator('.flowpick[data-id]').first().click();
   await sleep(300);
 }
 

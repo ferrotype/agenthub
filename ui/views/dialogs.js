@@ -10,7 +10,7 @@ import { st, invalidate, sessionById, flowById, toast } from '../lib/store.js';
 import { api, enc } from '../lib/api.js';
 import { refreshSoon, refreshSessionSoon, loadProviders, loadModels } from '../lib/ops.js';
 import { checkFlowText, jsonSpans, problemPath, spanOf, NEW_FLOW_TEMPLATE } from '../lib/flowcheck.js';
-import { paramLabel } from '../lib/task.js';
+import { paramLabel, TASK_KEYS } from '../lib/task.js';
 import { agentBadge, agentMark, statusPill, whereLine, field, btn, modelInfo, modelText } from './components.js';
 import { flowEdges, pipelineStrip, roleLabel, stepRoutes } from './diagram.js';
 
@@ -38,7 +38,7 @@ export function closeDialog() {
 /** True once a dialog holds something a stray click or Escape should not throw away. */
 const DIRTY = {
   'flow-editor': (d) => d.form.text !== d.pristine || (!!d.promptEdit && d.promptEdit.text !== d.promptEdit.original),
-  'start-run': (d) => runFormTouched(d.form),
+  'start-run': (d) => (d.again ? JSON.stringify(d.form) !== d.pristine : runFormTouched(d.form)), // a form filled from an earlier run: only what you changed since
   spawn: (d) => !!String(d.form.prompt || '').trim(),
   'send-to': (d) => !!String(d.form.text || '').trim(),
 };
@@ -166,19 +166,63 @@ function repoOf(p) {
   return st.repos.find((r) => p === r.root || p.startsWith(`${r.root}/`) || F.arr(r.worktrees).some((w) => w.path && (p === w.path || p.startsWith(`${w.path}/`)))) || null;
 }
 
-export function openStartRun(flowId = null) {
+/** The parameter a run is about (its task, topic, feature …): the run form asks for it right after the flow. */
+const taskParam = (flow) => TASK_KEYS.find((k) => { const p = F.obj(flow?.params)[k]; return !!p && (p.type || 'text') === 'text' && !Array.isArray(p.options); }) || null;
+
+/** The run form filled in from an earlier run: its parameters, its workspace and how each role was filled. */
+function formFromRun(run, flow, form) {
+  const out = structuredClone(form);
+  for (const [k, p] of Object.entries(F.obj(flow.params))) {
+    if (!(k in F.obj(run.params))) continue;
+    const v = run.params[k];
+    // A default that names the run ("docs/plans/{{run.id}}.md") was resolved for that run; the new run gets its own.
+    const resolved = typeof p?.default === 'string' && p.default.includes('{{run.id}}') && v === p.default.replaceAll('{{run.id}}', run.id);
+    out.params[k] = resolved ? p.default : v;
+  }
+  out.hold = !!run.hold;
+  if (run.transport === 'mcp' && st.hub?.mcp?.configured) out.artifacts = 'mcp';
+  const W = run.workspace;
+  if (W?.mode && W.mode !== 'folder') out.ws = { ...out.ws, mode: W.mode, root: W.root || out.ws.root, base: W.base || '' }; // the branch is new every time
+  const workers = F.arr(run.comparison?.workers).length || F.arr(run.collaboration?.workers).length;
+  if (workers) out.workerCount = workers;
+  const launched = [];
+  for (const r of Object.keys(F.obj(setupFlow(flow, out).roles))) {
+    const L = run.launch?.[r];
+    if (L) {
+      out.mode[r] = 'fresh';
+      out.launch[r] = {
+        provider: L.provider,
+        ...(L.model ? { models: { [L.provider]: { choice: L.model } } } : {}),
+        ...(L.effort ? { efforts: { [L.provider]: L.effort } } : {}),
+        ...(['workspace-write', 'read-only'].includes(L.sandbox) ? { sandbox: L.sandbox } : {}),
+        ...(['acceptEdits', 'plan', 'dontAsk', 'manual'].includes(L.permissionMode) ? { permissionMode: L.permissionMode } : {}),
+      };
+      if (L.cwd) launched.push([r, L.cwd]);
+    } else if (run.bindings?.[r] && st.sessions.some((s) => s.id === run.bindings[r] && !s.helper)) {
+      out.mode[r] = 'existing';
+      out.bindings[r] = run.bindings[r];
+    }
+  }
+  if (out.ws.mode === 'folder' && launched.length) {
+    out.cwd = launched[0][1];
+    for (const [r, cwd] of launched) if (cwd !== out.cwd) out.launch[r].cwd = cwd;
+  }
+  return out;
+}
+
+/** `from`: an earlier run to start again; the form opens with that run's parameters and role settings. */
+export function openStartRun(flowId = null, { from = null } = {}) {
   const flow = flowById(flowId) || null;
   if (st.providers === null) loadProviders();
   if (st.models === null) loadModels();
   const cwd = defaultCwd();
   const suffix = Math.random().toString(16).slice(2, 6); // keeps the previewed branch names stable while the dialog is open
-  openDialog({
-    type: 'start-run',
-    title: 'Start a run',
-    // Every role defaults to a fresh session the hub launches; "existing" binds a live or inactive session instead.
-    // ws: where the fresh roles work — the folder below (default), one new shared worktree, or one per role.
-    form: { flowId: flow?.id || '', artifacts: flow?.collaboration ? 'mcp' : 'message', workerCount: 2, workerNotes: {}, bindings: {}, mode: {}, launch: {}, cwd, params: defaultParams(flow), hold: flow ? flow.hold === true : false, pickedFlow: !!flow, ws: { mode: flow?.comparison?.mode === 'implementation' ? 'role-worktrees' : flow?.collaboration ? 'shared-worktree' : 'folder', root: repoOf(cwd)?.root || st.repos[0]?.root || '', base: '', branch: '', suffix } },
-  });
+  // Every role defaults to a fresh session the hub launches; "existing" binds a live or inactive session instead.
+  // ws: where the fresh roles work — the folder below (default), one new shared worktree, or one per role.
+  const blank = { flowId: flow?.id || '', artifacts: flow?.collaboration ? 'mcp' : 'message', workerCount: 2, workerNotes: {}, bindings: {}, mode: {}, launch: {}, cwd, params: defaultParams(flow), hold: flow ? flow.hold === true : false, pickedFlow: !!flow, ws: { mode: flow?.comparison?.mode === 'implementation' ? 'role-worktrees' : flow?.collaboration ? 'shared-worktree' : 'folder', root: repoOf(cwd)?.root || st.repos[0]?.root || '', base: '', branch: '', suffix } };
+  const again = from && flow ? from.id : null;
+  const form = again ? formFromRun(from, flow, blank) : blank;
+  openDialog({ type: 'start-run', title: again ? 'Run again' : 'Start a run', again, pristine: JSON.stringify(form), form });
 }
 
 export function openFlowEditor(flow, mode = 'edit') {
@@ -398,13 +442,13 @@ function ensurePlan(d, flow) {
   }, 300);
 }
 
-function workspaceStep(d, flow, anyFresh) {
+function workspaceStep(d, flow, anyFresh, head) {
   const f = d.form;
   const W = f.ws;
   const radio = ([v, label, sub]) => html`<label class="${cls('ws-mode', W.mode === v && 'is-on')}"><input type="radio" name="ws-mode" id="${`ws-${v}`}" value="${v}" data-bind="ui.dialog.form.ws.mode" data-rerender${W.mode === v ? raw(' checked') : ''}${!anyFresh && v !== 'folder' ? raw(' disabled') : ''}><span class="ws-mode-title">${label}</span><span class="ws-mode-sub">${sub}</span></label>`;
   const plan = W.mode !== 'folder' ? d.plan : null;
   const repo = st.repos.find((r) => r.root === W.root.trim());
-  return html`<section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">2</span>Workspace</h3>
+  return html`<section class="wiz-step">${head}
     <div class="ws-modes" role="radiogroup" aria-label="Where the fresh sessions work">${WS_MODES.filter(([v]) => !flow.collaboration || v !== 'role-worktrees').map(radio)}</div>
     ${!anyFresh ? html`<p class="field-hint">Every role is an existing session, which keeps its own folder.</p>` : W.mode === 'folder'
       ? field('Folder for fresh sessions', html`<input id="rw-cwd" class="input mono" type="text" list="rw-cwd-list" data-bind="ui.dialog.form.cwd" data-rerender value="${f.cwd}" placeholder="/Users/you/git/project" autocomplete="off" spellcheck="false"><datalist id="rw-cwd-list">${pathSuggestions().map((p) => html`<option value="${p}"></option>`)}</datalist>`, { id: 'rw-cwd', required: true, wide: true, hint: 'Each fresh role starts here unless you override it in its card.' })
@@ -458,15 +502,21 @@ function runCheck(flow, f) {
     const held = roles.filter((r) => f.bindings[r] === id).map((r) => roleLabel(flow, r).toLowerCase());
     notes.push(`${F.sessionTitle(sessionById(id) || { id })} holds ${held.length} roles (${held.join(' and ')}).`);
   }
+  const firstRole = F.arr(flow.steps)[0]?.role;
+  const taskKey = taskParam(flow);
   for (const [k, p] of Object.entries(F.obj(flow.params))) {
     const v = f.params[k];
-    if (p?.required && (v === undefined || v === null || String(v).trim() === '')) errors.push(`Fill in “${paramLabel(k, p).short}”.`);
+    const blank = v === undefined || v === null || String(v).trim() === '';
+    if (p?.required && blank) errors.push(`Fill in “${paramLabel(k, p).short}”.`);
+    // A flow may leave its task optional for a session that is already at work. A fresh one has nothing else to go on.
+    else if (k === taskKey && blank && firstRole && roleMode(f, firstRole) === 'fresh') errors.push(`Write the ${paramLabel(k, p).short.toLowerCase()}: the ${roleLabel(flow, firstRole).toLowerCase()} starts as a fresh session with nothing else to go on.`);
     if (p?.type === 'number' && v !== '' && v != null) {
       // An empty field takes the default, which the flow's own validation keeps inside the bounds.
       const n = Number(v), label = paramLabel(k, p).short;
       if (!Number.isFinite(n)) errors.push(`“${label}” must be a number.`);
       else if (p.min !== undefined && n < p.min) errors.push(`“${label}” must be at least ${p.min}.`);
       else if (p.max !== undefined && n > p.max) errors.push(`“${label}” must be at most ${p.max}.`);
+      else if (p.max === undefined && n >= Math.max(50, 10 * (Number(p.default) || 0))) notes.push(`“${label}” is ${F.num(n)}. This flow sets no upper limit for it, so the run can go on that long.`);
     }
   }
   if (flow.collaboration) {
@@ -479,7 +529,6 @@ function runCheck(flow, f) {
     if (!Number.isInteger(n) || n < 1 || n > 32) errors.push('Worker rounds must be an integer from 1 to 32.');
     notes.push('Claimed file ownership coordinates the workers; it does not restrict filesystem writes. Final verification runs after the entire worker pool stops.');
   }
-  const firstRole = F.arr(flow.steps)[0]?.role;
   for (const id of new Set(bound)) {
     const s = sessionById(id);
     if (!s) continue;
@@ -496,38 +545,50 @@ function startRunDialog(d) {
   const flow = setupFlow(flowById(f.flowId), f);
   const candidates = bindCandidates();
   const { errors, notes } = runCheck(flow, f);
-  const flows = [...st.flows].sort((a, b) => Number(!!b.builtin) - Number(!!a.builtin) || String(a.name).localeCompare(String(b.name)));
-  const step1 = html`<section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">1</span>Flow</h3>
+  const flows = F.sortFlows(st.flows);
+  let n = 0;
+  const head = (text, { required = false } = {}) => html`<h3 class="wiz-title"><span class="wiz-n">${++n}</span>${text}${required ? html`<span class="req" title="required">*</span>` : ''}</h3>`;
+  // Every flow as a card until one is picked; then only that one, so what the run needs comes next.
+  const step1 = html`<section class="wiz-step">${head('Flow')}
     ${f.pickedFlow && flow ? html`<div class="flowpick is-on is-solo"><span class="flowpick-name">${flow.name || flow.id}</span><span class="flowpick-desc">${flow.description || ''}</span>${pipelineStrip(flow)}<button type="button" class="linkbtn" data-act="wizard-change-flow">Choose another flow</button></div>`
-      : flows.length ? html`<div class="flowpicks" role="radiogroup" aria-label="Flow">${flows.map((fl, i) => html`<label class="${cls('flowpick', f.flowId === fl.id && 'is-on')}"><input class="sr-only" type="radio" name="wiz-flow" value="${fl.id}" data-act="wizard-flow" data-id="${fl.id}"${f.flowId === fl.id ? raw(' checked') : ''}${i === 0 ? raw(' data-dialog-focus') : ''}><span class="flowpick-name">${fl.name || fl.id}${fl.builtin ? '' : html` <span class="chip chip-user">yours</span>`}</span><span class="flowpick-desc">${fl.description || ''}</span>${pipelineStrip(fl)}</label>`)}</div>`
+      : flows.length ? html`<div class="flowpicks" role="group" aria-label="Flow">${flows.map((fl, i) => html`<button type="button" class="${cls('flowpick', f.flowId === fl.id && 'is-on')}" data-act="wizard-flow" data-id="${fl.id}" aria-pressed="${f.flowId === fl.id ? 'true' : 'false'}"${(f.flowId ? f.flowId === fl.id : i === 0) ? raw(' data-dialog-focus') : ''}><span class="flowpick-name">${fl.name || fl.id}${fl.builtin ? '' : html` <span class="chip chip-user">yours</span>`}</span><span class="flowpick-desc">${fl.description || ''}</span>${pipelineStrip(fl)}</button>`)}</div>`
       : html`<p class="dim">This hub has no flows.</p>`}
   </section>`;
-  if (!flow) return frame(d, step1, html`${cancelBtn()}${submitBtn('Start run', { disabled: true })}`, { wide: true, extra: 'dlg-wizard' });
+  if (!flow || !f.pickedFlow) return frame(d, step1, html`<span class="dlg-foot-note">${flows.length ? 'Pick a flow to go on.' : ''}</span><span class="grow"></span>${cancelBtn()}${submitBtn('Start run', { disabled: true })}`, { wide: true, extra: 'dlg-wizard' });
   const roles = Object.entries(F.obj(flow.roles));
-  const params = Object.entries(F.obj(flow.params));
+  const taskKey = taskParam(flow);
+  const taskSpec = taskKey ? flow.params[taskKey] : null;
+  const taskLabel = taskKey ? paramLabel(taskKey, taskSpec) : null;
+  const params = Object.entries(F.obj(flow.params)).filter(([k]) => k !== taskKey);
   const anyFresh = roles.some(([r]) => roleMode(f, r) === 'fresh');
   ensurePlan(d, flow);
-  const body = html`${step1}
-    ${workspaceStep(d, flow, anyFresh)}
-    <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">3</span>Roles</h3>
+  const taskId = `rp-${String(taskKey).replace(/[^\w-]/g, '_')}`;
+  const taskHint = taskKey ? taskSpec.hint || taskLabel.help : '';
+  const body = html`${d.again ? html`<p class="wiz-again">${icon('retry', 14)}<span>Filled in from run <span class="mono">${d.again}</span>: its parameters and how each role was started. Change what you need; nothing of that run is touched.</span></p>` : ''}
+    ${step1}
+    ${taskKey ? html`<section class="wiz-step">${head(taskLabel.short, { required: !!taskSpec.required })}
+      <label class="sr-only" for="${taskId}">${taskLabel.short}</label>
+      <textarea id="${taskId}" class="input wiz-task" rows="5" data-bind="ui.dialog.form.params" data-bind-key="${taskKey}" data-rerender data-dialog-focus placeholder="${taskSpec.placeholder || 'What should this run do?'}"${taskHint ? raw(` aria-describedby="${taskId}-hint"`) : ''}>${f.params[taskKey] ?? ''}</textarea>
+      ${taskHint ? html`<p class="field-hint" id="${`${taskId}-hint`}">${taskHint}</p>` : ''}
+    </section>` : ''}
+    ${workspaceStep(d, flow, anyFresh, head('Workspace'))}
+    <section class="wiz-step">${head('Roles')}
       ${flow.comparison || flow.collaboration ? field(flow.collaboration ? 'Cooperative workers' : flow.comparison.mode === 'discussion' ? 'Participants' : 'Independent workers', html`<input class="input" id="worker-count" type="number" min="2" max="12" data-bind="ui.dialog.form.workerCount" data-rerender value="${f.workerCount || 2}">`, { id: 'worker-count', hint: flow.collaboration ? 'Workers divide the plan using task and file claims in one worktree.' : 'Each receives the shared brief plus its own instructions.' }) : ''}
-      <div class="role-setups">${roles.map(([r, def], i) => roleSetup(flow, f, r, def, candidates, i === 0 && f.pickedFlow, d))}</div>
+      <div class="role-setups">${roles.map(([r, def], i) => roleSetup(flow, f, r, def, candidates, i === 0 && !taskKey, d))}</div>
       ${st.providers !== null && !providerList().some(launchable) ? html`<p class="dim">This hub cannot launch sessions (no claude or codex CLI on its PATH, or an older hub). Bind existing sessions instead.</p>` : ''}
     </section>
-    <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">4</span>Parameters</h3>
-      ${params.length ? html`<div class="field-grid">${params.map(([k, p]) => paramField(k, p, f.params[k]))}</div>` : html`<p class="dim">This flow takes no parameters.</p>`}
-    </section>
-    <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">5</span>Hold</h3>
-      <label class="switch"><input type="checkbox" role="switch" data-bind="ui.dialog.form.hold" data-rerender${f.hold ? raw(' checked') : ''}><span class="switch-track" aria-hidden="true"></span><span>Hold each existing session's turn open while its partner works</span></label>
-      <p class="field-hint">A held session waits for its partner and gets the next step instantly; otherwise steps arrive by mailbox, Codex queue or its next prompt.${anyFresh ? ' Fresh CLI sessions are always held (they would exit between steps otherwise).' : ''}</p>
-    </section>
-    <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">6</span>Artifacts</h3>
+    <section class="wiz-step">${head('Options')}
+      ${params.length ? html`<div class="field-grid">${params.map(([k, p]) => paramField(k, p, f.params[k]))}</div>` : ''}
+      <div class="wiz-opt">
+        <label class="switch"><input type="checkbox" role="switch" data-bind="ui.dialog.form.hold" data-rerender${f.hold ? raw(' checked') : ''}><span class="switch-track" aria-hidden="true"></span><span>Hold each existing session's turn open while its partner works</span></label>
+        <p class="field-hint">A held session waits for its partner and gets the next step instantly; otherwise steps arrive by mailbox, Codex queue or its next prompt.${anyFresh ? ' Fresh CLI sessions are always held (they would exit between steps otherwise).' : ''}</p>
+      </div>
       ${flow.collaboration ? html`<p class="field-hint">MCP required: the planner publishes the task plan; workers claim tasks on the private run board.</p>` : field('How roles hand plans, reviews and designs over', html`<select id="run-artifacts" class="input" data-bind="ui.dialog.form.artifacts" data-rerender>
         <option value="message"${f.artifacts !== 'mcp' ? raw(' selected') : ''}>In the message: a fenced JSON block (default)</option>
         <option value="mcp"${f.artifacts === 'mcp' ? raw(' selected') : ''}${st.hub?.mcp?.configured ? '' : raw(' disabled')}>Through the AgentHub MCP server: published by id, read with the tools</option>
       </select>`, { id: 'run-artifacts', hint: st.hub?.mcp?.configured ? 'With the MCP server each role gets an enrollment token in its first prompt; its first instruction is released once it has connected and its probe succeeded. Plans and reviews travel as ids, not as text pasted into every handoff.' : 'The MCP server is not installed on this hub (agenthub mcp install --client codex | claude-code | claude-desktop), so runs hand artifacts over in messages.' })}
     </section>
-    ${notes.length ? html`<ul class="wiz-notes">${notes.map((n) => html`<li>${icon('info', 14)}<span>${n}</span></li>`)}</ul>` : ''}`;
+    ${notes.length ? html`<ul class="wiz-notes">${notes.map((note) => html`<li>${icon('info', 14)}<span>${note}</span></li>`)}</ul>` : ''}`;
   const first = F.arr(flow.steps)[0];
   const firstBound = roleMode(f, first?.role) === 'existing' && f.bindings[first?.role] ? sessionById(f.bindings[first.role]) : null;
   const foot = errors.length ? errors[0] : anyFresh ? `Launches the fresh sessions, then starts at ${first?.label || 'the first step'}.`
@@ -865,13 +926,20 @@ export const dialogActions = {
     const d = st.ui.dialog;
     if (!d) return;
     const flow = flowById(el.dataset.id);
-    if (!flow || d.form.flowId === flow.id) return;
+    if (!flow) return;
+    if (d.form.flowId === flow.id) { d.form.pickedFlow = true; st.ui.focus = '.dlg [data-dialog-focus]'; invalidate(); return; } // the same flow again: keep what was typed
     if (flowById(d.form.flowId)?.collaboration && !flow.collaboration) {
       d.form.artifacts = 'message';
       d.form.ws.mode = 'folder';
     }
+    // A task already typed moves to the new flow's task field.
+    const before = flowById(d.form.flowId);
+    const typed = before && taskParam(before) ? String(d.form.params[taskParam(before)] ?? '') : '';
     d.form.flowId = flow.id;
+    d.form.pickedFlow = true; // the cards fold to this one; "Choose another flow" brings them back
+    st.ui.focus = '.dlg [data-dialog-focus]';
     d.form.params = defaultParams(flow);
+    if (typed.trim() && taskParam(flow)) d.form.params[taskParam(flow)] = typed;
     d.form.hold = flow.hold === true;
     if (flow.comparison?.mode === 'implementation') d.form.ws.mode = 'role-worktrees';
     else if (flow.collaboration) { d.form.ws.mode = 'shared-worktree'; d.form.artifacts = 'mcp'; }
@@ -880,9 +948,8 @@ export const dialogActions = {
     d.form.bindings = keep;
     invalidate();
   },
-  'wizard-change-flow': () => { const d = st.ui.dialog; if (d) { d.form.pickedFlow = false; invalidate(); } },
+  'wizard-change-flow': () => { const d = st.ui.dialog; if (d) { d.form.pickedFlow = false; st.ui.focus = '.dlg [data-dialog-focus]'; invalidate(); } },
   'wizard-cli-fallback': (el) => { const d = st.ui.dialog; if (!d) return; const r = el.dataset.role; d.form.launch[r] = { ...F.obj(d.form.launch[r]), provider: el.dataset.provider }; invalidate(); },
-  'wizard-existing': (el) => { const d = st.ui.dialog; if (!d) return; d.form.mode[el.dataset.role] = 'existing'; invalidate(); },
   'flow-format': () => {
     const d = st.ui.dialog;
     if (!d) return;

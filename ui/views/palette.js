@@ -32,7 +32,7 @@ function allItems() {
   out.push(
     { key: 'a:spawn', group: 'Actions', title: 'Spawn an agent…', sub: 'claude -p, claude --bg or codex exec', ic: 'terminal', act: 'open-spawn' },
     { key: 'a:send', group: 'Actions', title: 'Send to a session…', sub: 'Any live session, either agent', ic: 'send', act: 'open-send-to' },
-    { key: 'a:run', group: 'Actions', title: 'Start a run…', sub: 'Bind a flow’s roles to live sessions', ic: 'play', act: 'open-start-run' },
+    { key: 'a:run', group: 'Actions', title: 'Start a run…', sub: 'Pick a flow, give it a task, choose who plays each role', ic: 'play', act: 'open-start-run' },
     { key: 'a:flow', group: 'Actions', title: 'New flow…', sub: 'Write a flow definition in JSON', ic: 'code', act: 'flow-new' },
     { key: 'a:repo', group: 'Actions', title: 'Add a repo…', sub: 'Watch another git checkout', ic: 'repos', act: 'repo-add' },
     { key: 'a:digest', group: 'Actions', title: 'Refresh the digest', sub: 'Ask the hub’s LLM for a new cross-session digest', ic: 'refresh', act: 'digest-refresh' },

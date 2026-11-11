@@ -792,7 +792,8 @@ function titleBlock(run, flow) {
 function runActions(run, flow) {
   if ((run.comparison || run.collaboration) && ACTIVE.has(run.status)) return html`<div class="run-actions">${btn('Stop run', { act: 'run-stop', data: { id: run.id }, ic: 'stop', size: 'sm', variant: 'danger' })}</div>`;
   if (run.status === 'starting') return html`<div class="run-actions">${btn('Stop run', { act: 'run-stop', data: { id: run.id }, ic: 'stop', size: 'sm', variant: 'danger', busyKey: `stop:${run.id}`, title: 'Stops the run and the sessions it launched' })}</div>`;
-  if (run.status !== 'running' && run.status !== 'paused') return '';
+  // An ended run can be started again: the run form opens with this run's parameters and role settings. (Not a worker's child run.)
+  if (run.status !== 'running' && run.status !== 'paused') return FINISHED.has(run.status) && !run.parentRunId && st.flows.length ? html`<div class="run-actions">${btn('Run again', { act: 'run-again', data: { id: run.id }, ic: 'retry', size: 'sm', title: 'Start a new run with the same flow, parameters and role settings' })}</div>` : '';
   const roles = Object.keys(F.obj(run.bindings));
   const steps = F.arr(flow?.steps).filter(s => !s.human);
   const u = st.ui.runs;
@@ -1380,4 +1381,10 @@ export const runsActions = {
     }
   },
   'open-start-run': (el) => openStartRun(el?.dataset?.flow || (st.route.view === 'flows' ? st.route.id : null)),
+  'run-again': (el) => {
+    const run = runById(el.dataset.id);
+    if (!run) return;
+    if (!st.flows.some((f) => f.id === run.flowId)) toast(`The flow of this run (${run.flowId}) is not on this hub any more. Pick another flow.`, { kind: 'attn', title: 'Run again' });
+    openStartRun(run.flowId, { from: run });
+  },
 };

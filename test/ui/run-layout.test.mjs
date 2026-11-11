@@ -506,7 +506,7 @@ test('start-run form: short parameter labels with the full wording kept as visib
   await page.getByRole('button', { name: /Start a run/ }).first().click();
   const dlg = page.locator('[role=dialog]');
   await dlg.waitFor();
-  await dlg.locator('label:has(input[type=radio][value="implement-review"])').first().click();
+  await dlg.locator('.flowpick[data-id="implement-review"]').click();
   await dlg.locator('#rp-testCommand').waitFor();
   assert.equal((await dlg.locator('label[for=rp-testCommand]').innerText()).trim(), 'Test command');
   assert.match(await dlg.locator('.field', { has: page.locator('#rp-testCommand') }).locator('.field-hint').innerText(), /Test command \(shell check\)/);

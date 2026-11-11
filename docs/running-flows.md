@@ -181,7 +181,15 @@ If nothing matches, the check is skipped, except in cooperative flows, whose fin
 
 ## Start a run
 
-Press `Cmd/Ctrl-K` and choose *Start a run…*, or use the button on **Overview**. The API equivalent is [`POST /api/runs`](api.md#start-a-run).
+Press **Start a run** in the top bar, or `Cmd/Ctrl-K` and choose *Start a run…*. On the **Flows** page the button reads *Start this flow* and starts the flow on screen.
+The API equivalent is [`POST /api/runs`](api.md#start-a-run).
+
+The form asks for the flow, then the task, then where fresh sessions work, who plays each role, and the options: the other parameters, hold and artifact handoff.
+A flow may leave its task optional for a session that is already at work. A fresh first role needs one, because it has nothing else to go on.
+
+**Run again** on an ended run opens the form filled in from that run: its parameters, its workspace mode and how each role was started.
+Worktree branches are new every time, and a role bound to a session the hub has dropped starts fresh.
+Closing the form with something typed asks before discarding it.
 
 ### Roles
 

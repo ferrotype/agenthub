@@ -93,11 +93,11 @@ Open it in **Conversations**, or press `Cmd/Ctrl-K` and choose *Send to a sessio
 
 A flow is a runbook: steps bound to roles, with checks after each step and routing between steps.
 
-1. Press `Cmd/Ctrl-K` and choose *Start a run…*, or use **Start a run** on the Overview.
-2. Pick a flow.
+1. Press **Start a run** in the top bar, or `Cmd/Ctrl-K` and choose *Start a run…*.
+2. Pick a flow and write the task.
 3. Choose where fresh sessions work, and who plays each role.
-4. Fill in the parameters and start the run.
-5. Follow it under **Runs**.
+4. Set the options and start the run.
+5. Follow it under **Runs**. **Run again** on an ended run starts a new one with the same settings.
 
 **Built-in flows**
 

@@ -313,3 +313,16 @@ test('the rounds limit sends the coordinator to the plan even when it asks for a
   assert.equal(state.runs.filter(r => r.parentRunId === id).length, 2);
   assert.ok(run.history.some(x => x.route?.by === 'exhausted'), JSON.stringify(run.history.filter(x => x.event === 'routed')));
 });
+
+test('worker prompts keep template syntax that a label, an instruction or the brief contains', async t => {
+  const h = await startHub(); t.after(async () => { await h.stop(); fs.rmSync(h.tmp, { recursive: true, force: true }); });
+  for (const sid of ['c', 'a', 'b']) await h.hook('claude', sid, 'SessionStart');
+  const instructions = 'Prefer {{#if fast}}speed{{/if}} over {{size}}';
+  const started = await h.api('/api/runs', { flowId: base.id, bindings: { coordinator: 'claude:c', worker1: 'claude:a', worker2: 'claude:b' }, params: { task: 'Compare {{mustache}} engines' }, workers: [{ label: 'Option {{a}}', instructions }, {}] });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  const brief = 'Shared brief: keep {{run.id}} and {{#if x}}this{{/if}} as written.';
+  await h.hook('claude', 'c', 'UserPromptSubmit', { prompt: 'continue' }); await h.hook('claude', 'c', 'Stop', { last_assistant_message: brief });
+  await h.until(s => s.runs.filter(r => r.parentRunId === started.body.id).length === 2 && s.sessions.find(x => x.id === 'claude:a')?.pendingCount > 0);
+  const prompt = (await h.api('/api/sessions/claude:a')).body.outbox.map(m => m.text).find(text => text.includes('Shared brief')) || '';
+  for (const part of ['You are Option {{a}}, an independent researcher', 'Compare {{mustache}} engines', brief, instructions]) assert.ok(prompt.includes(part), `${part}: ${prompt}`);
+});

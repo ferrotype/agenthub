@@ -241,3 +241,19 @@ test('an MCP run refuses a Claude role in plan mode before launching anything', 
   assert.equal(r.status, 400, JSON.stringify(r.body)); assert.match(r.body.error, /role planner: plan mode cannot call the AgentHub MCP tools/);
   assert.equal((await f.h.api('/api/state')).body.runs.length, 0);
 });
+
+test('worker prompts keep template syntax that a plan title, a label or an instruction contains', async t => {
+  const f = await cooperativeFixture(t);
+  const focus = 'Own the {{backend}} part {{#if strict}}only{{/if}}';
+  const run = await f.start('board', { workers: [{ label: 'Worker {{one}}', instructions: focus }, {}] });
+  const title = 'Render {{user.name}} {{#if admin}}with a badge{{/if}} in {{run.id}}';
+  await f.complete(run, await f.connect(run, 'planner'), plan([{ ...task('a', 'a.txt'), title }, task('b', 'b.txt')]));
+  const prompts = {};
+  for (const worker of await f.workers(run.id)) {
+    const session = (await f.h.api(`/api/sessions/${worker.run.bindings.worker}`)).body;
+    prompts[worker.run.parentRole] = session.outbox.map(m => m.text).find(text => text.includes('Task index:')) || '';
+  }
+  for (const role of ['worker1', 'worker2']) assert.ok(prompts[role].includes(`: ${title}; files=a.txt`), `${role} reads the title as the planner wrote it: ${prompts[role]}`);
+  assert.ok(prompts.worker1.includes('You are Worker {{one}} (worker1)'), prompts.worker1);
+  assert.ok(prompts.worker1.includes(`Your focus: ${focus}`), prompts.worker1);
+});

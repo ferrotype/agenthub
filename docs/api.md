@@ -390,7 +390,9 @@ A launch registers by its first hook: Claude by the hub-chosen session id, Codex
 
 **An inactive session.** A bound session with status `ended` gets a `bound-inactive` history entry. The hub does not resume it; its instructions wait until it does.
 
-**A launched role whose process exited.** A launched CLI role stays alive only while its Stop hook is held. The hook can time out during a long gate, the process can crash, or the hub can restart. When the running or paused run then delivers to that role, the hub resumes the same runtime session with what is queued for it as the prompt (`claude -p --resume <uuid>`, `codex exec … resume <thread>`), in the launch folder and with the launch settings. The delivery's transport is `cli-resume-prompt`, and the run history gets `process-resumed`, or `resume-failed` with the message left queued. Desktop roles are never resumed.
+**A launched role whose process exited.** A launched CLI role stays alive only while its Stop hook is held. The hook can time out during a long gate, the process can crash, or the hub can restart.
+When the running or paused run then delivers to that role, the hub resumes the same runtime session with what is queued for it as the prompt (`claude -p --resume <uuid>`, `codex exec … resume <thread>`), in the launch folder and with the launch settings.
+The delivery's transport is `cli-resume-prompt`, and the run history gets `process-resumed`, or `resume-failed` with the message left queued. Desktop roles are never resumed.
 
 ### Preview a workspace
 
@@ -1559,7 +1561,8 @@ The hub stamps the author, session, runtime, agent, attempt, role, run, worker t
 
 Each repository has `remote`, `root`, `main`, `branch` and immutable authoring `commit`. Remote identity is normalized as `host/owner/name`; a repository without origin uses `local:<main root>`. `workspace` is the folder its main roots share; `org` is their common remote owner when one exists.
 
-Replay is keyed by author and request id. The current handle must still be allowed to read the original post's scope. A concurrent correction retry returns the original receipt. A handle revoked, reassigned or ended during Git stamping cannot authorize the write.
+Replay is keyed by author and request id. A flow role's request ids belong to its run: the same session, bound to a later run, starts a new post with an id it used before.
+The current handle must still be allowed to read the original post's scope. A concurrent correction retry returns the original receipt. A handle revoked, reassigned or ended during Git stamping cannot authorize the write.
 
 A correction requires the predecessor's author or the owner. Neither post may be a task; the predecessor must be unretracted and have no successor. Insertion and the predecessor's `supersededBy` and `supersededAt` update are one transaction. Each predecessor has only one successor.
 

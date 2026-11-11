@@ -258,3 +258,16 @@ test('replayed enrollment refreshes board guidance without changing the handle o
   f.hub.boardsEnabled = true;
   assert.deepEqual(f.enroll(ticket).receipt, first);
 });
+
+test('the hook text stays short: every prompt of every eligible session carries it', t => {
+  const f = fixture(t);
+  const id = 'claude:5b1f6c1e-8f0a-4c3e-9d2b-7a6e5d4c3b2a'; // a real session id is this long
+  const s = f.hub.sessions[id] = { ...f.session(), id, sessionId: id.slice(7) };
+  f.hub.bootstrap.observe(s, { hook_event_name: 'SessionStart', hub_env: { CLAUDE_PID: '123456' } });
+  const text = f.hub.bootstrap.context(s), ticket = ticketIn(text);
+  assert.ok(text.length <= 340, `the hook adds ${text.length} characters`);
+  assert.ok(ticket.length <= 180, `the ticket is ${ticket.length} characters`);
+  assert.match(text, /agenthub_agent_enroll/);
+  assert.equal(f.enroll(ticket).receipt.sessionId, id);
+  assert.throws(() => f.enroll(`${TICKET_PREFIX}${Buffer.from(JSON.stringify({ v: 1, id: 'x', sessionId: id, expiresAt: Date.now() + 1000 })).toString('base64url')}.${'a'.repeat(22)}`), { code: 'bootstrap_ticket' });
+});

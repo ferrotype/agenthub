@@ -125,17 +125,24 @@ test('concurrent retries of one correction replay before rechecking the supersed
   assert.equal(db.db.prepare('SELECT count(*) AS n FROM board_posts').get().n, 2);
 });
 
-test('replay authorizes the stored private scope when the same session joins another run', async (t) => {
+test('a flow role\'s request ids belong to its run: the same session posts anew in a later run and replays only its own', async (t) => {
   const db = new Db(':memory:'); t.after(() => db.close());
   const board = new Board({ db, identity: { revalidate: (who) => who }, run: (id) => ({ id, status: 'running' }) });
   const role = (runId) => ({ handleId: `h-${runId}`, runId, role: 'implementer', sessionId: 'claude:same-session' });
   const body = { requestId: 'one', kind: 'note', title: 'Private', body: 'Run A only.' };
   const original = await board.post(role('run-a'), body);
-  await assert.rejects(board.post(role('run-b'), body), { status: 403, code: 'wrong_run' });
-  await assert.rejects(board.post(role('run-b'), { ...body, scope: 'shared', kind: 'learning' }), { status: 403, code: 'wrong_run' });
+  // The same session, bound to a later run, reuses the id: a new post on that run's board, never run A's.
+  const later = await board.post(role('run-b'), { ...body, body: 'Run B only.' });
+  assert.equal(later.replayed, false); assert.notEqual(later.post.id, original.post.id);
+  assert.equal(later.post.scopeName, 'run:run-b'); assert.equal(later.post.body, 'Run B only.');
+  assert.equal(later.post.requestId, 'one', 'a reader sees the id the author sent');
+  assert.equal(original.post.requestId, 'one');
+  // Within a run the id still names one request, whatever the retry asks for.
+  const again = await board.post(role('run-b'), { ...body, scope: 'shared', kind: 'learning' });
+  assert.equal(again.replayed, true); assert.equal(again.post.id, later.post.id);
   const retry = await board.post(role('run-a'), body);
-  assert.equal(retry.replayed, true); assert.equal(retry.post.id, original.post.id);
-  assert.equal(db.db.prepare('SELECT count(*) AS n FROM board_posts').get().n, 1);
+  assert.equal(retry.replayed, true); assert.equal(retry.post.id, original.post.id); assert.equal(retry.post.body, 'Run A only.');
+  assert.equal(db.db.prepare('SELECT count(*) AS n FROM board_posts').get().n, 2);
 });
 
 test('boards over HTTP: stamping from a role, a self-enrolled coordinator and its worker; scope defaults and refusals; repositories; supersession; retraction; closed boards; nothing emitted', async () => {

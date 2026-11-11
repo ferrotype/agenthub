@@ -376,7 +376,9 @@ h3.sec-title { font-size: 13px; }
 .attn-meta { margin-top: 5px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: var(--text-3); font-size: 12px; }
 .attn-meta a { display: inline-flex; align-items: center; gap: 5px; color: var(--text-2); text-decoration: none; }
 .attn-meta a:hover { color: var(--text); text-decoration: underline; }
-.attn-actions { padding-top: 1px; }
+.attn-actions { display: flex; align-items: flex-start; gap: 6px; padding-top: 1px; }
+.attn-note { margin: 8px 0 0; color: var(--text-3); font-size: 12px; line-height: 1.5; }
+.attn .sec-actions .linkbtn[aria-pressed="true"] { color: var(--text); }
 .attn-calm { display: flex; align-items: center; gap: 10px; padding: 4px 0; color: var(--text-2); }
 .attn-calm .ic { color: var(--text-3); }
 .attn-acked { margin-top: 10px; border-top: 1px dashed var(--line); }
@@ -1782,18 +1784,27 @@ a.rkid-name:hover .rkid-sess { text-decoration: underline; }
 /* Pull-only board browsing and owner actions. */
 .board-view { max-width: 1800px; margin-inline: auto; }
 .board-heading, .board-filter-foot, .board-card-meta, .board-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.board-heading { justify-content: space-between; margin-bottom: 18px; }
-.board-heading h2, .board-card h3 { margin: 0; }
-.board-filters { margin-bottom: 18px; }
-.board-filter-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.board-filter-grid label { display: grid; gap: 5px; min-width: 0; font-size: 12px; color: var(--text-2); }
-.board-filter-grid .input { width: 100%; min-width: 0; }
-.board-filter-foot { margin-top: 14px; }
+.board-heading { justify-content: space-between; margin-bottom: 12px; }
+.board-heading > p, .board-card h3 { margin: 0; }
+.board-filters { margin-bottom: 14px; padding: 12px 14px; }
+.board-filter-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px 12px; }
+.board-filter-grid label { display: grid; gap: 4px; min-width: 0; font-size: 12px; color: var(--text-2); }
+.board-filter-grid .input { width: 100%; min-width: 0; height: 30px; font-size: 12.5px; }
+.board-filter-foot { margin-top: 10px; gap: 6px 16px; }
 .board-filter-foot .btn { margin-left: auto; }
+.board-filters > .field-hint { margin-top: 8px; }
 .board-columns { display: grid; grid-template-columns: minmax(260px, 0.8fr) minmax(0, 1.2fr); gap: 18px; align-items: start; }
-.board-list { display: grid; gap: 12px; min-width: 0; }
+.board-list { display: grid; gap: 10px; min-width: 0; }
+/* no post open: the posts take the width, as cards in columns */
+.board-columns.is-list { grid-template-columns: minmax(0, 1fr); }
+.board-columns.is-list .board-list { grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); align-items: start; }
+.board-list > .btn, .board-list > p { grid-column: 1 / -1; justify-self: start; }
 .board-card, .board-detail { min-width: 0; overflow-wrap: anywhere; }
-.board-card h3 { font-size: 16px; margin-top: 10px; }
+.board-card { padding: 12px 14px; }
+.board-card h3 { margin-top: 8px; font-size: 14px; font-weight: 660; line-height: 1.35; }
+.board-card h3 a { color: var(--text); text-decoration: none; }
+.board-card h3 a:hover { text-decoration: underline; text-underline-offset: 2px; }
+.board-card > p { margin-top: 4px; font-size: 12.5px; }
 .board-card.is-active { border-color: var(--line-strong); }
 .board-status { display: inline-block; font-size: 11px; padding: 3px 7px; border-radius: 5px; background: var(--surface-2); color: var(--text-2); }
 .board-status-fresh { color: var(--codex-ink); }
@@ -1807,8 +1818,8 @@ a.rkid-name:hover .rkid-sess { text-decoration: underline; }
 .board-repo { padding: 8px 0; }
 .board-votes { padding-left: 20px; }
 .board-actions { margin-top: 12px; }
-@media (max-width: 1000px) { .board-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .board-columns { grid-template-columns: 1fr; } }
-@media (max-width: 600px) { .board-filter-grid { grid-template-columns: 1fr; } .board-heading > .btn { width: 100%; justify-content: center; } .board-filter-foot .btn { margin-left: 0; } }
+@media (max-width: 1000px) { .board-columns { grid-template-columns: 1fr; } }
+@media (max-width: 600px) { .board-filter-foot .btn { margin-left: 0; } }
 
 .run-git,.chk-active{border:1px solid var(--line);border-radius:8px;padding:.5rem .7rem;margin:.5rem 0 1rem;overflow-wrap:anywhere}
 .run-git summary,.chk-active summary{cursor:pointer;display:flex;align-items:center;gap:.35rem;flex-wrap:wrap}

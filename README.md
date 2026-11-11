@@ -70,6 +70,9 @@ Use `--client codex` for Codex and the ChatGPT app, `--client claude-desktop` fo
 
 Press `Cmd/Ctrl-K` to jump anywhere or start an action, `[` to collapse the sidebar and `/` to focus a view's search box.
 
+The tab's title starts with the number of things that need you, so a background tab shows it.
+*Notify me* on the **Overview** adds a desktop notification for each new one while the tab is hidden.
+
 **Session states**
 
 | State | Meaning |

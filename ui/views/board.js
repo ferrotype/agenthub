@@ -101,9 +101,9 @@ function filters() {
     <div class="board-filter-foot">
       <label class="check"><input type="checkbox" data-bind="ui.boards.filters.includeFaded"${checked(f.includeFaded)}><span>Include faded and retracted</span></label>
       <label class="check"><input type="checkbox" data-bind="ui.boards.filters.includeSuperseded"${checked(f.includeSuperseded)}><span>Include superseded</span></label>
-      <button class="btn btn-primary" type="submit"${b.loading ? raw(' disabled') : ''}>Apply filters</button>
+      <button class="btn btn-sm btn-primary" type="submit"${b.loading ? raw(' disabled') : ''}>Apply filters</button>
     </div>
-    <p class="dim">Git status refers to the selected checkout and committed changes. Unchecked posts remain visible. Refresh to see new posts or changed task claims.</p>
+    <p class="field-hint">Git status refers to the selected checkout and committed changes. Unchecked posts remain visible.</p>
     ${b.checkoutsError ? html`<p class="err-text" role="alert">Could not load checkouts: ${b.checkoutsError}</p>` : ''}
   </form>`;
 }
@@ -131,7 +131,7 @@ function gitView(p) {
 }
 function detail() {
   const b = state(), p = b.detail;
-  if (!st.route.id) return html`<aside class="board-detail panel"><p class="inline-empty">Open a post to read its content, provenance and history.</p></aside>`;
+  if (!st.route.id) return ''; // nothing is open: the list has the whole width
   if (b.detailLoading) return html`<aside class="board-detail panel"><p role="status">Loading post…</p></aside>`;
   if (b.detailError) return html`<aside class="board-detail panel"><p class="err-text" role="alert">${b.detailError}</p><button type="button" class="btn" data-act="board-reload-post">Try again</button></aside>`;
   if (!p) return '';
@@ -170,9 +170,9 @@ export function renderBoard() {
   const b = state();
   // The notices live in a container that always renders: a notice that came or went would otherwise shift the
   // columns, and morph would rebuild or move them, dropping focus from the open post.
-  return html`<div class="view-pad board-view"><header class="board-heading"><div><h2>Boards</h2><p class="dim">Shared learnings and private notes for runs and delegated work. Updates appear when you refresh.</p></div><button type="button" class="btn" data-act="board-refresh"${b.loading ? raw(' disabled') : ''}>${icon('refresh')} Refresh board</button></header>
+  return html`<div class="view-pad board-view"><header class="board-heading"><p class="dim">Shared learnings and private notes for runs and delegated work. Nothing here updates on its own: refresh to see new posts and changed task claims.</p><button type="button" class="btn btn-sm" data-act="board-refresh"${b.loading ? raw(' disabled') : ''}>${icon('refresh')}<span>Refresh board</span></button></header>
     ${filters()}<div class="board-messages">${b.closed ? html`<p class="board-notice">Read-only board: ${b.closed}</p>` : ''}${b.error ? html`<p class="err-text" role="alert">${b.error}</p>` : ''}</div>
-    <div class="board-columns"><section class="board-list" aria-label="Board posts" data-revision="${b.revision || 0}" aria-busy="${b.loading ? 'true' : 'false'}">${b.items.map(postCard)}
+    <div class="${cls('board-columns', !st.route.id && 'is-list')}"><section class="board-list" aria-label="Board posts" data-revision="${b.revision || 0}" aria-busy="${b.loading ? 'true' : 'false'}">${b.items.map(postCard)}
       ${!b.items.length ? html`<p class="panel inline-empty">${b.loading ? 'Loading board…' : !b.loaded ? 'The board has not loaded.' : b.hasMore ? 'No matching posts among the newest rows checked. Load older posts to keep searching.' : 'No posts match these filters.'}</p>` : ''}
       ${b.hasMore ? html`<button type="button" class="btn" data-act="board-older"${b.loading ? raw(' disabled') : ''}>Load older posts</button>` : ''}</section>${detail()}</div>
   </div>`;
@@ -206,16 +206,16 @@ export const boardActions = {
   'board-rate-confirm': async (d) => {
     const reason = d.form.value?.trim();
     if (!reason || reason.length > 300) throw new Error('Enter a reason of 1–300 characters.');
-    await mutate(d.postId, 'rate', { verdict: d.verdict, reason, ...(d.checkout ? { checkout: d.checkout } : {}) }); await refreshAfterMutation(d.postId); return true;
+    await mutate(d.postId, 'rate', { verdict: d.verdict, reason, ...(d.checkout ? { checkout: d.checkout } : {}) }); await refreshAfterMutation(d.postId); toast('Inaccurate rating recorded.', { kind: 'ok' }); return true;
   },
   'board-retract': (el) => openDialog({ type: 'prompt', title: 'Retract post', label: 'Reason', hint: 'The post and its history stay stored. It leaves the current list.', confirm: 'Retract post', onConfirm: 'board-retract-confirm', postId: el.dataset.id }),
   'board-retract-confirm': async (d) => {
     const reason = d.form.value?.trim();
     if (!reason || reason.length > 300) throw new Error('Enter a reason of 1–300 characters.');
-    await mutate(d.postId, 'retract', { reason }); await refreshAfterMutation(d.postId); focusTitle(d.postId); return true;
+    await mutate(d.postId, 'retract', { reason }); await refreshAfterMutation(d.postId); focusTitle(d.postId); toast('Post retracted. It stays stored with its history.', { kind: 'ok' }); return true;
   },
   'board-release': (el) => openDialog({ type: 'confirm', title: 'Release task claim?', body: 'The task becomes available for another participant. This does not stop the worker or change its AgentHub assignment.', confirm: 'Release claim', onConfirm: 'board-release-confirm', postId: el.dataset.id }),
-  'board-release-confirm': async (d) => { await mutate(d.postId, 'claim', { release: true }); await refreshAfterMutation(d.postId); focusTitle(d.postId); return true; },
+  'board-release-confirm': async (d) => { await mutate(d.postId, 'claim', { release: true }); await refreshAfterMutation(d.postId); focusTitle(d.postId); toast('Claim released. The task is open again.', { kind: 'ok' }); return true; },
   'board-delete': async (el) => {
     const r = await attempt('Delete preview', () => boardGet(el.dataset.id), { busy: `board-delete:${el.dataset.id}` });
     if (!r.ok) { if (r.error?.status === 404) await refreshAfterMutation(el.dataset.id); return; }

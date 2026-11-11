@@ -64,6 +64,7 @@ export const st = {
     theme: loadTheme(),
     board: { filter: 'all' },
     overview: { showAcked: false },
+    notify: loadPref('notify', false) === true, // desktop notifications when something needs you and the tab is in the background
     sessions: {
       agent: savedSessions.agent || 'all',
       status: savedSessions.status || 'all',
@@ -104,7 +105,17 @@ let lastRender = 0;
 
 export function setRenderer(fn) { renderer = fn; }
 
+// A hidden tab draws no frames, so its render waits until the tab is shown again. What still has to
+// happen there (the tab's title, a notification) is this task, run shortly after the state changes.
+let background = null;
+let backgroundTimer = null;
+export function setBackgroundTask(fn) { background = fn; }
+
 export function invalidate() {
+  if (background && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    clearTimeout(backgroundTimer);
+    backgroundTimer = setTimeout(() => { try { background(); } catch (err) { console.error('background task failed', err); } }, 250);
+  }
   if (scheduled) return;
   scheduled = true;
   const wait = Math.max(0, 50 - (performance.now() - lastRender));

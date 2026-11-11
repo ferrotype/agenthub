@@ -62,10 +62,16 @@ export function paletteItems() {
     const runs = all.filter((i) => i.group === 'Runs' && i.live).slice(0, 3);
     return [...all.filter((i) => i.group === 'Views' || i.group === 'Actions'), ...sessions, ...runs];
   }
+  // Every word typed has to be in the item's text. Letters in order ("imprev" finds Implement → review)
+  // also match a title, but only from five letters on: "rate" would otherwise find every title that
+  // happens to hold r, a, t and e somewhere.
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const loose = q.replace(/\s+/g, '').length >= 5;
   return all
     .map((i) => {
-      const a = F.fuzzy(q, i.title);
-      const b = F.fuzzy(q, `${i.title} ${i.sub || ''} ${i.group}`);
+      const hay = `${i.title} ${i.sub || ''} ${i.group}`;
+      const a = loose || i.title.toLowerCase().includes(q.toLowerCase()) ? F.fuzzy(q, i.title) : null;
+      const b = words.every((w) => hay.toLowerCase().includes(w)) ? F.fuzzy(q, hay) ?? 300 : null;
       const score = Math.max(a == null ? -Infinity : a + 50, b == null ? -Infinity : b);
       return { i, score: score === -Infinity ? null : score + (i.live ? 5 : 0) };
     })

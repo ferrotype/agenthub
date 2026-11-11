@@ -8,7 +8,7 @@ import { reviewKeydown, reviewAfterRender } from './views/review-workspace.js';
 import { noteDraftEditByPath } from './lib/review.js';
 import { icon } from './lib/icons.js';
 import * as F from './lib/format.js';
-import { st, invalidate, setRenderer, setPath, savePref, saveTheme, dismissToast, runById, toast } from './lib/store.js';
+import { st, invalidate, setRenderer, setBackgroundTask, setPath, savePref, saveTheme, dismissToast, runById, toast } from './lib/store.js';
 import { token } from './lib/api.js';
 import { loadState, loadLog, loadLlm, loadSession, loadRun, loadRunArchive, ensureTaskSummary, connectLive, releaseLive, liveVisibilityChanged, clearUnread, isOpenConversation } from './lib/ops.js';
 import { visibleViews, parseRoute, navView } from './views/nav.js';
@@ -198,7 +198,7 @@ function shell() {
   const v = navView(st.route);
   const mini = railMini();
   const overlay = mqNarrow.matches && !mini;
-  return html`<div class="${cls('app', st.conn === 'down' && 'is-offline', mini && 'rail-mini', overlay && 'rail-overlay')}">
+  return html`<div class="${cls('app', mini && 'rail-mini', overlay && 'rail-overlay')}">
     ${rail()}
     ${overlay ? html`<div class="rail-scrim" data-act="rail-scrim" aria-hidden="true"></div>` : ''}
     <div class="main">
@@ -219,6 +219,36 @@ const scroll = { timeline: { sid: null, stick: true }, log: true };
 function render() {
   morph(root, shell());
   afterRender();
+  signalAttention();
+}
+
+// ------------------------------------------------------------------ what the tab says when you are not looking at it
+const seenAttention = new Set();
+let attentionPrimed = false;
+
+/**
+ * The tab's title starts with how many things need you. A hidden tab that was asked to (Overview,
+ * "Notify me") also shows a desktop notification for what is new since the page loaded.
+ */
+function signalAttention() {
+  const items = attentionItems();
+  const title = `${items.length ? `(${items.length}) ` : ''}${TITLES[st.route.view] || 'agent hub'} · agent hub`;
+  if (document.title !== title) document.title = title;
+  if (!st.booted) return;
+  const fresh = attentionPrimed ? items.filter((a) => !seenAttention.has(a.id)) : []; // what already waited when the page loaded is not news
+  attentionPrimed = true;
+  for (const a of items) seenAttention.add(a.id);
+  if (!fresh.length || document.visibilityState !== 'hidden' || !st.ui.notify) return;
+  if (typeof Notification !== 'function' || Notification.permission !== 'granted') return;
+  const one = fresh.length === 1 ? fresh[0] : null;
+  try {
+    const n = new Notification(one ? one.title || 'Something needs you' : `${fresh.length} things need you`, { body: one ? F.clip(F.oneLine(one.detail || ''), 180) : fresh.map((a) => a.title).filter(Boolean).slice(0, 4).join('\n'), tag: one ? `agenthub:${one.id}` : 'agenthub:many' });
+    n.onclick = () => {
+      window.focus();
+      location.hash = !one ? '#/overview' : one.runId ? `#/runs/${encodeURIComponent(one.runId)}` : one.sessionId ? `#/conversations/${encodeURIComponent(one.sessionId)}` : '#/overview';
+      n.close();
+    };
+  } catch { /* the browser refused; the title still says it */ }
 }
 
 function afterRender() {
@@ -442,6 +472,7 @@ setInterval(() => { if (document.visibilityState === 'visible') invalidate(); },
 // ------------------------------------------------------------------ boot
 applyTheme();
 setRenderer(render);
+setBackgroundTask(signalAttention);
 st.route = parseRoute(location.hash);
 if (!location.hash) history.replaceState(null, '', `${location.pathname}${location.search}#/overview`);
 render();

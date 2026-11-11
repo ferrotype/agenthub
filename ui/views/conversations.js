@@ -384,7 +384,7 @@ export function renderConversations() {
   const s = currentSession();
   let main;
   if (!st.booted && !s) main = html`<section class="conv-main">${skeleton(6)}</section>`;
-  else if (id && !s) main = html`<section class="conv-main">${empty('This session is no longer known to the hub.', 'It may have been forgotten. Pick another session on the left.')}</section>`;
+  else if (id && !s) main = html`<section class="conv-main">${empty('This session is no longer known to the hub.', 'It may have been forgotten. Pick another session from the list.', html`<a class="btn" href="#/sessions">Show all sessions</a>`)}</section>`;
   else if (!s) main = html`<section class="conv-main">${st.sessions.length ? empty('Pick a session to read its conversation.', 'Prompts, replies, partner messages and hub deliveries appear in one timeline.') : empty('No sessions yet.', 'Start Claude Code or Codex with the hooks installed, or spawn an agent.', btn('Spawn an agent', { act: 'open-spawn', ic: 'terminal', variant: 'primary' }))}</section>`;
   else main = pane(s);
   // A narrow window shows one column: the open conversation, or the picker when asked for (until you pick).
@@ -474,7 +474,7 @@ export const conversationsActions = {
   },
   'topic-refresh': async (el) => {
     const id = el.dataset.id;
-    const r = await attempt('Generate topic', () => api(`/api/sessions/${enc(id)}/topic`, { method: 'POST', body: { refresh: true } }));
+    const r = await attempt('Generate topic', () => api(`/api/sessions/${enc(id)}/topic`, { method: 'POST', body: { refresh: true } }), { ok: (v) => (v?.queued ? 'Generating a topic' : null) });
     if (r.ok) { const s = sessionById(id); if (s && r.value?.queued) s.topicState = { status: 'pending' }; invalidate(); }
   },
   'open-transcript': (el) => { loadTranscript(el.dataset.id, 300); st.ui.focus = '.drawer-head button:last-of-type'; },

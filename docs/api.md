@@ -390,7 +390,9 @@ A launch registers by its first hook: Claude by the hub-chosen session id, Codex
 
 **An inactive session.** A bound session with status `ended` gets a `bound-inactive` history entry. The hub does not resume it; its instructions wait until it does.
 
-**A launched role whose process exited.** A launched CLI role stays alive only while its Stop hook is held. The hook can time out during a long gate, the process can crash, or the hub can restart. When the running or paused run then delivers to that role, the hub resumes the same runtime session with what is queued for it as the prompt (`claude -p --resume <uuid>`, `codex exec … resume <thread>`), in the launch folder and with the launch settings. The delivery's transport is `cli-resume-prompt`, and the run history gets `process-resumed`, or `resume-failed` with the message left queued. Desktop roles are never resumed.
+**A launched role whose process exited.** A launched CLI role stays alive only while its Stop hook is held. The hook can time out during a long gate, the process can crash, or the hub can restart.
+When the running or paused run then delivers to that role, the hub resumes the same runtime session with what is queued for it as the prompt (`claude -p --resume <uuid>`, `codex exec … resume <thread>`), in the launch folder and with the launch settings.
+The delivery's transport is `cli-resume-prompt`, and the run history gets `process-resumed`, or `resume-failed` with the message left queued. Desktop roles are never resumed.
 
 ### Preview a workspace
 

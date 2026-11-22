@@ -1653,7 +1653,11 @@ server.listen(PORT, HOST, async () => {
   setInterval(() => hub.checkStalls(), 60_000).unref();
   setInterval(() => hub.brain.refreshActive().catch((err) => hub.log(`brain: refresh failed: ${err.message}`)), 15_000).unref();
   if (MIGRATION_NOTE) hub.log(MIGRATION_NOTE);
-  hub.llm.init().then(() => { hub.emit('state', { reason: 'llm' }); if (hub.llm.enabled) hub.brain.markDirty(); });
+  hub.llm.init().then(() => {
+    hub.usage.refreshPrices();
+    hub.emit('state', { reason: 'llm' });
+    if (hub.llm.enabled) hub.brain.markDirty();
+  });
   hub.flows.resumeExecutions().catch((err) => hub.log(`resuming step executions failed: ${err.message}`)); // turns accepted before a restart whose effects did not finish
   hub.mcp.sweep(); setInterval(() => hub.mcp.sweep(), 10 * 60_000).unref(); // expired preflight probes are deleted; nothing else is kept of them
   // Agents (docs/api.md: Agents): attempts that died with the hub, stale reservations, and agents whose pending deliveries have nobody alive to receive them.

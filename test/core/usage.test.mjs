@@ -66,6 +66,31 @@ test('unknown models and absent transcripts are unavailable, never a free sessio
   assert.equal(u.session('claude:unknown').total,83); assert.equal(u.session('claude:unknown').estimatedCost,null);
 });
 
+test('new rates price archived session and run usage without reading transcripts or overwriting stored costs', t => {
+  const db = new Db(':memory:');
+  t.after(() => db.close());
+  const codex = 'codex:worker';
+  const claude = 'claude:worker';
+  const run = { id: 'r', flowId: 'test', flow: { roles: { a: { label: 'A' }, b: { label: 'B' } } }, bindings: { a: codex, b: claude }, status: 'done', createdAt: 1 };
+  const usage = new Usage({ db, sessions: {}, runs: { r: run } });
+  const insert = db.db.prepare('INSERT INTO usage_events (session_id,event_key,ts,model,run_id,role,data) VALUES (?,?,?,?,?,?,?)');
+  const seed = (sid, key, role, event) => insert.run(sid, key, 2, event.model, run.id, role, JSON.stringify(event));
+  const codexEvent = { model: 'openai-codex/gpt-6.2-sol', source: 'codex transcript', input: 40_000, cacheRead: 160_000, cacheWrite: 0, output: 20_000, reasoning: 10_000 };
+  seed(codex, 'unpriced', 'a', { ...codexEvent, cost: null }); // even a combined delta is below the context threshold
+  seed(codex, 'priced', 'a', { ...codexEvent, cost: 0.80 });
+  seed(claude, 'fable', 'b', { model: 'claude-fable-5-2', source: 'claude transcript', input: 1_000, cacheRead: 100_000, cacheWrite: 3_000, cacheWrite1h: 2_000, output: 10_000, cost: null });
+
+  assert.ok(Math.abs(usage.session(codex).estimatedCost - 1.096) < 1e-12);
+  assert.ok(Math.abs(usage.session(claude).estimatedCost - 0.47) < 1e-12);
+  assert.ok(Math.abs(usage.run(run).estimatedCost - 1.566) < 1e-12);
+  assert.equal(usage.run(run).unpricedEvents, 0);
+  assert.equal(usage.run(run).total, 554_000);
+  assert.equal(usage.rows(codex).find(r => r.cost === null).cost, null, 'recovery leaves the archived row intact');
+  const largeRequest = { ...codexEvent, model: 'gpt-6.2-astra', cacheRead: 260_000, requestUsage: {} };
+  assert.ok(Math.abs(usage.totals([largeRequest]).estimatedCost - 2.048) < 1e-12);
+  assert.equal(usage.totals([{ ...largeRequest, requestUsage: null }]).estimatedCost, null);
+});
+
 
 test('run usage counts a session once across roles and retains replaced sessions', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-'));

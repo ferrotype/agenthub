@@ -36,8 +36,8 @@ function share(v, total) {
 /** The cost as far as it is known: whole, a lower bound when some records have no price, or none. */
 function costOf(u) {
   if (u.estimatedCost != null) return { text: F.money(u.estimatedCost), note: null };
-  if (u.pricedCost > 0) return { text: `${F.money(u.pricedCost)}+`, note: `${F.plural(u.unpricedEvents, 'usage record')} without a catalog price ${u.unpricedEvents === 1 ? 'is' : 'are'} not included` };
-  return { text: '—', note: 'No catalog price for this model' };
+  if (u.pricedCost > 0) return { text: `${F.money(u.pricedCost)}+`, note: `Price unavailable for ${F.plural(u.unpricedEvents, 'usage record')}` };
+  return { text: '—', note: 'Price unavailable for the recorded usage' };
 }
 
 /** The split as one thin bar; output takes the agent colour of the element it sits in. */
@@ -106,7 +106,7 @@ export function usagePanel(u, { kind = 'session', agent = null, id = '', transcr
         ${u.coverage === 'partial' ? html`<li class="usage-note-warn">${partialNote}</li>` : html`<li>${K.complete}</li>`}
         ${cost.note ? html`<li class="usage-note-warn">${cost.note}.</li>` : ''}
         ${u.reasoning ? html`<li>Output includes ${F.num(u.reasoning)} reasoning tokens.</li>` : ''}
-        <li>${u.scopeLabel || 'Direct session usage; excludes subagents'}. ${u.costLabel || 'Estimated API cost; not your subscription bill'}, priced from the installed model catalog.</li>
+        <li>${u.scopeLabel || 'Direct session usage; excludes subagents'}. ${u.costLabel || 'Estimated API cost; not your subscription bill'}. Rates come from the model catalog or published provider rates.</li>
         ${u.updatedAt ? html`<li>Read from ${u.source || 'provider transcripts'} ${timeAgo(u.updatedAt)}.</li>` : ''}
       </ul>
     </div>

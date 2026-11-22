@@ -1275,6 +1275,8 @@ The same data is on `session.usage` and `run.usage`. `hub.usage` is shared overh
 - A run's share uses binding time windows, prefers a child's interval over its comparison parent's, and is marked partial, because a request may cross a boundary.
 - Claude subagent files and Codex helper threads are excluded. `complete` means the observed direct transcript, not a rollup of delegated work.
 - Recorded totals stay if a source disappears. Finished runs refresh when read. Catalog-only chats have unavailable usage.
+- Prices use the installed model catalog with published standard API rates as a fallback for supported newer models.
+  Usage with no saved price uses the available rates at read time. Rows with a saved estimate keep it.
 - Shared hub calls are stored separately with their purpose, and are not attributed to runs.
 
 ## Run archive

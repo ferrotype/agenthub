@@ -137,7 +137,7 @@ test('token usage: totals, the split and cost at a glance, details on request, p
     try {
       const usage = page.locator('.usage');
       assert.equal(await usage.locator('.usage-tile-cost .usage-v').innerText(), '$2.31+');
-      assert.match(await usage.locator('.chip', { hasText: 'cost incomplete' }).getAttribute('title'), /4 usage records without a catalog price are not included/);
+      assert.match(await usage.locator('.chip', { hasText: 'cost incomplete' }).getAttribute('title'), /Price unavailable for 4 usage records/);
       await usage.getByRole('button', { name: 'Details' }).click();
       assert.match(await usage.locator('tr', { hasText: 'gpt-6-astra-preview' }).innerText(), /no price/);
       assert.deepEqual(await usage.locator('tfoot th, tfoot td').allInnerTexts(), ['Total', '37', '291,318', '0', '3,281,280', '42,535', '$2.31+']);

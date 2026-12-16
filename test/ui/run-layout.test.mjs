@@ -66,18 +66,19 @@ test('global run action replaces duplicate flow/run headers and preserves the se
     await page.setViewportSize({ width, height: 900 });
     assert.equal(await page.locator('[data-act=open-start-run]').count(), 1);
     assert.equal(await page.locator('#view .view-head').count(), 0);
-    const start = page.getByRole('button', { name: 'Start a run', exact: true });
+    const start = page.getByRole('button', { name: 'Start this flow', exact: true }); // on the Flows page the action names what it starts
     assert.equal(await start.getAttribute('data-flow'), 'implement-review');
     const box = await start.boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= width, `run action stays in view at ${width}px`);
     assert.ok(await overflowX(page) <= 1);
   }
-  await page.getByRole('button', { name: 'Start a run', exact: true }).click();
+  await page.getByRole('button', { name: 'Start this flow', exact: true }).click();
   await page.locator('.flowpick.is-solo').waitFor();
   assert.match(await page.locator('.flowpick.is-solo').innerText(), /Implement.*review/);
   await page.keyboard.press('Escape');
   await openRun(page, 'r2');
   assert.equal(await page.locator('[data-act=open-start-run]').count(), 1);
+  assert.equal(await page.locator('[data-act=open-start-run]').getAttribute('aria-label'), 'Start a run');
   assert.equal(await page.locator('#view .view-head').count(), 0);
   await page.locator('#runs-list-toggle').click();
   await page.locator('#runs-list:not([hidden])').waitFor();
@@ -505,7 +506,7 @@ test('start-run form: short parameter labels with the full wording kept as visib
   await page.getByRole('button', { name: /Start a run/ }).first().click();
   const dlg = page.locator('[role=dialog]');
   await dlg.waitFor();
-  await dlg.locator('label:has(input[type=radio][value="implement-review"])').first().click();
+  await dlg.locator('.flowpick[data-id="implement-review"]').click();
   await dlg.locator('#rp-testCommand').waitFor();
   assert.equal((await dlg.locator('label[for=rp-testCommand]').innerText()).trim(), 'Test command');
   assert.match(await dlg.locator('.field', { has: page.locator('#rp-testCommand') }).locator('.field-hint').innerText(), /Test command \(shell check\)/);

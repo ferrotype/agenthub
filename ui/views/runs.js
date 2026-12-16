@@ -15,9 +15,9 @@ import { st, invalidate, sessionById, runById, flowForRun, runTitle, toast, isBu
 import { api, enc, token as apiToken } from '../lib/api.js';
 import { attempt, loadRun, refreshSoon, runArchive, loadRunArchive, requestSummary, requestTaskSummary, reconcileRunTitle } from '../lib/ops.js';
 import { agentMark, btn, chip, copyBtn, empty, secHead, sessionChip, skeleton, timeAgo, lamp, transportChip, runHref, convHref, modelInfo, helpTip } from './components.js';
-import { flowDiagram, pipelineStrip, routesText, roleLabel } from './diagram.js';
+import { flowDiagram, routesText, roleLabel } from './diagram.js';
 import { openDialog, openStartRun } from './dialogs.js';
-import { reviewWorkspace, findingsToolbar, reviewOpenSection, reviewActions, visibleFinding, selectFinding, cardId } from './review-workspace.js';
+import { reviewWorkspace, findingsToolbar, reviewOpenSection, reviewActions, visibleFinding, cardId } from './review-workspace.js';
 import { attachDraft, detachDraft, draftKeyOf, dropDraft, noteDraftEdit, reviewTarget } from '../lib/review.js';
 import { foldTools, toolFromMessage, itemsFromTranscript, toolSwitches } from './tools.js';
 
@@ -39,7 +39,12 @@ mqRunsNarrow.addEventListener?.('change', () => {
   if (runsListHidden() && document.getElementById('runs-list')?.contains(document.activeElement)) st.ui.focus = '#runs-list-toggle';
   invalidate();
 });
-export function runsListHidden() { return mqRunsNarrow.matches ? !st.ui.runs.narrowOpen : !!st.ui.runs.listHidden; }
+/** A review is on screen for this run: a pause that waits for yours, or a finished review opened to read. */
+const reviewOnScreen = (run) => !!run && ((run.status === 'paused' && !!run.gate?.review) || !!st.ui.runs.reviewOpen?.[run.id]);
+const shownRun = () => (st.route.view !== 'runs' ? null : st.route.id ? runById(st.route.id) : filteredRuns()[0] || null);
+/** A review needs the width for its diff: while the run on screen shows one, the list steps aside until asked back. */
+function reviewFocus() { const run = shownRun(); return reviewOnScreen(run) && !st.ui.runs.reviewList[run.id]; }
+export function runsListHidden() { return mqRunsNarrow.matches ? !st.ui.runs.narrowOpen : !!st.ui.runs.listHidden || reviewFocus(); }
 
 /** Hiding the list while focus is inside it gives focus back to its toggle. */
 function hideRunsList() {
@@ -165,9 +170,9 @@ export function runItem(r, selected, { ctx = 'rl' } = {}) {
     <div class="ritem-row">
       <button type="button" class="ritem-disc" data-act="run-expand" data-id="${r.id}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${kidsId}" aria-label="${`${open ? 'Hide' : 'Show'} the agents of run ${r.id}`}" title="${`${open ? 'Hide' : 'Show'} its ${F.plural(roles.length, 'agent')}`}">${icon(open ? 'chevD' : 'chevR', 14)}</button>
       <a class="${cls('ritem', selected && 'is-active', `rs-${r.status}`)}" href="${runHref(r.id)}"${selected ? raw(' aria-current="page"') : ''}>
-        <span class="ritem-top">${lamp(RUN_LAMP[r.status] || 'idle')}<span class="ritem-name" title="${title}">${title}</span><span class="mono dim">${r.id}</span><span class="grow"></span>${statusChip(r)}</span>
+        <span class="ritem-top">${lamp(RUN_LAMP[r.status] || 'idle')}<span class="ritem-name" title="${title}">${title}</span><span class="grow"></span>${statusChip(r)}</span>
         ${task ? html`<span class="ritem-task" title="${F.clip(task, 600)}">${F.clip(task, 110)}</span>` : ''}
-        <span class="ritem-sub"><span class="ritem-flow" title="Flow">${flow?.name || r.flowId}</span>${repo ? html`<span class="ritem-repo" title="${repo.path || ''}">${icon('repos', 12)}${repo.name}</span>` : ''}<span>${r.checkActivity ? checkActivityLine(r) : r.status === 'starting' ? 'launching sessions' : r.status === 'paused' ? `paused at ${step?.label || r.step || '?'}` : r.status === 'running' ? `at ${step?.label || r.step || '?'}` : r.step ? `ended at ${step?.label || r.step}` : 'ended before its first step'}</span><span class="ritem-cast">${Object.values(F.obj(r.bindings)).map((sid) => agentMark(sessionById(sid)?.agent))}</span><span class="grow"></span><time title="${F.stamp(r.createdAt)}">${F.clock(r.createdAt)} · ${F.rel(r.createdAt)}</time></span>
+        <span class="ritem-sub"><span class="mono ritem-id">${r.id}</span><span class="ritem-flow" title="Flow">${flow?.name || r.flowId}</span>${repo ? html`<span class="ritem-repo" title="${repo.path || ''}">${icon('repos', 12)}${repo.name}</span>` : ''}<span>${r.checkActivity ? checkActivityLine(r) : r.status === 'starting' ? 'launching sessions' : r.status === 'paused' ? `paused at ${step?.label || r.step || '?'}` : r.status === 'running' ? `at ${step?.label || r.step || '?'}` : r.step ? `ended at ${step?.label || r.step}` : 'ended before its first step'}</span><span class="ritem-cast">${Object.values(F.obj(r.bindings)).map((sid) => agentMark(sessionById(sid)?.agent))}</span><span class="grow"></span><time title="${F.stamp(r.createdAt)}">${F.clock(r.createdAt)} · ${F.rel(r.createdAt)}</time></span>
       </a>
     </div>
     <ul class="ritem-kids" id="${kidsId}" aria-label="${`Agents of run ${r.id}`}"${open ? '' : raw(' hidden')}>${open ? (roles.length ? roles.map((role) => runKid(r, flow, role)) : html`<li class="rkid dim">No roles.</li>`) : ''}</ul>
@@ -716,11 +721,14 @@ function archiveItem(it, page, tab, a, runId) {
     ? html`<div class="${cls('hist-msg', 'md', long && !open && (preview ? 'is-preview' : 'is-clamped'))}"${preview ? raw(' aria-label="Original message"') : ''}>${raw(md(text))}</div>`
     : html`<pre class="${cls('arch-pre', long && !open && 'is-clamped')}">${text}</pre>`;
   const label = preview ? (open ? 'Hide original' : 'Show original') : (open ? 'Show less' : 'Show everything');
-  return html`<li class="${cls('arch-item', `arch-${it.kind}`, `arch-agent-${F.agentKey(agent)}`, automatic && 'arch-flow')}" data-key="${key}" id="${`archive-${tab}-${it.id}`}" tabindex="-1">
+  // A reply is a card with its agent's edge, progress is quiet, and what was sent to a role (a flow
+  // instruction, a hub or partner message, a submitted prompt) has a header band saying what and to whom.
+  const shape = tab !== 'messages' ? '' : it.kind === 'assistant' ? 'arch-reply' : it.kind === 'progress' ? 'arch-quiet' : ['hub', 'partner', 'user'].includes(it.kind) ? 'arch-in' : '';
+  return html`<li class="${cls('arch-item', `arch-${it.kind}`, `arch-agent-${F.agentKey(agent)}`, `ag-${F.agentKey(agent)}`, shape, automatic && 'arch-flow')}" data-key="${key}" id="${`archive-${tab}-${it.id}`}" tabindex="-1">
     <div class="arch-head">${tab === 'messages' ? '' : who}${tag}<span class="grow"></span><time title="${F.stamp(it.ts)}">${F.clock(it.ts)}</time></div>
-    ${summaryBlock(it)}
+    <div class="arch-main">${summaryBlock(it)}
     ${body}${truncated}
-    ${long && !notification ? html`<button type="button" class="linkbtn" data-act="arch-toggle" data-run="${runId}" data-k="${key}" aria-expanded="${open ? 'true' : 'false'}">${label}</button>` : ''}
+    ${long && !notification ? html`<button type="button" class="linkbtn arch-more" data-act="arch-toggle" data-run="${runId}" data-k="${key}" aria-expanded="${open ? 'true' : 'false'}">${label}</button>` : ''}</div>
   </li>`;
 }
 
@@ -792,7 +800,8 @@ function titleBlock(run, flow) {
 function runActions(run, flow) {
   if ((run.comparison || run.collaboration) && ACTIVE.has(run.status)) return html`<div class="run-actions">${btn('Stop run', { act: 'run-stop', data: { id: run.id }, ic: 'stop', size: 'sm', variant: 'danger' })}</div>`;
   if (run.status === 'starting') return html`<div class="run-actions">${btn('Stop run', { act: 'run-stop', data: { id: run.id }, ic: 'stop', size: 'sm', variant: 'danger', busyKey: `stop:${run.id}`, title: 'Stops the run and the sessions it launched' })}</div>`;
-  if (run.status !== 'running' && run.status !== 'paused') return '';
+  // An ended run can be started again: the run form opens with this run's parameters and role settings. (Not a worker's child run.)
+  if (run.status !== 'running' && run.status !== 'paused') return FINISHED.has(run.status) && !run.parentRunId && st.flows.length ? html`<div class="run-actions">${btn('Run again', { act: 'run-again', data: { id: run.id }, ic: 'retry', size: 'sm', title: 'Start a new run with the same flow, parameters and role settings' })}</div>` : '';
   const roles = Object.keys(F.obj(run.bindings));
   const steps = F.arr(flow?.steps).filter(s => !s.human);
   const u = st.ui.runs;
@@ -1011,7 +1020,7 @@ function paramsPanel(run, flow) {
 }
 
 function flowPanel(run, flow) {
-  return html`${flow ? html`<div class="run-strip">${pipelineStrip(flow, run)}</div><div class="panel panel-flush">${flowDiagram(flow, { run, key: `run-${run.id}` })}</div>
+  return html`${flow ? html`<div class="panel panel-flush">${flowDiagram(flow, { run, key: `run-${run.id}` })}</div>
       <details class="disclosure"><summary>Steps and routes as text</summary>${routesText(flow)}</details>` : empty(`Flow “${run.flowId}” is not available.`, 'The run continues; only the picture is missing.')}
     ${artifactsSection(run)}
     ${F.arr(flow?.steps).some((s) => F.arr(s.checks).length) ? html`<p class="dim">The checks of each step, their results and history are on the <button type="button" class="linkbtn" data-act="run-tab" data-v="checks">Checks tab</button>.</p>` : ''}`;
@@ -1091,7 +1100,7 @@ function selectRunTab(v, { focus = false } = {}) {
 
 export function runsListToggle() {
   const hidden = runsListHidden();
-  return st.runs.length ? html`<button type="button" class="btn btn-sm btn-ghost runs-toggle" id="runs-list-toggle" data-act="runs-list-toggle" aria-label="${hidden ? 'Show runs' : 'Hide runs'}" aria-expanded="${hidden ? 'false' : 'true'}" aria-controls="runs-list" title="${hidden ? 'Show the list of runs' : 'Hide the list of runs; the run takes the width'}">${icon('sidebar', 16)}<span class="hide-narrow">${hidden ? 'Show runs' : 'Hide runs'}</span></button>` : '';
+  return st.runs.length ? html`<button type="button" class="btn btn-sm btn-ghost runs-toggle" id="runs-list-toggle" data-act="runs-list-toggle" aria-label="${hidden ? 'Show runs' : 'Hide runs'}" aria-expanded="${hidden ? 'false' : 'true'}" aria-controls="runs-list" title="${hidden ? (reviewFocus() ? 'Show the list of runs (it steps aside while a review is open, so the diff has the width)' : 'Show the list of runs') : 'Hide the list of runs; the run takes the width'}">${icon('sidebar', 16)}<span class="hide-narrow">${hidden ? 'Show runs' : 'Hide runs'}</span></button>` : '';
 }
 
 export function renderRuns() {
@@ -1209,9 +1218,15 @@ export const runsActions = {
   // From outside the tab list (e.g. "Read the task") focus moves to the tab it opened.
   'run-tab': (el) => selectRunTab(el.dataset.v, { focus: !el.closest('.run-tabs') }),
   'runs-list-toggle': () => {
+    const run = shownRun();
+    const review = !mqRunsNarrow.matches && reviewOnScreen(run);
     if (runsListHidden()) {
       if (mqRunsNarrow.matches) st.ui.runs.narrowOpen = true;
-      else { st.ui.runs.listHidden = false; savePref('runsListHidden', false); }
+      else { st.ui.runs.listHidden = false; savePref('runsListHidden', false); if (review) st.ui.runs.reviewList[run.id] = true; }
+    } else if (review && st.ui.runs.reviewList[run.id]) {
+      // asked back during a review: hiding it again is for this review only, not the saved choice
+      if (document.getElementById('runs-list')?.contains(document.activeElement)) st.ui.focus = '#runs-list-toggle';
+      delete st.ui.runs.reviewList[run.id];
     } else hideRunsList();
     invalidate();
   },
@@ -1278,7 +1293,6 @@ export const runsActions = {
     } finally { setBusy(`title:${id}`, false); invalidate(); }
   },
   'help-toggle': (el) => { const h = st.ui.help; h[el.dataset.k] = !h[el.dataset.k]; invalidate(); },
-  'go-flows': () => { location.hash = '#/flows'; },
   'arch-tab': (el) => { const a = runArchive(el.dataset.run); a.tab = el.dataset.v; if (!a[a.tab].loaded) loadRunArchive(el.dataset.run, a.tab); invalidate(); },
   'arch-older': (el) => { const a = runArchive(el.dataset.run); loadRunArchive(el.dataset.run, a.tab, { older: true }); },
   'arch-reload': (el) => { const a = runArchive(el.dataset.run); loadRunArchive(el.dataset.run, a.tab); },
@@ -1326,7 +1340,6 @@ export const runsActions = {
     noteDraftEdit(el.dataset.id, d);
     invalidate();
   },
-  'gate-select': (el) => { const run = runById(el.dataset.id); const d = gateDraft(run); if (!d) return; selectFinding(run, d, el.dataset.item); },
   'gate-toggle-item': (el) => {
     const d = gateDraft(runById(el.dataset.id)); if (!d) return; const it = d.items.find((it) => it.id === el.dataset.item); if (!it) return; it.dropped = !it.dropped; noteDraftEdit(el.dataset.id, d); invalidate();
   },
@@ -1380,4 +1393,10 @@ export const runsActions = {
     }
   },
   'open-start-run': (el) => openStartRun(el?.dataset?.flow || (st.route.view === 'flows' ? st.route.id : null)),
+  'run-again': (el) => {
+    const run = runById(el.dataset.id);
+    if (!run) return;
+    if (!st.flows.some((f) => f.id === run.flowId)) toast(`The flow of this run (${run.flowId}) is not on this hub any more. Pick another flow.`, { kind: 'attn', title: 'Run again' });
+    openStartRun(run.flowId, { from: run });
+  },
 };

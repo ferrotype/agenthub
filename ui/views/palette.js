@@ -32,7 +32,7 @@ function allItems() {
   out.push(
     { key: 'a:spawn', group: 'Actions', title: 'Spawn an agent…', sub: 'claude -p, claude --bg or codex exec', ic: 'terminal', act: 'open-spawn' },
     { key: 'a:send', group: 'Actions', title: 'Send to a session…', sub: 'Any live session, either agent', ic: 'send', act: 'open-send-to' },
-    { key: 'a:run', group: 'Actions', title: 'Start a run…', sub: 'Bind a flow’s roles to live sessions', ic: 'play', act: 'open-start-run' },
+    { key: 'a:run', group: 'Actions', title: 'Start a run…', sub: 'Pick a flow, give it a task, choose who plays each role', ic: 'play', act: 'open-start-run' },
     { key: 'a:flow', group: 'Actions', title: 'New flow…', sub: 'Write a flow definition in JSON', ic: 'code', act: 'flow-new' },
     { key: 'a:repo', group: 'Actions', title: 'Add a repo…', sub: 'Watch another git checkout', ic: 'repos', act: 'repo-add' },
     { key: 'a:digest', group: 'Actions', title: 'Refresh the digest', sub: 'Ask the hub’s LLM for a new cross-session digest', ic: 'refresh', act: 'digest-refresh' },
@@ -62,10 +62,16 @@ export function paletteItems() {
     const runs = all.filter((i) => i.group === 'Runs' && i.live).slice(0, 3);
     return [...all.filter((i) => i.group === 'Views' || i.group === 'Actions'), ...sessions, ...runs];
   }
+  // Every word typed has to be in the item's text. Letters in order ("imprev" finds Implement → review)
+  // also match a title, but only from five letters on: "rate" would otherwise find every title that
+  // happens to hold r, a, t and e somewhere.
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const loose = q.replace(/\s+/g, '').length >= 5;
   return all
     .map((i) => {
-      const a = F.fuzzy(q, i.title);
-      const b = F.fuzzy(q, `${i.title} ${i.sub || ''} ${i.group}`);
+      const hay = `${i.title} ${i.sub || ''} ${i.group}`;
+      const a = loose || i.title.toLowerCase().includes(q.toLowerCase()) ? F.fuzzy(q, i.title) : null;
+      const b = words.every((w) => hay.toLowerCase().includes(w)) ? F.fuzzy(q, hay) ?? 300 : null;
       const score = Math.max(a == null ? -Infinity : a + 50, b == null ? -Infinity : b);
       return { i, score: score === -Infinity ? null : score + (i.live ? 5 : 0) };
     })

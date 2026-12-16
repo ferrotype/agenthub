@@ -15,7 +15,7 @@ test('browser: the form refuses rounds below the param’s min and recovers as s
   await page.goto(h.base + '/#/runs');
   await page.getByRole('button', { name: 'Start a run', exact: true }).click();
   const dialog = page.getByRole('dialog');
-  await dialog.locator('.flowpick').filter({ has: page.locator('input[value="brainstorm"]') }).click();
+  await dialog.locator('.flowpick[data-id="brainstorm"]').click();
   for (const [role, sid] of [['coordinator', 'c'], ['worker1', 'a'], ['worker2', 'b']]) {
     await dialog.locator(`#rm-${role}-existing`).check({ force: true });
     await dialog.locator(`#rb-${role}`).selectOption(`claude:${sid}`);
@@ -46,7 +46,7 @@ test('browser: configure independent workers, compare their results, inspect usa
   await page.goto(h.base+'/#/runs');
   await page.getByRole('button',{name:'Start a run',exact:true}).click();
   const dialog=page.getByRole('dialog');
-  await dialog.locator('.flowpick').filter({has:page.locator('input[value="parallel-research"]')}).click();
+  await dialog.locator('.flowpick[data-id="parallel-research"]').click();
   await dialog.locator('#worker-count').fill('3');
   await page.waitForFunction(()=>document.querySelectorAll('.role-setup').length===4);
   assert.equal(await dialog.locator('textarea[id^=instructions-]').count(),3);

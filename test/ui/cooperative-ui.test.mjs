@@ -17,7 +17,8 @@ test('browser: leaving either cooperative flow restores ordinary defaults withou
   for (const mode of ['cooperative-board', 'cooperative-coordinator']) {
     await page.getByRole('button', { name: 'Start a run', exact: true }).click();
     const dialog = page.getByRole('dialog');
-    const choose = id => dialog.locator('.flowpick').filter({ has: page.locator(`input[value="${id}"]`) }).click();
+    // Once a flow is picked its card stands alone: "Choose another flow" lists them again.
+    const choose = async id => { const other = dialog.getByRole('button', { name: 'Choose another flow' }); if (await other.count()) await other.click(); await dialog.locator(`.flowpick[data-id="${id}"]`).click(); };
     await choose(mode);
     await page.waitForFunction(() => document.querySelector('#ws-shared-worktree')?.checked);
     await choose('parallel-implementation');
@@ -49,13 +50,13 @@ test('browser: select both cooperative modes, configure a shared pool, and inspe
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   await page.goto(f.h.base + '/#/runs'); await page.getByRole('button', { name: 'Start a run', exact: true }).click();
   const dialog = page.getByRole('dialog');
-  await dialog.locator('.flowpick').filter({ has: page.locator('input[value="cooperative-coordinator"]') }).click();
+  await dialog.locator('.flowpick[data-id="cooperative-coordinator"]').click();
   await page.waitForFunction(() => document.querySelectorAll('.role-setup').length === 4);
   assert.equal(await dialog.locator('#ws-role-worktrees').count(), 0);
   assert.equal(await dialog.locator('#ws-shared-worktree').isChecked(), true);
   assert.match(await dialog.innerText(), /MCP required/);
   await dialog.locator('#worker-count').fill('3'); await page.waitForFunction(() => document.querySelectorAll('.role-setup').length === 5);
-  await dialog.locator('.flowpick').filter({ has: page.locator('input[value="cooperative-board"]') }).click();
+  await dialog.getByRole('button', { name: 'Choose another flow' }).click(); await dialog.locator('.flowpick[data-id="cooperative-board"]').click();
   await page.waitForFunction(() => document.querySelectorAll('.role-setup').length === 4);
   await dialog.locator('#worker-count').fill('2'); await page.waitForFunction(() => document.querySelectorAll('.role-setup').length === 3);
   await dialog.locator('.ws-mode').filter({ has: page.locator('#ws-folder') }).click();

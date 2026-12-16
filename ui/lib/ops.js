@@ -418,7 +418,8 @@ export async function attempt(label, fn, { ok = null, busy = null } = {}) {
   if (busy) setBusy(busy, true);
   try {
     const value = await fn();
-    if (ok) toast(typeof ok === 'function' ? ok(value) : ok, { kind: 'ok' });
+    const said = typeof ok === 'function' ? ok(value) : ok; // a function may have nothing to say
+    if (said) toast(said, { kind: 'ok' });
     return { ok: true, value };
   } catch (err) {
     if (err?.name !== 'AbortError') toast(err?.message || String(err), { kind: 'error', title: `${label} failed` });

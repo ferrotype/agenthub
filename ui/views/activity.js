@@ -141,7 +141,7 @@ export const activityActions = {
   },
   'ask-suggest': (el) => { st.ui.ask.q = el.dataset.q || ''; st.ui.focus = '#ask-q'; invalidate(); },
   'llm-reload': async () => {
-    const r = await attempt('Reload LLM status', () => api('/api/llm'), { busy: 'llm' });
+    const r = await attempt('Reload LLM status', () => api('/api/llm'), { busy: 'llm', ok: 'LLM status reloaded' });
     if (r.ok && r.value) { st.llm = r.value; invalidate(); }
   },
 };

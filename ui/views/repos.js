@@ -103,7 +103,7 @@ export function renderRepos() {
 export const reposActions = {
   'repo-refresh': async (el) => {
     const root = el.dataset.root || null;
-    const r = await attempt('Refresh', () => api('/api/repos/refresh', { method: 'POST', body: root ? { root } : {} }), { busy: `refresh:${root || 'all'}` });
+    const r = await attempt('Refresh', () => api('/api/repos/refresh', { method: 'POST', body: root ? { root } : {} }), { busy: `refresh:${root || 'all'}`, ok: root ? `${F.basename(root)} refreshed` : 'Repos refreshed' });
     if (r.ok) {
       if (Array.isArray(r.value)) for (const repo of r.value) { const i = st.repos.findIndex((x) => x.root === repo.root); if (i >= 0) st.repos[i] = repo; }
       else if (r.value?.root) { const i = st.repos.findIndex((x) => x.root === r.value.root); if (i >= 0) st.repos[i] = r.value; }

@@ -9,10 +9,10 @@ import * as F from '../lib/format.js';
 import { st, invalidate, sessionById, flowById, toast } from '../lib/store.js';
 import { api, enc } from '../lib/api.js';
 import { refreshSoon, refreshSessionSoon, loadProviders, loadModels } from '../lib/ops.js';
-import { checkFlowText, NEW_FLOW_TEMPLATE } from '../lib/flowcheck.js';
-import { paramLabel } from '../lib/task.js';
+import { checkFlowText, jsonSpans, problemPath, spanOf, NEW_FLOW_TEMPLATE } from '../lib/flowcheck.js';
+import { paramLabel, TASK_KEYS } from '../lib/task.js';
 import { agentBadge, agentMark, statusPill, whereLine, field, btn, modelInfo, modelText } from './components.js';
-import { pipelineStrip, roleLabel } from './diagram.js';
+import { flowEdges, pipelineStrip, roleLabel, stepRoutes } from './diagram.js';
 
 let seq = 0;
 export const confirmHandlers = {};
@@ -32,6 +32,41 @@ export function closeDialog() {
   st.ui.dialog = null;
   invalidate();
   if (prev && document.contains(prev)) setTimeout(() => { try { prev.focus({ preventScroll: true }); } catch { /* gone */ } }, 80);
+}
+
+// ------------------------------------------------------------------ closing a dialog that holds typed work
+/** True once a dialog holds something a stray click or Escape should not throw away. */
+const DIRTY = {
+  'flow-editor': (d) => d.form.text !== d.pristine || (!!d.promptEdit && d.promptEdit.text !== d.promptEdit.original),
+  'start-run': (d) => (d.again ? JSON.stringify(d.form) !== d.pristine : runFormTouched(d.form)), // a form filled from an earlier run: only what you changed since
+  spawn: (d) => !!String(d.form.prompt || '').trim(),
+  'send-to': (d) => !!String(d.form.text || '').trim(),
+};
+
+/**
+ * Close the dialog, unless that would lose typed work: then a click outside it does nothing, and
+ * Escape, Cancel and the close button ask first (in the dialog's footer; Escape again keeps editing).
+ */
+export function requestCloseDialog(how = 'button') {
+  const d = st.ui.dialog;
+  if (!d || d.busy) return;
+  if (d.confirmClose) { if (how === 'escape') keepEditing(); return; }
+  if (!DIRTY[d.type]?.(d)) { closeDialog(); return; }
+  if (how === 'backdrop') return;
+  d.confirmClose = true;
+  d.confirmFrom = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  st.ui.focus = '[data-discard-focus]';
+  invalidate();
+}
+
+function keepEditing() {
+  const d = st.ui.dialog;
+  if (!d) return;
+  const back = d.confirmFrom;
+  d.confirmClose = false;
+  d.confirmFrom = null;
+  invalidate();
+  setTimeout(() => { try { if (back && document.contains(back) && !back.closest('[data-discard-focus]')) back.focus({ preventScroll: true }); else document.querySelector('.dlg [data-dialog-focus]')?.focus(); } catch { /* gone */ } }, 80);
 }
 
 // ------------------------------------------------------------------ openers
@@ -111,6 +146,16 @@ function defaultParams(flow) {
   return out;
 }
 
+/** True once the run form holds something worth keeping: a typed parameter, a chosen session, launch settings or worker notes. */
+function runFormTouched(f) {
+  const defaults = defaultParams(flowById(f.flowId));
+  return Object.entries(F.obj(f.params)).some(([k, v]) => String(v ?? '') !== String(defaults[k] ?? ''))
+    || Object.values(F.obj(f.bindings)).some(Boolean)
+    || Object.values(F.obj(f.launch)).some((L) => Object.keys(F.obj(L)).length > 0)
+    || Object.values(F.obj(f.workerNotes)).some((v) => String(v || '').trim())
+    || !!f.ws?.branch?.trim() || !!f.ws?.base?.trim();
+}
+
 function defaultCwd() {
   const live = F.sortSessions(st.sessions.filter(F.isLive));
   return st.repos[0]?.root || live.find((s) => s.cwd)?.cwd || '';
@@ -121,19 +166,63 @@ function repoOf(p) {
   return st.repos.find((r) => p === r.root || p.startsWith(`${r.root}/`) || F.arr(r.worktrees).some((w) => w.path && (p === w.path || p.startsWith(`${w.path}/`)))) || null;
 }
 
-export function openStartRun(flowId = null) {
+/** The parameter a run is about (its task, topic, feature …): the run form asks for it right after the flow. */
+const taskParam = (flow) => TASK_KEYS.find((k) => { const p = F.obj(flow?.params)[k]; return !!p && (p.type || 'text') === 'text' && !Array.isArray(p.options); }) || null;
+
+/** The run form filled in from an earlier run: its parameters, its workspace and how each role was filled. */
+function formFromRun(run, flow, form) {
+  const out = structuredClone(form);
+  for (const [k, p] of Object.entries(F.obj(flow.params))) {
+    if (!(k in F.obj(run.params))) continue;
+    const v = run.params[k];
+    // A default that names the run ("docs/plans/{{run.id}}.md") was resolved for that run; the new run gets its own.
+    const resolved = typeof p?.default === 'string' && p.default.includes('{{run.id}}') && v === p.default.replaceAll('{{run.id}}', run.id);
+    out.params[k] = resolved ? p.default : v;
+  }
+  out.hold = !!run.hold;
+  if (run.transport === 'mcp' && st.hub?.mcp?.configured) out.artifacts = 'mcp';
+  const W = run.workspace;
+  if (W?.mode && W.mode !== 'folder') out.ws = { ...out.ws, mode: W.mode, root: W.root || out.ws.root, base: W.base || '' }; // the branch is new every time
+  const workers = F.arr(run.comparison?.workers).length || F.arr(run.collaboration?.workers).length;
+  if (workers) out.workerCount = workers;
+  const launched = [];
+  for (const r of Object.keys(F.obj(setupFlow(flow, out).roles))) {
+    const L = run.launch?.[r];
+    if (L) {
+      out.mode[r] = 'fresh';
+      out.launch[r] = {
+        provider: L.provider,
+        ...(L.model ? { models: { [L.provider]: { choice: L.model } } } : {}),
+        ...(L.effort ? { efforts: { [L.provider]: L.effort } } : {}),
+        ...(['workspace-write', 'read-only'].includes(L.sandbox) ? { sandbox: L.sandbox } : {}),
+        ...(['acceptEdits', 'plan', 'dontAsk', 'manual'].includes(L.permissionMode) ? { permissionMode: L.permissionMode } : {}),
+      };
+      if (L.cwd) launched.push([r, L.cwd]);
+    } else if (run.bindings?.[r] && st.sessions.some((s) => s.id === run.bindings[r] && !s.helper)) {
+      out.mode[r] = 'existing';
+      out.bindings[r] = run.bindings[r];
+    }
+  }
+  if (out.ws.mode === 'folder' && launched.length) {
+    out.cwd = launched[0][1];
+    for (const [r, cwd] of launched) if (cwd !== out.cwd) out.launch[r].cwd = cwd;
+  }
+  return out;
+}
+
+/** `from`: an earlier run to start again; the form opens with that run's parameters and role settings. */
+export function openStartRun(flowId = null, { from = null } = {}) {
   const flow = flowById(flowId) || null;
   if (st.providers === null) loadProviders();
   if (st.models === null) loadModels();
   const cwd = defaultCwd();
   const suffix = Math.random().toString(16).slice(2, 6); // keeps the previewed branch names stable while the dialog is open
-  openDialog({
-    type: 'start-run',
-    title: 'Start a run',
-    // Every role defaults to a fresh session the hub launches; "existing" binds a live or inactive session instead.
-    // ws: where the fresh roles work — the folder below (default), one new shared worktree, or one per role.
-    form: { flowId: flow?.id || '', artifacts: flow?.collaboration ? 'mcp' : 'message', workerCount: 2, workerNotes: {}, bindings: {}, mode: {}, launch: {}, cwd, params: defaultParams(flow), hold: flow ? flow.hold === true : false, pickedFlow: !!flow, ws: { mode: flow?.comparison?.mode === 'implementation' ? 'role-worktrees' : flow?.collaboration ? 'shared-worktree' : 'folder', root: repoOf(cwd)?.root || st.repos[0]?.root || '', base: '', branch: '', suffix } },
-  });
+  // Every role defaults to a fresh session the hub launches; "existing" binds a live or inactive session instead.
+  // ws: where the fresh roles work — the folder below (default), one new shared worktree, or one per role.
+  const blank = { flowId: flow?.id || '', artifacts: flow?.collaboration ? 'mcp' : 'message', workerCount: 2, workerNotes: {}, bindings: {}, mode: {}, launch: {}, cwd, params: defaultParams(flow), hold: flow ? flow.hold === true : false, pickedFlow: !!flow, ws: { mode: flow?.comparison?.mode === 'implementation' ? 'role-worktrees' : flow?.collaboration ? 'shared-worktree' : 'folder', root: repoOf(cwd)?.root || st.repos[0]?.root || '', base: '', branch: '', suffix } };
+  const again = from && flow ? from.id : null;
+  const form = again ? formFromRun(from, flow, blank) : blank;
+  openDialog({ type: 'start-run', title: again ? 'Run again' : 'Start a run', again, pristine: JSON.stringify(form), form });
 }
 
 export function openFlowEditor(flow, mode = 'edit') {
@@ -149,12 +238,15 @@ export function openFlowEditor(flow, mode = 'edit') {
       obj = { ...obj, id, name: `${flow.name || flow.id} (copy)` };
     }
   }
+  const text = JSON.stringify(obj, null, 2);
   openDialog({
     type: 'flow-editor',
     title: mode === 'edit' ? `Edit ${flow?.name || flow?.id}` : mode === 'duplicate' ? `Duplicate ${flow?.name || flow?.id}` : 'New flow',
     mode,
     originalId: mode === 'edit' ? flow?.id : null,
-    form: { text: JSON.stringify(obj, null, 2) },
+    pristine: text, // what closing without saving would not lose
+    promptEdit: null, // { path, label, text, original }: one prompt of the flow, being edited as plain text
+    form: { text },
   });
 }
 
@@ -164,11 +256,12 @@ function frame(d, body, foot, { wide = false, extra = '' } = {}) {
     <form class="${cls('dlg', wide && 'dlg-wide', extra)}" role="dialog" aria-modal="true" aria-labelledby="dlg-title" data-submit="dialog-submit" novalidate data-key="${`dlg-${d.seq}`}">
       <header class="dlg-head"><h2 id="dlg-title" class="dlg-title">${d.title}</h2><button type="button" class="btn btn-ghost btn-icon btn-sm" data-act="dialog-close" aria-label="Close dialog">${icon('x')}</button></header>
       <div class="dlg-body">${body}${d.error ? html`<p class="dlg-error" role="alert">${icon('alert', 14)}<span>${d.error}</span></p>` : ''}</div>
-      <footer class="dlg-foot">${foot}</footer>
+      <footer class="dlg-foot">${d.confirmClose ? html`<span class="dlg-foot-note dlg-discard" role="alert">${icon('alert', 14)}<span>${DISCARD[d.type] || 'Discard what you entered?'}</span></span><span class="grow"></span><button type="button" class="btn" data-act="dialog-keep" data-discard-focus>Keep editing</button><button type="button" class="btn btn-danger" data-act="dialog-discard">Discard</button>` : foot}</footer>
     </form>
   </div>`;
 }
 
+const DISCARD = { 'flow-editor': 'Discard your changes to this flow?', 'start-run': 'Discard this run setup?', spawn: 'Discard this prompt?', 'send-to': 'Discard this message?' };
 const cancelBtn = () => html`<button type="button" class="btn" data-act="dialog-close">Cancel</button>`;
 const submitBtn = (label, { disabled = false, danger = false, busy = false } = {}) => html`<button type="submit" class="${cls('btn', danger ? 'btn-danger' : 'btn-primary')}"${disabled || busy ? raw(' disabled') : ''}>${busy ? html`${icon('refresh', 16, 'spin')}<span>Working…</span>` : html`<span>${label}</span>`}</button>`;
 
@@ -349,13 +442,13 @@ function ensurePlan(d, flow) {
   }, 300);
 }
 
-function workspaceStep(d, flow, anyFresh) {
+function workspaceStep(d, flow, anyFresh, head) {
   const f = d.form;
   const W = f.ws;
   const radio = ([v, label, sub]) => html`<label class="${cls('ws-mode', W.mode === v && 'is-on')}"><input type="radio" name="ws-mode" id="${`ws-${v}`}" value="${v}" data-bind="ui.dialog.form.ws.mode" data-rerender${W.mode === v ? raw(' checked') : ''}${!anyFresh && v !== 'folder' ? raw(' disabled') : ''}><span class="ws-mode-title">${label}</span><span class="ws-mode-sub">${sub}</span></label>`;
   const plan = W.mode !== 'folder' ? d.plan : null;
   const repo = st.repos.find((r) => r.root === W.root.trim());
-  return html`<section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">2</span>Workspace</h3>
+  return html`<section class="wiz-step">${head}
     <div class="ws-modes" role="radiogroup" aria-label="Where the fresh sessions work">${WS_MODES.filter(([v]) => !flow.collaboration || v !== 'role-worktrees').map(radio)}</div>
     ${!anyFresh ? html`<p class="field-hint">Every role is an existing session, which keeps its own folder.</p>` : W.mode === 'folder'
       ? field('Folder for fresh sessions', html`<input id="rw-cwd" class="input mono" type="text" list="rw-cwd-list" data-bind="ui.dialog.form.cwd" data-rerender value="${f.cwd}" placeholder="/Users/you/git/project" autocomplete="off" spellcheck="false"><datalist id="rw-cwd-list">${pathSuggestions().map((p) => html`<option value="${p}"></option>`)}</datalist>`, { id: 'rw-cwd', required: true, wide: true, hint: 'Each fresh role starts here unless you override it in its card.' })
@@ -409,15 +502,21 @@ function runCheck(flow, f) {
     const held = roles.filter((r) => f.bindings[r] === id).map((r) => roleLabel(flow, r).toLowerCase());
     notes.push(`${F.sessionTitle(sessionById(id) || { id })} holds ${held.length} roles (${held.join(' and ')}).`);
   }
+  const firstRole = F.arr(flow.steps)[0]?.role;
+  const taskKey = taskParam(flow);
   for (const [k, p] of Object.entries(F.obj(flow.params))) {
     const v = f.params[k];
-    if (p?.required && (v === undefined || v === null || String(v).trim() === '')) errors.push(`Fill in “${paramLabel(k, p).short}”.`);
+    const blank = v === undefined || v === null || String(v).trim() === '';
+    if (p?.required && blank) errors.push(`Fill in “${paramLabel(k, p).short}”.`);
+    // A flow may leave its task optional for a session that is already at work. A fresh one has nothing else to go on.
+    else if (k === taskKey && blank && firstRole && roleMode(f, firstRole) === 'fresh') errors.push(`Write the ${paramLabel(k, p).short.toLowerCase()}: the ${roleLabel(flow, firstRole).toLowerCase()} starts as a fresh session with nothing else to go on.`);
     if (p?.type === 'number' && v !== '' && v != null) {
       // An empty field takes the default, which the flow's own validation keeps inside the bounds.
       const n = Number(v), label = paramLabel(k, p).short;
       if (!Number.isFinite(n)) errors.push(`“${label}” must be a number.`);
       else if (p.min !== undefined && n < p.min) errors.push(`“${label}” must be at least ${p.min}.`);
       else if (p.max !== undefined && n > p.max) errors.push(`“${label}” must be at most ${p.max}.`);
+      else if (p.max === undefined && n >= Math.max(50, 10 * (Number(p.default) || 0))) notes.push(`“${label}” is ${F.num(n)}. This flow sets no upper limit for it, so the run can go on that long.`);
     }
   }
   if (flow.collaboration) {
@@ -430,7 +529,6 @@ function runCheck(flow, f) {
     if (!Number.isInteger(n) || n < 1 || n > 32) errors.push('Worker rounds must be an integer from 1 to 32.');
     notes.push('Claimed file ownership coordinates the workers; it does not restrict filesystem writes. Final verification runs after the entire worker pool stops.');
   }
-  const firstRole = F.arr(flow.steps)[0]?.role;
   for (const id of new Set(bound)) {
     const s = sessionById(id);
     if (!s) continue;
@@ -447,38 +545,50 @@ function startRunDialog(d) {
   const flow = setupFlow(flowById(f.flowId), f);
   const candidates = bindCandidates();
   const { errors, notes } = runCheck(flow, f);
-  const flows = [...st.flows].sort((a, b) => Number(!!b.builtin) - Number(!!a.builtin) || String(a.name).localeCompare(String(b.name)));
-  const step1 = html`<section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">1</span>Flow</h3>
+  const flows = F.sortFlows(st.flows);
+  let n = 0;
+  const head = (text, { required = false } = {}) => html`<h3 class="wiz-title"><span class="wiz-n">${++n}</span>${text}${required ? html`<span class="req" title="required">*</span>` : ''}</h3>`;
+  // Every flow as a card until one is picked; then only that one, so what the run needs comes next.
+  const step1 = html`<section class="wiz-step">${head('Flow')}
     ${f.pickedFlow && flow ? html`<div class="flowpick is-on is-solo"><span class="flowpick-name">${flow.name || flow.id}</span><span class="flowpick-desc">${flow.description || ''}</span>${pipelineStrip(flow)}<button type="button" class="linkbtn" data-act="wizard-change-flow">Choose another flow</button></div>`
-      : flows.length ? html`<div class="flowpicks" role="radiogroup" aria-label="Flow">${flows.map((fl, i) => html`<label class="${cls('flowpick', f.flowId === fl.id && 'is-on')}"><input class="sr-only" type="radio" name="wiz-flow" value="${fl.id}" data-act="wizard-flow" data-id="${fl.id}"${f.flowId === fl.id ? raw(' checked') : ''}${i === 0 ? raw(' data-dialog-focus') : ''}><span class="flowpick-name">${fl.name || fl.id}${fl.builtin ? '' : html` <span class="chip chip-user">yours</span>`}</span><span class="flowpick-desc">${fl.description || ''}</span>${pipelineStrip(fl)}</label>`)}</div>`
+      : flows.length ? html`<div class="flowpicks" role="group" aria-label="Flow">${flows.map((fl, i) => html`<button type="button" class="${cls('flowpick', f.flowId === fl.id && 'is-on')}" data-act="wizard-flow" data-id="${fl.id}" aria-pressed="${f.flowId === fl.id ? 'true' : 'false'}"${(f.flowId ? f.flowId === fl.id : i === 0) ? raw(' data-dialog-focus') : ''}><span class="flowpick-name">${fl.name || fl.id}${fl.builtin ? '' : html` <span class="chip chip-user">yours</span>`}</span><span class="flowpick-desc">${fl.description || ''}</span>${pipelineStrip(fl)}</button>`)}</div>`
       : html`<p class="dim">This hub has no flows.</p>`}
   </section>`;
-  if (!flow) return frame(d, step1, html`${cancelBtn()}${submitBtn('Start run', { disabled: true })}`, { wide: true, extra: 'dlg-wizard' });
+  if (!flow || !f.pickedFlow) return frame(d, step1, html`<span class="dlg-foot-note">${flows.length ? 'Pick a flow to go on.' : ''}</span><span class="grow"></span>${cancelBtn()}${submitBtn('Start run', { disabled: true })}`, { wide: true, extra: 'dlg-wizard' });
   const roles = Object.entries(F.obj(flow.roles));
-  const params = Object.entries(F.obj(flow.params));
+  const taskKey = taskParam(flow);
+  const taskSpec = taskKey ? flow.params[taskKey] : null;
+  const taskLabel = taskKey ? paramLabel(taskKey, taskSpec) : null;
+  const params = Object.entries(F.obj(flow.params)).filter(([k]) => k !== taskKey);
   const anyFresh = roles.some(([r]) => roleMode(f, r) === 'fresh');
   ensurePlan(d, flow);
-  const body = html`${step1}
-    ${workspaceStep(d, flow, anyFresh)}
-    <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">3</span>Roles</h3>
+  const taskId = `rp-${String(taskKey).replace(/[^\w-]/g, '_')}`;
+  const taskHint = taskKey ? taskSpec.hint || taskLabel.help : '';
+  const body = html`${d.again ? html`<p class="wiz-again">${icon('retry', 14)}<span>Filled in from run <span class="mono">${d.again}</span>: its parameters and how each role was started. Change what you need; nothing of that run is touched.</span></p>` : ''}
+    ${step1}
+    ${taskKey ? html`<section class="wiz-step">${head(taskLabel.short, { required: !!taskSpec.required })}
+      <label class="sr-only" for="${taskId}">${taskLabel.short}</label>
+      <textarea id="${taskId}" class="input wiz-task" rows="5" data-bind="ui.dialog.form.params" data-bind-key="${taskKey}" data-rerender data-dialog-focus placeholder="${taskSpec.placeholder || 'What should this run do?'}"${taskHint ? raw(` aria-describedby="${taskId}-hint"`) : ''}>${f.params[taskKey] ?? ''}</textarea>
+      ${taskHint ? html`<p class="field-hint" id="${`${taskId}-hint`}">${taskHint}</p>` : ''}
+    </section>` : ''}
+    ${workspaceStep(d, flow, anyFresh, head('Workspace'))}
+    <section class="wiz-step">${head('Roles')}
       ${flow.comparison || flow.collaboration ? field(flow.collaboration ? 'Cooperative workers' : flow.comparison.mode === 'discussion' ? 'Participants' : 'Independent workers', html`<input class="input" id="worker-count" type="number" min="2" max="12" data-bind="ui.dialog.form.workerCount" data-rerender value="${f.workerCount || 2}">`, { id: 'worker-count', hint: flow.collaboration ? 'Workers divide the plan using task and file claims in one worktree.' : 'Each receives the shared brief plus its own instructions.' }) : ''}
-      <div class="role-setups">${roles.map(([r, def], i) => roleSetup(flow, f, r, def, candidates, i === 0 && f.pickedFlow, d))}</div>
+      <div class="role-setups">${roles.map(([r, def], i) => roleSetup(flow, f, r, def, candidates, i === 0 && !taskKey, d))}</div>
       ${st.providers !== null && !providerList().some(launchable) ? html`<p class="dim">This hub cannot launch sessions (no claude or codex CLI on its PATH, or an older hub). Bind existing sessions instead.</p>` : ''}
     </section>
-    <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">4</span>Parameters</h3>
-      ${params.length ? html`<div class="field-grid">${params.map(([k, p]) => paramField(k, p, f.params[k]))}</div>` : html`<p class="dim">This flow takes no parameters.</p>`}
-    </section>
-    <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">5</span>Hold</h3>
-      <label class="switch"><input type="checkbox" role="switch" data-bind="ui.dialog.form.hold" data-rerender${f.hold ? raw(' checked') : ''}><span class="switch-track" aria-hidden="true"></span><span>Hold each existing session's turn open while its partner works</span></label>
-      <p class="field-hint">A held session waits for its partner and gets the next step instantly; otherwise steps arrive by mailbox, Codex queue or its next prompt.${anyFresh ? ' Fresh CLI sessions are always held (they would exit between steps otherwise).' : ''}</p>
-    </section>
-    <section class="wiz-step"><h3 class="wiz-title"><span class="wiz-n">6</span>Artifacts</h3>
+    <section class="wiz-step">${head('Options')}
+      ${params.length ? html`<div class="field-grid">${params.map(([k, p]) => paramField(k, p, f.params[k]))}</div>` : ''}
+      <div class="wiz-opt">
+        <label class="switch"><input type="checkbox" role="switch" data-bind="ui.dialog.form.hold" data-rerender${f.hold ? raw(' checked') : ''}><span class="switch-track" aria-hidden="true"></span><span>Hold each existing session's turn open while its partner works</span></label>
+        <p class="field-hint">A held session waits for its partner and gets the next step instantly; otherwise steps arrive by mailbox, Codex queue or its next prompt.${anyFresh ? ' Fresh CLI sessions are always held (they would exit between steps otherwise).' : ''}</p>
+      </div>
       ${flow.collaboration ? html`<p class="field-hint">MCP required: the planner publishes the task plan; workers claim tasks on the private run board.</p>` : field('How roles hand plans, reviews and designs over', html`<select id="run-artifacts" class="input" data-bind="ui.dialog.form.artifacts" data-rerender>
         <option value="message"${f.artifacts !== 'mcp' ? raw(' selected') : ''}>In the message: a fenced JSON block (default)</option>
         <option value="mcp"${f.artifacts === 'mcp' ? raw(' selected') : ''}${st.hub?.mcp?.configured ? '' : raw(' disabled')}>Through the AgentHub MCP server: published by id, read with the tools</option>
       </select>`, { id: 'run-artifacts', hint: st.hub?.mcp?.configured ? 'With the MCP server each role gets an enrollment token in its first prompt; its first instruction is released once it has connected and its probe succeeded. Plans and reviews travel as ids, not as text pasted into every handoff.' : 'The MCP server is not installed on this hub (agenthub mcp install --client codex | claude-code | claude-desktop), so runs hand artifacts over in messages.' })}
     </section>
-    ${notes.length ? html`<ul class="wiz-notes">${notes.map((n) => html`<li>${icon('info', 14)}<span>${n}</span></li>`)}</ul>` : ''}`;
+    ${notes.length ? html`<ul class="wiz-notes">${notes.map((note) => html`<li>${icon('info', 14)}<span>${note}</span></li>`)}</ul>` : ''}`;
   const first = F.arr(flow.steps)[0];
   const firstBound = roleMode(f, first?.role) === 'existing' && f.bindings[first?.role] ? sessionById(f.bindings[first.role]) : null;
   const foot = errors.length ? errors[0] : anyFresh ? `Launches the fresh sessions, then starts at ${first?.label || 'the first step'}.`
@@ -616,30 +726,91 @@ async function submitStartRun(d) {
 }
 
 // ------------------------------------------------------------------ flow editor
+const lineOf = (text, pos) => { let n = 1; for (let i = text.indexOf('\n'); i >= 0 && i < pos; i = text.indexOf('\n', i + 1)) n++; return n; };
+
+/** The flow as the text now describes it: every step with its role and routes; a click goes to the step in the JSON. */
+function editorOutline(flow, text, spans) {
+  const graph = flowEdges(flow);
+  if (!graph.steps.length) return '';
+  const all = F.arr(flow.steps);
+  const edit = (path, label, what) => html`<button type="button" class="linkbtn" data-act="flow-edit-prompt" data-path="${JSON.stringify(path)}" data-label="${label}">${what}</button>`;
+  return html`<div class="ed-outline">
+    <p class="ed-head">Outline</p>
+    ${pipelineStrip(flow)}
+    <ol class="ed-steps">${graph.steps.map((s, i) => {
+      const n = all.indexOf(s);
+      const sp = spanOf(text, spans, ['steps', n]);
+      const name = s.label || s.id;
+      const prompts = [
+        typeof s.prompt === 'string' ? edit(['steps', n, 'prompt'], `Prompt of “${name}”`, 'Edit prompt') : '',
+        ...Object.entries(F.obj(s.retry)).filter(([, r]) => typeof r?.prompt === 'string').map(([k]) => edit(['steps', n, 'retry', k, 'prompt'], `Retry prompt of “${name}”: ${F.humanize(k).toLowerCase()}`, `retry: ${F.humanize(k).toLowerCase()}`)),
+      ].filter(Boolean);
+      return html`<li data-key="${s.id}">
+        <button type="button" class="ed-step" data-act="flow-goto" data-start="${sp?.start ?? 0}" data-end="${sp?.end ?? 0}" title="${`Go to this step in the JSON${sp ? ` (line ${lineOf(text, sp.start)})` : ''}`}"><span class="step-n">${i + 1}</span><span class="ed-step-name">${name}</span><span class="ed-step-role">${s.human ? 'You' : roleLabel(flow, s.role)}</span></button>
+        ${stepRoutes(graph, i)}
+        ${prompts.length ? html`<p class="ed-step-prompts">${prompts}</p>` : ''}
+      </li>`;
+    })}</ol>
+  </div>`;
+}
+
 function flowEditorDialog(d) {
-  const { flow, errors, warnings } = checkFlowText(d.form.text);
+  const text = d.form.text;
+  const { flow, errors, warnings, at } = checkFlowText(text);
   const builtinClash = flow?.id && st.flows.some((f) => f.builtin && f.id === flow.id);
   const allErrors = builtinClash ? [...errors, `“${flow.id}” is a built-in flow id. Save under another id.`] : errors;
   const renamed = d.mode === 'edit' && flow?.id && d.originalId && flow.id !== d.originalId;
   const exists = flow?.id && d.mode !== 'edit' && st.flows.some((f) => !f.builtin && f.id === flow.id);
-  const body = html`<div class="editor">
-    <div class="editor-main">
-      <label class="sr-only" for="flow-json">Flow definition (JSON)</label>
-      <textarea id="flow-json" class="input mono editor-text" spellcheck="false" autocomplete="off" data-bind="ui.dialog.form.text" data-rerender data-dialog-focus>${d.form.text}</textarea>
-    </div>
-    <aside class="editor-side" aria-live="polite">
-      ${allErrors.length ? html`<p class="ed-head ed-bad">${icon('alert', 14)}${F.plural(allErrors.length, 'problem')} to fix</p><ul class="ed-list ed-errors">${allErrors.map((e) => html`<li>${e}</li>`)}</ul>` : html`<p class="ed-head ed-good">${icon('check', 14)}Valid flow</p>`}
-      ${warnings.length ? html`<p class="ed-head ed-warn">${F.plural(warnings.length, 'warning')}</p><ul class="ed-list ed-warnings">${warnings.map((w) => html`<li>${w}</li>`)}</ul>` : ''}
+  // Where each problem is: its JSON path when the text parses, the syntax error's offset when it does not.
+  const spans = flow ? jsonSpans(text) : null;
+  const where = (msg) => (flow ? spanOf(text, spans, problemPath(msg)) : at != null ? { start: at, end: Math.min(text.length, at + 1) } : null);
+  const problems = [...allErrors.map((m) => ({ m, kind: 'bad' })), ...warnings.map((m) => ({ m, kind: 'warn' }))].map((p) => { const sp = where(p.m); return { ...p, sp, line: sp ? lineOf(text, sp.start) : null }; });
+  const marks = new Map();
+  for (const p of problems) if (p.line && marks.get(p.line) !== 'bad') marks.set(p.line, p.kind);
+  const item = (p) => html`<li>${p.sp ? html`<button type="button" class="ed-item" data-act="flow-goto" data-start="${p.sp.start}" data-end="${p.sp.end}" title="${`Go to line ${p.line}`}"><span>${p.m}</span> <span class="ed-line">line ${p.line}</span></button>` : p.m}</li>`;
+  const bad = problems.filter((p) => p.kind === 'bad');
+  const warn = problems.filter((p) => p.kind === 'warn');
+  const pe = d.promptEdit;
+  const main = pe
+    ? html`<div class="editor-main editor-prompt" data-key="ed-prompt">
+        <label class="ed-prompt-head" for="flow-prompt"><span class="strong">${pe.label}</span><span class="dim">Plain text, as the role will read it. Apply writes it back into the JSON.</span></label>
+        <textarea id="flow-prompt" class="input editor-text editor-prose" spellcheck="true" autocomplete="off" data-bind="ui.dialog.promptEdit.text" data-dialog-focus>${pe.text}</textarea>
+      </div>`
+    : html`<div class="editor-main" data-key="ed-json">
+        <div class="ed-gutter" id="flow-json-lines" aria-hidden="true">${Array.from({ length: text.split('\n').length }, (_, i) => html`<div class="${cls('ln', marks.has(i + 1) && `ln-${marks.get(i + 1)}`)}">${i + 1}</div>`)}</div>
+        <label class="sr-only" for="flow-json">Flow definition (JSON)</label>
+        <textarea id="flow-json" class="input mono editor-text" spellcheck="false" autocomplete="off" data-bind="ui.dialog.form.text" data-rerender data-dialog-focus>${text}</textarea>
+      </div>`;
+  const side = pe
+    ? html`<p class="ed-head">Placeholders</p>
+      <p class="ed-note">The hub fills these in when it sends the prompt.</p>
+      <ul class="ed-vars">${[...Object.keys(F.obj(flow?.params)).map((k) => `params.${k}`), 'message', 'checks', 'run.id', 'run.round', ...Object.keys(F.obj(flow?.roles)).map((r) => `roles.${r}.agent`), 'artifacts.plan', 'artifacts.review'].map((v) => html`<li class="mono">{{${v}}}</li>`)}</ul>
+      <p class="ed-note">The full list, <span class="mono">{{a|b}}</span> fallbacks and <span class="mono">{{#if a}}…{{/if}}</span> are in <span class="mono">docs/flow-authoring.md</span> → Templates.</p>`
+    : html`${bad.length ? html`<p class="ed-head ed-bad">${icon('alert', 14)}${F.plural(bad.length, 'problem')} to fix</p><ul class="ed-list ed-errors">${bad.map(item)}</ul>` : html`<p class="ed-head ed-good">${icon('check', 14)}Valid flow</p>`}
+      ${warn.length ? html`<p class="ed-head ed-warn">${F.plural(warn.length, 'warning')}</p><ul class="ed-list ed-warnings">${warn.map(item)}</ul>` : ''}
       ${renamed ? html`<p class="ed-note">The id changed: saving creates <span class="mono">${flow.id}</span> and keeps <span class="mono">${d.originalId}</span>.</p>` : ''}
       ${exists ? html`<p class="ed-note">A flow called <span class="mono">${flow.id}</span> exists; saving replaces it.</p>` : ''}
-      ${!allErrors.length && flow ? html`<div class="ed-preview"><p class="ed-head">Preview</p>${pipelineStrip(flow)}</div>` : ''}
-      <p class="ed-note">Shape: see <span class="mono">docs/api.md</span> → Flow. Saved to <span class="mono">~/.agenthub/flows/&lt;id&gt;.json</span>.</p>
-    </aside>
-  </div>`;
-  return frame(d, body, html`<button type="button" class="btn btn-ghost" data-act="flow-format"${flow ? '' : raw(' disabled')}>${icon('code')}<span>Format</span></button><span class="grow"></span>${cancelBtn()}${submitBtn('Save flow', { disabled: allErrors.length > 0, busy: d.busy })}`, { wide: true, extra: 'dlg-editor' });
+      ${flow ? editorOutline(flow, text, spans) : ''}
+      <p class="ed-note">Shape: see <span class="mono">docs/flow-authoring.md</span>. Saved to <span class="mono">~/.agenthub/flows/&lt;id&gt;.json</span>.</p>`;
+  const body = html`<div class="editor">${main}<aside class="editor-side" aria-live="polite">${side}</aside></div>`;
+  const foot = pe
+    ? html`<span class="grow"></span><button type="button" class="btn" data-act="flow-prompt-cancel">Back to the JSON</button>${submitBtn('Apply', { busy: d.busy })}`
+    : html`<button type="button" class="btn btn-ghost" data-act="flow-format"${flow ? '' : raw(' disabled')}>${icon('code')}<span>Format</span></button><span class="grow"></span>${cancelBtn()}${submitBtn('Save flow', { disabled: allErrors.length > 0, busy: d.busy })}`;
+  return frame(d, body, foot, { wide: true, extra: 'dlg-editor' });
+}
+
+/** Write the prompt being edited back into the JSON text, in place: the rest of the text keeps its formatting. */
+function applyPrompt(d) {
+  const pe = d.promptEdit;
+  const sp = jsonSpans(d.form.text).get(pe.path.join('\u0001'));
+  if (!sp) throw new Error('That prompt is no longer in the JSON. Go back and pick it again.');
+  d.form.text = `${d.form.text.slice(0, sp.start)}${JSON.stringify(pe.text)}${d.form.text.slice(sp.end)}`;
+  d.promptEdit = null;
+  st.ui.focus = '#flow-json';
 }
 
 async function submitFlowEditor(d) {
+  if (d.promptEdit) { applyPrompt(d); return false; }
   const { flow, errors } = checkFlowText(d.form.text);
   if (!flow || errors.length) throw new Error(errors[0] || 'Fix the problems first.');
   if (st.flows.some((f) => f.builtin && f.id === flow.id)) throw new Error(`“${flow.id}” is a built-in flow id. Save under another id.`);
@@ -652,6 +823,26 @@ async function submitFlowEditor(d) {
   location.hash = `#/flows/${enc(result.id)}`;
   refreshSoon();
   return true;
+}
+
+/** Keep the line numbers beside the lines they number (called after each render and when the text scrolls). */
+export function syncEditorGutter() {
+  const ta = document.getElementById('flow-json');
+  const gutter = document.getElementById('flow-json-lines');
+  if (ta && gutter && gutter.scrollTop !== ta.scrollTop) gutter.scrollTop = ta.scrollTop;
+}
+
+/** Select a range of the JSON and bring its line into view. */
+function gotoText(start, end) {
+  const ta = document.getElementById('flow-json');
+  if (!ta) return;
+  ta.focus({ preventScroll: true });
+  ta.setSelectionRange(start, Math.max(start, end));
+  const lh = parseFloat(getComputedStyle(ta).lineHeight) || 19;
+  const top = (lineOf(ta.value, start) - 1) * lh;
+  if (top < ta.scrollTop + lh || top > ta.scrollTop + ta.clientHeight - 3 * lh) ta.scrollTop = Math.max(0, top - ta.clientHeight / 3);
+  ta.scrollLeft = 0;
+  syncEditorGutter();
 }
 
 // ------------------------------------------------------------------ worktree / repo
@@ -707,11 +898,13 @@ export function renderDialog() {
 }
 
 export const dialogActions = {
-  'dialog-close': () => closeDialog(),
-  'dialog-backdrop': (el, ev) => { if (ev.target === el && !st.ui.dialog?.busy) closeDialog(); },
+  'dialog-close': () => requestCloseDialog('button'),
+  'dialog-backdrop': (el, ev) => { if (ev.target === el) requestCloseDialog('backdrop'); },
+  'dialog-keep': () => keepEditing(),
+  'dialog-discard': () => closeDialog(),
   'dialog-submit': async () => {
     const d = st.ui.dialog;
-    if (!d || d.busy) return;
+    if (!d || d.busy || d.confirmClose) return;
     d.busy = true;
     d.error = null;
     invalidate();
@@ -733,13 +926,20 @@ export const dialogActions = {
     const d = st.ui.dialog;
     if (!d) return;
     const flow = flowById(el.dataset.id);
-    if (!flow || d.form.flowId === flow.id) return;
+    if (!flow) return;
+    if (d.form.flowId === flow.id) { d.form.pickedFlow = true; st.ui.focus = '.dlg [data-dialog-focus]'; invalidate(); return; } // the same flow again: keep what was typed
     if (flowById(d.form.flowId)?.collaboration && !flow.collaboration) {
       d.form.artifacts = 'message';
       d.form.ws.mode = 'folder';
     }
+    // A task already typed moves to the new flow's task field.
+    const before = flowById(d.form.flowId);
+    const typed = before && taskParam(before) ? String(d.form.params[taskParam(before)] ?? '') : '';
     d.form.flowId = flow.id;
+    d.form.pickedFlow = true; // the cards fold to this one; "Choose another flow" brings them back
+    st.ui.focus = '.dlg [data-dialog-focus]';
     d.form.params = defaultParams(flow);
+    if (typed.trim() && taskParam(flow)) d.form.params[taskParam(flow)] = typed;
     d.form.hold = flow.hold === true;
     if (flow.comparison?.mode === 'implementation') d.form.ws.mode = 'role-worktrees';
     else if (flow.collaboration) { d.form.ws.mode = 'shared-worktree'; d.form.artifacts = 'mcp'; }
@@ -748,14 +948,27 @@ export const dialogActions = {
     d.form.bindings = keep;
     invalidate();
   },
-  'wizard-change-flow': () => { const d = st.ui.dialog; if (d) { d.form.pickedFlow = false; invalidate(); } },
+  'wizard-change-flow': () => { const d = st.ui.dialog; if (d) { d.form.pickedFlow = false; st.ui.focus = '.dlg [data-dialog-focus]'; invalidate(); } },
   'wizard-cli-fallback': (el) => { const d = st.ui.dialog; if (!d) return; const r = el.dataset.role; d.form.launch[r] = { ...F.obj(d.form.launch[r]), provider: el.dataset.provider }; invalidate(); },
-  'wizard-existing': (el) => { const d = st.ui.dialog; if (!d) return; d.form.mode[el.dataset.role] = 'existing'; invalidate(); },
   'flow-format': () => {
     const d = st.ui.dialog;
     if (!d) return;
     try { d.form.text = JSON.stringify(JSON.parse(d.form.text), null, 2); invalidate(); } catch { /* the editor already shows the parse error */ }
   },
+  'flow-goto': (el) => gotoText(Number(el.dataset.start), Number(el.dataset.end)),
+  'flow-edit-prompt': (el) => {
+    const d = st.ui.dialog;
+    if (!d) return;
+    let path;
+    let value;
+    try { path = JSON.parse(el.dataset.path); value = path.reduce((o, k) => o?.[k], JSON.parse(d.form.text)); } catch { return; }
+    if (typeof value !== 'string') return;
+    d.promptEdit = { path, label: el.dataset.label || 'Prompt', text: value, original: value };
+    d.error = null;
+    st.ui.focus = '#flow-prompt';
+    invalidate();
+  },
+  'flow-prompt-cancel': () => { const d = st.ui.dialog; if (!d) return; d.promptEdit = null; d.error = null; st.ui.focus = '#flow-json'; invalidate(); },
   'open-spawn': () => openSpawn(),
   'open-send-to': (el) => openSendTo(el?.dataset?.id || null),
 };

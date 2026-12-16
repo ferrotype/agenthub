@@ -64,6 +64,7 @@ export const st = {
     theme: loadTheme(),
     board: { filter: 'all' },
     overview: { showAcked: false },
+    notify: loadPref('notify', false) === true, // desktop notifications when something needs you and the tab is in the background
     sessions: {
       agent: savedSessions.agent || 'all',
       status: savedSessions.status || 'all',
@@ -79,13 +80,13 @@ export const st = {
     // Tool calls and events: one setting for the conversation timeline and the run archive.
     usageOpen: Object.fromEntries(['session', 'run', 'hub'].map((k) => [k, loadPref('usageDetails', {})?.[k] === true])), // usage panels with Details open, per kind (views/usage.js)
     conv: { q: '', sumOpen: loadPref('summaryOpen', true) !== false, showTools: !!loadPref('showTools', false), showEvents: !!loadPref('showEvents', false), drafts: {}, expanded: {}, groups: {}, tools: {}, lastSend: {}, freshAfter: {}, last: loadPref('lastConversation', null) },
-    flows: { selected: null },
+    flows: { q: '', allPrompts: false }, // the list filter, and every step's prompt shown at once
     // compose: runId -> { role, text } so a draft never follows you to another run.
     // listHidden: the runs list collapsed by hand on a wide window (saved; separate from the sidebar).
     // narrowOpen: on a narrow window the list starts collapsed and opens only when asked (not saved).
     // expanded: runId -> its agents shown under it in the list (saved). roleOpen: `${runId}:${role}` -> launch details open.
     // taskPlain: runId -> the original task shown as plain text instead of rendered markdown.
-    runs: { filter: 'all', q: '', tab: loadPref('runTab', 'messages'), compose: {}, advanceTo: '', swapA: '', swapB: '', open: {}, listHidden: loadPref('runsListHidden', false) === true, narrowOpen: false, expanded: loadPref('runsExpanded', {}), roleOpen: {}, taskPlain: {}, taskAsked: {}, waive: {}, titleDraft: {}, titleEdit: {}, showUnvisited: false, reviewOpen: {} }, // reviewOpen: runId -> a finished review  opened in the read-only review workspace // titleDraft / titleEdit: runId -> the title being typed, and { rev, error } while the header editor is open
+    runs: { filter: 'all', q: '', tab: loadPref('runTab', 'messages'), compose: {}, advanceTo: '', swapA: '', swapB: '', open: {}, listHidden: loadPref('runsListHidden', false) === true, narrowOpen: false, expanded: loadPref('runsExpanded', {}), roleOpen: {}, taskPlain: {}, taskAsked: {}, waive: {}, titleDraft: {}, titleEdit: {}, showUnvisited: false, reviewOpen: {}, reviewList: {} }, // reviewOpen: runId -> a finished review  opened in the read-only review workspace; reviewList: runId -> the runs list asked back while that run shows a review // titleDraft / titleEdit: runId -> the title being typed, and { rev, error } while the header editor is open
     help: {}, // help text toggled open by its "?" button (keyboard and touch; the title is only a hover extra)
     log: { q: '', errorsOnly: false, follow: true },
     ask: { q: '', pending: false, history: [] },
@@ -104,7 +105,17 @@ let lastRender = 0;
 
 export function setRenderer(fn) { renderer = fn; }
 
+// A hidden tab draws no frames, so its render waits until the tab is shown again. What still has to
+// happen there (the tab's title, a notification) is this task, run shortly after the state changes.
+let background = null;
+let backgroundTimer = null;
+export function setBackgroundTask(fn) { background = fn; }
+
 export function invalidate() {
+  if (background && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    clearTimeout(backgroundTimer);
+    backgroundTimer = setTimeout(() => { try { background(); } catch (err) { console.error('background task failed', err); } }, 250);
+  }
   if (scheduled) return;
   scheduled = true;
   const wait = Math.max(0, 50 - (performance.now() - lastRender));

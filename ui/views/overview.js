@@ -3,7 +3,7 @@ import { html, raw, cls } from '../lib/html.js';
 import { icon } from '../lib/icons.js';
 import { md } from '../lib/md.js';
 import * as F from '../lib/format.js';
-import { st, invalidate, sessionById, flowForRun, runTitle } from '../lib/store.js';
+import { st, invalidate, sessionById, flowForRun, runTitle, savePref, toast } from '../lib/store.js';
 import { api, enc } from '../lib/api.js';
 import { attempt, refreshSoon } from '../lib/ops.js';
 import { btn, secHead, empty, sessionCard, timeAgo, lamp, runHref, convHref, agentMark } from './components.js';
@@ -68,20 +68,27 @@ function alertItem(a) {
       <p class="attn-meta">${timeAgo(a.ts)}${s ? html`<a href="${convHref(s.id)}">${agentMark(s.agent)}${F.sessionTitle(s)}</a>` : ''}${a.runId ? html`<a href="${runHref(a.runId)}">run ${a.runId}</a>` : ''}</p>
     </div>
     <div class="attn-actions">${a.synthetic
-      ? html`<a class="btn btn-sm" href="${convHref(a.sessionId)}">Open</a>`
-      : a.acked ? html`<span class="dim">acknowledged</span>` : a.resolved ? html`<span class="dim">resolved</span>` : btn('Ack', { act: 'ack-alert', data: { id: a.id }, size: 'sm', title: 'Acknowledge: hide it from this list', busyKey: `ack:${a.id}` })}</div>
+      ? html`<a class="btn btn-sm btn-primary" href="${convHref(a.sessionId)}">Open session</a>`
+      : a.acked ? html`<span class="dim">acknowledged</span>` : a.resolved ? html`<span class="dim">resolved</span>`
+      // What to do about it comes first: go to the run or the session. Acknowledging only hides the notice.
+      : html`${a.runId ? html`<a class="btn btn-sm btn-primary" href="${runHref(a.runId)}">Open run</a>` : s ? html`<a class="btn btn-sm btn-primary" href="${convHref(s.id)}">Open session</a>` : ''}${btn('Ack', { act: 'ack-alert', data: { id: a.id }, size: 'sm', variant: 'ghost', title: 'Acknowledge: hide it from this list', busyKey: `ack:${a.id}` })}`}</div>
   </li>`;
 }
 
 const ALERTS_SHOWN = 4;
 
+/** The digest is the model's prose; when it names something that needs you and this list is empty, say how the two differ. */
+const digestSaysNeedsYou = () => /(^|\n)[\s>*_-]*needs you\b/i.test(st.digest?.text || '');
+
 function attentionPanel() {
   const items = attentionItems();
   const acked = st.alerts.filter((a) => a.acked || a.resolved);
   const showAcked = st.ui.overview.showAcked;
+  const canNotify = typeof Notification === 'function';
+  const actions = html`${canNotify ? html`<button type="button" class="linkbtn" data-act="toggle-notify" aria-pressed="${st.ui.notify ? 'true' : 'false'}" title="${st.ui.notify ? 'Stop the desktop notifications' : 'Show a desktop notification when something needs you while this tab is in the background'}">${st.ui.notify ? 'Notifications on' : 'Notify me'}</button>` : ''}${acked.length ? html`<button type="button" class="linkbtn" data-act="toggle-acked">${showAcked ? 'Hide' : 'Show'} acknowledged and resolved (${acked.length})</button>` : ''}`;
   return html`<section class="panel attn" aria-labelledby="attn-h">
-    ${secHead('Needs you', { id: 'attn-h', count: items.length, hot: true, actions: acked.length ? html`<button type="button" class="linkbtn" data-act="toggle-acked">${showAcked ? 'Hide' : 'Show'} acknowledged and resolved (${acked.length})</button>` : null })}
-    ${items.length ? html`<ul class="attn-list">${(st.ui.overview.allAlerts ? items : items.slice(0, ALERTS_SHOWN)).map(alertItem)}</ul>` : html`<div class="attn-calm">${icon('check', 18)}<p>Nothing needs you right now.</p></div>`}
+    ${secHead('Needs you', { id: 'attn-h', count: items.length, hot: true, actions: canNotify || acked.length ? actions : null })}
+    ${items.length ? html`<ul class="attn-list">${(st.ui.overview.allAlerts ? items : items.slice(0, ALERTS_SHOWN)).map(alertItem)}</ul>` : html`<div class="attn-calm">${icon('check', 18)}<p>Nothing needs you right now.</p></div>${digestSaysNeedsYou() ? html`<p class="attn-note">The digest’s “Needs you” line is the model’s reading of the session summaries. It is not a notice, and it can name things you have acknowledged here.</p>` : ''}`}
     ${items.length > ALERTS_SHOWN ? html`<button type="button" class="linkbtn attn-more" data-act="toggle-all-alerts">${st.ui.overview.allAlerts ? 'Show fewer' : `Show ${items.length - ALERTS_SHOWN} more`}</button>` : ''}
     ${showAcked && acked.length ? html`<ul class="attn-list attn-acked">${acked.map(alertItem)}</ul>` : ''}
   </section>`;
@@ -158,12 +165,12 @@ export function renderOverview() {
 
 export const overviewActions = {
   'digest-refresh': async () => {
-    const r = await attempt('Refresh digest', () => api('/api/digest/refresh', { method: 'POST' }), { busy: 'digest' });
+    const r = await attempt('Refresh digest', () => api('/api/digest/refresh', { method: 'POST' }), { busy: 'digest', ok: (v) => (v?.text ? 'Digest refreshed' : 'The hub had nothing new to write') });
     if (r.ok && r.value?.text) { st.digest = r.value; invalidate(); }
   },
   'ack-alert': async (el) => {
     const id = el.dataset.id;
-    const r = await attempt('Acknowledge alert', () => api(`/api/alerts/${enc(id)}/ack`, { method: 'POST' }), { busy: `ack:${id}` });
+    const r = await attempt('Acknowledge alert', () => api(`/api/alerts/${enc(id)}/ack`, { method: 'POST' }), { busy: `ack:${id}`, ok: 'Acknowledged. It stays under “Show acknowledged and resolved”.' });
     if (r.ok) {
       const a = st.alerts.find((x) => x.id === id);
       if (a) a.acked = true;
@@ -172,6 +179,17 @@ export const overviewActions = {
     }
   },
   'toggle-acked': () => { st.ui.overview.showAcked = !st.ui.overview.showAcked; invalidate(); },
+  'toggle-notify': async () => {
+    if (st.ui.notify) { st.ui.notify = false; savePref('notify', false); invalidate(); return; }
+    if (typeof Notification !== 'function') return;
+    let permission = Notification.permission;
+    if (permission === 'default') { try { permission = await Notification.requestPermission(); } catch { permission = 'denied'; } }
+    if (permission !== 'granted') { toast('The browser blocks notifications for this page. Allow them in its site settings, then try again.', { kind: 'attn', title: 'Notifications' }); return; }
+    st.ui.notify = true;
+    savePref('notify', true);
+    toast('You get a desktop notification when something needs you and this tab is in the background.', { kind: 'ok', title: 'Notifications on' });
+    invalidate();
+  },
   'toggle-all-alerts': () => { st.ui.overview.allAlerts = !st.ui.overview.allAlerts; invalidate(); },
   'board-filter': (el) => { st.ui.board.filter = el.dataset.k || 'all'; invalidate(); },
 };

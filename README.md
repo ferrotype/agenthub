@@ -70,6 +70,9 @@ Use `--client codex` for Codex and the ChatGPT app, `--client claude-desktop` fo
 
 Press `Cmd/Ctrl-K` to jump anywhere or start an action, `[` to collapse the sidebar and `/` to focus a view's search box.
 
+The tab's title starts with the number of things that need you, so a background tab shows it.
+*Notify me* on the **Overview** adds a desktop notification for each new one while the tab is hidden.
+
 **Session states**
 
 | State | Meaning |
@@ -93,11 +96,11 @@ Open it in **Conversations**, or press `Cmd/Ctrl-K` and choose *Send to a sessio
 
 A flow is a runbook: steps bound to roles, with checks after each step and routing between steps.
 
-1. Press `Cmd/Ctrl-K` and choose *Start a run…*, or use **Start a run** on the Overview.
-2. Pick a flow.
+1. Press **Start a run** in the top bar, or `Cmd/Ctrl-K` and choose *Start a run…*.
+2. Pick a flow and write the task.
 3. Choose where fresh sessions work, and who plays each role.
-4. Fill in the parameters and start the run.
-5. Follow it under **Runs**.
+4. Set the options and start the run.
+5. Follow it under **Runs**. **Run again** on an ended run starts a new one with the same settings.
 
 **Built-in flows**
 

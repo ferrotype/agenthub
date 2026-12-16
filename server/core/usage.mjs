@@ -1,6 +1,7 @@
 /** Durable provider usage, collected incrementally without starting or resuming any session. */
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import { publishedUsageRates } from './usage-prices.mjs';
 const hash = x => crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const num = v => Number.isFinite(v) && v >= 0 ? v : 0;
 const keys = ['input', 'cacheRead', 'cacheWrite', 'output', 'reasoning'];
@@ -53,9 +54,14 @@ export function estimateCost(event, rates) {
   // Claude interruptions and API errors can emit synthetic messages with no usage.
   if (keys.every(k => num(event[k]) === 0)) return 0;
   if (rates?.tiers?.length) {
-    if (event.source === 'codex transcript' && !event.requestUsage) return null; // a delta spanning requests has no single context tier
     const input = event.input + event.cacheRead + event.cacheWrite;
-    for (const tier of [...rates.tiers].sort((a,b) => a.inputTokensAbove - b.inputTokensAbove)) if (input > tier.inputTokensAbove) rates = { ...rates, ...tier };
+    for (const tier of [...rates.tiers].sort((a,b) => a.inputTokensAbove - b.inputTokensAbove)) {
+      if (input <= tier.inputTokensAbove) break;
+      // Below the first threshold every request in a delta qualifies for base rates.
+      // Above it, the delta alone cannot tell which requests qualify for higher rates.
+      if (event.source === 'codex transcript' && !event.requestUsage) return null;
+      rates = { ...rates, ...tier };
+    }
   }
   if (!rates || !['input', 'output', 'cacheRead', 'cacheWrite'].every(k => event[k] === 0 || Number.isFinite(rates[k]) && rates[k] >= 0)) return null;
   const longWrite = Math.min(event.cacheWrite, num(event.cacheWrite1h));
@@ -67,13 +73,15 @@ export function estimateCost(event, rates) {
 
 export class Usage {
   constructor(hub, { rates = () => null } = {}) {
-    this.hub = hub; this.rates = rates; this.offset = 0; this.liveOffset = 0; this.cache = new Map(); this.runCache = new Map();
+    this.hub = hub; this.rates = (agent, model) => rates(agent, model) ?? publishedUsageRates(agent, model);
+    this.offset = 0; this.liveOffset = 0; this.cache = new Map(); this.runCache = new Map();
     const db = hub.db.db;
     this.getCursor = db.prepare('SELECT data FROM usage_cursors WHERE session_id = ? AND file = ?');
     this.putCursor = db.prepare('INSERT INTO usage_cursors VALUES (?, ?, ?) ON CONFLICT(session_id,file) DO UPDATE SET data=excluded.data');
     this.put = db.prepare("INSERT INTO usage_events (session_id,event_key,ts,model,run_id,role,data) VALUES (?,?,?,?,?,?,?) ON CONFLICT(session_id,event_key) DO UPDATE SET data=excluded.data WHERE json_extract(excluded.data, '$.source') = 'claude transcript'");
     this.memberships = db.prepare('SELECT run_id AS runId, role, bound_at AS start, unbound_at AS end FROM run_sessions WHERE session_id = ? ORDER BY bound_at DESC');
   }
+  refreshPrices() { this.cache.clear(); this.runCache.clear(); }
   attribution(sid, ts) {
     if (ts == null) return null;
     const found = this.memberships.all(sid).filter(m => ts >= m.start && (m.end == null || ts < m.end));
@@ -147,7 +155,13 @@ export class Usage {
       const m = t.models[name] ||= { ...empty(), events: 0, estimatedCost: 0, unpricedEvents: 0 };
       for (const k of keys) m[k] += num(r[k]);
       m.events++;
-      const cost = keys.every(k => num(r[k]) === 0) ? 0 : r.cost;
+      let cost = keys.every(k => num(r[k]) === 0) ? 0 : r.cost;
+      if (cost == null && r.model) {
+        // Previously unpriced events retain their token counts. Price them on read so
+        // an updated catalog also fixes finished sessions without replaying transcripts.
+        const agent = r.source === 'codex transcript' ? 'codex' : r.source === 'claude transcript' ? 'claude' : null;
+        if (agent) cost = estimateCost(r, this.rates(agent, r.model));
+      }
       if (cost == null) { t.unpricedEvents++; m.unpricedEvents++; m.estimatedCost = null; }
       else { t.pricedCost += cost; if (m.estimatedCost != null) m.estimatedCost += cost; }
     }

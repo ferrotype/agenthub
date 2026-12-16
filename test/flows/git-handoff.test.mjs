@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { MIGRATION_SQL, SCHEMA_VERSION } from '../../server/core/db.mjs';
 import { startHub, makeRepo, sleep } from '../helpers.mjs';
 import { planGitHandoff, validateGitHandoff, parseGitHandoff, existingGitHandoff, gitInstructions } from '../../server/flows/git-handoff.mjs';
 import { cleanupSourceSnapshots } from '../../cli/cleanup-source-snapshots.mjs';
@@ -384,7 +385,18 @@ test('a migrated paused review retains labeled Git context on execution, gate an
   const xid = active.execution.id;
   await f.complete('reviewer', review('changes_requested', [finding]));
   await f.settled(r => r.status === 'paused'); await f.h.stop();
-  const home = path.join(f.h.tmp, 'hub'), database = path.join(home, 'state.db'), db = new DatabaseSync(database);
+  // Seed the actual v12 tables from the paused fixture. Changing user_version on today's schema
+  // would leave later columns in place and cause the next structural migration to run twice.
+  const legacy = path.join(f.h.tmp, 'legacy'), home = path.join(legacy, 'hub'), database = path.join(home, 'state.db');
+  fs.mkdirSync(home, { recursive: true });
+  const db = new DatabaseSync(database);
+  db.prepare('ATTACH DATABASE ? AS fixture').run(path.join(f.h.tmp, 'hub', 'state.db'));
+  db.exec('PRAGMA foreign_keys=OFF; BEGIN');
+  for (const sql of MIGRATION_SQL.slice(0, 12)) db.exec(sql);
+  for (const { name } of db.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").all()) {
+    const cols = db.prepare("SELECT name FROM pragma_table_info(?, 'main')").all(name).map(c => `"${c.name}"`).join(', ');
+    db.exec(`INSERT INTO main."${name}" (${cols}) SELECT ${cols} FROM fixture."${name}"`);
+  }
   const saved = JSON.parse(db.prepare('SELECT data FROM runs WHERE id = ?').get(f.id).data);
   delete saved.git; delete saved.execution.git; delete saved.gate.git;
   for (const entry of saved.artifacts.reviews) { delete entry.git; delete entry.reviewedCommit; entry.snapshotId = 'legacy-review-copy'; }
@@ -394,8 +406,8 @@ test('a migrated paused review retains labeled Git context on execution, gate an
   db.prepare('UPDATE runs SET data = ? WHERE id = ?').run(JSON.stringify(saved), f.id);
   const manifest = { workspace: { repo: { root: fs.realpathSync(f.b), main: fs.realpathSync(f.a) } }, head: { commit: f.sha, branch: f.handoff.branch }, scope: { ref: f.sha }, base: { commit: git(f.b, 'rev-parse', 'main'), ref: 'main' }, files: [{ path: 'README.md', after: { hash: 'copied-dirty-content' } }] };
   db.prepare('INSERT INTO workspace_snapshots (id,run_id,execution_id,path,kind,state,files,bytes,manifest,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run('legacy-review-copy', f.id, xid, f.b, 'git', 'complete', 1, 3, JSON.stringify(manifest), Date.now());
-  db.exec('PRAGMA user_version = 12'); db.close();
-  const restarted = await startHub({ home: f.h.tmp });
+  db.exec('PRAGMA user_version = 12; COMMIT'); db.close();
+  const restarted = await startHub({ home: legacy });
   try {
     let state = await restarted.api(`/api/runs/${f.id}`); assert.equal(state.status, 200);
     const r = state.body; assert.equal(r.status, 'paused'); assert.equal(r.gate.kind, undefined, 'ordinary human review remains paused');
@@ -409,9 +421,11 @@ test('a migrated paused review retains labeled Git context on execution, gate an
     assert.equal(source.status, 200); assert.equal(source.body.sourceKind, 'legacy-commit-context'); assert.equal(source.body.lines[0].text, 'Feature committed before the run');
     await restarted.stop(); cleanupSourceSnapshots(home, { apply: true });
     const verify = new DatabaseSync(database, { readOnly: true });
+    assert.equal(verify.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+    assert.deepEqual(verify.prepare('PRAGMA foreign_key_check').all(), []);
     assert.equal(verify.prepare('SELECT count(*) n FROM workspace_snapshots').get().n, 0); verify.close();
     // Reader references are durable execution metadata and remain after all old source copies are removed.
-    const clean = await startHub({ home: f.h.tmp });
+    const clean = await startHub({ home: legacy });
     try {
       source = await clean.api(`/api/runs/${f.id}/review-source?execution=${xid}&path=README.md`);
       assert.equal(source.status, 200); assert.equal(source.body.exactReviewedSource, false); assert.match(source.body.sourceNote, /do not reconstruct/);

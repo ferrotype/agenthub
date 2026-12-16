@@ -134,6 +134,12 @@ if (cfg.mode === 'silent') {
     prompt = out.reason;
   }
   await new Promise((r) => setTimeout(r, cfg.flushLate ? 400 : 0));
+  // A test that must use the live handle after completion can delay exit explicitly.
+  // Bound the wait in case the test runner itself goes away.
+  const exitDeadline = Date.now() + 10_000;
+  while (fs.existsSync(path.join(cwd, 'fake-hold-exit')) && Date.now() < exitDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
   await hook('SessionEnd', { reason: 'other' });
   process.exit(0);
 }

@@ -85,8 +85,12 @@ function entryOf(m, s) {
     return { type: 'in', icon: 'conversations', label: m.meta?.type ? F.humanize(m.meta.type) : 'Message', sender: from, from: from ? sender(from) : 'another session', body: m.text };
   }
   if (m.kind === 'hub') return { type: 'in', icon: 'hub', label: 'Hub message', body: m.text };
-  if (m.kind === 'assistant') return { type: 'reply', body: m.text };
+  if (m.kind === 'assistant') return { type: 'reply', body: m.text, late: !!m.meta?.lateQueued };
   if (m.kind === 'progress') return { type: 'progress', body: m.text };
+  if (p.echo) {
+    return { type: 'note', icon: 'hub', label: p.label, details: 'Show the text Codex ran',
+      preview: p.echo.stale ? 'Codex ran text the hub queued for a run that no longer needs it; its reply is not routed' : 'Codex started a turn with the delivery queued above; nobody typed it' };
+  }
   if (m.kind === 'user') {
     const sh = shellInput(m.text);
     if (sh) return { type: 'own', via: 'ran a shell command', shell: sh };
@@ -169,7 +173,7 @@ function msgItem(m, s, freshAfter) {
       <div class="msg-bubble">${e.shell ? html`<pre class="msg-shell">$ ${e.shell.command}</pre>${e.shell.stdout || e.shell.stderr ? folded(m, [{ label: 'Output', text: [e.shell.stdout, e.shell.stderr && `[stderr]\n${e.shell.stderr}`].filter(Boolean).join('\n') }], 'Output') : ''}` : body(m, e.body)}${clipped(m, s)}</div>
       ${folded(m, e.blocks)}`;
   } else if (e.type === 'reply' || e.type === 'progress') {
-    inner = html`<header class="msg-head">${e.type === 'reply' ? agentBadge(s.agent) : html`<span class="who who-progress">${agentMark(s.agent)}<span>Progress</span></span>`}${m.meta?.launchReady ? html`<span class="who-sub">startup reply</span>` : ''}<span class="msg-chips">${e.type === 'reply' ? evalChips(m) : ''}</span><span class="grow"></span>${time}</header>
+    inner = html`<header class="msg-head">${e.type === 'reply' ? agentBadge(s.agent) : html`<span class="who who-progress">${agentMark(s.agent)}<span>Progress</span></span>`}${m.meta?.launchReady ? html`<span class="who-sub">startup reply</span>` : ''}<span class="msg-chips">${e.late ? chip('not routed', 'muted', 'Answers a Codex queue entry the current run is not owed (an ended run’s or a replaced step). Kept with the session, not in the run.') : ''}${e.type === 'reply' ? evalChips(m) : ''}</span><span class="grow"></span>${time}</header>
       ${body(m, e.body)}${clipped(m, s)}`;
   } else if (e.type === 'in') {
     inner = html`<header class="msg-head"><span class="who">${icon(e.icon, 14)}<span>${e.label}</span></span>${e.from ? html`<span class="who-from"><span class="who-sub">from</span>${e.from}</span>` : ''}<span class="msg-chips">${deliveryChips(m, e)}</span><span class="grow"></span>${time}</header>
@@ -335,9 +339,17 @@ function turnsOf(entries) {
   return turns;
 }
 
-function entryItem(e) {
+// Instructions and client wrappers (Codex developer/system messages, <environment_context>, hook and command
+// wrappers): folded under their label, never shown as something a person typed or the agent said.
+const CTX_ROLE = { developer: 'developer', system: 'system', user: 'client' };
+function entryItem(e, agent) {
+  if (e.kind === 'context') {
+    const label = (agent === 'claude' && agentNotification({ kind: 'user', text: e.text }, 'claude')?.label) || e.label || 'Context';
+    return html`<div class="te te-ctx"><details><summary>${label}${CTX_ROLE[e.role] ? html`<span class="dim"> · ${CTX_ROLE[e.role]}</span>` : ''}</summary><pre class="te-pre">${e.text}</pre></details></div>`;
+  }
   if (e.kind === 'thinking') return html`<div class="te te-think"><details><summary>Thinking</summary><p>${e.text}</p></details></div>`;
-  if (e.role === 'user') return html`<div class="te te-user md">${raw(md(F.clip(e.text, 3000)))}</div>`;
+  if (e.role === 'user') return html`<div class="te te-user md">${e.from === 'hub' ? html`<p class="te-from">${icon('hub', 13)}${e.label || 'Hub delivery'}</p>` : ''}${raw(md(F.clip(e.text, 3000)))}</div>`;
+  if (e.phase === 'commentary') return html`<div class="te te-text te-progress md" title="Progress during the turn, not its final answer">${raw(md(e.text))}</div>`;
   return html`<div class="te te-text md">${raw(md(e.text))}</div>`;
 }
 
@@ -358,9 +370,9 @@ export function transcriptDrawer() {
       const tools = turn.items.filter((e) => e.kind === 'tool_use').length;
       const errors = turn.items.filter((e) => e.isError).length;
       return html`<section class="turn" data-key="${`t${i}-${turn.start || ''}`}">
-        <header class="turn-head"><span class="turn-n">${turn.prompt ? `Turn ${n}` : 'Before the first prompt'}</span>${turn.start ? html`<time title="${F.stamp(turn.start)}">${F.clock(turn.start)}</time>` : ''}<span class="dim">${F.plural(tools, 'tool call')}${errors ? html`, <span class="err-text">${F.plural(errors, 'error')}</span>` : ''}</span></header>
+        <header class="turn-head"><span class="turn-n">${turn.prompt ? `Turn ${n}` : 'Before the first prompt'}</span>${turn.prompt?.from === 'hub' ? chip(turn.prompt.label || 'Hub delivery', 'meta', 'The hub sent this prompt (recorded when it was delivered); nobody typed it') : ''}${turn.start ? html`<time title="${F.stamp(turn.start)}">${F.clock(turn.start)}</time>` : ''}<span class="dim">${F.plural(tools, 'tool call')}${errors ? html`, <span class="err-text">${F.plural(errors, 'error')}</span>` : ''}</span></header>
         ${turn.prompt ? html`<div class="turn-prompt md">${raw(md(F.clip(turn.prompt.text, 2400)))}</div>` : ''}
-        <ol class="turn-steps">${foldTools(itemsFromTranscript(turn.items, { prefix: `d${i}-` }), { render: (x) => html`<li class="te-fold">${entryItem(x.entry)}</li>`, groupKey: (x) => `d${x.tool?.key || x.key}`, isOpen: (k) => !!st.ui.conv.groups[k], toolOpen: (k) => !!st.ui.conv.tools[k], listItems: true })}</ol>
+        <ol class="turn-steps">${foldTools(itemsFromTranscript(turn.items, { prefix: `d${i}-` }), { render: (x) => html`<li class="te-fold">${entryItem(x.entry, s?.agent)}</li>`, groupKey: (x) => `d${x.tool?.key || x.key}`, isOpen: (k) => !!st.ui.conv.groups[k], toolOpen: (k) => !!st.ui.conv.tools[k], listItems: true })}</ol>
       </section>`;
     })}`;
   return html`<div class="drawer-scrim" data-act="close-transcript-scrim"></div>

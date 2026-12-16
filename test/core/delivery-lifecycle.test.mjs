@@ -130,15 +130,34 @@ test('codex queue: a receipt, not a delivery; survives a restart; only a turn st
   assert.equal(r.step, 'kickoff'); assert.ok(!r.history.some((h) => h.event === 'message'), 'the unrelated Stop is not routed');
   assert.match(H.log(), /waits in the Codex queue/);
   // The turn Codex starts with the queued text delivers it; its Stop answers the step.
-  await H.hook('codex', 'cq-1', 'UserPromptSubmit', { prompt: sh.queued('cq-1'), cwd: dir, turn_id: 'q1' });
+  const rollout = path.join(tmp, 'rollout-cq-1.jsonl');
+  const line = (type, payload) => `${JSON.stringify({ type, timestamp: new Date().toISOString(), payload })}\n`;
+  const said = (role, text, extra = {}) => line('response_item', { type: 'message', role, content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text }], ...extra });
+  fs.writeFileSync(rollout, line('session_meta', { id: 'cq-1', cwd: dir }) + said('developer', 'You are Codex. Follow the sandbox rules.') + said('user', '<environment_context>\n  <cwd>/x</cwd>\n</environment_context>')
+    + said('user', 'what is the weather') + said('user', sh.queued('cq-1')) + said('assistant', 'reading the code', { phase: 'commentary' }) + said('assistant', 'implemented it', { phase: 'final_answer' }));
+  await H.hook('codex', 'cq-1', 'UserPromptSubmit', { prompt: sh.queued('cq-1'), cwd: dir, turn_id: 'q1', transcript_path: rollout });
   s = await session(H, 'codex:cq-1');
   m = hubMessages(s).at(-1);
   assert.ok(m.deliveredAt); assert.equal(m.queueState, 'started'); assert.equal(s.codexQueuedCount, 0);
+  // That prompt echoes the hub's delivery: nobody typed it. A prompt someone typed carries no such mark.
+  const prompts = s.messages.filter((x) => x.kind === 'user');
+  assert.deepEqual(prompts.at(-1).meta?.queueEcho, { ids: [m.id], runIds: [R.id], stale: false });
+  assert.equal(prompts.find((x) => x.text === 'what is the weather').meta?.queueEcho, undefined);
+  // The drawer labels it from the receipt; developer instructions and the environment block are context, not replies or prompts.
+  const tr = (await H.api('/api/sessions/codex:cq-1/transcript')).body.entries.map((e) => [e.role, e.kind, e.label || null, e.from || null, e.phase || null]);
+  assert.deepEqual(tr.slice(1), [['developer', 'context', 'Developer instructions', null, null], ['user', 'context', 'Environment context', null, null],
+    ['user', 'text', null, null, null], ['user', 'text', 'Queued delivery', 'hub', null], ['assistant', 'text', null, null, 'commentary'], ['assistant', 'text', null, null, 'final_answer']]);
   await H.hook('codex', 'cq-1', 'Stop', { last_assistant_message: 'implemented it', cwd: dir, turn_id: 'q1' });
   assert.ok(await waitFor(async () => (await run(H, R.id)).step === 'b-turn'), 'routed to the partner');
   r = await run(H, R.id);
   assert.ok(r.history.some((h) => h.event === 'codex-queue-started'));
   assert.equal(sh.calls('cq-1'), 1, 'never sent twice');
+  // The run's archive holds the delivery and the reply once; the echo stays with the session.
+  assert.ok(await waitFor(async () => (await H.api(`/api/runs/${R.id}/messages`)).body.items.some((x) => x.kind === 'assistant' && x.text === 'implemented it')));
+  const runItems = (await H.api(`/api/runs/${R.id}/messages`)).body.items;
+  assert.ok(!runItems.some((x) => x.kind === 'user' && x.text === sh.queued('cq-1')), JSON.stringify(runItems.map((x) => [x.kind, x.text.slice(0, 40)])));
+  assert.equal(runItems.filter((x) => x.kind === 'partner' && x.id === m.id).length, 1, 'the delivery itself is the run\'s');
+  assert.ok((await H.api('/api/sessions/codex:cq-1/messages')).body.items.some((x) => x.kind === 'user' && x.meta?.queueEcho));
   await H.api(`/api/runs/${R.id}/stop`, {});
 });
 
@@ -265,6 +284,11 @@ test('codex queue: a thread reused by a new run never answers the new step with 
     assert.doesNotMatch(JSON.stringify(ups.body), /DELTA task/);
     const stop = await H.hook('codex', thread, 'Stop', { last_assistant_message: 'ALPHA reply', cwd: dir, turn_id: `${thread}-a` });
     await sleep(150);
+    // Both stay in the session, marked: the cancelled entry's echo and the reply to it.
+    s = await session(H, `codex:${thread}`);
+    assert.deepEqual(s.messages.findLast((x) => x.kind === 'user').meta?.queueEcho?.stale, true);
+    assert.deepEqual(s.messages.findLast((x) => x.kind === 'user').meta.queueEcho.runIds, [A.id]);
+    assert.deepEqual(s.messages.findLast((x) => x.kind === 'assistant').meta?.lateQueued, { live: [] });
     let r = await run(H, B.id);
     assert.equal(r.step, 'kickoff', 'the old reply is not the answer to the new step');
     assert.ok(!r.history.some((h) => h.event === 'message' && /ALPHA reply/.test(JSON.stringify(h))));
@@ -274,6 +298,14 @@ test('codex queue: a thread reused by a new run never answers the new step with 
     assert.ok(await waitFor(async () => (await run(H, B.id)).step === 'b-turn'), 'routed after the real answer');
     r = await run(H, B.id);
     assert.ok(JSON.stringify(r.history).includes('DELTA reply') && !JSON.stringify(r.history).includes('ALPHA reply'));
+    // Neither run's archive shows the cancelled prompt as a new prompt or the reply to it as its latest reply.
+    assert.ok(await waitFor(async () => (await H.api(`/api/runs/${B.id}/messages`)).body.items.some((x) => x.kind === 'assistant' && x.text === 'DELTA reply')));
+    for (const id of [A.id, B.id]) {
+      const items = (await H.api(`/api/runs/${id}/messages`)).body.items;
+      assert.ok(!items.some((x) => x.text === 'ALPHA reply' || (x.kind === 'user' && x.text === alpha)), `run ${id}: ${JSON.stringify(items.map((x) => [x.kind, x.text.slice(0, 30)]))}`);
+    }
+    const kept = (await H.api(`/api/sessions/codex:${thread}/messages`)).body.items;
+    assert.ok(kept.some((x) => x.text === 'ALPHA reply' && x.meta?.lateQueued) && kept.some((x) => x.text === alpha && x.meta?.queueEcho?.stale));
     await H.api(`/api/runs/${B.id}/stop`, {});
   }
   // The new step already went out as an unrelated turn's continuation when Codex runs the cancelled entry: still not its answer.
@@ -288,11 +320,19 @@ test('codex queue: a thread reused by a new run never answers the new step with 
   assert.doesNotMatch(JSON.stringify(typed.body), /DELTA task/, 'not mixed into an unrelated prompt while the entry is pending');
   const cont = await H.hook('codex', 'cq-11', 'Stop', { last_assistant_message: 'hi', cwd: dir, turn_id: 'u1' });
   assert.match(cont.body.reason || '', /DELTA task/, 'it goes as that Stop\'s continuation');
-  await H.hook('codex', 'cq-11', 'UserPromptSubmit', { prompt: alpha, cwd: dir, turn_id: 'u2' });
-  await H.hook('codex', 'cq-11', 'Stop', { last_assistant_message: 'ALPHA reply', cwd: dir, turn_id: 'u2' });
+  // Its progress, like its reply, is the session's: the transcript says what the old entry's turn did.
+  const rollout = path.join(tmp, 'rollout-cq-11.jsonl');
+  const at = (ms) => new Date(Date.now() + ms).toISOString();
+  fs.writeFileSync(rollout, `${JSON.stringify({ type: 'session_meta', timestamp: at(0), payload: { id: 'cq-11', cwd: dir } })}\n`);
+  await H.hook('codex', 'cq-11', 'UserPromptSubmit', { prompt: alpha, cwd: dir, turn_id: 'u2', transcript_path: rollout });
+  fs.appendFileSync(rollout, `${JSON.stringify({ type: 'response_item', timestamp: at(50), payload: { type: 'message', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text: 'ALPHA progress' }] } })}\n`);
+  await H.hook('codex', 'cq-11', 'Stop', { last_assistant_message: 'ALPHA reply', cwd: dir, turn_id: 'u2', transcript_path: rollout });
   await sleep(150);
   const r = await run(H, B.id);
   assert.equal(r.step, 'kickoff'); assert.ok(!JSON.stringify(r.history).includes('ALPHA reply'));
+  assert.ok(await waitFor(async () => (await H.api('/api/sessions/codex:cq-11/messages')).body.items.some((x) => x.kind === 'progress' && x.text === 'ALPHA progress' && x.meta?.lateQueued)), 'kept in the session');
+  const bItems = (await H.api(`/api/runs/${B.id}/messages`)).body.items;
+  assert.ok(!bItems.some((x) => x.text === 'ALPHA reply' || x.text === 'ALPHA progress'), 'neither is the run\'s');
   assert.match(H.log(), /ran an older Codex queue entry this run is not owed; not routed/);
   await H.api(`/api/runs/${B.id}/stop`, {});
 });
@@ -493,6 +533,23 @@ test('claude -p through /api/spawn is managed: its own session id, managed hooks
   fs.writeFileSync(path.join(H.fakeHome, '.claude.json'), JSON.stringify({ projects: { [fs.realpathSync(dir)]: { hasTrustDialogAccepted: true } } }));
   const bg = await H.api('/api/spawn', { agent: 'claude', cwd: dir, prompt: 'work', background: true });
   assert.equal(bg.body.sessionId, undefined); assert.doesNotMatch(bg.body.command, /--managed/);
+  // Effort is checked like a launch's (per model for Codex, from its cache) and passed on, never dropped.
+  const levels = (l) => l.map((effort) => ({ effort }));
+  fs.writeFileSync(path.join(H.fakeHome, '.codex', 'models_cache.json'), JSON.stringify({ models: [
+    { slug: 'gpt-6.3-astra', visibility: 'list', supported_reasoning_levels: levels(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']) },
+    { slug: 'gpt-5.5', visibility: 'list', supported_reasoning_levels: levels(['low', 'medium', 'high', 'xhigh']) }] }));
+  const xh = await H.api('/api/spawn', { agent: 'claude', cwd: dir, prompt: 'work', background: false, effort: 'xhigh' });
+  assert.equal(xh.body.effort, 'xhigh');
+  assert.ok(await waitFor(() => fs.existsSync(path.join(sh.ctl, `oneshot-${xh.body.sessionId}`))));
+  assert.match(fs.readFileSync(path.join(sh.ctl, `oneshot-${xh.body.sessionId}`), 'utf8').split('\n')[1], / --effort xhigh /);
+  assert.match((await H.api('/api/spawn', { agent: 'claude', cwd: dir, prompt: 'work', effort: 'max' })).body.command, / --effort max --bg /);
+  const cx = await H.api('/api/spawn', { agent: 'codex', cwd: dir, prompt: 'work', model: 'gpt-6.3-astra', effort: 'max' });
+  assert.equal(cx.status, 200, JSON.stringify(cx.body)); assert.match(cx.body.command, /model_reasoning_effort="max"/);
+  for (const [model, effort, why] of [['gpt-5.5', 'max', /effort must be one of low, medium, high, xhigh for gpt-5\.5/], ['gpt-6.3-astra', 'ultra', /ultra is a Codex mode/], [undefined, 'max', /effort must be one of low, medium, high, xhigh$/]]) {
+    const no = await H.api('/api/spawn', { agent: 'codex', cwd: dir, prompt: 'work', model, effort });
+    assert.equal(no.status, 400); assert.match(no.body.error, why);
+  }
+  assert.equal((await H.api('/api/spawn', { agent: 'claude', cwd: dir, prompt: 'work', background: false, effort: 'bogus' })).status, 400);
 });
 
 test('a hook event retried with the same id is handled once; client-reported drops are visible', async (t) => {

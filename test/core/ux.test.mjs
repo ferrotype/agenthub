@@ -237,8 +237,9 @@ test('launch models: local choices with their sources, requested vs observed mod
     assert.ok(!cat.codex.choices.some((c) => c.id === 'gpt-hidden' || c.id === 'gpt-helper-only'), JSON.stringify(cat.codex.choices));
     assert.deepEqual(cat.codex.choices.map((c) => [c.id, c.source]), [['gpt-a', 'local-cache'], ['gpt-b', 'local-cache'], ['gpt-conf', 'config']], 'hidden entries left out, cache order kept');
     assert.deepEqual(cat.codex.configured, { model: 'gpt-conf', source: '~/.codex/config.toml' });
-    assert.match(cat.codex.note, /local model cache \(fetched 2026-10-01\)/);
-    assert.deepEqual(cat.claude.choices.map((c) => [c.id, c.source]), [['fable', 'cli-help'], ['opus', 'cli-help'], ['sonnet', 'cli-help']]);
+    assert.match(cat.codex.note, /local model cache \(fetched 2026-10-01, written by Codex 9\.9\)/);
+    // The aliases --help quotes, plus the documented family aliases it leaves out; a session's model "test" is no Claude model.
+    assert.deepEqual(cat.claude.choices.map((c) => [c.id, c.source]), [['fable', 'alias'], ['opus', 'alias'], ['sonnet', 'alias'], ['haiku', 'alias']]);
     assert.deepEqual(cat.claude.configured, { model: 'opus', source: '~/.claude/settings.json' });
     assert.match(cat.desktop, /in the app/);
 

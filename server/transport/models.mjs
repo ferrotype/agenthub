@@ -6,10 +6,12 @@
  *                                line by line from where the previous read stopped (bounded per
  *                                call, continued until caught up)
  *  - modelCatalog(…)             per-agent launch choices from local sources only: the configured
- *                                default (~/.claude/settings.json, ~/.codex/config.toml), Claude's
- *                                aliases from `claude --help`, Codex's own model cache
- *                                (~/.codex/models_cache.json) and models seen in this hub's sessions.
- *                                Nothing here claims to be the provider's current remote catalog.
+ *                                default (~/.claude/settings.json, ~/.codex/config.toml), Claude Code's
+ *                                model aliases (those `claude --help` quotes plus the documented family
+ *                                aliases), Codex's own model cache (~/.codex/models_cache.json, with each
+ *                                model's reasoning levels) and models seen in this hub's sessions (marked
+ *                                historical). Nothing here claims to be the provider's current remote catalog.
+ *  - codexEfforts(home, model)   the fixed reasoning efforts Codex's cache lists for a model, or null
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -140,16 +142,70 @@ export function codexConfiguredModel(home = os.homedir()) {
   return null;
 }
 
-/** Codex's own local model cache (written by the Codex CLI/app), visible entries only. */
-export function codexCachedModels(home = os.homedir()) {
+/**
+ * Reasoning efforts that are a fixed API setting. A Codex model may list further values (e.g. `ultra`, `persistent`):
+ * those select how Codex schedules and continues the work, not just an effort sent with each request (`ultra` went out
+ * as xhigh, `persistent` with reasoning disabled), so they are reported as the model's `modes` and are never offered
+ * or passed as an effort.
+ */
+export const FIXED_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+function cacheEntries(home) {
   const d = readJson(path.join(home, '.codex', 'models_cache.json'));
-  const list = Array.isArray(d?.models) ? d.models : Array.isArray(d) ? d : [];
+  const models = Array.isArray(d?.models) ? d.models : Array.isArray(d) ? d : [];
+  return {
+    list: models.filter((m) => typeof m?.slug === 'string' && m.slug),
+    fetchedAt: typeof d?.fetched_at === 'string' ? d.fetched_at : null,
+    clientVersion: typeof d?.client_version === 'string' ? d.client_version : null,
+  };
+}
+
+/** A cache entry's reasoning levels → { efforts, modes, defaultEffort } (efforts null when it lists none). */
+function levelsOf(m) {
+  const listed = Array.isArray(m.supported_reasoning_levels)
+    ? [...new Set(m.supported_reasoning_levels.map((l) => (typeof l === 'string' ? l : l?.effort)).filter((x) => typeof x === 'string' && /^[\w-]{1,40}$/.test(x)))]
+    : [];
+  const efforts = FIXED_EFFORTS.filter((e) => listed.includes(e));
+  return {
+    // A modes-only list explicitly offers no fixed effort. Only a missing list needs the CLI fallback.
+    efforts: listed.length ? efforts : null,
+    modes: listed.filter((e) => !FIXED_EFFORTS.includes(e)),
+    defaultEffort: FIXED_EFFORTS.includes(m.default_reasoning_level) ? m.default_reasoning_level : null,
+  };
+}
+
+/** Codex's own local model cache (written by the Codex CLI/app), visible entries only, with each model's levels. */
+export function codexCachedModels(home = os.homedir()) {
+  const { fetchedAt, clientVersion, list } = cacheEntries(home);
   const models = list
-    .filter((m) => m && typeof m.slug === 'string' && m.visibility !== 'hide')
+    .filter((m) => m.visibility !== 'hide')
     .sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99))
-    .map((m) => ({ id: m.slug, label: m.display_name || m.slug, description: typeof m.description === 'string' ? m.description.slice(0, 160) : null }));
-  const hidden = list.filter((m) => m && typeof m.slug === 'string' && m.visibility === 'hide').map((m) => m.slug);
-  return { models, hidden, fetchedAt: d?.fetched_at || null, clientVersion: d?.client_version || null };
+    .map((m) => ({ id: m.slug, label: m.display_name || m.slug, description: typeof m.description === 'string' ? m.description.slice(0, 160) : null, ...levelsOf(m) }));
+  const hidden = list.filter((m) => m.visibility === 'hide').map((m) => m.slug);
+  return { models, hidden, fetchedAt, clientVersion };
+}
+
+/**
+ * What Codex's cache says `model` supports (hidden entries included: an explicit ID may name one):
+ * { efforts, modes, defaultEffort, clientVersion } or null when the cache does not list the model or its levels.
+ */
+export function codexEfforts(home = os.homedir(), model = null) {
+  if (!model) return null;
+  const { clientVersion, list } = cacheEntries(home);
+  const m = list.find((x) => x.slug === model);
+  const levels = m ? levelsOf(m) : null;
+  return levels?.efforts ? { ...levels, clientVersion } : null;
+}
+
+/** Top-level `model_reasoning_effort` of ~/.codex/config.toml, or null. */
+export function codexConfiguredEffort(home = os.homedir()) {
+  let text; try { text = fs.readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8'); } catch { return null; }
+  for (const line of text.split('\n')) {
+    if (/^\s*\[/.test(line)) break;
+    const m = line.match(/^\s*model_reasoning_effort\s*=\s*["']([^"']+)["']/);
+    if (m) return m[1];
+  }
+  return null;
 }
 
 let claudeHelp = null; // { at, bin, aliases } — `claude --help` is run once per binary
@@ -174,27 +230,66 @@ export function claudeAliases(bin) {
   return promise;
 }
 
+let codexVer = null; // { key, promise } — `codex --version` is run once per binary (path and modification time)
+/** The installed Codex CLI's version ("0.178.0"), or null. Bounded: one call per binary and update, 5 s. */
+export function codexVersion(bin) {
+  if (!bin) return Promise.resolve(null);
+  let key = bin; try { key = `${bin}\0${fs.statSync(bin).mtimeMs}`; } catch { /* keyed by path */ }
+  if (codexVer?.key === key) return codexVer.promise;
+  const promise = new Promise((resolve) => {
+    execFile(bin, ['--version'], { timeout: 5000, cwd: os.tmpdir(), maxBuffer: 64 * 1024 }, (err, stdout) => {
+      resolve(err ? null : String(stdout).match(/\b(\d+\.\d+\.\d+[\w.-]*)/)?.[1] || null);
+    });
+  });
+  codexVer = { key, promise };
+  return promise;
+}
+
 /**
- * Launch choices per agent. `seen` = models observed in this hub's sessions ({ claude: [], codex: [] }).
- * Each choice: { id, label, description?, source } with source config | cli-help | local-cache | seen.
+ * Family aliases Claude Code documents for --model; it resolves each to the newest model of that family it supports.
+ * `claude --help` quotes only some of them as examples, so these are offered too.
  */
-export async function modelCatalog({ home = os.homedir(), claudeBin = null, seen = { claude: [], codex: [] } } = {}) {
+export const CLAUDE_FAMILY_ALIASES = ['opus', 'sonnet', 'haiku'];
+/** A model ID a Claude session reports that names a Claude model (other clients' hooks can report e.g. a Grok model). */
+export const isClaudeModel = (id) => /(^|[./:-])claude-/i.test(String(id || ''));
+
+/**
+ * Launch choices per agent. `seen` = models observed in this hub's sessions ({ claude: [], codex: [] }, each an id or
+ * { id, lastSeen }). Each choice: { id, label, description?, source } with source alias | config | local-cache | seen;
+ * Codex cache choices add { efforts, modes, defaultEffort } and seen ones { lastSeen } (historical, not a current list).
+ */
+export async function modelCatalog({ home = os.homedir(), claudeBin = null, codexBin = null, seen = { claude: [], codex: [] } } = {}) {
   const add = (list, id, extra) => { if (id && !list.some((x) => x.id === id)) list.push({ id, label: id, ...extra }); };
+  const seenList = (list) => (list || []).map((m) => (typeof m === 'string' ? { id: m, lastSeen: null } : m)).filter((m) => m?.id);
+  const historical = (m) => ({ source: 'seen', lastSeen: m.lastSeen || null, description: 'reported by an earlier session here; it may no longer be offered' });
   const claudeSettings = readJson(path.join(home, '.claude', 'settings.json'));
   const claudeDefault = process.env.ANTHROPIC_MODEL ? { model: process.env.ANTHROPIC_MODEL, source: 'ANTHROPIC_MODEL' } : typeof claudeSettings?.model === 'string' && claudeSettings.model ? { model: claudeSettings.model, source: '~/.claude/settings.json' } : null;
   const claude = [];
-  for (const a of await claudeAliases(claudeBin)) add(claude, a, { source: 'cli-help', description: 'alias for the latest model of that family' });
+  const helped = await claudeAliases(claudeBin);
+  for (const a of [...helped, ...(claudeBin ? CLAUDE_FAMILY_ALIASES : [])]) add(claude, a, { source: 'alias', description: helped.includes(a) ? 'alias from claude --help; the CLI resolves it at start' : 'alias Claude Code documents; the CLI resolves it at start' });
   if (claudeDefault) add(claude, claudeDefault.model, { source: 'config' });
-  for (const m of seen.claude || []) add(claude, m, { source: 'seen' });
+  // Only Claude model IDs: a session another client reported through Claude's hooks (e.g. a Grok model) is no Claude choice.
+  for (const m of seenList(seen.claude)) if (isClaudeModel(m.id)) add(claude, m.id, historical(m));
   const codexDefault = codexConfiguredModel(home);
   const cache = codexCachedModels(home);
   const codex = [];
-  for (const m of cache.models) add(codex, m.id, { label: m.label, description: m.description, source: 'local-cache' });
-  if (codexDefault) add(codex, codexDefault, { source: 'config' });
-  for (const m of seen.codex || []) if (!cache.hidden.includes(m)) add(codex, m, { source: 'seen' }); // Codex's own helpers (hidden in its list) stay hidden
+  for (const m of cache.models) add(codex, m.id, { label: m.label, description: m.description, source: 'local-cache', efforts: m.efforts, modes: m.modes, defaultEffort: m.defaultEffort });
+  const defaultLevels = codexEfforts(home, codexDefault);
+  if (codexDefault) add(codex, codexDefault, { source: 'config', ...(defaultLevels ? { efforts: defaultLevels.efforts, modes: defaultLevels.modes, defaultEffort: defaultLevels.defaultEffort } : {}) });
+  for (const m of seenList(seen.codex)) if (!cache.hidden.includes(m.id)) add(codex, m.id, historical(m)); // Codex's own helpers (hidden in its list) stay hidden
+  const installed = cache.models.length && cache.clientVersion ? await codexVersion(codexBin) : null;
+  const stale = installed && cache.clientVersion && installed !== cache.clientVersion;
+  const codexEffort = codexConfiguredEffort(home);
+  const cacheFrom = [cache.fetchedAt && `fetched ${cache.fetchedAt.slice(0, 10)}`, cache.clientVersion && `written by Codex ${cache.clientVersion}`].filter(Boolean).join(', ');
   return {
-    claude: { configured: claudeDefault, choices: claude, note: claudeBin ? 'Aliases from claude --help, your configured default and models seen in sessions here.' : 'The claude CLI was not found; only models seen in sessions here are listed.' },
-    codex: { configured: codexDefault ? { model: codexDefault, source: '~/.codex/config.toml' } : null, choices: codex, cache: cache.models.length ? { fetchedAt: cache.fetchedAt, clientVersion: cache.clientVersion } : null, note: cache.models.length ? `From Codex's local model cache${cache.fetchedAt ? ` (fetched ${cache.fetchedAt.slice(0, 10)})` : ''}, your configured default and models seen in sessions here.` : 'No local Codex model cache found; only your configured default and models seen in sessions here are listed.' },
+    claude: { configured: claudeDefault, choices: claude, note: claudeBin ? 'Claude Code aliases (the CLI resolves each at start), your configured default and Claude models seen in sessions here (historical).' : 'The claude CLI was not found; only Claude models seen in sessions here are listed (historical).' },
+    codex: {
+      configured: codexDefault ? { model: codexDefault, source: '~/.codex/config.toml' } : null,
+      ...(codexEffort ? { configuredEffort: { effort: codexEffort, source: '~/.codex/config.toml' } } : {}),
+      choices: codex,
+      cache: cache.models.length ? { fetchedAt: cache.fetchedAt, clientVersion: cache.clientVersion, installedVersion: installed, stale: !!stale } : null,
+      note: cache.models.length ? `From Codex's local model cache${cacheFrom ? ` (${cacheFrom})` : ''}${stale ? `; Codex ${installed} is installed now: start it once to refresh the list` : ''}, your configured default and models seen in sessions here (historical).` : 'No local Codex model cache found; only your configured default and models seen in sessions here (historical) are listed.',
+    },
     desktop: 'Desktop apps keep their own model choice; pick it in the app.',
   };
 }

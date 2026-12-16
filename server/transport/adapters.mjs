@@ -440,7 +440,7 @@ export function claudeTrusts(cwd, home = HOME) {
   } catch { return false; }
 }
 
-export async function spawnSession({ agent, cwd, prompt, model, background, logDir, hookClient = null, mailboxScript = null, hubUrl = null, onExit = null }) {
+export async function spawnSession({ agent, cwd, prompt, model, effort = null, background, logDir, hookClient = null, mailboxScript = null, hubUrl = null, onExit = null }) {
   if (agent !== 'claude' && agent !== 'codex') throw Object.assign(new Error(`unknown agent ${agent}`), { status: 400 });
   const dir = logDir || path.join(HOME, '.agenthub', 'spawned');
   fs.mkdirSync(dir, { recursive: true });
@@ -457,6 +457,7 @@ export async function spawnSession({ agent, cwd, prompt, model, background, logD
     // lives on in Claude's dispatcher: its poller keeps waking it.
     if (!bg) sessionUuid = crypto.randomUUID();
     args = bg ? ['--bg', '--', prompt] : ['-p', '--session-id', sessionUuid, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--', prompt];
+    if (effort) args.unshift('--effort', effort); // validated by the caller (launch.mjs checkEffort); --bg takes it too
     if (model) args.unshift('--model', model);
     if (hookClient) args.unshift('--settings', JSON.stringify({ hooks: inlineHooks('claude', hookClient, mailboxScript, { managed: !bg }) }));
   } else {
@@ -464,6 +465,7 @@ export async function spawnSession({ agent, cwd, prompt, model, background, logD
     oneShot = true;
     args = ['exec', '--json', '--skip-git-repo-check', '--dangerously-bypass-hook-trust', '-C', cwd];
     if (model) args.push('-m', model);
+    if (effort) args.push('-c', `model_reasoning_effort=${tomlString(effort)}`);
     if (hookClient) {
       // inline [hooks] tables: -c 'hooks.<Event>=[{hooks=[{type="command",command="…",timeout=N,async=true}]}]'
       for (const [ev, groups] of Object.entries(inlineHooks('codex', hookClient))) {

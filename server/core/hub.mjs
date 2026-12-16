@@ -39,7 +39,7 @@ import { TaskSummaries } from '../brain/task-summaries.mjs';
 import { RunTitles } from '../brain/run-titles.mjs';
 import { observedModel, modelCatalog } from '../transport/models.mjs';
 import { readTranscript, ingestTranscript, recordStopEntry } from '../transport/transcript.mjs';
-import { providers as launchProviders, which } from '../transport/launch.mjs';
+import { providers as launchProviders, which, checkEffort } from '../transport/launch.mjs';
 import { gitInfo, readClaudeRegistry, readCodexIndex, codexQueue, spawnSession, claudeTrusts, readCodexThreads, readRolloutMeta } from '../transport/adapters.mjs';
 import { reviewContext } from '../flows/evidence/review-context.mjs';
 import { repoInfo, createWorktree, removeWorktree, repoRootOf, mainRootOf } from '../integrations/git.mjs';
@@ -495,14 +495,15 @@ class Hub {
   /**
    * Record a message: the full text goes to the archive first (it survives clipping, window
    * eviction and forgetting the session), then the clipped copy joins the in-memory window.
-   * `archiveMeta` is extra metadata kept only in the archive (a tool call's full input).
+   * `archiveMeta` is extra metadata kept only in the archive (a tool call's full input). `runId: null` keeps the
+   * message out of every run's archive (it stays in the session's): text the current run neither sent nor is owed.
    */
-  addMessage(s, m, { archiveMeta = null } = {}) {
+  addMessage(s, m, { archiveMeta = null, runId: only } = {}) {
     const full = asText(m.text ?? '');
     const msg = { id: ++this.msgSeq, ts: now(), ...m, text: clip(full) };
     if (full.length > MAX_TEXT) msg.fullChars = full.length;
     const bound = s.runId && this.runs[s.runId] && ['running', 'starting', 'paused'].includes(this.runs[s.runId].status) ? s.runId : null;
-    const runId = (typeof m.meta?.runId === 'string' && m.meta.runId) || bound;
+    const runId = only !== undefined ? only : (typeof m.meta?.runId === 'string' && m.meta.runId) || bound;
     const run = runId ? this.runs[runId] : null;
     this.archiveQueue.push({ ...msg, text: full, meta: archiveMeta ? { ...(msg.meta || {}), ...archiveMeta } : msg.meta, sessionId: s.id, runId, runRole: run ? this.flows.roleOf(run, s.id) : null, source: msg.direction === 'in' ? 'hub' : 'hook' });
     this.drainArchive();
@@ -685,7 +686,7 @@ class Hub {
    * is often flushed after the Stop hook fires), then read the transcript a few times as it settles.
    */
   captureStop(s, msg, text) {
-    const run = (msg.meta?.completionPromptId && this.runs[msg.meta.runId]) || this.flows.runOf(s.id);
+    const run = (msg.meta?.completionPromptId && this.runs[msg.meta.runId]) || (msg.meta?.lateQueued ? null : this.flows.runOf(s.id));
     if (run) {
       try { recordStopEntry(this.db, s, { messageId: msg.id, text, runId: run.id, role: this.flows.roleOf(run, s.id) }); }
       catch (err) { this.log(`run ${run.id}: could not cache the final message of ${s.id}: ${err.message}`); }
@@ -712,11 +713,14 @@ class Hub {
     const context = runId ? `run ${runId}: ` : '';
     const failures = [];
     try {
+      const late = this.lateQueuedTurn(s);
       const r = ingestTranscript(this.db, s, { maxPasses, onFailure: (f) => failures.push(f), onProgress: (e) => {
+        // Progress of a turn that answers a queue entry the run is not owed is the session's, like its reply.
+        const runId = late && e.ts >= (s.turnStartedAt || 0) - 1000 ? null : e.runId;
         const msg = { id: ++this.msgSeq, ts: e.ts, kind: 'progress', source: 'transcript', text: clip(e.text),
-          meta: { file: e.file, pos: e.pos, ...(e.runId ? { runId: e.runId } : {}) } };
+          meta: { file: e.file, pos: e.pos, ...(runId ? { runId } : {}), ...(runId !== e.runId ? { lateQueued: late } : {}) } };
         if (e.text.length > MAX_TEXT) msg.fullChars = e.text.length;
-        this.db.insertMessage({ ...msg, text: e.text, sessionId, runId: e.runId, runRole: e.runRole });
+        this.db.insertMessage({ ...msg, text: e.text, sessionId, runId, runRole: runId ? e.runRole : null });
         this.db.onCommit(() => this.publishMessage(s, msg));
       } });
       if (r.error) { if (this.captureErrors.get(sessionId) !== r.error) { this.captureErrors.set(sessionId, r.error); this.log(`${context}transcript of ${sessionId} not cached yet (${r.error})`); } }
@@ -842,6 +846,21 @@ class Hub {
     return out;
   }
 
+  /**
+   * Who put a prompt into a session's transcript, from what the hub recorded (never from a prefix in the text):
+   * → (text) => label | null. The hub's startup prompt, and text the hub handed to the Codex queue (a turn started with it).
+   */
+  promptProvenance(s) {
+    const known = new Map();
+    for (const q of s.codexQueued || []) if (q.state === 'started' && q.hash) known.set(q.hash, 'Queued delivery');
+    for (const m of s.messages || []) {
+      if (m.kind !== 'user' || m.fullChars) continue; // a clipped copy cannot be matched
+      if (m.meta?.launchPrompt) known.set(promptHash(String(m.text || '').trim()), 'Startup prompt');
+      else if (m.meta?.queueEcho) known.set(promptHash(String(m.text || '').trim()), m.meta.queueEcho.stale ? 'Late queued delivery' : 'Queued delivery');
+    }
+    return known.size ? (text) => known.get(promptHash(String(text || '').trim())) || null : null;
+  }
+
   /** Decorate archive messages with their Codex queue receipt (a list, or a page { items }). */
   decorateCodexQueue(rows, sessionId = null) {
     const list = Array.isArray(rows) ? rows : rows?.items;
@@ -894,7 +913,7 @@ class Hub {
     this.markCodexQueued(s, q);
     this.noteHandoff(s);
     // This turn answers only the runs its text still owes (not one that ended, not a superseded step): see queuedTurnAnswers.
-    s.queuedTurn = { n: s.handoff.n, live: [...new Set(q.items.filter((it) => it.runId && !it.ended && !it.superseded).map((it) => it.runId))], stale: q.items.every((it) => it.ended || it.superseded) };
+    s.queuedTurn = { n: s.handoff.n, live: [...new Set(q.items.filter((it) => it.runId && !it.ended && !it.superseded).map((it) => it.runId))], stale: q.items.every((it) => it.ended || it.superseded), forRuns: q.items.some((it) => it.runId) };
     this.trimCodexQueued(s);
     for (const runId of new Set(q.items.filter((it) => it.runId && !it.ended).map((it) => it.runId))) {
       const run = this.runs[runId];
@@ -913,6 +932,17 @@ class Hub {
     const q = s.queuedTurn;
     if (!q || q.n !== (s.handoff?.n || 0)) return null;
     return q.live.includes(runId);
+  }
+
+  /**
+   * The current turn started from a Codex queue entry the bound run is not owed (an ended run's, a superseded step):
+   * { live } or null. What it says answers that entry, so its reply and progress stay in the session, outside the
+   * bound run's archive (the flow does not route them either). A manual note's entry is no run's: never late.
+   */
+  lateQueuedTurn(s) {
+    const qt = s.queuedTurn && s.queuedTurn.n === (s.handoff?.n || 0) ? s.queuedTurn : null;
+    const bound = s.runId && ['running', 'starting', 'paused'].includes(this.runs[s.runId]?.status) ? s.runId : null;
+    return qt && (qt.stale || (bound && qt.forRuns && !qt.live.includes(bound))) ? { live: qt.live } : null;
   }
 
   // ------------------------------------------------------------------ delivery
@@ -1101,15 +1131,18 @@ class Hub {
       case 'userpromptsubmit': {
         s.turns += 1; s.turnId = input.turn_id || null; s.attention = null; s.turnStartedAt = now(); delete s.hookEnded; delete s.turnPermission;
         this.setStatus(s, 'working');
-        const meta = this.awaitingReady(s) ? { launchPrompt: true, runId: s.launch.runId, role: s.launch.role } : null;
-        this.addMessage(s, { kind: 'user', text: input.prompt || '', ...(meta ? { meta } : {}) });
+        delete s.queuedTurn;
+        const started = this.consumeCodexQueue(s, input.prompt);
+        // A prompt that is exactly text the hub handed to the Codex queue echoes those (archived) messages: nobody typed
+        // it. It is kept in the session, outside every run's archive; `stale` when no run is owed it any more.
+        const echo = started ? { ids: started.items.map((it) => it.id), runIds: [...new Set(started.items.map((it) => it.runId).filter(Boolean))], stale: !!s.queuedTurn?.stale } : null;
+        const meta = this.awaitingReady(s) ? { launchPrompt: true, runId: s.launch.runId, role: s.launch.role } : echo ? { queueEcho: echo } : null;
+        this.addMessage(s, { kind: 'user', text: input.prompt || '', ...(meta ? { meta } : {}) }, echo ? { runId: null } : {});
         if (HELPER_PROMPT.test(input.prompt || '')) {
           // The ChatGPT app forks a short helper thread per turn ("suggest a next message"); it is not a conversation.
           s.appHelper = true; // recorded even when already a helper (e.g. from its rollout header): a catalog promotion never lifts it
           if (this.markHelper(s, 'app helper', { name: 'app helper (suggested next message)' })) this.emit('state', {}); // the UI already saw its SessionStart: make it reload the filtered list
         }
-        delete s.queuedTurn;
-        const started = this.consumeCodexQueue(s, input.prompt);
         // While Codex holds (or may hold) a queued entry, and in a turn started from one no run is owed any more, newer
         // messages are not mixed in: they wait for this turn's Stop (its continuation) or the turn after it.
         const holdBack = this.awaitingReady(s) || started?.items.every((it) => it.ended || it.superseded) || this.codexQueueHoldsBack(s);
@@ -1145,7 +1178,8 @@ class Hub {
         // A launched session's first turn only answers the READY prompt: it never advances the flow.
         const readyTurn = this.awaitingReady(s);
         if (s.launch && !s.launch.ready) { s.launch.ready = true; s.launch.readyAt = now(); const lr = this.runs[s.launch.runId]; const L = lr?.launch?.[s.launch.role]; if (L) L.readyAt = s.launch.readyAt; }
-        const msg = this.addMessage(s, { kind: 'assistant', text, meta: { stopHookActive: !!input.stop_hook_active, turnId: input.turn_id, ...completionMeta, ...(readyTurn ? { launchReady: true } : {}) } });
+        const lateQueued = this.lateQueuedTurn(s);
+        const msg = this.addMessage(s, { kind: 'assistant', text, meta: { stopHookActive: !!input.stop_hook_active, turnId: input.turn_id, ...completionMeta, ...(readyTurn ? { launchReady: true } : {}), ...(lateQueued ? { lateQueued } : {}) } }, lateQueued ? { runId: null } : {});
         this.endTurn(s, input);
         this.setStatus(s, 'idle');
         this.brain.onTurn(s);
@@ -1753,7 +1787,7 @@ const server = http.createServer(async (req, res) => {
     }
     if ((m = p.match(/^\/api\/sessions\/([^/]+)\/transcript$/)) && req.method === 'GET') {
       const s = sessionById(res, m[1]); if (!s) return;
-      return send(res, 200, readTranscript(s, { limit: Number(url.searchParams.get('limit') || 300) }));
+      return send(res, 200, readTranscript(s, { limit: Number(url.searchParams.get('limit') || 300), provenance: hub.promptProvenance(s) }));
     }
     if ((m = p.match(/^\/api\/sessions\/([^/]+)\/send$/)) && req.method === 'POST') {
       const s = sessionById(res, m[1]); if (!s) return;
@@ -1833,9 +1867,15 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/runs' && req.method === 'POST') { const run = await hub.flows.start(await json(req)); hub.taskSummaries.onStarted(run); hub.runTitles.onStarted(run); return send(res, 200, hub.flows.publicRun(run)); }
     if (p === '/api/launch/providers' && req.method === 'GET') return send(res, 200, launchProviders({ home: os.homedir() }));
     if (p === '/api/launch/models' && req.method === 'GET') {
-      const seen = { claude: [], codex: [] };
-      for (const s of Object.values(hub.sessions)) if (!s.helper && s.model && s.modelSource && seen[s.agent] && !seen[s.agent].includes(s.model)) seen[s.agent].push(s.model);
-      return send(res, 200, await modelCatalog({ home: os.homedir(), claudeBin: which('claude'), seen }));
+      // Models sessions here reported, newest first: historical hints, not a list of what the provider offers now.
+      const seen = { claude: new Map(), codex: new Map() };
+      for (const s of Object.values(hub.sessions)) {
+        if (s.helper || !s.model || !s.modelSource || !seen[s.agent]) continue;
+        const at = s.modelObservedAt || s.lastEventAt || 0;
+        if (at >= (seen[s.agent].get(s.model) || 0)) seen[s.agent].set(s.model, at);
+      }
+      const list = (m) => [...m].sort((a, b) => b[1] - a[1]).map(([id, at]) => ({ id, lastSeen: at || null }));
+      return send(res, 200, await modelCatalog({ home: os.homedir(), claudeBin: which('claude'), codexBin: which('codex'), seen: { claude: list(seen.claude), codex: list(seen.codex) } }));
     }
     if (p === '/api/runs/plan-workspace' && req.method === 'POST') {
       const body = await json(req);
@@ -2074,6 +2114,11 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/spawn' && req.method === 'POST') {
       const body = await json(req);
       if (!body.agent || !body.prompt) return send(res, 400, { error: 'agent and prompt are required' });
+      // Reject unsupported settings before creating a branch and worktree for the launch.
+      if (body.agent !== 'claude' && body.agent !== 'codex') return send(res, 400, { error: 'agent must be claude or codex' });
+      const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : null;
+      if (model && !/^[\w.:/@[\]-]{1,120}$/.test(model)) return send(res, 400, { error: 'model name has unexpected characters' });
+      const effort = body.effort == null || body.effort === '' ? null : checkEffort(body.agent, model, body.effort, { home: os.homedir() });
       let cwd = typeof body.cwd === 'string' ? body.cwd.replace(/^~(?=\/|$)/, os.homedir()) : '';
       if (body.worktree?.root) {
         const root = await knownRoot(body.worktree.root);
@@ -2098,14 +2143,12 @@ const server = http.createServer(async (req, res) => {
         hub.log(`spawned ${body.agent} (pid ${info?.pid}) exited with ${code ?? signal} after ${(ms / 1000).toFixed(1)} s: ${tail.split('\n')[0] || 'no output'}`);
         hub.alert({ level: 'warn', title: `Spawned ${body.agent} session exited after ${(ms / 1000).toFixed(0)} s (${code ?? signal})`, detail: tail || `no output; see ${logFile}`, key: `spawn-exit:${info?.pid}` });
       };
-      const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : null;
-      if (model && !/^[\w.:/@[\]-]{1,120}$/.test(model)) return send(res, 400, { error: 'model name has unexpected characters' });
-      info = await spawnSession({ agent: body.agent, cwd, prompt: String(body.prompt), model, background: body.background, logDir: path.join(HOME, 'spawned'), hookClient, mailboxScript: mailboxScript && fs.existsSync(mailboxScript) ? mailboxScript : null, hubUrl: `http://${HOST}:${PORT}`, onExit });
+      info = await spawnSession({ agent: body.agent, cwd, prompt: String(body.prompt), model, effort, background: body.background, logDir: path.join(HOME, 'spawned'), hookClient, mailboxScript: mailboxScript && fs.existsSync(mailboxScript) ? mailboxScript : null, hubUrl: `http://${HOST}:${PORT}`, onExit });
       const r = info;
       if (bg && !failedEarly) { dispatch = hub.watchBackgroundStart({ cwd, pid: r.pid, logFile: r.logFile }); if (bgExited) dispatch.launcherExited(); }
       hub.log(`spawn uses inline hooks: ${r.hooksInline}`);
       hub.log(`spawned ${body.agent} (pid ${r.pid}) in ${cwd}: ${r.command.slice(0, 160)}`);
-      return send(res, 200, { ...r, cwd, model });
+      return send(res, 200, { ...r, cwd, model, effort });
     }
 
     // ---- llm / digest / alerts

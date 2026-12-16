@@ -83,9 +83,11 @@ test('a failure that passed later is history, not a warning; the overview lists 
       assert.equal(await page.locator('.run-checks').getByRole('button', { name: /^Retry$/ }).count(), 0, 'history offers no Retry');
       await page.goto(`${H.base}/#/overview`);
       await page.locator('.attn').waitFor();
-      assert.equal(await page.locator('.attn-list:not(.attn-acked) .attn-item', { hasText: `Check "Tests pass" failed in run ${run.id}` }).count(), 0, 'not in Needs you');
+      // The run can also have resolved delivery alerts. Check the same alert in both lists.
+      const check = { hasText: `Check "Tests pass" failed in run ${run.id}` };
+      assert.equal(await page.locator('.attn-list:not(.attn-acked) .attn-item', check).count(), 0, 'not in Needs you');
       await page.getByRole('button', { name: /Show acknowledged and resolved/ }).click();
-      assert.match(await page.locator('.attn-acked .attn-item', { hasText: `run ${run.id}` }).first().innerText(), /Resolved: the check passed again on fix/);
+      assert.match(await page.locator('.attn-acked .attn-item', check).innerText(), /Resolved: the check passed again on fix/);
     });
   } finally { await H.stop(); }
 });

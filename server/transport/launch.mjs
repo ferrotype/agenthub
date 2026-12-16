@@ -30,9 +30,34 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { inlineHooks } from './adapters.mjs';
+import { codexConfiguredModel, codexEfforts } from './models.mjs';
 
 export const CLAUDE_PERMISSION_MODES = ['auto', 'acceptEdits', 'plan', 'dontAsk', 'manual'];
+// Claude Code takes these for every model. Codex: what its model cache lists for the model (effortsFor); these are the
+// fallback for a model the cache does not describe (a custom ID, no cache).
 export const EFFORT_LEVELS = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], codex: ['low', 'medium', 'high', 'xhigh'] };
+
+/**
+ * The reasoning efforts a CLI launch of `agent` may request for `model` (null: the CLI's default model, which for Codex
+ * is the one ~/.codex/config.toml names): { levels, modes, model, source } with source cli | local-cache | fallback.
+ * `modes` are other values the model lists (ultra, persistent): not efforts, never accepted as one (models.mjs).
+ */
+export function effortsFor(agent, model, { home = os.homedir() } = {}) {
+  if (agent !== 'codex') return { levels: EFFORT_LEVELS.claude, modes: [], model, source: 'cli' };
+  const id = model || codexConfiguredModel(home);
+  const cached = codexEfforts(home, id);
+  return cached ? { levels: cached.efforts, modes: cached.modes, model: id, source: 'local-cache' } : { levels: EFFORT_LEVELS.codex, modes: [], model: id, source: 'fallback' };
+}
+
+/** `effort` if a CLI launch of `agent` with `model` may request it; else throws (via `bad`) naming what it accepts. */
+export function checkEffort(agent, model, effort, { home = os.homedir(), bad = (msg) => Object.assign(new Error(msg), { status: 400 }) } = {}) {
+  const e = effortsFor(agent, model, { home });
+  if (typeof effort === 'string' && e.levels.includes(effort)) return effort;
+  if (!e.levels.length) throw bad(`Codex lists no fixed reasoning effort for ${e.model}. Use the CLI default.`);
+  const which = e.source === 'local-cache' ? ` for ${e.model} (Codex's model cache)` : '';
+  if (e.modes.includes(effort)) throw bad(`${effort} is a Codex mode of ${e.model}, not a reasoning effort; the hub does not start it. Effort must be one of ${e.levels.join(', ')}${which}`);
+  throw bad(`effort must be one of ${e.levels.join(', ')}${which}`);
+}
 export const CODEX_SANDBOXES = ['workspace-write', 'read-only'];
 
 export function which(cmd, envPath = process.env.PATH || '') {
@@ -106,8 +131,7 @@ export function normalizeLaunch(role, spec, { home = os.homedir(), plannedCwd = 
   const out = { provider: p.id, agent: p.agent, cwd, model };
   if (spec.effort != null) {
     if (p.assisted) throw bad('effort is controlled by the desktop app');
-    if (!EFFORT_LEVELS[p.agent].includes(spec.effort)) throw bad(`effort must be one of ${EFFORT_LEVELS[p.agent].join(', ')}`);
-    out.effort = spec.effort;
+    out.effort = checkEffort(p.agent, model, spec.effort, { home, bad });
   }
   if (p.assisted) {
     // The app owns the session: no model, sandbox or permission flags, no held Stop hook (the thread stays open by itself).

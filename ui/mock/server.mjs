@@ -843,7 +843,7 @@ function deliverStep(run, stepId, message, { by = 'default', reason = 'next step
 }
 
 const MODELS = {
-  claude: { configured: { model: 'opus', source: '~/.claude/settings.json' }, choices: [{ id: 'fable', label: 'fable', source: 'cli-help' }, { id: 'opus', label: 'opus', source: 'cli-help' }, { id: 'sonnet', label: 'sonnet', source: 'cli-help' }, { id: 'claude-opus-5-5', label: 'claude-opus-5-5', source: 'seen' }], note: 'Aliases from claude --help, your configured default and models seen in sessions here (mock).' },
+  claude: { configured: { model: 'opus', source: '~/.claude/settings.json' }, choices: [...['fable', 'opus', 'sonnet', 'haiku'].map((id) => ({ id, label: id, source: 'alias' })), { id: 'claude-opus-5-5', label: 'claude-opus-5-5', source: 'seen', lastSeen: Date.now() - 86400e3 }], note: 'Claude Code aliases, your configured default and Claude models seen in sessions here (historical) (mock).' },
   codex: { configured: { model: 'gpt-6.1-sol', source: '~/.codex/config.toml' }, choices: [{ id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol', description: 'Workhorse model for coding', source: 'local-cache' }, { id: 'gpt-6-astra', label: 'GPT-6-Astra', source: 'local-cache' }], cache: { fetchedAt: '2026-10-20T00:00:00Z', clientVersion: '0.163.0' }, note: "From Codex's local model cache (fetched 2026-10-20) (mock)." },
   desktop: 'Desktop apps keep their own model choice; pick it in the app.',
 };

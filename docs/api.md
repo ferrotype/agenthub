@@ -366,7 +366,7 @@ The definition format is in [Flow authoring](flow-authoring.md).
 | `provider` | `claude-cli`, `codex-cli`, `codex-app`, `claude-desktop` | Required, or `agent: "claude"` or `"codex"` for the CLI |
 | `cwd` | A directory. Not the home or the root. | Required, unless a worktree is planned |
 | `model` | Letters, digits and `. : / @ [ ] -` | The CLI's default |
-| `effort` | CLI only: `low`, `medium`, `high`, `xhigh`; Claude also accepts `max`. The selected model must support the level. | Omitted: the CLI's setting |
+| `effort` | CLI only. Claude: `low` to `max`. Codex: the fixed levels its model cache lists for the model (or the configured default model), such as `max`; else `low` to `xhigh`. | Omitted: the CLI's setting |
 | `permissionMode` | `auto`, `acceptEdits`, `plan`, `dontAsk`, `manual` | `auto` |
 | `sandbox` | `workspace-write`, `read-only`, `config` | Configured mode if allowed, else `workspace-write` |
 | `hold` | `false` to not hold | Held |
@@ -374,6 +374,7 @@ The definition format is in [Flow authoring](flow-authoring.md).
 `bypassPermissions` and `danger-full-access` are refused. Desktop providers ignore `model`, `sandbox` and `permissionMode`, reject `effort`, and are never held.
 In an MCP run (`artifacts: "mcp"`), `plan` is refused for every launched role: Claude Code does not call MCP tools in plan mode, so the role could never enrol.
 Explicit effort is passed as Claude's `--effort` or Codex's `-c model_reasoning_effort="…"`.
+Codex `ultra` and `persistent` are modes that change how work is scheduled, not fixed efforts. They are refused with a 400, as is any level the cache does not list for the model.
 
 **Workspace fields**
 
@@ -428,9 +429,18 @@ The delivery's transport is `cli-resume-prompt`, and the run history gets `proce
 | `GET /api/launch/providers` | `[{ id, agent, kind, label, available, assisted?, detail, … }]`. `available` means the CLI is on the hub's PATH, or the app is in `/Applications` or `~/Applications`. `codex-cli` adds `configuredSandbox` and `defaultSandbox`. |
 | `GET /api/launch/models` | `{ claude: Catalog, codex: Catalog, desktop }`, from local sources only |
 
-CLI providers include `effortLevels`, the allowed reasoning effort values for launch requests. Desktop providers do not expose effort overrides.
+CLI providers include `effortLevels`: Claude's levels, and Codex's fallback for a model its cache does not describe. Desktop providers do not expose effort overrides.
 
-`Catalog` is `{ configured: { model, source } | null, choices: [{ id, label, description?, source }], note, cache? }`. `configured.source` names where the default came from. A choice's `source` is `cli-help`, `local-cache`, `config` or `seen`.
+`Catalog` is `{ configured: { model, source } | null, choices: [{ id, label, description?, source }], note, cache? }`. `configured.source` names where the default came from.
+
+| `source` | Choices |
+| --- | --- |
+| `alias` | Claude Code aliases: those `claude --help` quotes, plus `opus`, `sonnet` and `haiku`. The CLI resolves each one at start. |
+| `local-cache` | Codex's `~/.codex/models_cache.json`, without hidden entries. Each adds `efforts` (fixed levels, `[]` for none), `modes` and `defaultEffort`. |
+| `config` | The configured default model |
+| `seen` | Models that sessions here reported, with `lastSeen`. These are historical. Claude lists only Claude model IDs. |
+
+The Codex catalog adds `configuredEffort` from `config.toml`. `cache` is `{ fetchedAt, clientVersion, installedVersion, stale }`, where `installedVersion` comes from one bounded `codex --version`. Nothing is fetched from a provider.
 
 ### Read a run
 
@@ -1232,7 +1242,7 @@ and up to three times for other events. See [Hooks](#hooks) for retry and report
 | `POST /api/repos/refresh` | `{ root? }` | `[Repo]` |
 | `POST /api/repos/worktrees` | `{ root, branch, base?, path? }` | `{ path, branch, created }`. 400 for an unwatched repository. |
 | `DELETE /api/repos/worktrees` | `{ path, force?, root? }` | `{ ok }`. 400 when no watched repository owns it. |
-| `POST /api/spawn` | `{ agent, cwd, prompt, model?, background?, worktree?: { root, branch, base? } }` | `{ pid, logFile, command, cwd, model, hooksInline, … }` |
+| `POST /api/spawn` | `{ agent, cwd, prompt, model?, effort?, background?, worktree?: { root, branch, base? } }` | `{ pid, logFile, command, cwd, model, effort, hooksInline, … }` |
 
 **Spawn** starts a new headless session with inline hooks, so it reports even without a global install.
 
@@ -1241,7 +1251,9 @@ and up to three times for other events. See [Hooks](#hooks) for retry and report
 | `claude` | `claude --bg`, or with `background: false`, `claude -p --session-id <uuid>` |
 | `codex` | `codex exec --json` |
 
-400 when `agent` or `prompt` is missing, `cwd` is not a directory or is the home or root, a Claude background session has an untrusted folder, or the model name has unexpected characters.
+`effort` is checked like a launch's `effort` and passed the same way, including to `claude --bg`.
+
+400 when `agent` or `prompt` is missing, `cwd` is not a directory or is the home or root, a Claude background session has an untrusted folder, the model name has unexpected characters, or the model does not take the effort.
 
 A successful `claude --bg` exit means Claude accepted the background launch. The hub waits
 for a new session whose ID starts with the job ID printed by the launcher. Only when
@@ -1407,6 +1419,10 @@ Nothing is truncated. The CLI reader needs local access to the archive; it opens
 
 **Message labels.** The UI labels from `source: "hub"`, `meta.runId` and `meta.type` (`step`, `kickoff`, `final`). `type: "manual"` and `from: "ui"` are coordinator messages. `meta.launchPrompt` marks a *Startup prompt*. Other hook prompts show as *Prompt*, because hooks do not establish who wrote them.
 
+**Codex queue echoes.** A turn that starts with text from the hub's Codex queue records `meta.queueEcho: { ids, runIds, stale }` on its prompt.
+The prompt shows as a queued delivery, not as typed text. A reply to a queue entry that the bound run is not owed records `meta.lateQueued`;
+`stale` marks such an entry on the prompt. Both stay in the session and are kept out of every run's archive.
+
 ## Objects
 
 ### SessionSummary
@@ -1502,12 +1518,17 @@ Only conversational run messages of at least 280 characters get one, and not ste
 
 ### TranscriptEntry
 
-`{ ts, role, kind, tool, text, isError }`, read from disk.
+`{ ts, role, kind, tool, text, isError, label?, phase?, from? }`, read from disk.
 
 | Field | Values |
 | --- | --- |
-| `role` | `user`, `assistant`, `tool`, `system` |
-| `kind` | `text`, `tool_use`, `tool_result`, `thinking`, `event`, `meta` |
+| `role` | `user`, `assistant`, `tool`, `system`, and Codex's own roles, such as `developer` |
+| `kind` | `text`, `tool_use`, `tool_result`, `thinking`, `event`, `meta`, `context` |
+| `label` | What a `context` entry is: developer or system instructions, a client wrapper, `AGENTS.md` instructions |
+| `phase` | `commentary` marks progress text. Codex marks its turn's answer `final_answer`. |
+| `from` | `hub` on a prompt the hub recorded sending, such as its startup prompt or a queued delivery. `label` names which. |
+
+`context` entries are messages to the model that nobody typed, such as Codex developer messages, `<environment_context>`, and hook and command wrappers. The live drawer folds them. The run archive stores `entryRole` and `kind` but not `label`, `phase` or `from`.
 
 ### TranscriptCacheEntry
 

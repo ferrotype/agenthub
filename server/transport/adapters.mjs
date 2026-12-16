@@ -157,12 +157,15 @@ export function readRolloutMeta(file) {
           // A fork the user made is a `user` thread (it names the thread it was forked from, not a parent) and stays visible.
           const src = p.source;
           const kind = subagentKind(src, p.thread_source);
+          const parent = p.parent_thread_id || src?.subagent?.thread_spawn?.parent_thread_id || null;
           meta = {
             id: p.id || null, cwd: p.cwd || null, originator: p.originator || null, cliVersion: p.cli_version || null,
             startedAt: Date.parse(p.timestamp || j.timestamp || '') || null,
             source: typeof src === 'string' ? src : src ? JSON.stringify(src) : null,
-            parentThreadId: p.parent_thread_id || null,
-            subagent: kind != null || (!!p.parent_thread_id && p.thread_source !== 'user'),
+            // Newer rollouts also name the root session of an agent tree (a spawned thread's hooks report it as session_id).
+            sessionId: typeof p.session_id === 'string' ? p.session_id : null,
+            parentThreadId: parent,
+            subagent: kind != null || (!!parent && p.thread_source !== 'user'),
             subagentKind: kind,
           };
         }
@@ -401,9 +404,10 @@ export function claudeUdsSend(sock, frame) {
 export function inlineHooks(agent, hookClient, mailboxScript = null, { managed = false } = {}) {
   const cmd = `"${process.execPath}" "${hookClient}" ${agent}${managed ? " --managed" : ""}`;
   const h = (extra = {}) => ({ type: 'command', command: cmd, ...extra });
+  // SubagentStart/SubagentStop record native children under their session, in order (not async); the hub never answers them with a decision or context.
   const events = agent === 'claude'
-    ? { SessionStart: h({ timeout: 10 }), UserPromptSubmit: h({ timeout: 10 }), PostToolUse: h({ timeout: 10, async: true }), Stop: h({ timeout: 3600 }), SessionEnd: h({ timeout: 5 }) }
-    : { SessionStart: h({ timeout: 10 }), UserPromptSubmit: h({ timeout: 10 }), PostToolUse: h({ timeout: 10, async: true }), Stop: h({ timeout: 3600 }), Interrupt: h({ timeout: 3 }), SessionEnd: h({ timeout: 3 }) };
+    ? { SessionStart: h({ timeout: 10 }), UserPromptSubmit: h({ timeout: 10 }), PostToolUse: h({ timeout: 10, async: true }), Stop: h({ timeout: 3600 }), SubagentStart: h({ timeout: 5 }), SubagentStop: h({ timeout: 5 }), SessionEnd: h({ timeout: 5 }) }
+    : { SessionStart: h({ timeout: 10 }), UserPromptSubmit: h({ timeout: 10 }), PostToolUse: h({ timeout: 10, async: true }), Stop: h({ timeout: 3600 }), SubagentStart: h({ timeout: 5 }), SubagentStop: h({ timeout: 5 }), Interrupt: h({ timeout: 3 }), SessionEnd: h({ timeout: 3 }) };
   const out = Object.fromEntries(Object.entries(events).map(([ev, hook]) => [ev, [{ hooks: [hook] }]]));
   if (agent === 'claude' && mailboxScript) {
     const mb = { type: 'command', command: `"${process.execPath}" "${mailboxScript}" claude${managed ? " --managed" : ""}`, async: true, asyncRewake: true, timeout: 86400 };

@@ -389,7 +389,8 @@ test('transcripts: Claude jsonl and Codex rollout parsing', async () => {
   assert.deepEqual(r.entries.map((e) => `${e.role}:${e.kind}`), ['user:text', 'assistant:text', 'assistant:tool_use', 'tool:tool_result']);
   const cx = path.join(H.tmp, 'rollout.jsonl');
   fs.writeFileSync(cx, [
-    JSON.stringify({ timestamp: 'x', type: 'session_meta', payload: { id: 'abc', cwd: '/p', source: 'cli' } }),
+    // A rollout's first line names its own thread: the session whose hooks report it (another thread's file is never adopted).
+    JSON.stringify({ timestamp: 'x', type: 'session_meta', payload: { id: 'tr-x', cwd: '/p', source: 'cli' } }),
     JSON.stringify({ timestamp: 'x', type: 'event_msg', payload: { type: 'user_message', message: 'fix it' } }),
     JSON.stringify({ timestamp: 'x', type: 'response_item', payload: { type: 'function_call', name: 'shell', arguments: '{"cmd":"ls"}' } }),
     JSON.stringify({ timestamp: 'x', type: 'response_item', payload: { type: 'function_call_output', output: 'files' } }),

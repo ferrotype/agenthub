@@ -18,6 +18,16 @@ const claude = new Map([
   ['claude-fable-5-2', { input: 8, output: 40, cacheRead: 0.20, cacheWrite: 10, source: ANTHROPIC }],
 ]);
 
+const CATALOG = '@earendil-works/pi-ai installed model catalog';
+const bare = model => model.replace(/^(?:openai(?:-codex)?|anthropic)\//, '');
+
+/** Rates from the installed model catalog (`models` from pi-ai's builtinModels), or null when it does not price the model. */
+export function catalogUsageRates(models, agent, model) {
+  if (!models || typeof model !== 'string' || !model) return null;
+  const cost = models.getModel(agent === 'claude' ? 'anthropic' : 'openai', bare(model))?.cost;
+  return cost && typeof cost.input === 'number' ? { ...cost, source: CATALOG } : null;
+}
+
 export function publishedUsageRates(agent, model) {
   if (typeof model !== 'string') return null;
   if (agent === 'codex') return codex.get(model.replace(/^openai(?:-codex)?\//, '')) || null;

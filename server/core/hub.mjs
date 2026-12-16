@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { Usage } from './usage.mjs';
+import { catalogUsageRates } from './usage-prices.mjs';
+import { hookChild, noteChild, foreignTranscript } from './native-children.mjs';
 import { expandComparison } from '../flows/comparisons.mjs';
 import { expandCollaboration } from '../flows/collaborations.mjs';
 /**
@@ -106,6 +108,10 @@ const clip = (s, n = MAX_TEXT) => { const t = asText(s); return t.length > n ? `
 const preview = (s, n = 140) => asText(s).replace(/\s+/g, ' ').trim().slice(0, n);
 const HELPER_PROMPT = /^\s*This is an app-generated request/i; // ChatGPT app helper forks (suggested next message etc.)
 const promptHash = (text) => crypto.createHash('sha256').update(text).digest('hex');
+/** The duplicate-hook guard compares digests: no prompt or reply text is kept for it. */
+const hookDedupKey = (key, input) => promptHash(JSON.stringify([key, input.turn_id || '', input.prompt_id || '', input.tool_use_id || '', input.stop_hook_active ? 1 : 0, String(input.prompt ?? input.last_assistant_message ?? '').slice(0, 2000)]));
+/** Count under a name taken from hook input (an own property, whatever the name). */
+const bump = (o, k) => { const n = (Object.hasOwn(o, k) && Number.isFinite(o[k]) ? o[k] : 0) + 1; Object.defineProperty(o, k, { value: n, enumerable: true, writable: true, configurable: true }); return n; };
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const safeId = (v) => typeof v === 'string' && ID_RE.test(v) && !/(^|:)(__proto__|constructor|prototype)$/.test(v);
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -136,6 +142,7 @@ class Hub {
     this.holds = new Map();    // sessionId -> { resolve, timer }
     this.mailboxes = new Map();
     this.recent = new Map();   // sessionId -> { key, at } for the duplicate-hook guard
+    this.recentChildren = new Map(); // `${sessionId}\0${childId}` -> { key, at }, the same guard per native child
     this.stopping = new Set(); // sessions whose Stop hook is being answered right now (a mailbox poll must not drain them)
     this.sse = new Set();
     this.logs = [];
@@ -156,14 +163,11 @@ class Hub {
     // Sessions recorded before helper detection existed: mark them from their first prompt or their rollout header.
     // `appHelper` records the prompt even on a session already hidden for another reason, so lifting that other mark keeps it hidden.
     for (const x of Object.values(this.sessions)) if (!x.appHelper && (x.messages || []).some((m) => m.kind === 'user' && HELPER_PROMPT.test(m.text || ''))) { x.appHelper = true; if (!x.helper) { x.helper = true; x.helperKind = 'app helper'; if (!x.name) x.name = 'app helper (suggested next message)'; } }
+    for (const x of Object.values(this.sessions)) this.repairChildPollution(x);
     for (const x of Object.values(this.sessions)) if (x.agent === 'codex' && x.transcriptPath) { try { this.applyRolloutMeta(x); } catch { /* header unreadable */ } }
     this.startedAt = now();
     this.llm = new LLM({ log: (t) => this.log(t) });
-    this.usage = new Usage(this, { rates: (agent, model) => {
-      const m = model && this.llm.models?.getModel(agent === 'claude' ? 'anthropic' : 'openai', model);
-      const cost = m?.cost;
-      return cost && typeof cost.input === 'number' ? { ...cost, source: '@earendil-works/pi-ai installed model catalog' } : null;
-    } });
+    this.usage = new Usage(this, { rates: (agent, model) => catalogUsageRates(this.llm.models, agent, model) });
     this.llm.recordUsage = event => this.usage.hubCall(event);
     this.brain = new Brain(this, this.llm);
     this.summaries = new MessageSummaries(this, this.llm);
@@ -380,7 +384,8 @@ class Hub {
       this.enrich(s);
     }
     if (typeof input.cwd === 'string' && input.cwd && input.cwd !== s.cwd) { s.cwd = input.cwd; this.enrich(s); }
-    if (input.transcript_path) s.transcriptPath = input.transcript_path;
+    // Never another thread's file (a native child's rollout names its own thread first): see repairChildPollution.
+    if (input.transcript_path && !foreignTranscript(agent, s.sessionId, input.transcript_path)) s.transcriptPath = input.transcript_path;
     if (agent === 'codex' && s.transcriptPath && (!s.originator || !s.helper)) this.applyRolloutMeta(s);
     if (typeof input.model === 'string' && input.model && (input.model !== s.model || s.modelSource === 'catalog')) { s.model = input.model; s.modelSource = 'hook'; s.modelObservedAt = now(); }
     if (!fromRegistry && s.codexArchived) delete s.codexArchived; // its hooks fire: live again, whatever the catalog says
@@ -412,7 +417,7 @@ class Hub {
    * hooks only carry a model at some events, and a session can switch models mid-way.
    */
   observeModel(s) {
-    if (!s?.transcriptPath) return false;
+    if (!s?.transcriptPath || foreignTranscript(s.agent, s.sessionId, s.transcriptPath)) return false;
     const prev = s.modelScan?.file === s.transcriptPath ? s.modelScan : null;
     const r = observedModel(s.transcriptPath, s.agent === 'claude' ? 'claude' : 'codex', prev);
     if (!r) return false;
@@ -584,6 +589,26 @@ class Hub {
     return true;
   }
 
+  /**
+   * Before native children were told apart, a Codex child's hook (it names the root session) could
+   * leave the child's rollout as its parent's transcript, and that header then marked the parent a
+   * sub-agent of itself. Drop such a path (Codex discovery or the session's next hook sets its own
+   * again) and lift that self-referencing mark. Recorded usage is reconciled on read (usage.mjs).
+   */
+  repairChildPollution(s) {
+    if (s.agent !== 'codex') return false;
+    let changed = false;
+    if (s.transcriptPath && foreignTranscript('codex', s.sessionId, s.transcriptPath)) {
+      this.log(`${s.id}: its recorded transcript belongs to another thread (a native child's rollout); dropped until its own is seen again`);
+      s.transcriptPath = null; delete s.modelScan; changed = true;
+    }
+    if (s.helper && !s.appHelper && /sub-agent$/.test(s.helperKind || '') && s.parentThreadId === s.sessionId) {
+      delete s.helper; delete s.helperKind; delete s.parentThreadId; changed = true;
+      this.log(`${s.id} was hidden as a sub-agent of itself (from a native child's rollout header); listed again`);
+    }
+    return changed;
+  }
+
   /** Codex rollout header → origin, and sub-agent threads become helpers (unless Codex's catalog calls it a user thread: see syncCodexThreads). */
   applyRolloutMeta(s) {
     if (s.agent !== 'codex' || !s.transcriptPath) return false;
@@ -638,6 +663,7 @@ class Hub {
   captureTranscript(sessionId, runId, { maxPasses = 64 } = {}) {
     const s = this.sessions[sessionId];
     if (!s) return null;
+    if (s.transcriptPath && foreignTranscript(s.agent, s.sessionId, s.transcriptPath)) return null; // a native child's file is never this session's progress
     const context = runId ? `run ${runId}: ` : '';
     try {
       const r = ingestTranscript(this.db, s, { maxPasses, onProgress: (e) => {
@@ -783,18 +809,21 @@ class Hub {
     const rejected = this.agents.checkHook(agent, input);
     if (rejected) return rejected; // includes SessionEnd: no stale attempt may alter the current session or release its hold
     for (const k of ['prompt', 'last_assistant_message', 'message']) if (input[k] != null && typeof input[k] !== 'string') input[k] = asText(input[k]);
+    // A native child's hook names its root session: record it under that session's children, never as the session's own event.
+    const child = hookChild(agent, input);
+    if (child) return this.handleChildHook(agent, input, ev, key, child);
     const s = this.upsert(agent, input);
     const externalObserved = this.agents.observeExternalSession(s, input);
     // A new prompt, a (re)start, an interrupt or the session's end proves that an older held Stop hook is gone.
     if (this.holds.has(s.id) && ['userpromptsubmit', 'sessionstart', 'interrupt', 'sessionend'].includes(key)) { this.log(`${s.id}: ${ev} arrived while a Stop hook was held; releasing the stale hold`); this.releaseHold(s.id, null); }
     // Hooks installed both user- and project-level fire twice for the same event: keep the first.
-    const dedupKey = `${key}|${input.turn_id || ''}|${input.prompt_id || ''}|${input.tool_use_id || ''}|${input.stop_hook_active ? 1 : 0}|${String(input.prompt ?? input.last_assistant_message ?? '').slice(0, 2000)}`;
+    const dedupKey = hookDedupKey(key, input);
     const prev = this.recent.get(s.id);
     if (prev && prev.key === dedupKey && now() - prev.at < DEDUP_MS && key !== 'notification') {
       s.duplicates = (s.duplicates || 0) + 1;
       s.duplicatesByEvent ||= {};
-      s.duplicatesByEvent[key] = (s.duplicatesByEvent[key] || 0) + 1;
-      if (!prev.warnedAt || now() - prev.warnedAt > 60_000) { prev.warnedAt = now(); this.log(`${s.id}: duplicate ${ev} ignored (${s.duplicatesByEvent[key]} ${ev}; ${s.duplicates} total across events; check overlapping installed and launch-injected hooks)`); }
+      const n = bump(s.duplicatesByEvent, key);
+      if (!prev.warnedAt || now() - prev.warnedAt > 60_000) { prev.warnedAt = now(); this.log(`${s.id}: duplicate ${ev} ignored (${n} ${ev}; ${s.duplicates} total across events; check overlapping installed and launch-injected hooks)`); }
       return {};
     }
     this.recent.set(s.id, { key: dedupKey, at: now(), warnedAt: prev?.warnedAt || 0 });
@@ -937,7 +966,7 @@ class Hub {
         }
         return {};
       }
-      case 'subagentstart': case 'subagentstop': case 'precompact': case 'postcompact': case 'taskcreated': case 'taskcompleted': {
+      case 'precompact': case 'postcompact': case 'taskcreated': case 'taskcompleted': {
         this.addMessage(s, { kind: 'event', text: `${ev}${input.agent_type ? ` (${input.agent_type})` : ''}${input.task_subject ? `: ${input.task_subject}` : ''}` });
         return {};
       }
@@ -945,6 +974,37 @@ class Hub {
         this.addMessage(s, { kind: 'event', text: ev });
         return {};
     }
+  }
+
+  /**
+   * A hook sent by or about a native child (docs/api.md: Native children). It updates one bounded,
+   * metadata-only record under the session it names, adds a lifecycle line to that session's window
+   * and keeps the runtime process counted as alive. It never changes the session's transcript, model,
+   * folder, status, outbox, held Stop, flow step, launch, agent attempt or enrollment, and its answer
+   * carries no context or decision. Duplicates are recognised per child.
+   */
+  handleChildHook(agent, input, ev, key, child) {
+    const s = this.sessions[`${agent}:${input.session_id}`] || this.upsert(agent, { session_id: input.session_id }, { quiet: true });
+    const scope = `${s.id}\u0000${child.id || ''}`;
+    const dedupKey = hookDedupKey(key, input);
+    // Kept only for the duplicate window: children come and go.
+    for (const [k, v] of this.recentChildren) if (now() - v.at >= DEDUP_MS) this.recentChildren.delete(k);
+    const prev = this.recentChildren.get(scope);
+    if (prev && prev.key === dedupKey) {
+      s.duplicates = (s.duplicates || 0) + 1;
+      s.duplicatesByEvent ||= {};
+      bump(s.duplicatesByEvent, key);
+      return {};
+    }
+    this.recentChildren.set(scope, { key: dedupKey, at: now() });
+    const known = !!s.children && Object.hasOwn(s.children, child.id || 'unidentified');
+    const c = noteChild(s, child, input, now());
+    s.lastEventAt = now();
+    if (!known) this.log(`${s.id}: native child ${c.id}${c.agentType ? ` (${c.agentType})` : ''} first seen through ${ev}${child.conflict ? '; its transcript names a third thread and is not used' : ''}`);
+    if (child.lifecycle) this.addMessage(s, { kind: 'event', text: `${ev}${input.agent_type ? ` (${input.agent_type})` : ''}`, meta: { childId: c.id } });
+    this.usage.childSeen(s.id);
+    this.save(); this.emit('session', s);
+    return {};
   }
 
   /** A run that has waited a long time for one session probably means that session is stuck or needs a human. */
@@ -985,7 +1045,7 @@ class Hub {
         found += 1; changed = true;
       }
       if (t.originator && !s.originator) { s.originator = t.originator; s.cliVersion = t.cliVersion; changed = true; }
-      if (!s.transcriptPath && t.file) { s.transcriptPath = t.file; changed = true; }
+      if (t.file && t.file !== s.transcriptPath && (!s.transcriptPath || foreignTranscript('codex', s.sessionId, s.transcriptPath))) { s.transcriptPath = t.file; changed = true; }
       if (!s.cwd && t.cwd) { s.cwd = t.cwd; this.enrich(s); changed = true; }
       // Codex's catalog calls it a user thread: that outranks its rollout header (a fork names its parent; a chat promoted from a
       // spawned thread keeps its thread_spawn header), now and at later header reads, and lifts a sub-agent mark recorded from
@@ -1325,12 +1385,12 @@ const server = http.createServer(async (req, res) => {
     if ((m = p.match(/^\/api\/sessions\/([^/]+)\/usage$/)) && req.method === 'GET') {
       const sid = decodeURIComponent(m[1]); const s = hub.sessions[sid];
       if (!s && !hub.usage.rows(sid).length) return send(res, 404, { error: 'unknown session' });
-      if (s) hub.usage.collect(s);
+      if (s) { hub.usage.collect(s); hub.usage.collectChildren(s); }
       return send(res, 200, hub.usage.session(sid));
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/usage$/)) && req.method === 'GET') {
       const run = hub.flows.run(m[1]); if (!run) return send(res, 404, { error: 'unknown run' });
-      for (const sid of Object.values(run.bindings)) if (hub.sessions[sid]) hub.usage.collect(hub.sessions[sid]);
+      for (const sid of Object.values(run.bindings)) if (hub.sessions[sid]) { hub.usage.collect(hub.sessions[sid]); hub.usage.collectChildren(hub.sessions[sid]); }
       return send(res, 200, hub.usage.run(run));
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/comparison\/(choose|retry)$/)) && req.method === 'POST') {

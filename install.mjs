@@ -42,12 +42,18 @@ const hook = (agent, extra = {}) => ({ type: 'command', command: cmd(agent), ...
 const mailboxHook = { type: 'command', command: `"${NODE}" "${MAILBOX}" claude`, async: true, asyncRewake: true, timeout: 86400, statusMessage: 'agenthub: mailbox (waits in the background for messages from the hub)' };
 
 // Event → handler options. Stop is the long one: it is held while a paired partner works.
+// Native sub-agents are only observed (recorded under their parent session); the hub never answers these with context or a decision.
+const SUBAGENT_EVENTS = {
+  SubagentStart: { timeout: 5, statusMessage: 'agenthub: notes a native sub-agent start' },
+  SubagentStop: { timeout: 5, statusMessage: 'agenthub: notes a native sub-agent stop' },
+};
 const CLAUDE_EVENTS = {
   SessionStart: { timeout: 10, statusMessage: 'agenthub: registers this session with the local hub' },
   UserPromptSubmit: { timeout: 10, statusMessage: 'agenthub: records the prompt and injects queued partner messages' },
   PostToolUse: { timeout: 10, async: true, statusMessage: 'agenthub: reports tool use to the local hub' },
   Notification: { timeout: 5, async: true, statusMessage: 'agenthub: reports permission prompts to the local hub' },
   Stop: { timeout: 3600, statusMessage: 'agenthub: syncing turn (waits here while a paired partner works)' },
+  ...SUBAGENT_EVENTS,
   SessionEnd: { timeout: 5, statusMessage: 'agenthub: tells the hub this session ended' },
 };
 const CODEX_EVENTS = {
@@ -55,6 +61,7 @@ const CODEX_EVENTS = {
   UserPromptSubmit: { timeout: 10, statusMessage: 'agenthub: records the prompt and injects queued partner messages' },
   PostToolUse: { timeout: 10, async: true, statusMessage: 'agenthub: reports tool use to the local hub' },
   Stop: { timeout: 3600, statusMessage: 'agenthub: syncing turn (waits here while a paired partner works)' },
+  ...SUBAGENT_EVENTS,
   Interrupt: { timeout: 3, statusMessage: 'agenthub: notes the interrupted turn' },
   SessionEnd: { timeout: 3, statusMessage: 'agenthub: tells the hub this session ended' },
 };

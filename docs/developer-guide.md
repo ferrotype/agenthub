@@ -96,6 +96,7 @@ server/
     delivery.mjs         oversized payloads become archive references
     instructions.mjs     scoped, paged reads of archived instructions
     read-instruction.mjs standalone reader entry for commands already issued
+    native-children.mjs  provider child ownership, lifecycle and transcript discovery
     usage.mjs            durable provider usage per session and run
     usage-prices.mjs     published fallback rates for usage estimates
     board.mjs            shared learnings, private tasks, ratings and contextual Git freshness

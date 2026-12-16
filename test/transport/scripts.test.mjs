@@ -119,7 +119,9 @@ test('install.mjs: user-level install/uninstall against a fake HOME, idempotent'
   assert.ok(cl.hooks.Stop[1].hooks[1].asyncRewake);
   assert.ok(fs.existsSync(path.join(home, '.agenthub', 'hooks', 'hook-client.mjs')));
   const cx = JSON.parse(fs.readFileSync(path.join(home, '.codex', 'hooks.json'), 'utf8'));
-  assert.deepEqual(Object.keys(cx.hooks).sort(), ['Interrupt', 'PostToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(cx.hooks).sort(), ['Interrupt', 'PostToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(cl.hooks).filter((e) => e.startsWith('Subagent')).sort(), ['SubagentStart', 'SubagentStop'], 'native children are observed in both runtimes');
+  assert.ok(!cl.hooks.SubagentStart.at(-1).hooks.some((h) => h.asyncRewake || h.async), 'child lifecycle hooks are ordered and never wake the session');
   assert.equal(cx.hooks.SessionEnd[0].hooks[0].timeout, 3, 'codex SessionEnd max timeout');
   execFileSync(process.execPath, [path.join(ROOT, 'install.mjs')], { env, encoding: 'utf8' }); // again
   assert.equal(JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8')).hooks.Stop.length, 2, 'idempotent');
@@ -158,11 +160,14 @@ test('burst: 300 concurrent hook events keep state consistent', async () => {
 test('inlineHooks: every lifecycle event, quoted paths, async where expected', async () => {
   const { inlineHooks } = await import('../../server/transport/adapters.mjs');
   const cx = inlineHooks('codex', '/some dir/hook-client.mjs');
-  assert.deepEqual(Object.keys(cx).sort(), ['Interrupt', 'PostToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(cx).sort(), ['Interrupt', 'PostToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit']);
   assert.match(cx.Stop[0].hooks[0].command, /"\/some dir\/hook-client.mjs" codex$/);
   assert.equal(cx.PostToolUse[0].hooks[0].async, true); assert.equal(cx.SessionEnd[0].hooks[0].timeout, 3);
   const cl = inlineHooks('claude', '/x/hook-client.mjs');
   assert.ok(!cl.Interrupt, 'claude has no Interrupt event'); assert.match(cl.SessionStart[0].hooks[0].command, / claude$/);
+  assert.deepEqual(Object.keys(cl).filter((e) => e.startsWith('Subagent')).sort(), ['SubagentStart', 'SubagentStop']);
+  const managed = inlineHooks('claude', '/x/hook-client.mjs', '/x/mailbox.mjs', { managed: true });
+  assert.equal(managed.SubagentStop[0].hooks.length, 1, 'no mailbox poller on a child lifecycle event'); assert.match(managed.SubagentStop[0].hooks[0].command, / claude --managed$/);
 });
 
 test('managed Claude hooks suppress inherited copies only for the assigned session, including mailbox wakeups', async t => {

@@ -1245,11 +1245,21 @@ Used by the agents, not the UI.
 
 The hook client adds `hub_agent`, `hub_env` and `hub_client_version` to the hook's own JSON. Duplicates within 3 s are ignored. Events handled: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `Interrupt`, `SessionEnd`, `Notification`, `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact`, `TaskCreated`, `TaskCompleted`.
 
+**Native children.** Codex spawned threads and Claude Code subagents and workflow workers send hooks
+with their root session's `session_id`. A hook is a child's when it is `SubagentStart` or
+`SubagentStop`, carries another `agent_id`, or names a sub-agent transcript (the rollout header identifies a Codex
+child when its `Stop` lacks an `agent_id`). It updates `session.children[<id>]`
+with metadata such as `agentType`, `model`, `kind`, `parentId`, `status`, timestamps, `events`,
+`transcriptPath` and `conflicts`. The session window shows start and stop events without child text.
+It never changes the session's transcript, model, status, outbox, held Stop, flow step or enrollment,
+and its answer is `{}`. Duplicates are recognised per child. A transcript whose header or folder
+places it under another session is not used.
+
 ## Usage accounting
 
 | Route | Result |
 | --- | --- |
-| `GET /api/sessions/:id/usage` | Direct session lifetime totals, excluding subagents |
+| `GET /api/sessions/:id/usage` | Direct session lifetime totals, with `children` and `combined` when native children are known |
 | `GET /api/runs/:id/usage` | Run totals, and rows per role and session with attributed and lifetime totals |
 
 The same data is on `session.usage` and `run.usage`. `hub.usage` is shared overhead, not a subtotal of any run.
@@ -1265,15 +1275,26 @@ The same data is on `session.usage` and `run.usage`. `hub.usage` is shared overh
 | `coverage` | `complete`, `partial` or `unavailable` |
 | `estimatedCost` | USD at API rates, **not a subscription charge**. `null` means unavailable. |
 | `pricedCost`, `unpricedEvents` | Known subtotal and what it leaves out |
+| `unpricedModels`, `recoveredEvents`, `rateSources` | Models without a usable rate, rows priced at read time, and how many rows each rate source priced |
 | `scope`, `scopeLabel` | `direct-session`, or `hub` for shared requests |
+| `children` | Native subagents and workflow workers (`native-children`), with `workers` |
+| `combined` | The session and its native children (`session-tree`), each request once |
+| `attribution` | Rows read from a native child's transcript before children were told apart: excluded from the direct total, and counted with the children when identifiable |
 
 **Collection**
 
-- It reads at most 8 MiB per session per pass, in a bounded batch every three seconds. It never starts or resumes an agent, and never estimates tokens from message lengths.
-- Duplicates and restarts do not add an event twice. Cached input and reasoning output stay subsets.
-- Known inherited fork history is excluded. Unknown intervals are not invented.
-- A run's share uses binding time windows, prefers a child's interval over its comparison parent's, and is marked partial, because a request may cross a boundary.
-- Claude subagent files and Codex helper threads are excluded. `complete` means the observed direct transcript, not a rollup of delegated work.
+- Every three seconds, AgentHub checks a batch of sessions for new usage. An incremental pass reads up to 8 MiB from each transcript, including up to 16 worker files per session.
+  Reading usage never starts or resumes an agent.
+- Direct usage covers the session itself. `children` counts Codex threads identified by hooks or discovery and Claude worker files under `<session>/subagents/`.
+  Coverage stays `partial` while a known worker is unread, its file is unavailable, or the file listing was truncated.
+- `combined` counts each request once, even when the same message appears in more than one file.
+  A streamed Claude message contributes its final usage. Cached input and reasoning output are already included in the token total.
+- For Codex, `token_usage_record` identifies the response and the thread that made it. Older transcripts use cumulative counts.
+  The reader excludes known inherited history from forks.
+- The first upgrade pass can also replay up to 256 MiB of a Codex transcript. It matches each saved single request to one response with the same token breakdown and preserves saved estimates.
+  For an aggregate row, it checks whether the remaining requests in the same interval add up to the saved total. Ambiguous matches and files that exceed the replay limit get `partial` coverage.
+- Run usage is a time-window estimate based on each role's binding. A comparison worker's interval takes precedence over its parent's.
+  A request can cross a run boundary, so run coverage is `partial`.
 - Recorded totals stay if a source disappears. Finished runs refresh when read. Catalog-only chats have unavailable usage.
 - Prices use the installed model catalog with published standard API rates as a fallback for supported newer models.
   Usage with no saved price uses the available rates at read time. Rows with a saved estimate keep it.

@@ -695,6 +695,15 @@ function messageHeading(it, run, who, notification) {
   return html`${p.hub || it.kind === 'user' ? '' : who}<span class="arch-kind">${icon(notification ? 'hub' : p.icon, 14)}${notification?.label || p.label}</span>${p.automatic && it.meta?.step ? chip(step?.label || it.meta.step, 'muted') : ''}${p.hub || it.kind === 'user' ? html`<span class="arch-route">${from ? `${roleLabel(flow, from)} → ` : '→ '}${recipient}</span>` : ''}${p.delivery ? chip(p.delivery === 'submitted' ? 'in Codex queue' : F.humanize(p.delivery), ['queued', 'submitted', 'uncertain'].includes(p.delivery) ? 'queued' : 'muted') : ''}${tip.button}${tip.text}`;
 }
 
+function transcriptLabel(it) {
+  if (it.label) return it.label;
+  if (it.entryRole === 'assistant' && it.kind === 'text') {
+    if (it.phase === 'commentary') return 'Progress';
+    if (it.phase === 'final_answer' || it.source === 'stop-hook') return 'Final reply';
+  }
+  return `${it.entryRole || ''} ${it.kind || ''}`.trim();
+}
+
 function archiveItem(it, page, tab, a, runId) {
   const sess = page.sessions?.[it.sessionId] || {};
   const agent = it.agent || sess.agent || String(it.sessionId || '').split(':')[0];
@@ -712,15 +721,18 @@ function archiveItem(it, page, tab, a, runId) {
   // Summarized messages and automatic flow originals always start as two-line previews.
   // Even a short original can wrap past two lines in a narrow card; always let a summarized
   // message expand instead of guessing whether the CSS preview clipped it from character count.
-  const long = preview || text.length > 1200 || lines > 16;
+  const folded = tab === 'transcript' && (it.kind === 'context' || it.kind === 'thinking');
+  const long = !folded && (preview || text.length > 1200 || lines > 16);
   const who = html`${agentMark(agent)}<span class="strong">${it.role ? roleLabel(null, it.role) : F.agentLabel(agent)}</span>${sess.forgotten ? chip('forgotten session', 'muted') : sess.name ? html`<span class="dim">${F.clip(sess.name, 40)}</span>` : ''}`;
   const tag = tab === 'messages'
     ? messageHeading(it, runById(runId), who, notification)
-    : html`${chip(`${it.entryRole || ''} ${it.kind || ''}`.trim(), 'muted')}${it.source === 'stop-hook' ? chip('from Stop hook', 'state', 'The transcript file did not (yet) contain this final message; the hub kept the Stop hook text') : ''}${it.isError ? chip('error', 'attn') : ''}`;
+    : html`${chip(transcriptLabel(it), it.from === 'hub' ? 'state' : 'muted')}${it.source === 'stop-hook' ? chip('from Stop hook', 'state', 'The transcript file did not (yet) contain this final message; the hub kept the Stop hook text') : ''}${it.isError ? chip('error', 'attn') : ''}`;
   // A plain link sends no Authorization header: carry the page's token (the hub also accepts ?token=).
   const href = `${tab === 'messages' ? `/api/messages/${it.id}` : `/api/runs/${encodeURIComponent(runId)}/transcript/${it.id}`}${apiToken ? `?token=${encodeURIComponent(apiToken)}` : ''}`;
   const truncated = fullText.length > text.length ? html`<p class="dim">Showing ${F.num(text.length)} of ${F.num(fullText.length)} characters. <a href="${href}" target="_blank" rel="noopener">Open the full entry</a></p>` : '';
-  const body = notification
+  const body = folded
+    ? html`<details class="msg-notification" data-key="${key}-context"><summary>${it.kind === 'context' ? 'Show context' : 'Show details'}</summary><pre class="arch-pre">${text}</pre></details>`
+    : notification
     ? html`${hasSummary ? '' : html`<p class="msg-body">${notification.preview}</p>`}<details class="msg-notification" data-key="${key}-notification"><summary>Show notification details</summary><div class="hist-msg md">${raw(md(text))}</div></details>`
     : conversational
     ? html`<div class="${cls('hist-msg', 'md', long && !open && (preview ? 'is-preview' : 'is-clamped'))}"${preview ? raw(' aria-label="Original message"') : ''}>${raw(md(text))}</div>`

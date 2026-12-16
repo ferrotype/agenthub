@@ -248,14 +248,14 @@ Most browser tests skip when `playwright-core` or its Chromium is unavailable. `
 
 ## Storage
 
-State lives in `<AGENTHUB_HOME>/state.db`, through `node:sqlite`, in WAL mode with `synchronous=NORMAL`. The schema version is in `PRAGMA user_version`, and migrations are numbered in `MIGRATIONS` in `server/core/db.mjs`. The current version is 13.
+State lives in `<AGENTHUB_HOME>/state.db`, through `node:sqlite`, in WAL mode with `synchronous=NORMAL`. The schema version is in `PRAGMA user_version`, and migrations are numbered in `MIGRATIONS` in `server/core/db.mjs`. The current version is 14.
 
 | Tables | Hold |
 | --- | --- |
 | `sessions` | One JSON row per session; `forgotten_at` on forget |
 | `runs`, `run_sessions` | Runs, and which session held which role when. `flow_snapshot` is immutable by trigger. |
 | `messages` | Append-only archive, full text |
-| `transcript_entries`, `transcript_cursors` | Run transcript cache |
+| `transcript_entries`, `transcript_cursors` | Run transcript cache. Version 14 adds optional phase, label and prompt origin fields. A cursor tracks cancelled queue entries across restarts. Existing entries keep their original data. |
 | `message_summaries` | Hub summaries; original rows never change |
 | `step_executions` | Every visit of a step, with its receipt and effects |
 | `artifact_revisions` | Immutable by trigger |

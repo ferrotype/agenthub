@@ -66,7 +66,7 @@ function wrapperTag(text) {
   return first;
 }
 const CONTEXT_LABELS = {
-  environment_context: 'Environment context', user_instructions: 'User instructions', 'permissions instructions': 'Permissions',
+  hook_prompt: 'Hook input', environment_context: 'Environment context', user_instructions: 'User instructions', 'permissions instructions': 'Permissions',
   skills_instructions: 'Skills', model_instructions: 'Model instructions', 'in-app-browser-context': 'In-app browser',
   'task-notification': 'Agent notification', 'system-reminder': 'System reminder', 'user-prompt-submit-hook': 'Hook context',
   // Claude's command-name, command-message and command-args describe slash commands a person entered.
@@ -161,6 +161,14 @@ export function lineEntries(agent, d) {
 const twinKey = (e) => (e.kind === 'text' || e.kind === 'context' ? `${e.role}|${e.kind === 'context' ? 'context|' : ''}${crypto.createHash('sha1').update(e.text).digest('hex')}` : null);
 const isTwin = (prev, rec, e) => { const k = twinKey(e); return !!(k && prev && prev.key === k && prev.rec !== rec); };
 
+/** Use a recorded hub delivery for attribution. A prefix in the prompt is insufficient. */
+function attributed(e, provenance) {
+  const origin = provenance && e.role === 'user' && e.kind === 'text' ? provenance(e.text, Date.parse(e.ts)) : null;
+  if (!origin) return e;
+  const { label, lateQueued } = typeof origin === 'string' ? { label: origin } : origin;
+  return { ...e, from: 'hub', label, ...(lateQueued ? { lateQueued: true } : {}) };
+}
+
 function viewEntries(agent, lines, provenance = null) {
   const out = [];
   let prev = null;
@@ -168,15 +176,13 @@ function viewEntries(agent, lines, provenance = null) {
     let d; try { d = JSON.parse(line); } catch { continue; }
     for (const e of lineEntries(agent, d)) {
       if (agent === 'codex') { if (isTwin(prev, d.type, e)) continue; prev = twinKey(e) ? { key: twinKey(e), rec: d.type } : null; }
-      // A prompt the hub recorded sending (its startup prompt, a queued delivery) is the hub's, not the user's.
-      const from = provenance && e.role === 'user' && e.kind === 'text' ? provenance(e.text) : null;
-      out.push({ ...e, ...(from ? { from: 'hub', label: from } : {}), text: clip(e.text, VIEW_CAPS[e.kind] || MAX_TEXT) });
+      out.push({ ...attributed(e, provenance), text: clip(e.text, VIEW_CAPS[e.kind] || MAX_TEXT) });
     }
   }
   return out;
 }
 
-/** The live drawer's entries. `provenance(text)` → label for a prompt the hub sent (hub.promptProvenance). */
+/** The live drawer's entries. `provenance(text, ts)` → attribution for a prompt the hub sent (hub.promptProvenance). */
 export function readTranscript(session, { limit = 300, maxBytes, provenance = null } = {}) {
   const file = session.transcriptPath;
   if (!file || !fs.existsSync(file)) return { entries: [], error: 'transcript not found' };
@@ -291,7 +297,7 @@ export function attributor(bindings, now = Date.now()) {
  * or { error }. With onProgress, new assistant progress text is also cached outside runs and copied
  * by that callback inside the same transaction; callers publish it only after commit.
  */
-export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = INGEST_CHUNK_BYTES, maxLineBytes = MAX_LINE_BYTES, onProgress = null, onFailure = null } = {}) {
+export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = INGEST_CHUNK_BYTES, maxLineBytes = MAX_LINE_BYTES, onProgress = null, onFailure = null, provenance = null } = {}) {
   const file = session.transcriptPath;
   if (!file) return { added: 0, error: 'no transcript path yet' };
   if (!fs.existsSync(file)) return { added: 0, error: 'transcript not found' };
@@ -315,6 +321,9 @@ export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = ING
       const r = readAppended(file, cursor, { chunkBytes, maxLineBytes });
       if (r.rotated) rotated = true;
       // The previous text entry (record type + key) survives between passes in the cursor, so a twin split across passes is still collapsed.
+      // A stale native queue entry can be followed by the new run's Stop continuation in the same Codex turn.
+      // Remember the boundary even when the file is flushed in several chunks or the hub restarts.
+      let lateQueue = !r.rotated && !!cursor?.late_queue;
       let prev = null;
       if (!r.rotated && cursor?.last_sig) { const i = cursor.last_sig.indexOf('\u0000'); if (i > 0) prev = { rec: cursor.last_sig.slice(0, i), key: cursor.last_sig.slice(i + 1) }; }
       for (const line of r.lines) {
@@ -325,6 +334,7 @@ export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = ING
         }
         let d; try { d = JSON.parse(line.text); } catch { continue; }
         const hash = crypto.createHash('sha1').update(line.text).digest('hex');
+        if (d.type === 'session_meta' || (d.type === 'event_msg' && d.payload?.type === 'task_started')) lateQueue = false;
         const entries = lineEntries(agent, d);
         for (let i = 0; i < entries.length; i += 1) {
           const e = entries[i];
@@ -338,11 +348,19 @@ export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = ING
             : d.payload?.phase === 'commentary' && (d.type === 'event_msg' || d.payload?.role === 'assistant');
           const progress = !!onProgress && e.role === 'assistant' && e.kind === 'text'
             && markedProgress && ts != null && ts >= (session.createdAt || 0);
+          const { phase, from, label, lateQueued } = attributed(e, provenance);
+          if (agent === 'codex' && e.role === 'user') {
+            if (e.kind === 'text') lateQueue = !!lateQueued;
+            else if (e.kind === 'context' && e.text.trimStart().startsWith('<hook_prompt')) lateQueue = false;
+          }
           if (!b && !progress) continue;
-          put(b, { pos: line.pos, dedupKey: `${hash}:${i}`, ts, entryRole: e.role, kind: e.kind, tool: e.tool, callId: e.callId, text: e.text, chars: e.text.length, isError: e.isError }, progress);
+          put(lateQueue ? null : b, {
+            pos: line.pos, dedupKey: `${hash}:${i}`, ts, entryRole: e.role, kind: e.kind, phase, from, label, lateQueued: lateQueue,
+            tool: e.tool, callId: e.callId, text: e.text, chars: e.text.length, isError: e.isError,
+          }, progress);
         }
       }
-      db.setCursor({ sessionId: session.id, file, pos: r.pos, size: r.size, ino: r.ino, headLen: r.headLen, headHash: r.headHash, lastSig: prev ? `${prev.rec}\u0000${prev.key}` : null });
+      db.setCursor({ sessionId: session.id, file, pos: r.pos, size: r.size, ino: r.ino, headLen: r.headLen, headHash: r.headHash, lateQueue, lastSig: prev ? `${prev.rec}\u0000${prev.key}` : null });
       if (added) db.matchStopEntries(session.id);
       return r.more;
     });

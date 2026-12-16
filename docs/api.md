@@ -1528,13 +1528,15 @@ Only conversational run messages of at least 280 characters get one, and not ste
 | `phase` | `commentary` marks progress text. Codex marks its turn's answer `final_answer`. |
 | `from` | `hub` on a prompt the hub recorded sending, such as its startup prompt or a queued delivery. `label` names which. |
 
-`context` entries are messages to the model that nobody typed, such as Codex developer messages, `<environment_context>`, and hook and command wrappers. The live drawer folds them. The run archive stores `entryRole` and `kind` but not `label`, `phase` or `from`.
+`context` entries are messages to the model that nobody typed, such as Codex developer messages, `<environment_context>`, and hook and command wrappers. The live drawer and run transcript fold them.
 
 ### TranscriptCacheEntry
 
 A [TranscriptEntry](#transcriptentry)'s fields (with `entryRole` for its role), plus `id`, `sessionId`, `agent`, `runId`, `role`, `source`, `file`, `pos`, `capturedAt`, `chars` and `matchedEntryId?`.
 
 `source` is `transcript` or `stop-hook`. `pos` is the byte offset of the source line.
+New entries retain `label`, `phase` and `from` when available at capture. Upgrading from schema 13 leaves older entries unchanged. A recorded delivery must match both the text and the time of the prompt within two seconds.
+When Codex starts a cancelled queued instruction, the transcript from that prompt up to the next prompt or turn stays with the session. A Stop hook continuation can start work for the current run in the same Codex turn.
 
 ### Repo
 

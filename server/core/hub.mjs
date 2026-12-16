@@ -38,7 +38,7 @@ import { MessageSummaries } from '../brain/summaries.mjs';
 import { TaskSummaries } from '../brain/task-summaries.mjs';
 import { RunTitles } from '../brain/run-titles.mjs';
 import { observedModel, modelCatalog } from '../transport/models.mjs';
-import { readTranscript, ingestTranscript, recordStopEntry } from '../transport/transcript.mjs';
+import { BIND_GRACE_MS, readTranscript, ingestTranscript, recordStopEntry } from '../transport/transcript.mjs';
 import { providers as launchProviders, which, checkEffort } from '../transport/launch.mjs';
 import { gitInfo, readClaudeRegistry, readCodexIndex, codexQueue, spawnSession, claudeTrusts, readCodexThreads, readRolloutMeta } from '../transport/adapters.mjs';
 import { reviewContext } from '../flows/evidence/review-context.mjs';
@@ -714,11 +714,17 @@ class Hub {
     const failures = [];
     try {
       const late = this.lateQueuedTurn(s);
-      const r = ingestTranscript(this.db, s, { maxPasses, onFailure: (f) => failures.push(f), onProgress: (e) => {
+      // Most captures see no prompts. Build the lookup once, only when this pass reads one.
+      let origin;
+      const provenance = (text, ts) => {
+        if (origin === undefined) origin = this.promptProvenance(s);
+        return origin?.(text, ts);
+      };
+      const r = ingestTranscript(this.db, s, { maxPasses, provenance, onFailure: (f) => failures.push(f), onProgress: (e) => {
         // Progress of a turn that answers a queue entry the run is not owed is the session's, like its reply.
         const runId = late && e.ts >= (s.turnStartedAt || 0) - 1000 ? null : e.runId;
         const msg = { id: ++this.msgSeq, ts: e.ts, kind: 'progress', source: 'transcript', text: clip(e.text),
-          meta: { file: e.file, pos: e.pos, ...(runId ? { runId } : {}), ...(runId !== e.runId ? { lateQueued: late } : {}) } };
+          meta: { file: e.file, pos: e.pos, ...(runId ? { runId } : {}), ...(e.lateQueued || runId !== e.runId ? { lateQueued: late || { live: [] } } : {}) } };
         if (e.text.length > MAX_TEXT) msg.fullChars = e.text.length;
         this.db.insertMessage({ ...msg, text: e.text, sessionId, runId, runRole: runId ? e.runRole : null });
         this.db.onCommit(() => this.publishMessage(s, msg));
@@ -848,17 +854,29 @@ class Hub {
 
   /**
    * Who put a prompt into a session's transcript, from what the hub recorded (never from a prefix in the text):
-   * → (text) => label | null. The hub's startup prompt, and text the hub handed to the Codex queue (a turn started with it).
+   * Match the nearest hook by text and time so retyping an old instruction cannot hide a later turn.
+   * Keep receipts for long prompts too. Their in-memory message text can be clipped.
    */
   promptProvenance(s) {
+    if (!s.codexQueued?.length && !s.messages?.some(m => m.meta?.launchPrompt || m.meta?.queueEcho)) return null;
     const known = new Map();
-    for (const q of s.codexQueued || []) if (q.state === 'started' && q.hash) known.set(q.hash, 'Queued delivery');
+    const add = (hash, ts, info) => {
+      if (!known.has(hash)) known.set(hash, []);
+      known.get(hash).push({ ts, info });
+    };
+    const delivery = stale => ({ label: stale ? 'Late queued delivery' : 'Queued delivery', lateQueued: !!stale });
+    for (const q of s.codexQueued || []) if (q.state === 'started' && q.hash) add(q.hash, q.startedAt, delivery(q.late));
     for (const m of s.messages || []) {
-      if (m.kind !== 'user' || m.fullChars) continue; // a clipped copy cannot be matched
-      if (m.meta?.launchPrompt) known.set(promptHash(String(m.text || '').trim()), 'Startup prompt');
-      else if (m.meta?.queueEcho) known.set(promptHash(String(m.text || '').trim()), m.meta.queueEcho.stale ? 'Late queued delivery' : 'Queued delivery');
+      if (m.kind !== 'user' || m.fullChars) continue;
+      const echo = m.meta?.queueEcho;
+      add(promptHash(String(m.text || '').trim()), m.ts, m.meta?.launchPrompt ? { label: 'Startup prompt' } : echo ? delivery(echo.stale) : null);
     }
-    return known.size ? (text) => known.get(promptHash(String(text || '').trim())) || null : null;
+    return (text, ts) => {
+      const hits = known.get(promptHash(text.trim()));
+      if (!hits?.length || !ts) return null;
+      const closest = hits.reduce((a, b) => Math.abs(b.ts - ts) < Math.abs(a.ts - ts) ? b : a);
+      return Math.abs(closest.ts - ts) <= BIND_GRACE_MS ? closest.info : null;
+    };
   }
 
   /** Decorate archive messages with their Codex queue receipt (a list, or a page { items }). */
@@ -914,6 +932,7 @@ class Hub {
     this.noteHandoff(s);
     // This turn answers only the runs its text still owes (not one that ended, not a superseded step): see queuedTurnAnswers.
     s.queuedTurn = { n: s.handoff.n, live: [...new Set(q.items.filter((it) => it.runId && !it.ended && !it.superseded).map((it) => it.runId))], stale: q.items.every((it) => it.ended || it.superseded), forRuns: q.items.some((it) => it.runId) };
+    q.late = s.queuedTurn.stale;
     this.trimCodexQueued(s);
     for (const runId of new Set(q.items.filter((it) => it.runId && !it.ended).map((it) => it.runId))) {
       const run = this.runs[runId];
@@ -1162,7 +1181,11 @@ class Hub {
           const archiveMeta = {};
           if (input.tool_input != null) archiveMeta.input = asText(input.tool_input);
           if (input.tool_response != null) archiveMeta.response = asText(input.tool_response);
-          this.addMessage(s, { kind: 'tool', text: `${input.tool_name}: ${summarizeToolInput(input.tool_name, input.tool_input)}`, meta: { tool: input.tool_name, id: input.tool_use_id, ...(late ? { late: true } : {}) } }, { archiveMeta: Object.keys(archiveMeta).length ? archiveMeta : null });
+          const lateQueued = this.lateQueuedTurn(s);
+          this.addMessage(s, {
+            kind: 'tool', text: `${input.tool_name}: ${summarizeToolInput(input.tool_name, input.tool_input)}`,
+            meta: { tool: input.tool_name, id: input.tool_use_id, ...(late ? { late: true } : {}), ...(lateQueued ? { lateQueued } : {}) },
+          }, { ...(lateQueued ? { runId: null } : {}), archiveMeta: Object.keys(archiveMeta).length ? archiveMeta : null });
         }
         if (late) this.log(`${s.id}: ${ev} of a turn that already ended (${s.status}); recorded, status kept`);
         else this.setStatus(s, 'working');

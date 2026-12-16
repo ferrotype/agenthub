@@ -147,11 +147,15 @@ test('codex queue: a receipt, not a delivery; survives a restart; only a turn st
   const tr = (await H.api('/api/sessions/codex:cq-1/transcript')).body.entries.map((e) => [e.role, e.kind, e.label || null, e.from || null, e.phase || null]);
   assert.deepEqual(tr.slice(1), [['developer', 'context', 'Developer instructions', null, null], ['user', 'context', 'Environment context', null, null],
     ['user', 'text', null, null, null], ['user', 'text', 'Queued delivery', 'hub', null], ['assistant', 'text', null, null, 'commentary'], ['assistant', 'text', null, null, 'final_answer']]);
-  await H.hook('codex', 'cq-1', 'Stop', { last_assistant_message: 'implemented it', cwd: dir, turn_id: 'q1' });
+  await H.hook('codex', 'cq-1', 'Stop', { last_assistant_message: 'implemented it', cwd: dir, turn_id: 'q1', transcript_path: rollout });
   assert.ok(await waitFor(async () => (await run(H, R.id)).step === 'b-turn'), 'routed to the partner');
   r = await run(H, R.id);
   assert.ok(r.history.some((h) => h.event === 'codex-queue-started'));
   assert.equal(sh.calls('cq-1'), 1, 'never sent twice');
+  const archive = (await H.api(`/api/runs/${R.id}/transcript`)).body.items;
+  assert.equal(archive.find(e => e.text === sh.queued('cq-1'))?.from, 'hub');
+  assert.equal(archive.find(e => e.text === 'what is the weather')?.from, undefined);
+  assert.equal(archive.find(e => e.text === 'reading the code')?.phase, 'commentary');
   // The run's archive holds the delivery and the reply once; the echo stays with the session.
   assert.ok(await waitFor(async () => (await H.api(`/api/runs/${R.id}/messages`)).body.items.some((x) => x.kind === 'assistant' && x.text === 'implemented it')));
   const runItems = (await H.api(`/api/runs/${R.id}/messages`)).body.items;
@@ -325,7 +329,12 @@ test('codex queue: a thread reused by a new run never answers the new step with 
   const at = (ms) => new Date(Date.now() + ms).toISOString();
   fs.writeFileSync(rollout, `${JSON.stringify({ type: 'session_meta', timestamp: at(0), payload: { id: 'cq-11', cwd: dir } })}\n`);
   await H.hook('codex', 'cq-11', 'UserPromptSubmit', { prompt: alpha, cwd: dir, turn_id: 'u2', transcript_path: rollout });
+  const said = (role, text, phase) => JSON.stringify({ type: 'response_item', timestamp: at(0),
+    payload: { type: 'message', role, content: [{ text }], phase } }) + '\n';
+  fs.appendFileSync(rollout, said('user', alpha));
+  await H.hook('codex', 'cq-11', 'PostToolUse', { turn_id: 'u2', cwd: dir, tool_name: 'Read', tool_use_id: 'old', tool_input: { file_path: 'ALPHA.md' }, transcript_path: rollout });
   fs.appendFileSync(rollout, `${JSON.stringify({ type: 'response_item', timestamp: at(50), payload: { type: 'message', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text: 'ALPHA progress' }] } })}\n`);
+  fs.appendFileSync(rollout, said('assistant', 'ALPHA reply', 'final_answer'));
   await H.hook('codex', 'cq-11', 'Stop', { last_assistant_message: 'ALPHA reply', cwd: dir, turn_id: 'u2', transcript_path: rollout });
   await sleep(150);
   const r = await run(H, B.id);
@@ -333,6 +342,14 @@ test('codex queue: a thread reused by a new run never answers the new step with 
   assert.ok(await waitFor(async () => (await H.api('/api/sessions/codex:cq-11/messages')).body.items.some((x) => x.kind === 'progress' && x.text === 'ALPHA progress' && x.meta?.lateQueued)), 'kept in the session');
   const bItems = (await H.api(`/api/runs/${B.id}/messages`)).body.items;
   assert.ok(!bItems.some((x) => x.text === 'ALPHA reply' || x.text === 'ALPHA progress'), 'neither is the run\'s');
+  assert.ok(!bItems.some(x => x.meta?.id === 'old'));
+  // A continuation can reuse the same native turn. It belongs to the new run.
+  fs.appendFileSync(rollout, said('user', '<hook_prompt hook_run_id="stop:1">DELTA</hook_prompt>') + said('assistant', 'DELTA progress', 'commentary'));
+  await H.hook('codex', 'cq-11', 'PreToolUse', { turn_id: 'u2', cwd: dir, tool_name: 'Read', tool_use_id: 'new', transcript_path: rollout });
+  const archived = (await H.api(`/api/runs/${B.id}/transcript`)).body.items;
+  assert.ok(!archived.some(e => e.text.includes('ALPHA')), 'late queue entries stay with the session');
+  assert.equal(archived.find(e => e.text.includes('hook_prompt'))?.label, 'Hook input');
+  assert.equal(archived.find(e => e.text === 'DELTA progress')?.phase, 'commentary');
   assert.match(H.log(), /ran an older Codex queue entry this run is not owed; not routed/);
   await H.api(`/api/runs/${B.id}/stop`, {});
 });

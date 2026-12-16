@@ -11,10 +11,18 @@ export function messagePresentation(it) {
     : manual ? 'Coordinator message' : hub ? 'Hub message'
       : it.kind === 'assistant' ? (it.meta?.launchReady ? 'Startup reply' : it.text?.trim() ? 'Final reply' : 'Reply unavailable')
         : it.kind === 'progress' ? 'Progress' : it.kind === 'user' ? (startup ? 'Startup prompt' : 'Prompt') : it.kind;
-  // Older archives retain the queue transport after takeOutbox: deliveredAt is authoritative.
+  // Older archives retain the queue transport after takeOutbox: deliveredAt is authoritative. Text handed to the Codex
+  // queue is not delivered until that thread starts a turn with it ('submitted'), and 'uncertain' when the submission
+  // did not finish (Codex may hold it; the hub does not send it again).
   const delivery = !hub ? null : ['cancelled', 'superseded'].includes(it.transport) ? it.transport
-    : it.deliveredAt ? 'delivered' : 'queued';
+    : it.deliveredAt ? 'delivered' : codexQueueState(it) || 'queued';
   return { automatic, manual, hub, label, delivery, icon: automatic ? 'flows' : hub ? 'hub' : startup ? 'terminal' : 'conversations' };
+}
+
+/** A message handed to the Codex queue that no turn has started with: 'submitted' or 'uncertain' (else null). */
+export function codexQueueState(it) {
+  if (it?.transport !== 'codex-queue' || it.deliveredAt) return null;
+  return it.queueState === 'uncertain' || it.queueState === 'submitting' ? 'uncertain' : 'submitted';
 }
 
 /** Resolve the sender's role at delivery time, including role swaps in older runs. */

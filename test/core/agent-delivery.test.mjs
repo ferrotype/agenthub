@@ -204,6 +204,31 @@ test('owner stop preserves an unconfirmed process attempt and its recovery alert
   assert.equal(alerts.some(a => a.key === `agent-recovery:${f.worker.id}` && !a.resolved), true);
 });
 
+test('a pending Codex queue entry keeps a peer delivery from being sent again on reconciliation', async t => {
+  const f = fixture(t);
+  const d = f.agents.newDelivery({ from: f.coordinator, to: f.worker, task: f.task, kind: 'message', text: 'SENT_ONCE' });
+  f.db.tx(() => f.agents.acceptDelivery(d, f.worker));
+  const s = f.hub.sessions[f.worker.sessionId];
+  const receipt = { items: [{ id: 8, deliveryId: d.id }] };
+  s.codexQueued = [receipt];
+  for (const state of ['submitting', 'queued', 'uncertain']) {
+    receipt.state = state;
+    await f.agents.flushPending(f.worker);
+    assert.deepEqual(s.outbox, [], state);
+    assert.equal(f.db.delivery(d.id).injectedAt, null);
+  }
+  // An unrelated entry must not suppress a different peer delivery.
+  const other = f.agents.newDelivery({ from: f.coordinator, to: f.worker, task: f.task, kind: 'message', text: 'SECOND' });
+  f.db.tx(() => f.agents.acceptDelivery(other, f.worker));
+  await f.agents.flushPending(f.worker);
+  assert.deepEqual(s.outbox.map(item => item.deliveryId), [other.id]);
+  receipt.state = 'started';
+  f.agents.injected(d.id, 'codex-queue');
+  await f.agents.flushPending(f.worker);
+  assert.deepEqual(s.outbox.map(item => item.deliveryId), [other.id]);
+  assert.equal(f.db.delivery(d.id).attempts.length, 1);
+});
+
 test('concurrent delivery dispatch and reconciliation share one transport operation', async t => {
   const f = fixture(t);
   const d = f.agents.newDelivery({ from: f.worker, to: f.coordinator, task: f.task, kind: 'message', text: 'ONCE' });

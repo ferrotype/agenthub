@@ -10,7 +10,7 @@ import { attempt, loadTranscript, loadSession, refreshSessionSoon, refreshSoon, 
 import { agentBadge, agentMark, statusPill, whereLine, runBadge, timeAgo, chip, transportChip, btn, empty, skeleton, lamp, convHref, runHref, unreadBadge, modelInfo, copyId } from './components.js';
 import { foldTools, toolFromMessage, itemsFromTranscript, toolSwitches } from './tools.js';
 import { pipelineStrip } from './diagram.js';
-import { messagePresentation, agentNotification, summaryIsStale, promptParts, shellInput, agentMessage, peerDelivery } from '../lib/message.js';
+import { messagePresentation, agentNotification, summaryIsStale, promptParts, shellInput, agentMessage, peerDelivery, codexQueueState } from '../lib/message.js';
 import { openDialog } from './dialogs.js';
 
 const LONG_CHARS = 1400;
@@ -111,7 +111,7 @@ function evalChips(m) {
 }
 
 /** Waiting in the hub's outbox: not delivered, and not settled another way (read and acknowledged, cancelled, replaced). */
-const isQueued = (m) => m.direction === 'in' && !m.deliveredAt && !['superseded', 'cancelled', 'acknowledged'].includes(m.transport);
+const isQueued = (m) => m.direction === 'in' && !m.deliveredAt && !['superseded', 'cancelled', 'acknowledged', 'codex-queue'].includes(m.transport);
 /** An outbox transport names where a message waited; once delivered, say when it went out. */
 const DELIVERED = { 'outbox-at-stop': 'delivered at its next Stop', 'outbox-next-prompt': 'delivered with its next prompt', 'outbox-muted': 'delivered after unmute', outbox: 'delivered from the outbox' };
 
@@ -121,7 +121,7 @@ function deliveryChips(m, e) {
     e.task ? chip(`task ${e.task}`, 'meta', 'Delegated task') : '',
     m.transport === 'acknowledged' ? chip('acknowledged', 'transport', 'The agent read this delivery and acknowledged it')
       : m.deliveredAt && DELIVERED[m.transport] ? chip(DELIVERED[m.transport], 'transport', 'How the hub delivered it')
-        : m.direction === 'in' || m.kind === 'peer' ? transportChip(m.transport, { queued: isQueued(m) }) : '',
+        : m.direction === 'in' || m.kind === 'peer' ? transportChip(m.transport, { queued: isQueued(m), codexQueue: codexQueueState(m) }) : '',
     m.meta?.runId ? html`<a class="chip chip-run" href="${runHref(m.meta.runId)}">run ${m.meta.runId}</a>` : '',
   ];
 }
@@ -162,7 +162,7 @@ function msgItem(m, s, freshAfter) {
   const e = entryOf(m, s);
   const agent = e.type === 'reply' || e.type === 'progress' ? s.agent : e.sender?.agent;
   const time = html`<time title="${F.stamp(m.ts)}">${F.clock(m.ts)}</time>`;
-  const classes = cls('msg', `msg-${m.kind}`, `is-${e.type}`, `ag-${F.agentKey(agent)}`, ['own', 'in'].includes(e.type) && 'is-turn', fresh && 'is-fresh', queued && 'is-queued', m.transport === 'superseded' && 'is-superseded');
+  const classes = cls('msg', `msg-${m.kind}`, `is-${e.type}`, `ag-${F.agentKey(agent)}`, ['own', 'in'].includes(e.type) && 'is-turn', fresh && 'is-fresh', (queued || codexQueueState(m)) && 'is-queued', m.transport === 'superseded' && 'is-superseded');
   let inner;
   if (e.type === 'own') {
     inner = html`<header class="msg-head"><span class="who who-you">You</span>${e.via ? html`<span class="who-sub">${e.via}</span>` : ''}<span class="msg-chips">${deliveryChips(m, e)}</span>${time}</header>

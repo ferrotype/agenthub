@@ -319,7 +319,7 @@ async function submitSpawn(d) {
   const f = d.form;
   const agent = f.agent === 'codex' ? 'codex' : 'claude';
   const body = { agent, prompt: f.prompt.trim() };
-  if (f.agent === 'claude-bg') body.background = true;
+  if (agent === 'claude') body.background = f.agent === 'claude-bg'; // omitting it defaults to --bg
   const model = pickedModel(f.models?.[agent]);
   if (modelError(f.models?.[agent])) throw new Error(modelError(f.models?.[agent]));
   if (model) body.model = model;

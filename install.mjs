@@ -53,6 +53,8 @@ const CLAUDE_EVENTS = {
   PostToolUse: { timeout: 10, async: true, statusMessage: 'agenthub: reports tool use to the local hub' },
   Notification: { timeout: 5, async: true, statusMessage: 'agenthub: reports permission prompts to the local hub' },
   Stop: { timeout: 3600, statusMessage: 'agenthub: syncing turn (waits here while a paired partner works)' },
+  StopFailure: { timeout: 5, statusMessage: 'agenthub: tells the hub the turn ended on an API error' },
+  Interrupt: { timeout: 3, statusMessage: 'agenthub: notes the interrupted turn' },
   ...SUBAGENT_EVENTS,
   SessionEnd: { timeout: 5, statusMessage: 'agenthub: tells the hub this session ended' },
 };

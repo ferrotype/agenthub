@@ -432,7 +432,7 @@ const FACTS = [
   ['docs/api.md', /retried every 2 s/, 'server/core/hub.mjs', /2000/],
   ['docs/api.md', /at most three attempts per runtime session|At most three attempts per runtime session/, 'server/core/delegation.mjs', /attempts|exhausted/],
   ['docs/api.md', /overflowing past 32/, 'server/core/delegation.mjs', /retiredPids\.length > 32/],
-  ['docs/api.md', /up to five times/, 'hooks/hook-client.mjs', /attempt < 5/],
+  ['docs/api.md', /up to five times/, 'hooks/hook-client.mjs', /input\.hook_event_name === 'Stop' \? 5 : 3;[\s\S]*attempt < max/],
   ['docs/api.md', /8 MiB passes, up to 64 per capture/, 'server/transport/transcript.mjs', /maxPasses = 64[\s\S]*|INGEST_CHUNK_BYTES = 8 \* 1024 \* 1024/],
   ['docs/api.md', /over 256 MiB/, 'server/transport/transcript.mjs', /MAX_LINE_BYTES = 256 \* 1024 \* 1024/],
   ['docs/api.md', /after 1\.5, 5 and 15 s/, 'server/core/hub.mjs', /CAPTURE_DELAYS_MS = \[0, 1500, 5000, 15000\]/],

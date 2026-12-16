@@ -10,6 +10,7 @@
  *  - spawnSession()         start a new headless Claude / Codex session
  */
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import net from 'node:net';
@@ -361,12 +362,18 @@ export function codexSetThreadName(threadId, name, { timeoutMs = 15_000 } = {}) 
   });
 }
 
-export async function codexQueue(threadId, text) {
+/**
+ * `codex queue`: { ok, stdout } once it accepted the text. A failure it reported (an exit status, or no `codex` to
+ * start) is { ok: false }; one that ended without an answer (timed out or killed by a signal, after it may have
+ * submitted the text) is also `uncertain`.
+ */
+export async function codexQueue(threadId, text, { timeout = 20_000 } = {}) {
   try {
-    const { stdout, stderr } = await execFileP('codex', ['queue', `--thread=${threadId}`, `--message=${text}`], { timeout: 20_000, maxBuffer: 1 << 20 });
+    const { stdout, stderr } = await execFileP('codex', ['queue', `--thread=${threadId}`, `--message=${text}`], { timeout, maxBuffer: 1 << 20 });
     return { ok: true, stdout: stdout.trim(), stderr: stderr.trim() };
   } catch (err) {
-    return { ok: false, error: (err.stderr || err.stdout || err.message || '').toString().trim() };
+    const uncertain = !!(err.killed || err.signal);
+    return { ok: false, uncertain, error: (err.stderr || err.stdout || err.message || '').toString().trim() || (uncertain ? `no answer within ${Math.round(timeout / 1000)} s` : 'failed') };
   }
 }
 
@@ -406,7 +413,7 @@ export function inlineHooks(agent, hookClient, mailboxScript = null, { managed =
   const h = (extra = {}) => ({ type: 'command', command: cmd, ...extra });
   // SubagentStart/SubagentStop record native children under their session, in order (not async); the hub never answers them with a decision or context.
   const events = agent === 'claude'
-    ? { SessionStart: h({ timeout: 10 }), UserPromptSubmit: h({ timeout: 10 }), PostToolUse: h({ timeout: 10, async: true }), Stop: h({ timeout: 3600 }), SubagentStart: h({ timeout: 5 }), SubagentStop: h({ timeout: 5 }), SessionEnd: h({ timeout: 5 }) }
+    ? { SessionStart: h({ timeout: 10 }), UserPromptSubmit: h({ timeout: 10 }), PostToolUse: h({ timeout: 10, async: true }), Stop: h({ timeout: 3600 }), StopFailure: h({ timeout: 5 }), Interrupt: h({ timeout: 3 }), SubagentStart: h({ timeout: 5 }), SubagentStop: h({ timeout: 5 }), SessionEnd: h({ timeout: 5 }) }
     : { SessionStart: h({ timeout: 10 }), UserPromptSubmit: h({ timeout: 10 }), PostToolUse: h({ timeout: 10, async: true }), Stop: h({ timeout: 3600 }), SubagentStart: h({ timeout: 5 }), SubagentStop: h({ timeout: 5 }), Interrupt: h({ timeout: 3 }), SessionEnd: h({ timeout: 3 }) };
   const out = Object.fromEntries(Object.entries(events).map(([ev, hook]) => [ev, [{ hooks: [hook] }]]));
   if (agent === 'claude' && mailboxScript) {
@@ -440,14 +447,18 @@ export async function spawnSession({ agent, cwd, prompt, model, background, logD
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const logFile = path.join(dir, `${agent}-${stamp}.log`);
   const out = fs.openSync(logFile, 'a');
-  let cmd; let args; let oneShot;
+  let cmd; let args; let oneShot; let sessionUuid = null;
   if (agent === 'claude') {
     cmd = 'claude';
     const bg = background !== false;
     oneShot = !bg;
-    args = bg ? ['--bg', '--', prompt] : ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--', prompt];
+    // A one-shot `claude -p` gets its session id up front and managed hooks (like a launched role): its mailbox poller
+    // ends at its last Stop instead of holding the exit, and the user-level hooks stand aside for it. A `--bg` session
+    // lives on in Claude's dispatcher: its poller keeps waking it.
+    if (!bg) sessionUuid = crypto.randomUUID();
+    args = bg ? ['--bg', '--', prompt] : ['-p', '--session-id', sessionUuid, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--', prompt];
     if (model) args.unshift('--model', model);
-    if (hookClient) args.unshift('--settings', JSON.stringify({ hooks: inlineHooks('claude', hookClient, mailboxScript) }));
+    if (hookClient) args.unshift('--settings', JSON.stringify({ hooks: inlineHooks('claude', hookClient, mailboxScript, { managed: !bg }) }));
   } else {
     cmd = 'codex';
     oneShot = true;
@@ -464,6 +475,8 @@ export async function spawnSession({ agent, cwd, prompt, model, background, logD
   }
   const env = { ...process.env };
   delete env.CLAUDECODE; // allow starting claude from inside a claude session
+  delete env.AGENTHUB_LAUNCH_ID; delete env.AGENTHUB_MANAGED_HOOK_SESSION; // not a flow launch; managed only when set below
+  if (sessionUuid && hookClient) env.AGENTHUB_MANAGED_HOOK_SESSION = sessionUuid;
   if (hubUrl) { env.AGENTHUB_URL = hubUrl; env.AGENT_HUB_URL = hubUrl; }
   if (model) env.AGENTHUB_REQUESTED_MODEL = model; else delete env.AGENTHUB_REQUESTED_MODEL; // the hook client reports it as the session's requested model
   try {
@@ -475,6 +488,6 @@ export async function spawnSession({ agent, cwd, prompt, model, background, logD
     });
     if (onExit) child.once('exit', (code, signal) => { try { onExit({ code, signal, ms: Date.now() - startedAt, logFile }); } catch { /* reporting only */ } });
     child.unref();
-    return { pid: child.pid, logFile, command: [cmd, ...args].join(' '), hooksInline: !!hookClient, oneShot, started };
+    return { pid: child.pid, logFile, command: [cmd, ...args].join(' '), hooksInline: !!hookClient, oneShot, started, ...(sessionUuid ? { sessionId: sessionUuid } : {}) };
   } finally { try { fs.closeSync(out); } catch { /* */ } }
 }

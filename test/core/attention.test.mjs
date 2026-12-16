@@ -37,6 +37,45 @@ test('desktop startup notices resolve per registered role or when the attempt en
   assert.deepEqual(resolved(a, null, { ...r, status: 'failed' }), { i: 'session-registered', p: 'startup-finished' });
 });
 
+test('turn failure alerts clear on a later reply, never on a late tool or a READY turn', () => {
+  const a = [alert('failed', 'turn-failed:s:1')];
+  const messages = [
+    { ts: 90, kind: 'assistant', text: 'Previous reply' },
+    { ts: 110, kind: 'tool', text: 'Read' },
+    { ts: 120, kind: 'assistant', text: 'READY', meta: { launchReady: true } },
+    { ts: 130, kind: 'progress', text: 'Retrying' },
+  ];
+  assert.deepEqual(resolved(a, session({ messages })), {});
+  messages.push({ ts: 140, kind: 'assistant', text: 'Completed' });
+  assert.deepEqual(resolved(a, session({ messages })), { failed: 'turn-recovered' });
+  assert.deepEqual(resolved(a, null, { id: 'r', status: 'stopped' }), { failed: 'run-progressed' });
+});
+
+test('connection notices follow the verified role and session or the end of their run', () => {
+  const a = [alert('waiting', 'mcp-connect:r:worker:100'), alert('failure', 'connect:r:worker:permission-denied:2')];
+  const r = { id: 'r', status: 'running', bindings: { worker: 's' }, capabilities: {} };
+  for (const cap of [{}, { sessionId: 's', verifiedAt: 80 }, { sessionId: 'other', verifiedAt: 150 }, { sessionId: 's', verifiedAt: 150, revokedAt: 155 }]) {
+    r.capabilities.worker = cap;
+    assert.deepEqual(resolved(a, session(), r), {});
+  }
+  assert.deepEqual(resolved(a, null, { ...r, status: 'failed' }), { waiting: 'run-progressed', failure: 'run-progressed' });
+  r.capabilities.worker = { sessionId: 's', verifiedAt: 160 };
+  assert.deepEqual(resolved(a, session(), r), { waiting: 'verified', failure: 'verified' });
+});
+
+test('queue notices resolve only when their original entry starts or the outstanding message is handed over', () => {
+  const alerts = [alert('old', 'codex-queue-ended:s:r'), alert('new', 'unreachable:s:19')];
+  const s = session({ messages: [{ id: 18, deliveredAt: 110 }, { id: 19 }], codexQueued: [
+    { state: 'started', items: [{ runId: 'other', ended: true }] },
+    { state: 'queued', items: [{ runId: 'r', ended: true }] },
+  ] });
+  assert.deepEqual(resolved(alerts, s), {});
+  s.codexQueued[1].state = 'started';
+  assert.deepEqual(resolved(alerts, s), { old: 'codex-queue-started' });
+  s.messages[1].deliveredAt = 140;
+  assert.deepEqual(resolved(alerts, s), { old: 'codex-queue-started', new: 'message-delivered' });
+});
+
 test('stall alerts measure inactivity, including legacy keys, and resolve when work resumes', () => {
   const r = { id: 'r', status: 'running', expecting: { since: 10, sessionId: 's' } };
   const a = [alert('legacy', 'stall:r:10'), alert('current', 'stall:r:10:20')];

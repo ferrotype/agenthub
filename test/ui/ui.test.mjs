@@ -583,6 +583,24 @@ test('runs: Active/Finished filters (a starting run is active, never finished), 
   assert.match(await page.locator('[role=dialog]').innerText(), /End \(started by this run\)[\s\S]*claude -p process[\s\S]*claude --resume/);
 }));
 
+test('spawn: Claude headless explicitly opts out of the default background launch', { skip: skipNote }, async () => withPage(mockBase, '#/overview', async (page) => {
+  for (const choice of ['claude', 'claude-bg']) {
+    await page.locator('[data-act=open-spawn]').first().click();
+    const dlg = page.locator('[role=dialog]');
+    await dlg.locator(`label:has(input[name=sp-agent][value="${choice}"])`).click();
+    await dlg.locator('#sp-cwd').fill('/Users/dev/git/ledger-api');
+    await dlg.locator('#sp-prompt').fill('Check the build');
+    const [request] = await Promise.all([
+      page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/api/spawn')),
+      dlg.locator('button[type=submit]').click(),
+    ]);
+    const body = request.postDataJSON();
+    assert.equal(body.agent, 'claude');
+    assert.equal(body.background, choice === 'claude-bg');
+    await dlg.waitFor({ state: 'hidden' });
+  }
+}));
+
 test('models: the spawn picker offers the configured default, local choices and a custom id, and keeps a choice per agent', { skip: skipNote }, async () => withPage(mockBase, '#/overview', async (page) => {
   await page.locator('[data-act=open-spawn]').first().click();
   const dlg = page.locator('[role=dialog]');

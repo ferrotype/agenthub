@@ -49,6 +49,12 @@ export function lineEntries(agent, d) {
     if (d.isSidechain) return out;
     const msg = d.message || {};
     const content = Array.isArray(msg.content) ? msg.content : (typeof msg.content === 'string' ? [{ type: 'text', text: msg.content }] : []);
+    // Claude records a failed API request as an assistant message flagged isApiErrorMessage (its text is the error).
+    if (d.type === 'assistant' && d.isApiErrorMessage === true) {
+      const text = content.map((c) => c?.text || '').join('\n').trim() || 'API error';
+      out.push({ ts: d.timestamp, role: 'system', kind: 'event', text, failure: { error: typeof d.error === 'string' ? d.error : 'api_error', details: text } });
+      return out;
+    }
     for (const block of content) {
       if (!block || typeof block !== 'object') continue;
       if (block.type === 'text' && block.text?.trim()) out.push({ ts: d.timestamp, role: d.type, kind: 'text', text: block.text });
@@ -80,6 +86,11 @@ export function lineEntries(agent, d) {
     else if (p.type === 'agent_message' && p.message) out.push({ ts: d.timestamp, role: 'assistant', kind: 'text', text: str(p.message) });
     else if (p.type === 'task_complete') out.push({ ts: d.timestamp, role: 'system', kind: 'event', text: `turn complete${p.last_agent_message ? `: ${str(p.last_agent_message)}` : ''}` });
     else if (p.type === 'turn_aborted') out.push({ ts: d.timestamp, role: 'system', kind: 'event', text: 'turn aborted' });
+    else if (p.type === 'error' && (p.message || p.error)) {
+      // A turn that failed on a provider or request error (Codex writes no Stop for it).
+      const text = str(p.message || p.error);
+      out.push({ ts: d.timestamp, role: 'system', kind: 'event', text: `error: ${text}`, failure: { error: typeof p.codex_error_info === 'string' ? p.codex_error_info : 'error', details: text } });
+    }
   }
   return out;
 }
@@ -220,7 +231,7 @@ export function attributor(bindings, now = Date.now()) {
  * or { error }. With onProgress, new assistant progress text is also cached outside runs and copied
  * by that callback inside the same transaction; callers publish it only after commit.
  */
-export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = INGEST_CHUNK_BYTES, maxLineBytes = MAX_LINE_BYTES, onProgress = null } = {}) {
+export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = INGEST_CHUNK_BYTES, maxLineBytes = MAX_LINE_BYTES, onProgress = null, onFailure = null } = {}) {
   const file = session.transcriptPath;
   if (!file) return { added: 0, error: 'no transcript path yet' };
   if (!fs.existsSync(file)) return { added: 0, error: 'transcript not found' };
@@ -258,6 +269,7 @@ export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = ING
         for (let i = 0; i < entries.length; i += 1) {
           const e = entries[i];
           const ts = Date.parse(e.ts || '') || null;
+          if (e.failure && onFailure) onFailure({ ...e.failure, ts }); // each line is read once (the cursor moves past it); the hub decides whether it ends the current turn
           if (agent === 'codex') { if (isTwin(prev, d.type, e)) continue; prev = twinKey(e) ? { key: twinKey(e), rec: d.type } : null; }
           const b = owner(ts);
           // Use each provider's explicit progress marker. Unmarked legacy messages
@@ -285,4 +297,23 @@ export function recordStopEntry(db, session, { messageId, text, runId = null, ro
   const added = db.insertTranscriptEntry({ sessionId: session.id, agent: session.agent, runId, runRole: role, source: 'stop-hook', file: null, pos: null, dedupKey: `stop:${messageId}`, ts: Date.now(), entryRole: 'assistant', kind: 'text', text, chars: text.length });
   if (added) db.matchStopEntries(session.id);
   return added;
+}
+
+/**
+ * The calls of `tools` (a name pattern) in a session's transcript at or after `sinceTs`, with their results:
+ * [{ tool, callId, result, isError, answered }]. Reads the last `maxBytes` of the file; [] when unreadable.
+ */
+export function turnToolCalls(agent, file, sinceTs, tools, { maxBytes = 4 * 1024 * 1024 } = {}) {
+  let lines; try { lines = readLines(file, maxBytes); } catch { return []; }
+  const calls = new Map();
+  for (const line of lines) {
+    let d; try { d = JSON.parse(line); } catch { continue; }
+    for (const e of lineEntries(agent === 'claude' ? 'claude' : 'codex', d)) {
+      const ts = Date.parse(e.ts || '') || 0;
+      if (ts && sinceTs && ts < sinceTs) continue;
+      if (e.kind === 'tool_use' && tools.test(String(e.tool || ''))) calls.set(e.callId || `${calls.size}`, { tool: e.tool, callId: e.callId || null, result: null, isError: false, answered: false });
+      else if (e.kind === 'tool_result' && e.callId && calls.has(e.callId)) Object.assign(calls.get(e.callId), { result: String(e.text || '').slice(0, 600), isError: !!e.isError, answered: true });
+    }
+  }
+  return [...calls.values()];
 }

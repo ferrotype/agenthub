@@ -213,7 +213,7 @@ export async function startProcess({ cmd, args, env, stdin: input }, { cwd, logD
     let reportExit = false;
     child.once('exit', (code, signal) => {
       if (!onExit || !reportExit) return;
-      try { onExit({ code, signal, ms: Date.now() - startedAt, tail: logTail(logFile) }); } catch { /* reporting only */ }
+      try { onExit({ code, signal, ms: Date.now() - startedAt, tail: logTail(logFile), outcome: processOutcome(logFile) }); } catch { /* reporting only */ }
     });
     const shown = args.map((a) => (a.length > 120 ? `${a.slice(0, 60)}…` : a));
     const receipt = { pid: child.pid, logFile, command: [cmd, ...shown].join(' ') };
@@ -232,6 +232,75 @@ export async function startProcess({ cmd, args, env, stdin: input }, { cwd, logD
     child.unref();
     return receipt;
   } finally { try { fs.closeSync(out); } catch { /* */ } }
+}
+
+/**
+ * What a launched CLI's JSON output says about how its last turn ended, beyond its exit status (both CLIs can exit 0
+ * after a failed request or a denied tool): { error, details, denials } from Claude's stream-json `result`
+ * (is_error, permission_denials) or Codex's `turn.failed` / `error` events. Nulls and [] when the log says nothing.
+ */
+export function processOutcome(file, maxBytes = 256 * 1024) {
+  const out = { error: null, details: null, denials: [] };
+  let text = '';
+  try {
+    const fd = fs.openSync(file, 'r');
+    try { const size = fs.fstatSync(fd).size; const start = Math.max(0, size - maxBytes); const buf = Buffer.alloc(size - start); fs.readSync(fd, buf, 0, buf.length, start); text = buf.toString('utf8'); } finally { fs.closeSync(fd); }
+  } catch { return out; }
+  for (const line of text.split('\n')) {
+    if (!line.startsWith('{')) continue;
+    let d; try { d = JSON.parse(line); } catch { continue; }
+    if (d.type === 'result') {
+      out.denials = Array.isArray(d.permission_denials) ? d.permission_denials.map((x) => String(x?.tool_name || x?.tool || '?').slice(0, 120)).slice(0, 16) : [];
+      if (d.is_error === true || (typeof d.subtype === 'string' && d.subtype.startsWith('error'))) { out.error = String(d.subtype && d.subtype !== 'success' ? d.subtype : 'api_error'); out.details = String(d.result || d.error || '').slice(0, 500) || null; }
+      else { out.error = null; out.details = null; }
+    } else if (d.type === 'turn.failed') { out.error = 'turn_failed'; out.details = String(d.error?.message || d.message || '').slice(0, 500) || null; }
+    else if (d.type === 'error' && (d.message || d.error)) { out.error ||= 'error'; out.details ||= String(d.message || d.error?.message || d.error).slice(0, 500); }
+    else if (d.type === 'turn.completed') { out.error = null; out.details = null; }
+  }
+  return out;
+}
+
+/**
+ * Tool calls matching `tools` in a launched CLI's JSON output (the last `maxBytes`): Codex `exec --json` reports MCP
+ * calls as item.started/item.completed (type mcp_tool_call, status completed|failed, error.message); Claude stream-json
+ * as assistant tool_use and user tool_result lines, with refusals in system permission_denied lines and in the result's
+ * permission_denials. → [{ tool, callId, answered, isError, denied, result }] (result: for classification only).
+ */
+export function launchToolCalls(file, tools, maxBytes = 1024 * 1024) {
+  const calls = new Map();
+  let text = '';
+  try {
+    const fd = fs.openSync(file, 'r');
+    try { const size = fs.fstatSync(fd).size; const start = Math.max(0, size - maxBytes); const buf = Buffer.alloc(size - start); fs.readSync(fd, buf, 0, buf.length, start); text = buf.toString('utf8'); } finally { fs.closeSync(fd); }
+  } catch { return []; }
+  const call = (id, tool) => { const k = id || `#${calls.size}`; if (!calls.has(k)) calls.set(k, { tool, callId: id || null, answered: false, isError: false, denied: false, result: '' }); return calls.get(k); };
+  const deny = (id, tool) => { const c = (id && calls.get(id)) || (tool && tools.test(tool) ? call(id, tool) : null); if (c) Object.assign(c, { answered: true, isError: true, denied: true }); };
+  for (const line of text.split('\n')) {
+    if (!line.startsWith('{')) continue;
+    let d; try { d = JSON.parse(line); } catch { continue; }
+    const item = d.item;
+    if ((d.type === 'item.started' || d.type === 'item.completed') && item?.type === 'mcp_tool_call' && tools.test(String(item.tool || ''))) {
+      const c = call(item.id, String(item.tool));
+      if (d.type === 'item.completed' || (item.status && item.status !== 'in_progress')) {
+        const err = item.error ? String(item.error.message || item.error) : '';
+        Object.assign(c, { answered: true, isError: item.status === 'failed' || !!err, result: err.slice(0, 600) });
+      }
+    } else if (d.type === 'assistant' && Array.isArray(d.message?.content)) {
+      for (const b of d.message.content) if (b?.type === 'tool_use' && tools.test(String(b.name || ''))) call(b.id, String(b.name));
+    } else if (d.type === 'user' && Array.isArray(d.message?.content)) {
+      for (const b of d.message.content) {
+        const c = b?.type === 'tool_result' && b.tool_use_id ? calls.get(b.tool_use_id) : null;
+        if (!c) continue;
+        const r = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => x?.text || '').join(' ') : '';
+        Object.assign(c, { answered: true, isError: b.is_error === true, result: r.slice(0, 600) });
+      }
+    } else if (d.type === 'system' && d.subtype === 'permission_denied') {
+      deny(d.tool_use_id || d.tool?.id || null, String(d.tool_name || d.tool?.name || d.name || ''));
+    } else if (d.type === 'result' && Array.isArray(d.permission_denials)) {
+      for (const x of d.permission_denials) deny(x?.tool_use_id || null, String(x?.tool_name || x?.tool || ''));
+    }
+  }
+  return [...calls.values()];
 }
 
 export function logTail(file, lines = 6) {

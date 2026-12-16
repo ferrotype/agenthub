@@ -45,6 +45,10 @@ export function attentionItems() {
 }
 
 function resolvedText(r) {
+  if (r.by === 'codex-queue-started') return 'Codex started the queued turn';
+  if (r.by === 'message-delivered') return 'The session received the message';
+  if (r.by === 'verified') return 'The role verified its MCP connection';
+  if (r.by === 'turn-recovered') return 'The session replied on a later turn';
   if (r.by === 'session-registered') return 'Resolved: the desktop session registered';
   if (r.by === 'startup-finished') return 'Resolved: this startup attempt has ended';
   const attention = { 'helper-hidden': 'Internal app helper; no user action needed', 'session-ended': 'The session ended', 'summary-cleared': 'A newer summary no longer asks for human input', 'attention-superseded': 'Replaced by a newer notice for this session', 'review-finished': 'This review pause has ended', 'run-progressed': 'The run moved on', 'session-progressed': 'The session recorded new activity', 'permission-cleared': 'The session is no longer waiting for that permission' };

@@ -28,13 +28,13 @@ if (argv[0] === '--help') {
   process.stdout.write(`Usage: ${agent} [options]\n\n  --model <model>   Model for the current session. Provide\n                    an alias for the latest model (e.g.\n                    'fable', 'opus', or 'sonnet') or a\n                    model's full name.\n  --verbose         Verbose output\n`);
   process.exit(0);
 } else if (agent === 'codex' && argv[0] === 'queue') {
-  // `codex queue` for a thread the test drives by hand: accept it. With $FAKE_QUEUE_DIR/block-<thread>
-  // present it records the delivery (queued-<thread>) and only exits once the block file is removed,
-  // like a real queue command whose message the thread already acts on before the command returns.
+  // `codex queue` for a thread the test drives by hand: accept it, recording the text (queued-<thread>, the prompt the
+  // thread's next turn starts with). With $FAKE_QUEUE_DIR/block-<thread> present it only exits once the block file is
+  // removed, like a real queue command whose message the thread already acts on before the command returns.
   const thread = (argv.find((a) => a.startsWith('--thread=')) || '').slice(9);
   const dir = process.env.FAKE_QUEUE_DIR;
+  if (dir) fs.writeFileSync(path.join(dir, `queued-${thread}`), (argv.find((a) => a.startsWith('--message=')) || '').slice(10));
   if (!dir || !fs.existsSync(path.join(dir, `block-${thread}`))) process.exit(0);
-  fs.writeFileSync(path.join(dir, `queued-${thread}`), (argv.find((a) => a.startsWith('--message=')) || '').slice(10));
   const t = setInterval(() => { if (!fs.existsSync(path.join(dir, `block-${thread}`))) { clearInterval(t); process.exit(0); } }, 20);
 } else if (agent === 'codex' && argv[0] === 'app-server') {
   // `codex app-server --listen stdio://`: JSON lines in, JSON lines out; `thread/name/set` is recorded for the test.

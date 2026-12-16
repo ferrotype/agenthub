@@ -520,7 +520,9 @@ function histItem(h, run, flow, i, isLast) {
   switch (h.event) {
     case 'started': title = html`Run started at <strong>${stepName}</strong>`; break;
     case 'delivered':
-      title = html`<strong>${stepName}</strong> prompt delivered to ${who || 'a session'}${h.transport ? html` ${transportChip(h.transport, { queued: F.isQueuedTransport(h.transport) })}` : ''}`;
+      title = h.transport === 'codex-queue'
+        ? html`<strong>${stepName}</strong> prompt submitted to the Codex queue of ${who || 'a session'} (delivered when that thread starts a turn with it)`
+        : html`<strong>${stepName}</strong> prompt delivered to ${who || 'a session'}${h.transport ? html` ${transportChip(h.transport, { queued: F.isQueuedTransport(h.transport) })}` : ''}`;
       body = h.message ? html`<details class="hist-prompt"><summary>Prompt</summary>${msg(h.message, 100000)}</details>` : '';
       break;
     case 'message':
@@ -681,13 +683,16 @@ function messageHeading(it, run, who, notification) {
     it.meta?.type ? `Type: ${it.meta.type}.` : null, it.meta?.step ? `Step: ${it.meta.step}.` : null,
     it.meta?.from ? `From: ${it.meta.from}.` : null, `Session: ${it.sessionId}.`,
     it.transport ? `Transport: ${it.transport}.` : null,
-    p.delivery === 'delivered' ? `Delivered ${F.stamp(it.deliveredAt)}.` : p.delivery === 'queued' ? 'Waiting for delivery; not injected yet.' : p.delivery ? 'Not delivered.' : null,
+    it.submittedAt ? `Submitted to the Codex queue ${F.stamp(it.submittedAt)}${it.queueId ? ` (queue entry ${it.queueId})` : ''}.` : null,
+    p.delivery === 'delivered' ? `Delivered ${F.stamp(it.deliveredAt)}.` : p.delivery === 'queued' ? 'Waiting for delivery; not injected yet.'
+      : p.delivery === 'submitted' ? 'Not delivered yet: it runs when that thread next starts a turn; the hub cannot recall it.'
+        : p.delivery === 'uncertain' ? 'Uncertain: the codex queue command did not finish, so Codex may hold it. It is not sent again.' : p.delivery ? 'Not delivered.' : null,
     it.meta?.completionPromptId ? `Reply to completion prompt ${it.meta.completionPromptId}.` : null,
     it.kind === 'assistant' && !it.text?.trim() ? 'The Stop hook supplied no final text. Check Transcript; no intermediate text is substituted.' : null,
   ].filter(Boolean).join(' ');
   const tip = helpTip(`message-${it.id}`, detail, { label: 'message provenance' });
   const step = flow?.steps?.find((s) => s.id === it.meta?.step);
-  return html`${p.hub || it.kind === 'user' ? '' : who}<span class="arch-kind">${icon(notification ? 'hub' : p.icon, 14)}${notification?.label || p.label}</span>${p.automatic && it.meta?.step ? chip(step?.label || it.meta.step, 'muted') : ''}${p.hub || it.kind === 'user' ? html`<span class="arch-route">${from ? `${roleLabel(flow, from)} → ` : '→ '}${recipient}</span>` : ''}${p.delivery ? chip(F.humanize(p.delivery), p.delivery === 'queued' ? 'queued' : 'muted') : ''}${tip.button}${tip.text}`;
+  return html`${p.hub || it.kind === 'user' ? '' : who}<span class="arch-kind">${icon(notification ? 'hub' : p.icon, 14)}${notification?.label || p.label}</span>${p.automatic && it.meta?.step ? chip(step?.label || it.meta.step, 'muted') : ''}${p.hub || it.kind === 'user' ? html`<span class="arch-route">${from ? `${roleLabel(flow, from)} → ` : '→ '}${recipient}</span>` : ''}${p.delivery ? chip(p.delivery === 'submitted' ? 'in Codex queue' : F.humanize(p.delivery), ['queued', 'submitted', 'uncertain'].includes(p.delivery) ? 'queued' : 'muted') : ''}${tip.button}${tip.text}`;
 }
 
 function archiveItem(it, page, tab, a, runId) {

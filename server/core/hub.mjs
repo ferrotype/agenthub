@@ -25,7 +25,7 @@ import { attentionResolutions, stallActivity } from './attention.mjs';
 import { deliveryText } from './delivery.mjs';
 import { readInstructionPage } from './instructions.mjs';
 import { FlowEngine, SCHEMAS } from '../flows/engine.mjs';
-import { Artifacts } from '../flows/artifacts.mjs';
+import { Artifacts, canonical } from '../flows/artifacts.mjs';
 import { RoleIdentity, PROTOCOL as MCP_PROTOCOL, fail as apiFail } from './identity.mjs';
 import { Agents } from './delegation.mjs';
 import { AgentBootstrap } from './agent-bootstrap.mjs';
@@ -106,6 +106,7 @@ const now = () => Date.now();
 const asText = (v) => (typeof v === 'string' ? v : v == null ? '' : (() => { try { return JSON.stringify(v); } catch { return String(v); } })());
 const clip = (s, n = MAX_TEXT) => { const t = asText(s); return t.length > n ? `${t.slice(0, n)}… [truncated ${t.length - n} chars]` : t; };
 const preview = (s, n = 140) => asText(s).replace(/\s+/g, ' ').trim().slice(0, n);
+const realDir = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(String(p)); } };
 const HELPER_PROMPT = /^\s*This is an app-generated request/i; // ChatGPT app helper forks (suggested next message etc.)
 const promptHash = (text) => crypto.createHash('sha256').update(text).digest('hex');
 /** The duplicate-hook guard compares digests: no prompt or reply text is kept for it. */
@@ -142,6 +143,7 @@ class Hub {
     this.holds = new Map();    // sessionId -> { resolve, timer }
     this.mailboxes = new Map();
     this.recent = new Map();   // sessionId -> { key, at } for the duplicate-hook guard
+    this.hookEvents = new Map(); // client event id -> { at, result } (retried hook events: docs/api.md Hooks)
     this.recentChildren = new Map(); // `${sessionId}\0${childId}` -> { key, at }, the same guard per native child
     this.stopping = new Set(); // sessions whose Stop hook is being answered right now (a mailbox poll must not drain them)
     this.sse = new Set();
@@ -164,6 +166,13 @@ class Hub {
     // `appHelper` records the prompt even on a session already hidden for another reason, so lifting that other mark keeps it hidden.
     for (const x of Object.values(this.sessions)) if (!x.appHelper && (x.messages || []).some((m) => m.kind === 'user' && HELPER_PROMPT.test(m.text || ''))) { x.appHelper = true; if (!x.helper) { x.helper = true; x.helperKind = 'app helper'; if (!x.name) x.name = 'app helper (suggested next message)'; } }
     for (const x of Object.values(this.sessions)) this.repairChildPollution(x);
+    // A Codex queue submission the hub stopped during may or may not have reached Codex; its receipt fields live only here.
+    this.recoveredQueue = [];
+    for (const x of Object.values(this.sessions)) if (x.codexQueued?.length) {
+      for (const q of x.codexQueued) if (q.state === 'submitting') { q.state = 'uncertain'; q.error = 'the hub stopped before `codex queue` answered'; this.recoveredQueue.push({ s: x, q }); }
+      const fields = this.codexQueueFields(x.id);
+      for (const m of x.messages || []) { const f = fields.get(m.id); if (f) Object.assign(m, f); }
+    }
     for (const x of Object.values(this.sessions)) if (x.agent === 'codex' && x.transcriptPath) { try { this.applyRolloutMeta(x); } catch { /* header unreadable */ } }
     this.startedAt = now();
     this.llm = new LLM({ log: (t) => this.log(t) });
@@ -220,6 +229,9 @@ class Hub {
       if (n.level) this.alert({ level: n.level, title: n.level === 'warn' ? 'Hub state needs attention' : 'Hub state migrated to SQLite', detail: n.text, key: n.key });
     }
     this.startupNotes = [];
+    for (const { s, q } of this.recoveredQueue || []) this.codexQueueUncertain(s, q);
+    if (this.recoveredQueue?.length) this.save();
+    this.recoveredQueue = [];
   }
 
   // ------------------------------------------------------------------ infra
@@ -253,6 +265,23 @@ class Hub {
     this.db.persist({ sessions: this.sessions, runs: this.runs, alerts: this.alerts, repos: this.extraRepos, digest: this.digest, msgSeq: this.msgSeq, messageUpdates: updates });
     this.db.onCommit(() => { for (const [id, u] of updates) if (this.messageUpdates.get(id) === u) this.messageUpdates.delete(id); });
   }
+
+  /**
+   * Commit the current state now, in its own transaction, before an action that cannot be undone (a native queue
+   * submission). Throws when that is not possible: inside a caller's open transaction (its commit is not this
+   * action's to wait for), when the write fails, or when the archive rows `ids` are still unwritten.
+   */
+  commitNow(ids = []) {
+    if (!this.db) return;
+    if (this.db.inTx) throw new Error('a database transaction is open');
+    clearTimeout(this.saveTimer); this.saveTimer = null;
+    try { this.db.tx(() => this.persistNow()); }
+    catch (err) { this.save(2000); throw err; }
+    if (ids.length && this.archiveQueue.some((x) => ids.includes(x.id))) throw new Error(`message archive writes are failing (${this.archiveError || 'unknown error'})`);
+  }
+
+  /** commitNow where possible, else the debounced save (which retries). */
+  commitSoon() { try { this.commitNow(); } catch { this.save(); } }
 
   /** A recorded message changed after it was archived (delivered, superseded, evaluated): update both copies. */
   noteMessage(id, fields, s = null) {
@@ -352,6 +381,9 @@ class Hub {
     }
     // Every run this session took part in (ended ones too), from run_sessions; live status from memory.
     const runs = (this.db.sessionRunsMap().get(s.id) || []).map((x) => ({ ...x, status: this.runs[x.runId]?.status || x.status }));
+    // Submitted to the Codex queue (or possibly, after a crash or timeout) with no turn started from it. A submission
+    // still in flight is neither: its CLI call either succeeds (queued) or fails (back in the outbox).
+    const codexHeld = (s.codexQueued || []).reduce((n, q) => n + (q.state === 'queued' || q.state === 'uncertain' ? q.items.length : 0), 0);
     return {
       ...rest, usage: this.usage.session(s.id),
       launchWorkspace: this.flows.workspaceStatus(this.runs[s.runId || s.launch?.runId] || { launch: {} }, s.id),
@@ -359,7 +391,9 @@ class Hub {
       repoKey: s.mainRoot || s.repoRoot || null, // canonical repository identity (the main checkout), never a basename
       runs,
       messageCount: messages?.length || 0,
-      pendingCount: outbox?.length || 0,
+      // Undelivered: in the hub's outbox, or handed to the Codex queue with no turn started from it yet (codexQueuedCount).
+      pendingCount: (outbox?.length || 0) + codexHeld,
+      codexQueuedCount: codexHeld,
       held: this.holds.has(s.id),
       mailbox: this.mailboxes.has(s.id),
       lastMessage: last ? { kind: last.kind, ts: last.ts, preview: preview(last.text) } : null,
@@ -490,6 +524,7 @@ class Hub {
 
   setStatus(s, status) {
     if (s.status !== status) { s.status = status; s.statusAt = now(); }
+    if (status === 'working') delete s.turnClosed; // a turn runs again (a prompt, a continuation the hub handed over, a wake-up)
     this.emit('session', s);
   }
 
@@ -631,6 +666,16 @@ class Hub {
       if (keep.length !== s.outbox.length) { s.outbox = keep; this.emit('session', s); }
     }
     if (n) { this.save(); this.log(`run ${runId}: dropped ${n} queued message(s)`); }
+    // What the Codex queue holds (or may hold, while the CLI still runs) cannot be recalled: say so, and route nothing from it.
+    for (const s of Object.values(this.sessions)) for (const q of s.codexQueued || []) {
+      if (q.state === 'started') continue;
+      const mine = q.items.filter((it) => it.runId === runId && it.type !== 'final' && !it.ended);
+      if (!mine.length) continue;
+      for (const it of mine) it.ended = true;
+      this.save(); this.emit('session', s);
+      const where = q.state === 'submitting' ? 'was being submitted to the Codex queue' : q.state === 'uncertain' ? 'may be in the Codex queue (its submission did not finish)' : 'is in the Codex queue';
+      this.alert({ level: 'warn', sessionId: s.id, runId, title: `Run ${runId} ended while its message ${where} of "${s.name || s.project || s.sessionId.slice(0, 8)}"`, detail: `Submitted ${new Date(q.at).toISOString()}${q.queueId ? ` (queue entry ${q.queueId})` : ''}; no turn has started with it. The hub cannot recall it: if Codex holds it, it runs when that thread is next opened or resumed, and its reply is not routed to the ended run.`, key: `codex-queue-ended:${s.id}:${runId}` });
+    }
     return n;
   }
 
@@ -665,8 +710,9 @@ class Hub {
     if (!s) return null;
     if (s.transcriptPath && foreignTranscript(s.agent, s.sessionId, s.transcriptPath)) return null; // a native child's file is never this session's progress
     const context = runId ? `run ${runId}: ` : '';
+    const failures = [];
     try {
-      const r = ingestTranscript(this.db, s, { maxPasses, onProgress: (e) => {
+      const r = ingestTranscript(this.db, s, { maxPasses, onFailure: (f) => failures.push(f), onProgress: (e) => {
         const msg = { id: ++this.msgSeq, ts: e.ts, kind: 'progress', source: 'transcript', text: clip(e.text),
           meta: { file: e.file, pos: e.pos, ...(e.runId ? { runId: e.runId } : {}) } };
         if (e.text.length > MAX_TEXT) msg.fullChars = e.text.length;
@@ -677,6 +723,9 @@ class Hub {
       else this.captureErrors.delete(sessionId);
       if (r.rotated) this.log(`transcript of ${sessionId} was replaced or truncated; re-read from the top (duplicates skipped)`);
       for (const [rid, added] of Object.entries(r.byRun || {})) this.emit('archive', { runId: rid, sessionId, added });
+      // A provider error recorded during the current turn ends it (Codex writes no Stop for it; Claude's StopFailure hook may be missing).
+      const f = failures.findLast((x) => x.ts && s.turnStartedAt && x.ts >= s.turnStartedAt - 1000);
+      if (f && s.status === 'working') this.turnFailed(s, { error: f.error, details: f.details, source: 'transcript', turnId: s.turnId || null });
       return r;
     } catch (err) { this.log(`${context}transcript capture for ${sessionId} failed: ${err.message}`); return null; }
   }
@@ -699,17 +748,171 @@ class Hub {
 
   /** After an unmute (or when a push path appears): push what is queued to an idle session now. */
   async flushOutbox(s) {
-    if (!s.outbox?.length || s.status !== 'idle' || s.muted) return null;
+    if (!s.outbox?.length || s.status !== 'idle' || s.muted || this.awaitingReady(s)) return null;
     if (!this.pruneSettledOutbox(s).length) return null;
     const mb = this.mailboxes.get(s.id);
     if (mb) { const text = this.takeOutbox(s, 'mailbox'); if (!text) return null; mb.resolve({ id: 0, text }); this.setStatus(s, 'working'); this.log(`→ ${s.id} flushed ${text.length} chars via mailbox`); return 'mailbox'; }
-    if (s.agent === 'codex' && s.status !== 'ended') {
+    if (s.agent === 'codex' && s.status !== 'ended' && !this.codexQueuePending(s)) {
       const items = [...s.outbox];
       const text = this.deliveryText(s, items);
-      const r = await codexQueue(s.sessionId, text);
-      if (r.ok) { this.takeOutbox(s, 'codex-queue', items, text); this.log(`→ ${s.id} flushed via codex queue`); return 'codex-queue'; }
+      s.outbox = []; // reserved for the queue: nothing else injects these while the CLI runs
+      const r = await this.submitCodexQueue(s, items, text);
+      if (r.state !== 'failed') { this.log(`→ ${s.id} ${r.state === 'uncertain' ? 'may have reached' : 'submitted to'} the codex queue (${items.length} message(s)); delivered once that thread starts a turn with it`); return 'codex-queue'; }
+      const back = items.filter((it) => r.keep.has(it.id)); // Codex did not take them: back to the front of the outbox, in order
+      for (const it of back) this.noteMessage(it.id, { transport: it.transport || 'outbox', queueState: undefined, submittedAt: undefined }, s);
+      s.outbox = [...back, ...s.outbox];
+      this.commitSoon(); this.emit('session', s);
     }
     return null;
+  }
+
+  /**
+   * Hand text to this thread's Codex queue (`codex queue`). Codex holds it until that thread next runs a turn,
+   * which may be never (no process has it loaded), and the hub cannot recall it: a receipt, not a delivery. One
+   * durable receipt is reserved on the session before the CLI runs, so a turn that starts with the text before
+   * the CLI exits still delivers it, no other path injects the same messages meanwhile, and a run that ends
+   * meanwhile warns. The messages stay undelivered (their step unanswered) until a turn starts with exactly that
+   * text (consumeCodexQueue). Codex's queue entry id is kept for reference only; the turn carries another id.
+   * → { state: 'queued' (accepted, or its turn already started) | 'uncertain' (the CLI did not finish: Codex may
+   *   hold the text, so it is never sent again) | 'failed' (the CLI reported failure: no receipt is kept),
+   *   keep: ids the caller still owes delivery after a failure (not superseded, not of an ended run) }
+   */
+  async submitCodexQueue(s, items, text) {
+    const receipt = { at: now(), state: 'submitting', hash: promptHash(String(text).trim()), queueId: null, items: items.map((it) => ({ id: it.id, runId: it.runId || null, type: it.type || null, ...(it.deliveryId ? { deliveryId: it.deliveryId } : {}) })) };
+    s.codexQueued = [...(s.codexQueued || []), receipt];
+    this.markCodexQueued(s, receipt);
+    // The receipt, its messages and the caller's outbox removal are durable before Codex can hold the text: a hub that
+    // dies while the CLI runs restarts with the receipt uncertain, never with the messages owed again.
+    try { this.commitNow(receipt.items.map((it) => it.id)); }
+    catch (err) {
+      s.codexQueued = s.codexQueued.filter((q) => q !== receipt);
+      if (!s.codexQueued.length) delete s.codexQueued;
+      for (const it of receipt.items) this.noteMessage(it.id, { queueState: undefined, submittedAt: undefined }, s);
+      this.log(`${s.id}: codex queue not used: its receipt could not be saved first (${err.message})`);
+      return { state: 'failed', keep: new Set(receipt.items.map((it) => it.id)), why: new Map() };
+    }
+    this.emit('session', s);
+    const call = codexQueue(s.sessionId, text);
+    (this.codexInFlight ||= new Set()).add(call);
+    let r; try { r = await call; } finally { this.codexInFlight.delete(call); }
+    if (r.ok) {
+      receipt.queueId = /\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i.exec(r.stdout || '')?.[1] || null;
+      if (receipt.state === 'submitting') receipt.state = 'queued';
+    } else if (receipt.state === 'started') {
+      this.log(`${s.id}: codex queue reported failure (${preview(r.error, 160)}) after a turn already started with its text; kept as delivered`);
+    } else if (r.uncertain) {
+      receipt.state = 'uncertain'; receipt.error = preview(r.error, 300) || 'it timed out';
+      this.codexQueueUncertain(s, receipt);
+    } else {
+      s.codexQueued = s.codexQueued.filter((q) => q !== receipt);
+      if (!s.codexQueued.length) delete s.codexQueued;
+      const keep = new Set(); const why = new Map();
+      for (const it of receipt.items) {
+        if (it.superseded || it.ended) { why.set(it.id, it.superseded ? 'superseded' : 'cancelled'); this.noteMessage(it.id, { transport: why.get(it.id), queueState: undefined, submittedAt: undefined }, s); continue; }
+        if (it.deliveryId && !this.agents.deliveryPending(it.deliveryId)) { why.set(it.id, 'settled-before-outbox'); continue; } // read and settled meanwhile
+        keep.add(it.id);
+      }
+      if (receipt.items.some((it) => it.ended)) this.resolveAlerts((a) => a.key === `codex-queue-ended:${s.id}:${receipt.items.find((it) => it.ended).runId}`, { by: 'codex-queue-failed' });
+      this.log(`codex queue failed for ${s.id}: ${preview(r.error, 200)}`);
+      this.emit('session', s); // the caller restores what it keeps and commits
+      return { state: 'failed', keep, why };
+    }
+    this.markCodexQueued(s, receipt);
+    this.commitSoon(); this.emit('session', s);
+    return { state: receipt.state === 'started' ? 'queued' : receipt.state, keep: new Set() };
+  }
+
+  /** A submission that may or may not have reached Codex (the CLI did not finish, or the hub stopped while it ran). */
+  codexQueueUncertain(s, q) {
+    this.log(`${s.id}: delivery through its codex queue is uncertain (${q.error}); not sent again`);
+    this.alert({ level: 'warn', sessionId: s.id, runId: q.items.find((it) => it.runId)?.runId || null, title: `Delivery to "${s.name || s.project || s.sessionId.slice(0, 8)}" is uncertain: \`codex queue\` did not finish`, detail: `${q.error[0].toUpperCase()}${q.error.slice(1)}. Codex may hold the message; the hub does not send it again. It counts as delivered only if that thread starts a turn with it. If it never does, retry the step or send the message again.`, key: `codex-queue-uncertain:${s.id}:${q.at}` });
+  }
+
+  /** The receipt's state on its messages (the archive keeps transport and delivery; these fields come from the receipt). */
+  markCodexQueued(s, q) {
+    for (const it of q.items) this.noteMessage(it.id, { transport: 'codex-queue', queueState: q.state, submittedAt: q.at, ...(q.queueId ? { queueId: q.queueId } : {}) }, s);
+  }
+
+  /** Receipt fields of archived messages (they survive a restart only in the session's receipts): message id → fields. */
+  codexQueueFields(sessionId = null) {
+    const out = new Map();
+    for (const s of sessionId ? [this.sessions[sessionId]].filter(Boolean) : Object.values(this.sessions)) {
+      for (const q of s.codexQueued || []) for (const it of q.items) out.set(it.id, { transport: 'codex-queue', queueState: q.state, submittedAt: q.at, ...(q.queueId ? { queueId: q.queueId } : {}) });
+    }
+    return out;
+  }
+
+  /** Decorate archive messages with their Codex queue receipt (a list, or a page { items }). */
+  decorateCodexQueue(rows, sessionId = null) {
+    const list = Array.isArray(rows) ? rows : rows?.items;
+    if (!list?.length) return rows;
+    const fields = this.codexQueueFields(sessionId);
+    if (fields.size) for (const m of list) { const f = fields.get(m.id); if (f) Object.assign(m, f, { transport: m.transport || f.transport }); }
+    return rows;
+  }
+
+  /**
+   * Text this thread's Codex queue holds (or may hold) that no turn has started with: any, or one owed to a run
+   * (an item superseded by a newer step, or of a run that ended, owes that run nothing).
+   */
+  codexQueuePending(s, runId = null) {
+    return (s.codexQueued || []).some((q) => q.state !== 'started' && (!runId || q.items.some((it) => it.runId === runId && !it.superseded && !it.ended)));
+  }
+
+  /**
+   * A pending receipt that carries run messages: the turn Codex starts from it may be taken for a step's answer, so
+   * newer messages are not mixed into a SessionStart or another prompt meanwhile (agent deliveries are settled by
+   * their acknowledgement, not by a Stop, and are not held back).
+   */
+  codexQueueHoldsBack(s) {
+    return (s.codexQueued || []).some((q) => q.state !== 'started' && q.items.some((it) => it.runId));
+  }
+
+  /** Settled receipts are kept (the last 8) so their messages still show when they were submitted after a restart. */
+  trimCodexQueued(s) {
+    const started = (s.codexQueued || []).filter((q) => q.state === 'started');
+    if (started.length > 8) { const drop = new Set(started.slice(0, started.length - 8)); s.codexQueued = s.codexQueued.filter((q) => !drop.has(q)); }
+    if (!s.codexQueued?.length) delete s.codexQueued;
+  }
+
+  /**
+   * A turn started with `prompt`: if it is exactly text the hub submitted to the Codex queue, those messages are
+   * delivered now (the handoff a following Stop answers). Any other prompt leaves the receipts pending.
+   */
+  consumeCodexQueue(s, prompt) {
+    if (!s.codexQueued?.length || typeof prompt !== 'string') return null;
+    const h = promptHash(prompt.trim());
+    const q = s.codexQueued.find((x) => x.state !== 'started' && x.hash === h);
+    if (!q) return null;
+    const t = now(); const was = q.state;
+    q.state = 'started'; q.startedAt = t;
+    for (const it of q.items) {
+      this.noteMessage(it.id, { deliveredAt: t }, s);
+      if (!it.ended && !it.superseded) this.expectCompletionReply(s, it, prompt);
+      if (it.deliveryId) this.agents.injected(it.deliveryId, 'codex-queue');
+    }
+    this.markCodexQueued(s, q);
+    this.noteHandoff(s);
+    // This turn answers only the runs its text still owes (not one that ended, not a superseded step): see queuedTurnAnswers.
+    s.queuedTurn = { n: s.handoff.n, live: [...new Set(q.items.filter((it) => it.runId && !it.ended && !it.superseded).map((it) => it.runId))], stale: q.items.every((it) => it.ended || it.superseded) };
+    this.trimCodexQueued(s);
+    for (const runId of new Set(q.items.filter((it) => it.runId && !it.ended).map((it) => it.runId))) {
+      const run = this.runs[runId];
+      if (run) { this.flows.history(run, { event: 'codex-queue-started', role: this.flows.roleOf(run, s.id), sessionId: s.id, note: `a turn started with the message submitted to its Codex queue ${Math.round((t - q.at) / 1000)} s earlier; it is delivered now` }); this.flows.touch(run); }
+    }
+    if (was === 'uncertain') this.resolveAlerts((a) => a.key === `codex-queue-uncertain:${s.id}:${q.at}`, { by: 'codex-queue-started' });
+    this.log(`${s.id}: a turn started with text submitted to its codex queue ${Math.round((t - q.at) / 1000)} s earlier (${was}); delivered${s.queuedTurn.stale ? ' (no run is owed it any more: its reply is not routed)' : ''}`);
+    return q;
+  }
+
+  /**
+   * Does the session's current turn, started from a Codex queue entry, answer run `runId`? null when the turn did not
+   * start from one (or a later instruction was handed over in it, e.g. as its Stop's continuation).
+   */
+  queuedTurnAnswers(s, runId) {
+    const q = s.queuedTurn;
+    if (!q || q.n !== (s.handoff?.n || 0)) return null;
+    return q.live.includes(runId);
   }
 
   // ------------------------------------------------------------------ delivery
@@ -723,6 +926,12 @@ class Hub {
       s.outbox = s.outbox.filter((it) => !(it.runId === meta.runId && stepLike(it.type)));
       for (const it of dropped) this.noteMessage(it.id, { transport: 'superseded' }, s);
       if (dropped.length) this.log(`${sessionId}: dropped ${dropped.length} superseded run message(s)`);
+    }
+    if (meta.runId && stepLike(meta.type)) for (const q of s.codexQueued || []) {
+      if (q.state === 'started') continue;
+      const old = q.items.filter((it) => it.runId === meta.runId && stepLike(it.type) && !it.superseded);
+      for (const it of old) it.superseded = true; // still with Codex: it runs first when the thread next starts, and this message goes with it
+      if (old.length) { this.save(); this.log(`${sessionId}: a step message ${q.state === 'submitting' ? 'being submitted' : 'submitted'} to its codex queue was superseded but cannot be recalled`); }
     }
     const m = this.addMessage(s, { kind, text, meta, direction: 'in' });
     if (meta.deliveryId) this.agents.noteDeliveryMessage(meta.deliveryId, m.id); // a peer delivery: the archived message is its text's single source
@@ -757,17 +966,26 @@ class Hub {
       return queued('outbox-at-stop');
     }
 
-    if (!meta.passive && s.status !== 'ended' && s.agent === 'codex') {
-      const r = await codexQueue(s.sessionId, deliveredText);
-      if (r.ok) return done('codex-queue');
-      this.log(`codex queue failed for ${sessionId}: ${r.error}`);
+    // One native queue entry at a time: while one has not started a turn, newer messages wait in the outbox and go
+    // with that turn's prompt (the hub cannot recall or reorder what Codex already holds).
+    let triedQueue = false;
+    if (!meta.passive && s.status !== 'ended' && s.agent === 'codex' && !this.codexQueuePending(s)) {
+      triedQueue = true;
+      const r = await this.submitCodexQueue(s, [item], deliveredText);
+      if (r.state !== 'failed') {
+        this.log(`→ ${sessionId} ${r.state === 'uncertain' ? 'may have reached' : 'submitted to'} the codex queue: ${preview(text, 80)} (delivered once that thread starts a turn with it)`);
+        return 'codex-queue';
+      }
+      if (!r.keep.has(item.id)) { this.commitSoon(); return queued(r.why.get(item.id)); } // superseded, cancelled or settled while the CLI ran
+      this.noteMessage(m.id, { queueState: undefined, submittedAt: undefined }, s);
     }
 
     // A native push already submitted before acknowledgement cannot be recalled.
     // If it fails after the delivery was settled, do not create a new queued copy.
-    if (meta.deliveryId && !this.agents.deliveryPending(meta.deliveryId)) return queued('settled-before-outbox');
+    if (meta.deliveryId && !this.agents.deliveryPending(meta.deliveryId)) { if (triedQueue) this.commitSoon(); return queued('settled-before-outbox'); }
     s.outbox.push({ ...item, transport: 'outbox-next-prompt' });
-    this.save(); this.emit('session', s);
+    if (triedQueue) this.commitSoon(); else this.save(); // the receipt the CLI failed on is replaced by this outbox entry in one write
+    this.emit('session', s);
     if (!meta.passive && s.status === 'ended') {
       const resumed = await this.flows.resumeLaunched(s);
       if (resumed) { this.emit('session', s); this.log(`→ ${sessionId} via ${resumed}: ${preview(text, 80)}`); return resumed; }
@@ -775,7 +993,16 @@ class Hub {
     this.log(`→ ${sessionId} queued; injected at its next prompt${meta.passive ? '' : ' (or picked up by a mailbox poll)'}`);
     if (meta.runId && !meta.passive) {
       const inactive = s.status === 'ended';
-      this.alert({ level: 'warn', sessionId, runId: meta.runId, title: `${s.agent} "${s.name || s.project || s.sessionId.slice(0, 8)}" ${inactive ? 'is inactive' : 'cannot be reached'} — run ${meta.runId} waits for its next prompt`, detail: inactive ? 'Resume this session with the same session ID to receive the queued message.' : s.agent === 'codex' ? `No Codex process has this thread loaded (codex queue found nothing). Open it in the ChatGPT app or with \`codex resume ${s.sessionId}\` and the message is injected at its next prompt.` : 'No mailbox poller answered. Type anything in that session, or install the hooks user-level so idle sessions can be woken.', key: `unreachable:${sessionId}:${m.id}` });
+      const name = s.name || s.project || s.sessionId.slice(0, 8);
+      const waiting = s.agent === 'codex' && this.codexQueuePending(s);
+      const title = waiting ? `Run ${meta.runId} is waiting behind an earlier Codex message for "${name}"`
+        : `${s.agent} "${name}" ${inactive ? 'is inactive' : 'cannot be reached'} — run ${meta.runId} waits for its next prompt`;
+      const detail = waiting
+        ? `Open the thread in ChatGPT or run \`codex resume ${s.sessionId}\`. Codex may still hold an earlier message. The hub keeps the new instruction in its outbox until a turn can receive it.`
+        : inactive ? 'Resume this session with the same session ID to receive the queued message.'
+        : s.agent === 'codex' ? `Codex did not accept the queue request. Open the thread in ChatGPT or run \`codex resume ${s.sessionId}\` to receive the instruction at the next prompt.`
+        : 'No mailbox poller answered. Type anything in that session, or install the hooks user-level so idle sessions can be woken.';
+      this.alert({ level: 'warn', sessionId, runId: meta.runId, title, detail, key: `unreachable:${sessionId}:${m.id}` });
     }
     return queued('outbox-next-prompt');
   }
@@ -813,7 +1040,11 @@ class Hub {
     const child = hookChild(agent, input);
     if (child) return this.handleChildHook(agent, input, ev, key, child);
     const s = this.upsert(agent, input);
-    const externalObserved = this.agents.observeExternalSession(s, input);
+    // A callback of a turn that already ended (after its Stop, failure, interrupt or the session's end) is recorded, but
+    // never revives it, and is no proof of a launch, a registration or a live process.
+    const late = this.lateToolEvent(s, input, key);
+    if (!late) this.noteBackgroundStart(s);
+    const externalObserved = !late && this.agents.observeExternalSession(s, input);
     // A new prompt, a (re)start, an interrupt or the session's end proves that an older held Stop hook is gone.
     if (this.holds.has(s.id) && ['userpromptsubmit', 'sessionstart', 'interrupt', 'sessionend'].includes(key)) { this.log(`${s.id}: ${ev} arrived while a Stop hook was held; releasing the stale hold`); this.releaseHold(s.id, null); }
     // Hooks installed both user- and project-level fire twice for the same event: keep the first.
@@ -829,27 +1060,29 @@ class Hub {
     this.recent.set(s.id, { key: dedupKey, at: now(), warnedAt: prev?.warnedAt || 0 });
     // A new human turn, interruption or session restart must not inherit an old completion.
     // Codex queue may report the delivered instruction itself as UserPromptSubmit.
-    if (s.completionReply && (['sessionstart', 'interrupt', 'sessionend'].includes(key)
+    if (s.completionReply && ((['sessionstart', 'interrupt', 'sessionend', 'stopfailure'].includes(key) && input.source !== 'compact')
       || (key === 'userpromptsubmit' && (s.completionReply.promptHash
         ? promptHash(input.prompt || '') !== s.completionReply.promptHash
         : input.prompt !== this.db.message(s.completionReply.messageId)?.text)))) delete s.completionReply;
     s.lastEventAt = now(); s.lastEvent = ev; s.hookSeen = true; s.statusSource = 'hook';
-    if (s.status === 'ended' && key !== 'sessionend') { s.endedAt = null; s.endReason = null; } // any later event revives it
+    if (s.status === 'ended' && key !== 'sessionend' && !late) { s.endedAt = null; s.endReason = null; } // any later event revives it
     // The first hook of a session the hub launched for a flow role binds it (and starts the run once every role is in).
-    if (!s.launch && key !== 'sessionend') {
+    if (!s.launch && key !== 'sessionend' && !late) {
       try { await this.flows.claimLaunch(s, input); } catch (err) { this.log(`launch claim for ${s.id}: ${err.message}`); }
     }
     // The first hook of an attempt the hub started for an agent registers it (docs/api.md: Agents); one of a superseded attempt is ignored.
-    if (!externalObserved) { try { this.agents.onHook(s, input); } catch (err) { this.log(`agent registration for ${s.id}: ${err.message}`); } }
-    this.bootstrap.observe(s, input);
+    if (!externalObserved && !late) { try { this.agents.onHook(s, input); } catch (err) { this.log(`agent registration for ${s.id}: ${err.message}`); } }
+    if (!late) this.bootstrap.observe(s, input);
 
     // Read before the hook message so commentary precedes its tool call/final reply.
     if (!s.helper && ['pretooluse', 'posttooluse', 'stop', 'interrupt', 'sessionend'].includes(key)) this.captureTranscript(s.id, s.runId, { maxPasses: 1 });
     switch (key) {
       case 'sessionstart': {
-        s.endedAt = null; s.endReason = null; s.source = input.source;
+        s.endedAt = null; s.endReason = null; s.source = input.source; delete s.hookEnded;
+        if (input.source !== 'compact') delete s.turnClosed; // a (re)started process: what it does next is its own
         if (input.session_title && s.nameSource !== 'user') { s.name = input.session_title; s.nameSource = 'hook'; }
-        this.setStatus(s, 'idle');
+        // Compaction happens inside a turn: the agent keeps working through it.
+        if (!(input.source === 'compact' && s.status === 'working')) this.setStatus(s, 'idle');
         this.addMessage(s, { kind: 'event', text: `session start (${input.source || 'startup'})` });
         const ctx = [];
         const bootstrap = this.bootstrap.context(s);
@@ -858,13 +1091,15 @@ class Hub {
         if (run) ctx.push(`[agenthub] This session takes part in flow run ${run.id} ("${run.flow.name}") as ${String(this.flows.roleOf(run, s.id) || 'a role').toUpperCase()}. Instructions from the hub arrive prefixed with [agent-hub]; your final message of each turn is relayed according to the flow.`);
         // The boards are advertised once, here, to sessions that can hold a handle; never with the per-turn ticket.
         if (this.boardsEnabled && (bootstrap || run || this.agents.sessionAgents.has(s.id))) ctx.push(`[agenthub] ${BOARD_SENTENCE}`);
-        const pending = this.awaitingReady(s) ? null : this.takeOutbox(s);
+        if (input.source !== 'compact') delete s.queuedTurn;
+        // While Codex holds (or may hold) a queued entry, that entry runs first: newer messages wait for its turn's Stop.
+        const pending = this.awaitingReady(s) || this.codexQueueHoldsBack(s) ? null : this.takeOutbox(s);
         if (pending) ctx.push(pending);
         this.save();
         return ctx.length ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: ctx.join('\n\n') } } : {};
       }
       case 'userpromptsubmit': {
-        s.turns += 1; s.turnId = input.turn_id || null; s.attention = null;
+        s.turns += 1; s.turnId = input.turn_id || null; s.attention = null; s.turnStartedAt = now(); delete s.hookEnded; delete s.turnPermission;
         this.setStatus(s, 'working');
         const meta = this.awaitingReady(s) ? { launchPrompt: true, runId: s.launch.runId, role: s.launch.role } : null;
         this.addMessage(s, { kind: 'user', text: input.prompt || '', ...(meta ? { meta } : {}) });
@@ -873,22 +1108,31 @@ class Hub {
           s.appHelper = true; // recorded even when already a helper (e.g. from its rollout header): a catalog promotion never lifts it
           if (this.markHelper(s, 'app helper', { name: 'app helper (suggested next message)' })) this.emit('state', {}); // the UI already saw its SessionStart: make it reload the filtered list
         }
-        const pending = this.awaitingReady(s) ? null : this.takeOutbox(s);
+        delete s.queuedTurn;
+        const started = this.consumeCodexQueue(s, input.prompt);
+        // While Codex holds (or may hold) a queued entry, and in a turn started from one no run is owed any more, newer
+        // messages are not mixed in: they wait for this turn's Stop (its continuation) or the turn after it.
+        const holdBack = this.awaitingReady(s) || started?.items.every((it) => it.ended || it.superseded) || this.codexQueueHoldsBack(s);
+        const pending = holdBack ? null : this.takeOutbox(s);
+        if (holdBack && !this.awaitingReady(s) && s.outbox?.length) this.log(`${s.id}: ${s.outbox.length} queued message(s) wait for this turn's Stop (${started ? 'it runs a Codex queue entry no run is owed any more' : 'an earlier message is still in its Codex queue'})`);
         const ctx = [this.bootstrap.context(s), pending].filter(Boolean);
         return ctx.length ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: ctx.join('\n\n') } } : {};
       }
       case 'pretooluse':
       case 'posttooluse': {
-        s.attention = null;
+        const toolId = typeof input.tool_use_id === 'string' ? input.tool_use_id.slice(0, 200) : null;
+        if (!late) s.attention = null;
+        if (toolId && !late) s.openTools = [...(s.openTools || []).filter((t) => t.id !== toolId), ...(key === 'pretooluse' ? [{ id: toolId, name: String(input.tool_name || '').slice(0, 120) }] : [])].slice(-32);
         if (key === 'posttooluse') {
           s.toolCalls += 1;
           // The window shows a one-line summary; the archive keeps the hook's full tool input and response.
           const archiveMeta = {};
           if (input.tool_input != null) archiveMeta.input = asText(input.tool_input);
           if (input.tool_response != null) archiveMeta.response = asText(input.tool_response);
-          this.addMessage(s, { kind: 'tool', text: `${input.tool_name}: ${summarizeToolInput(input.tool_name, input.tool_input)}`, meta: { tool: input.tool_name, id: input.tool_use_id } }, { archiveMeta: Object.keys(archiveMeta).length ? archiveMeta : null });
+          this.addMessage(s, { kind: 'tool', text: `${input.tool_name}: ${summarizeToolInput(input.tool_name, input.tool_input)}`, meta: { tool: input.tool_name, id: input.tool_use_id, ...(late ? { late: true } : {}) } }, { archiveMeta: Object.keys(archiveMeta).length ? archiveMeta : null });
         }
-        this.setStatus(s, 'working');
+        if (late) this.log(`${s.id}: ${ev} of a turn that already ended (${s.status}); recorded, status kept`);
+        else this.setStatus(s, 'working');
         return {};
       }
       case 'stop': {
@@ -902,6 +1146,7 @@ class Hub {
         const readyTurn = this.awaitingReady(s);
         if (s.launch && !s.launch.ready) { s.launch.ready = true; s.launch.readyAt = now(); const lr = this.runs[s.launch.runId]; const L = lr?.launch?.[s.launch.role]; if (L) L.readyAt = s.launch.readyAt; }
         const msg = this.addMessage(s, { kind: 'assistant', text, meta: { stopHookActive: !!input.stop_hook_active, turnId: input.turn_id, ...completionMeta, ...(readyTurn ? { launchReady: true } : {}) } });
+        this.endTurn(s, input);
         this.setStatus(s, 'idle');
         this.brain.onTurn(s);
         for (const ms of [0, 2000]) setTimeout(() => { try { this.observeModel(s); } catch { /* unreadable transcript */ } }, ms).unref();
@@ -916,7 +1161,11 @@ class Hub {
           const run = this.flows.runOf(s.id);
           const held = run ? this.flows.holdsFor(run, s.id) : false;
           if (s.muted) this.log(`${s.id} is muted; its turn is not relayed`);
-          else if (readyTurn) { this.log(`${s.id} finished its READY turn${run?.status === 'starting' ? ' (run still starting)' : ''}; not routed`); if (run) this.flows.touch(run); }
+          else if (readyTurn) {
+            this.log(`${s.id} finished its READY turn${run?.status === 'starting' ? ' (run still starting)' : ''}; not routed`);
+            // Its startup prompt carried the enrollment: a READY without a verified probe is reported (denied, failed, never called).
+            if (run) { try { this.flows.reportConnectGap(run, s.launch?.role || this.flows.roleOf(run, s.id), s, { phase: 'ready' }); } catch (err) { this.log(`connect check for ${s.id}: ${err.message}`); } this.flows.touch(run); }
+          }
           else if (run?.status === 'running' && !held) {
             // No hold: answer the hook now; checks and routing go on in the background so the agent is not frozen.
             const routed = this.flows.onStop(s, text, stopMeta).catch((err) => { this.log(`flow error on ${s.id}: ${err.message}`); return null; });
@@ -931,22 +1180,29 @@ class Hub {
             this.setStatus(s, 'waiting');
             this.log(`holding ${s.id} until its partner answers`);
             const got = await this.waitForHold(s.id, req, res);
-            if (got === undefined) { this.log(`${s.id} dropped its held Stop hook (Esc, hook timeout or a new turn)`); if (s.status === 'waiting') this.setStatus(s, 'idle'); return null; }
+            if (got === undefined) { this.log(`${s.id} dropped its held Stop hook (Esc, hook timeout or a new turn)`); if (s.status === 'waiting') this.setStatus(s, 'idle'); this.endManagedPoll(s); return null; }
             if (got) decision = got; else { this.log(`hold on ${s.id} expired without a message`); if (s.status === 'waiting') this.setStatus(s, 'idle'); }
           }
           if (decision && s.status !== 'ended') this.setStatus(s, 'working');
+          else this.endManagedPoll(s);
           this.save();
           return decision || {};
         } finally { this.stopping.delete(s.id); }
       }
       case 'interrupt': {
         this.addMessage(s, { kind: 'event', text: 'turn interrupted' });
+        this.endTurn(s, input);
         this.setStatus(s, 'idle');
         this.flushOutbox(s).catch((err) => this.log(`flush ${s.id}: ${err.message}`));
         return {};
       }
+      case 'stopfailure': {
+        // Claude ended the turn on an API error instead of a Stop (docs/api.md: Hooks).
+        this.turnFailed(s, { error: input.error || input.error_type || 'api_error', details: input.error_details || input.error_message || input.message || '', source: 'hook', turnId: input.turn_id || null });
+        return {};
+      }
       case 'sessionend': {
-        s.endedAt = now(); s.endReason = input.reason || 'other';
+        s.endedAt = now(); s.endReason = input.reason || 'other'; s.hookEnded = true;
         this.addMessage(s, { kind: 'event', text: `session end (${s.endReason})` });
         this.setStatus(s, 'ended');
         this.releaseHold(s.id, null, { gone: true });
@@ -961,6 +1217,7 @@ class Hub {
         this.addMessage(s, { kind: 'event', text: `${t}: ${input.message || ''}` });
         if (['permission_prompt', 'elicitation_dialog'].includes(t)) { // idle_prompt only means "idle for a minute": not an alert
           s.attention = { type: t, message: input.message || '', ts: now() };
+          if (t === 'permission_prompt') s.turnPermission = 'permission_prompt';
           this.emit('session', s);
           if (t === 'permission_prompt') this.alert({ level: 'warn', sessionId: s.id, title: `${s.agent} "${s.name || s.project || s.sessionId.slice(0, 8)}" needs a permission`, detail: input.message || '', key: `perm:${s.id}:${s.toolCalls}` });
         }
@@ -974,6 +1231,144 @@ class Hub {
         this.addMessage(s, { kind: 'event', text: ev });
         return {};
     }
+  }
+
+  /**
+   * `claude --bg` exits once Claude's background dispatcher took the session; the session itself reports through its
+   * hooks. The dispatch is pending until the Claude session it started registers: the one whose id starts with the job
+   * id the launcher printed. Only when the launcher exited without printing one does the first new Claude session in
+   * that folder count instead. Sessions that existed before the dispatch never count. Past
+   * AGENTHUB_BG_START_TIMEOUT_MS (90 s) a pending dispatch is reported as not started.
+   */
+  watchBackgroundStart({ cwd, pid, logFile }) {
+    this.bgDispatches ||= new Set();
+    const d = { cwd: realDir(cwd), at: now(), pid, logFile, job: null, exited: false };
+    const ms = Number(process.env.AGENTHUB_BG_START_TIMEOUT_MS) || 90_000;
+    d.readJob = () => { if (d.job) return; try { d.job = /backgrounded\s*·\s*([0-9a-f]{6,})/i.exec(fs.readFileSync(logFile, 'utf8'))?.[1]?.toLowerCase() || null; } catch { /* no log yet */ } };
+    d.cancel = () => { clearTimeout(d.timer); this.bgDispatches.delete(d); };
+    // The launcher exited 0: its output is complete, so the job id is known now or never; a session may have registered first.
+    d.launcherExited = () => {
+      d.exited = true; d.readJob();
+      for (const x of Object.values(this.sessions)) if (this.matchBackgroundStart(d, x)) return;
+    };
+    d.timer = setTimeout(() => {
+      d.cancel();
+      let tail = ''; try { tail = fs.readFileSync(logFile, 'utf8').trim().split('\n').slice(-3).join('\n').slice(0, 600); } catch { /* no log */ }
+      this.log(`background claude dispatched by pid ${pid} in ${cwd}${d.job ? ` (job ${d.job})` : ''}: no session registered within ${Math.round(ms / 1000)} s`);
+      this.alert({ level: 'warn', title: `Background Claude session did not start within ${Math.round(ms / 1000)} s`, detail: `\`claude --bg\` in ${cwd} handed the session to Claude's background dispatcher${d.job ? ` as job ${d.job}` : ''}, but no session ${d.job ? 'with that id' : 'in that folder'} registered through its hooks. ${tail ? `Launcher output: ${tail}` : `See ${logFile}.`} Check \`claude ps\` or its logs.`, key: `spawn-bg-start:${pid}` });
+    }, ms);
+    d.timer.unref?.();
+    this.bgDispatches.add(d);
+    return d;
+  }
+
+  /** Whether Claude session `s` is the one dispatch `d` started (which then stops waiting). */
+  matchBackgroundStart(d, s) {
+    if (s.agent !== 'claude' || (s.createdAt || 0) < d.at || this.bgStarted?.has(s.sessionId)) return false;
+    d.readJob();
+    const byJob = !!d.job && s.sessionId.toLowerCase().startsWith(d.job);
+    const byFolder = !d.job && d.exited && !!s.cwd && realDir(s.cwd) === d.cwd; // no id printed: the folder is all there is
+    if (!byJob && !byFolder) return false;
+    d.cancel();
+    (this.bgStarted ||= new Set()).add(s.sessionId);
+    if (this.bgStarted.size > 200) this.bgStarted.delete(this.bgStarted.values().next().value);
+    this.log(`background claude session ${s.id} started (dispatched by pid ${d.pid}, matched by ${byJob ? 'job id' : 'folder'})`);
+    return true;
+  }
+
+  /** A Claude session's hook: the background dispatch that started it, if one is pending. */
+  noteBackgroundStart(s) {
+    if (!this.bgDispatches?.size || s.agent !== 'claude') return;
+    for (const d of [...this.bgDispatches]) if (this.matchBackgroundStart(d, s)) return;
+  }
+
+  /**
+   * Handled hook events by client event id: a retried event gets its first answer. Clients retry within seconds, so
+   * entries are kept 2 minutes (at most 5,000, oldest dropped first).
+   */
+  rememberHookEvent(id, result, digest = null) {
+    const t = now();
+    this.hookEvents.set(id, { at: t, digest, result: Promise.resolve(result).catch((err) => ({ error: err.message })) });
+    if (this.hookEvents.size > 5_000 || t - (this.hookEventsSweptAt || 0) > 30_000) {
+      this.hookEventsSweptAt = t;
+      for (const [k, v] of this.hookEvents) { if (t - v.at > 2 * 60_000 || this.hookEvents.size > 5_000) this.hookEvents.delete(k); else break; }
+    }
+  }
+
+  /** A hook client reports events it could not hand over (the hub stayed unreachable through its retries). */
+  noteHookDrops(agent, list) {
+    if (!Array.isArray(list) || !list.length) return;
+    const items = list.slice(0, 200).filter((d) => d && typeof d === 'object');
+    if (!items.length) return;
+    const d = this.hookDrops ||= { count: 0, byEvent: {}, last: null };
+    for (const x of items) { d.count += 1; bump(d.byEvent, String(x.event || '?').slice(0, 64)); }
+    const last = items[items.length - 1];
+    d.last = { agent, event: String(last.event || '?').slice(0, 64), at: Number(last.at) || now(), code: String(last.code || '').slice(0, 40), reportedAt: now() };
+    this.log(`${agent} hook client reports ${items.length} hook event(s) it could not deliver (${d.count} since the hub started; last ${d.last.event}: ${d.last.code})`);
+    this.alert({ level: 'warn', title: `${d.count} hook event(s) did not reach the hub`, detail: `Hook clients gave up on ${items.length} event(s) after their retries (last: ${agent} ${d.last.event}, ${d.last.code}). Session state may have missed them; a later event of the same session usually corrects it.`, key: `hook-drops:${new Date().toISOString().slice(0, 10)}` });
+    this.emit('state', {});
+  }
+
+  /** A managed one-shot CLI's turn ended with no continuation (it exits): nothing more comes through its mailbox poller. */
+  managedTurnOver(s) { return !!s.turnClosed && s.status !== 'working' && !this.holds.has(s.id) && !this.stopping.has(s.id) && !s.outbox?.length; }
+
+  endManagedPoll(s) {
+    const mb = this.mailboxes.get(s.id);
+    if (mb?.managed) mb.resolve({ final: true });
+  }
+
+  /**
+   * A turn ended (Stop, failure or interrupt): remember what a late callback of it looks like (its turn id, the
+   * tools still open), and what the turn left undone for the flow (a tool that never returned, an approval met).
+   */
+  endTurn(s, input = {}) {
+    const open = s.openTools || [];
+    s.endedTurnId = input.turn_id || s.turnId || null;
+    s.endedTools = open.map((t) => t.id).slice(-32);
+    s.lastTurnFacts = { at: now(), unfinishedTools: open.map((t) => t.name).filter(Boolean).slice(-8), permission: s.turnPermission || null };
+    s.openTools = [];
+    s.turnClosed = true;
+  }
+
+  /**
+   * A tool callback of a turn that already ended. Tool hooks are async (PostToolUse) and may arrive after the turn's
+   * Stop, failure or interrupt, or after the session's end. Once a turn closed, its session's tool callbacks are late
+   * until another turn runs: a prompt, a continuation or wake-up the hub handed over (status working), a (re)start,
+   * a callback naming another turn id, or a PreToolUse for a new call (it runs before its tool, inside a live turn).
+   */
+  lateToolEvent(s, input, key) {
+    if (key !== 'pretooluse' && key !== 'posttooluse') return false;
+    if (s.hookEnded) return true; // after SessionEnd only a new start or prompt revives the session
+    if (s.status === 'working') return false;
+    const id = typeof input.tool_use_id === 'string' ? input.tool_use_id : null;
+    if (id && (s.endedTools || []).includes(id)) return true;
+    if (input.turn_id && s.endedTurnId) return input.turn_id === s.endedTurnId;
+    if (key === 'pretooluse') return false;
+    return !!s.turnClosed;
+  }
+
+  /**
+   * The provider ended a turn with an error (Claude StopFailure, an API error in a transcript, a role process that
+   * failed). An error is never an answer: nothing is routed, the run waits at its step, and the session is idle and
+   * needs attention. Reported once per turn.
+   */
+  turnFailed(s, { error, details = '', source, turnId = null }) {
+    const err = preview(error || 'error', 120);
+    const turnKey = `${s.turns || 0}:${s.handoff?.n || 0}`; // a turn, or its continuation after a handoff
+    if (s.lastFailure?.turnKey === turnKey) return false; // reported once (by its hook, its transcript or its process)
+    const more = preview(details, 500);
+    s.lastFailure = { error: err, details: more || null, at: now(), turn: s.turns || 0, turnKey, turnId, source };
+    delete s.completionReply;
+    this.endTurn(s, { turn_id: turnId });
+    this.addMessage(s, { kind: 'event', text: `turn failed: ${err}${more ? ` (${more})` : ''}`, meta: { failure: { error: err, source } } });
+    s.attention = { type: 'turn_failed', message: `${err}${more ? `: ${more}` : ''}`, ts: now() };
+    if (s.status !== 'ended') this.setStatus(s, 'idle');
+    const run = this.flows.runOf(s.id);
+    const at = run ? run.expecting?.stepId || run.step : null;
+    if (run) { this.flows.history(run, { event: 'turn-failed', role: this.flows.roleOf(run, s.id), sessionId: s.id, step: at, note: `the provider ended the turn with an error (${err}); nothing was routed` }); this.flows.touch(run); }
+    this.alert({ level: 'warn', sessionId: s.id, runId: run?.id || null, title: `${s.agent} "${s.name || s.project || s.sessionId.slice(0, 8)}" turn failed: ${err}`, detail: `${more || 'The provider ended the turn with an error.'}${run ? ` Run ${run.id} waits at step "${at}"; nothing was routed. Retry that step once the error clears, or send the session a message.` : ''}`, key: `turn-failed:${s.id}:${s.turns || 0}` });
+    this.save(); this.emit('session', s);
+    return true;
   }
 
   /**
@@ -1160,7 +1555,7 @@ class Hub {
   stateView() {
     const sessions = Object.values(this.sessions).filter((s) => !s.helper && !s.codexArchived).map((s) => this.publicSession(s)).sort((a, b) => (b.lastEventAt || 0) - (a.lastEventAt || 0));
     return {
-      hub: { features: { boards: this.boardsEnabled }, usage: this.usage.session('hub'), version: VERSION, startedAt: this.startedAt, home: HOME, archivePending: this.archiveQueue.length, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], liveStreams: this.sse.size, hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status(), mcp: { configured: this.mcp.configured(), fingerprint: this.mcp.credential.fingerprint(), file: this.mcp.credential.file } },
+      hub: { features: { boards: this.boardsEnabled }, usage: this.usage.session('hub'), version: VERSION, startedAt: this.startedAt, home: HOME, archivePending: this.archiveQueue.length, holds: [...this.holds.keys()], mailboxes: [...this.mailboxes.keys()], liveStreams: this.sse.size, hooks: { dropped: this.hookDrops || { count: 0, byEvent: {}, last: null }, retriesAnswered: this.hookRetries || 0 }, hookClient: path.join(HOME, 'hooks', 'hook-client.mjs'), llm: this.llm.status(), mcp: { configured: this.mcp.configured(), fingerprint: this.mcp.credential.fingerprint(), file: this.mcp.credential.file } },
       sessions,
       runs: Object.values(this.runs).map((r) => this.flows.publicRun(r)).sort((a, b) => b.createdAt - a.createdAt),
       agents: this.agents.list().map((a) => this.agents.publicAgent(a)).sort((a, b) => b.createdAt - a.createdAt),
@@ -1258,7 +1653,30 @@ const server = http.createServer(async (req, res) => {
     if ((m = p.match(/^\/hook\/(claude|codex)$/)) && req.method === 'POST') {
       const input = await json(req, HOOK_BODY_LIMIT);
       if (!input || typeof input !== 'object' || Array.isArray(input)) return send(res, 400, { error: 'hook input must be a JSON object' });
-      const out = await hub.handleHook(m[1], input, req, res);
+      const dropped = input.hub_dropped; delete input.hub_dropped;
+      // A client retries a transient connection error with the same event id: an event already handled (or still being
+      // handled) is answered with that result and never handled twice. The id is bound to the provider, the session and
+      // the whole event: the same id with another payload is refused, never answered from the cache.
+      const clientEvent = typeof input.hub_event_id === 'string' && /^[\w-]{8,64}$/.test(input.hub_event_id) ? input.hub_event_id : null;
+      delete input.hub_event_id;
+      const eventId = clientEvent ? `${m[1]}\0${String(input.session_id)}\0${clientEvent}` : null;
+      const digest = eventId ? crypto.createHash('sha256').update(canonical(input)).digest('hex') : null;
+      const prior = eventId ? hub.hookEvents.get(eventId) : null;
+      if (prior && prior.digest !== digest) {
+        hub.log(`${m[1]} ${input.hook_event_name || 'hook'} refused: event id ${clientEvent.slice(0, 8)} was already used for another event of that session`);
+        return send(res, 409, { error: 'this hook event id was already used for a different event', code: 'event_id_reused' });
+      }
+      if (!prior && dropped !== undefined) hub.noteHookDrops(m[1], dropped); // reported once per event, not per retry
+      if (prior) {
+        hub.hookRetries = (hub.hookRetries || 0) + 1;
+        const out = await prior.result;
+        hub.log(`${m[1]} ${input.hook_event_name || 'hook'} retried (event ${clientEvent.slice(0, 8)}): answered with its first result`);
+        if (out === null) return send(res, 200, {}); // its first connection left while held: the hold is gone; never routed twice
+        return out?.error ? send(res, 400, out) : send(res, 200, out);
+      }
+      const handled = hub.handleHook(m[1], input, req, res);
+      if (eventId) hub.rememberHookEvent(eventId, handled, digest);
+      const out = await handled;
       if (out === null) return;
       if (out?.error) { hub.log(`rejected ${m[1]} hook (${input.hook_event_name || 'no event'} from ${String(input.session_id || '?').slice(0, 8)}): ${out.error}`); return send(res, 400, out); }
       return send(res, 200, out);
@@ -1270,11 +1688,16 @@ const server = http.createServer(async (req, res) => {
       if (!s) return send(res, 404, { error: 'unknown session' });
       if (s.status === 'ended') return send(res, 410, { error: 'session ended' });
       // Only an idle session that is not mid-Stop may be woken by a poll; otherwise the outbox waits for its turn end.
-      const pending = s.status === 'idle' && !hub.stopping.has(sid) && !s.muted ? hub.takeOutbox(s, 'mailbox') : null;
+      // Never during a launched session's READY turn: its first instruction goes with that turn's Stop.
+      const pending = s.status === 'idle' && !hub.stopping.has(sid) && !s.muted && !hub.awaitingReady(s) ? hub.takeOutbox(s, 'mailbox') : null;
       if (pending) { hub.setStatus(s, 'working'); hub.log(`→ ${sid} via mailbox (a poll picked up the outbox)`); return send(res, 200, { text: pending }); }
+      // A hub-launched one-shot CLI (`claude -p`, managed hooks) exits once a Stop returns without a continuation:
+      // its poller ends now instead of keeping the exiting CLI waiting for it.
+      const managed = url.searchParams.get('managed') === '1';
+      if (managed && hub.managedTurnOver(s)) return send(res, 410, { error: 'turn over; this one-shot CLI exits', final: true });
       const wait = Math.min(Number(url.searchParams.get('wait') || 25000), MAILBOX_MAX_MS);
       const got = await new Promise((resolve) => {
-        const entry = { resolve: (v) => { clearTimeout(entry.timer); if (hub.mailboxes.get(sid) === entry) hub.mailboxes.delete(sid); resolve(v); } };
+        const entry = { managed, resolve: (v) => { clearTimeout(entry.timer); if (hub.mailboxes.get(sid) === entry) hub.mailboxes.delete(sid); resolve(v); } };
         entry.timer = setTimeout(() => entry.resolve(null), wait);
         req.on('close', () => entry.resolve(undefined));
         const stale = hub.mailboxes.get(sid); if (stale) stale.resolve({ replaced: true });
@@ -1284,6 +1707,7 @@ const server = http.createServer(async (req, res) => {
       if (got === undefined) return;
       if (got?.replaced) return send(res, 409, { error: 'replaced by a newer poller' }); // the old poller exits
       if (got?.gone) return send(res, 410, { error: 'session ended' });
+      if (got?.final) return send(res, 410, { error: 'turn over; this one-shot CLI exits', final: true });
       if (!got) { res.writeHead(204); return res.end(); }
       return send(res, 200, got);
     }
@@ -1316,11 +1740,11 @@ const server = http.createServer(async (req, res) => {
     }
     if ((m = p.match(/^\/api\/sessions\/([^/]+)\/messages$/)) && req.method === 'GET') {
       const s = sessionById(res, m[1]); if (!s) return;
-      return send(res, 200, hub.db.messages({ sessionId: s.id, before: url.searchParams.get('before'), after: url.searchParams.get('after'), limit: url.searchParams.get('limit') }));
+      return send(res, 200, hub.decorateCodexQueue(hub.db.messages({ sessionId: s.id, before: url.searchParams.get('before'), after: url.searchParams.get('after'), limit: url.searchParams.get('limit') }), s.id));
     }
     if ((m = p.match(/^\/api\/messages\/(\d+)$/)) && req.method === 'GET') {
       const msg = hub.db.message(m[1]);
-      if (msg) { const sum = hub.db.summary('message', msg.id); if (sum) msg.summary = sum; }
+      if (msg) { const sum = hub.db.summary('message', msg.id); if (sum) msg.summary = sum; hub.decorateCodexQueue([msg], msg.sessionId); }
       return msg ? send(res, 200, msg) : send(res, 404, { error: 'unknown message' });
     }
     if ((m = p.match(/^\/api\/messages\/(\d+)\/summary$/)) && req.method === 'POST') {
@@ -1472,7 +1896,7 @@ const server = http.createServer(async (req, res) => {
       if (!row) return send(res, 404, { error: 'unknown run' });
       const q = (k) => url.searchParams.get(k);
       const page = m[2] === 'messages'
-        ? hub.db.messages({ runId: id, before: q('before'), after: q('after'), limit: q('limit'), decorate: (rows) => hub.summaries.decorator(rows) })
+        ? hub.decorateCodexQueue(hub.db.messages({ runId: id, before: q('before'), after: q('after'), limit: q('limit'), decorate: (rows) => hub.summaries.decorator(rows) }))
         : hub.db.transcript({ runId: id, before: q('before'), after: q('after'), limit: q('limit'), includeMatched: q('includeMatched') === '1' });
       const sessions = {};
       for (const it of page.items) if (!sessions[it.sessionId]) { const s = hub.sessions[it.sessionId]; sessions[it.sessionId] = s ? { agent: s.agent, name: s.name, status: s.status, forgotten: false } : { agent: it.sessionId.split(':')[0], name: null, status: null, forgotten: true }; }
@@ -1662,9 +2086,14 @@ const server = http.createServer(async (req, res) => {
       const hookClient = [path.join(ROOT, 'hooks', 'hook-client.mjs'), path.join(HOME, 'hooks', 'hook-client.mjs')].find((f) => fs.existsSync(f)) || null;
       const mailboxScript = hookClient ? path.join(path.dirname(hookClient), 'mailbox.mjs') : null;
       if (body.agent === 'claude' && body.background !== false && !claudeTrusts(cwd)) return send(res, 400, { error: `Claude Code will not start a background session in ${cwd}: that folder's trust prompt was never accepted. Run claude there once and accept it, or pass background:false for a one-shot session.` });
-      let info = null;
+      let info = null; let dispatch = null; let failedEarly = false; let bgExited = false;
+      const bg = body.agent === 'claude' && body.background !== false;
       const onExit = ({ code, signal, ms, logFile }) => {
         if (code === 0 && (info?.oneShot || ms > 20_000)) return; // a one-shot that finished, or a long-lived session that ended normally
+        // `claude --bg` hands the session to Claude's background dispatcher and exits 0 at once: a handoff, not a failure.
+        // Whether the session starts is told by its hooks (watchBackgroundStart).
+        if (code === 0 && bg) { bgExited = true; dispatch?.launcherExited(); return; }
+        failedEarly = true; dispatch?.cancel();
         let tail = ''; try { tail = fs.readFileSync(logFile, 'utf8').trim().split('\n').slice(-3).join('\n').slice(0, 600); } catch { /* no log */ }
         hub.log(`spawned ${body.agent} (pid ${info?.pid}) exited with ${code ?? signal} after ${(ms / 1000).toFixed(1)} s: ${tail.split('\n')[0] || 'no output'}`);
         hub.alert({ level: 'warn', title: `Spawned ${body.agent} session exited after ${(ms / 1000).toFixed(0)} s (${code ?? signal})`, detail: tail || `no output; see ${logFile}`, key: `spawn-exit:${info?.pid}` });
@@ -1673,6 +2102,7 @@ const server = http.createServer(async (req, res) => {
       if (model && !/^[\w.:/@[\]-]{1,120}$/.test(model)) return send(res, 400, { error: 'model name has unexpected characters' });
       info = await spawnSession({ agent: body.agent, cwd, prompt: String(body.prompt), model, background: body.background, logDir: path.join(HOME, 'spawned'), hookClient, mailboxScript: mailboxScript && fs.existsSync(mailboxScript) ? mailboxScript : null, hubUrl: `http://${HOST}:${PORT}`, onExit });
       const r = info;
+      if (bg && !failedEarly) { dispatch = hub.watchBackgroundStart({ cwd, pid: r.pid, logFile: r.logFile }); if (bgExited) dispatch.launcherExited(); }
       hub.log(`spawn uses inline hooks: ${r.hooksInline}`);
       hub.log(`spawned ${body.agent} (pid ${r.pid}) in ${cwd}: ${r.command.slice(0, 160)}`);
       return send(res, 200, { ...r, cwd, model });
@@ -1727,8 +2157,18 @@ server.listen(PORT, HOST, async () => {
   setInterval(() => { hub.refreshRepos().catch(() => {}); if (hub.boardsEnabled) hub.board.checkDrift().catch(e => hub.log(`board check: ${e.message}`)); }, REPO_REFRESH_MS).unref();
 });
 
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {
+let stopRequested = false;
+const stopNow = () => {
   hub.flush();
   if (hub.archiveQueue.length) hub.log(`stopping with ${hub.archiveQueue.length} message(s) that could not be written to the archive: ${hub.archiveError}`);
   hub.db.close(); process.exit(0);
+};
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, async () => {
+  if (stopRequested || !hub.codexInFlight?.size) return stopNow(); // a second signal does not wait
+  stopRequested = true;
+  // A `codex queue` command still running: let it answer (at most 1.5 s), so its receipt is settled rather than uncertain.
+  hub.log(`stopping: waiting for ${hub.codexInFlight.size} codex queue command(s) to answer`);
+  await Promise.race([Promise.allSettled([...hub.codexInFlight]), new Promise((r) => setTimeout(r, 1500))]);
+  await new Promise((r) => setImmediate(r)); // their callers restore or record what they delivered
+  stopNow();
 });

@@ -95,7 +95,21 @@ test('fail on implement, pass on fix: the failure and only its alert resolve; an
     assert.equal(a.resolved.by, 'pass'); assert.equal(a.resolved.step, 'fix'); assert.equal(a.resolved.failedAttempt, testsAlert.check.attempt); assert.equal(a.acked, false, 'resolved, not acknowledged');
     const lint = checkAlerts(st, run.id).filter((x) => x.check.checkId === 'lint');
     assert.deepEqual(lint.map((x) => x.resolved?.by || null).sort(), [null, 'superseded'].sort(), 'the newer lint failure has its own open alert');
-    assert.ok(st.alerts.filter((x) => x.runId === run.id && !x.check).every((x) => !x.resolved && !x.acked), 'unrelated alerts untouched');
+    // Delivery notices have their own lifecycle. Only the exact prompts already handed over
+    // have cleared, independently of the test passing. The new review prompt still waits.
+    st = await H.until(s => pending(s, R));
+    const handedOver = new Set();
+    for (const sid of [I, R]) {
+      const session = (await H.api(`/api/sessions/${sid}`)).body;
+      for (const m of session.messages) if (m.direction === 'in' && m.deliveredAt) handedOver.add(`unreachable:${sid}:${m.id}`);
+    }
+    const notices = st.alerts.filter(x => x.runId === run.id && !x.check);
+    assert.ok(notices.some(x => x.sessionId === R && !x.resolved), 'pending review still has its alert');
+    assert.equal(handedOver.size, 3, 'implement, review and fix were delivered');
+    for (const notice of notices) {
+      assert.equal(notice.acked, false);
+      assert.equal(notice.resolved?.by, handedOver.has(notice.key) ? 'message-delivered' : undefined, 'only a matching delivery can clear a notice');
+    }
     // the reviewer approves: the run must not finish with lint failing
     r = await answer(H, run.id, R, 'review', 'APPROVED', (x) => x.status === 'paused');
     assert.equal(r.gate.kind, 'checks'); assert.equal(r.gate.to, 'finish'); assert.equal(r.outcome, null);

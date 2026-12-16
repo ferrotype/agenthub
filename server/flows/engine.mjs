@@ -25,6 +25,7 @@ import { planGitHandoff, validateGitHandoff, parseGitHandoff, existingGitHandoff
 import { enrollmentText } from '../core/identity.mjs';
 import { Comparisons, expandComparison, MODES as COMPARISON_MODES } from './comparisons.mjs';
 import { Collaborations, expandCollaboration, collaborationPlanErrors } from './collaborations.mjs';
+import { connectOutcome, connectReason } from '../core/turn-outcome.mjs';
 
 const CHECK_TYPES = ['shell', 'regex', 'llm', 'git-clean', 'schema'];
 /** Terminal outcomes that are not a success: only the others are held back by an unresolved failed check. */
@@ -546,13 +547,16 @@ export class FlowEngine {
     this.failStartup(run, `startup timed out: ${detail}`, missing[0]?.[0] || null);
   }
 
-  onLaunchExit(runId, role, { code, signal, ms, tail }) {
+  onLaunchExit(runId, role, { code, signal, ms, tail, outcome = null }) {
     const run = this.run(runId);
     const L = run?.launch?.[role];
     if (!L) return;
-    L.exit = { code, signal, at: Date.now(), ms };
+    L.exit = { code, signal, at: Date.now(), ms, ...(outcome?.error ? { error: outcome.error } : {}), ...(outcome?.denials?.length ? { denials: outcome.denials } : {}) };
     const s = L.sessionId ? this.hub.sessions[L.sessionId] : null;
     if (s && s.status !== 'ended') { s.status = 'ended'; s.endedAt = Date.now(); s.endReason = `process exited (${code ?? signal})`; this.hub.releaseHold(s.id, null, { gone: true }); this.hub.emit('session', s); }
+    // Its output, not its exit status, says whether its last turn failed (both CLIs can exit 0 after an API error or a denied tool).
+    if (s && outcome?.error) this.hub.turnFailed(s, { error: outcome.error, details: outcome.details || '', source: 'process' });
+    const denied = outcome?.denials?.length ? `; permission denied for ${outcome.denials.join(', ')}` : '';
     if (run.status === 'starting' && !L.killed) {
       const when = L.state === 'registered' ? 'while the run was still starting' : 'before it registered with the hub';
       this.failStartup(run, `${role} (${L.provider}) exited with ${code ?? signal} after ${(ms / 1000).toFixed(1)} s ${when}${tail ? `:\n${tail}` : ' (no output)'}`, role);
@@ -565,7 +569,8 @@ export class FlowEngine {
       if (completing) this.history(workerRun, { event: 'process-exited', role, sessionId: L.sessionId, note: `${L.provider} pid ${L.pid} exited with ${code ?? signal} after completing its step; its checks and routing continue` });
       else this.fail(workerRun, `Worker process exited before completing its alternative (${code ?? signal})`);
     }
-    this.history(run, { event: 'process-exited', role, sessionId: L.sessionId, note: `${L.provider} pid ${L.pid} exited with ${code ?? signal}${L.killed ? ` (${L.killed.why})` : ''}` });
+    this.history(run, { event: 'process-exited', role, sessionId: L.sessionId, note: `${L.provider} pid ${L.pid} exited with ${code ?? signal}${L.killed ? ` (${L.killed.why})` : ''}${outcome?.error ? `; its last turn failed (${outcome.error})` : ''}${denied}` });
+    if (!L.killed && L.state === 'registered') this.reportConnectGap(run, role, s, { phase: 'exit' });
     this.touch(run);
   }
 
@@ -826,6 +831,36 @@ export class FlowEngine {
   // Comparison workers receive a handle for their child run when dispatched.
   enrollsRole(run, role) { return run.transport === 'mcp' && (!run.flow.comparison || role === 'coordinator') && (!run.flow.collaboration || ['planner', 'coordinator'].includes(role)); }
 
+  /**
+   * One alert per run, role, turn (`at`) and reason that the role's MCP connection is not verified. A newer reason for
+   * the same turn (its process output, read at exit, says more than its hooks did) resolves the older one.
+   */
+  connectAlert(run, role, sessionId, why, at, tail) {
+    const prefix = `connect:${run.id}:${role}:${at}:`;
+    this.hub.resolveAlerts((a) => a.key?.startsWith(prefix) && a.key !== prefix + why.kind, { by: 'reclassified' });
+    return this.hub.alert({ level: 'warn', sessionId, runId: run.id, title: `Run ${run.id}: ${run.flow.roles?.[role]?.label || role || 'a role'} is not connected (${connectReason(why.kind)})`, detail: `${why.detail}. ${tail}`, key: prefix + why.kind });
+  }
+
+  /**
+   * A launched role ended its READY turn, or its process exited, and the probe of its MCP connection is still missing
+   * (held instruction or not): say why from that turn's hooks, transcript and process output. Nothing is routed; the
+   * enrollment stays issued. → the outcome, or null when there is nothing to report.
+   */
+  reportConnectGap(run, role, session, { phase }) {
+    if (!run || !role || !['starting', 'running', 'paused'].includes(run.status) || !this.enrollsRole(run, role) || run.capabilities?.[role]?.verifiedAt) return null;
+    const L = run.launch?.[role];
+    let why = null;
+    try { why = connectOutcome(session || { agent: L?.agent, turns: 0 }, { logFile: L?.logFile || null }); } catch { return null; }
+    const at = `launch ${L?.launchId || '-'}.${L?.resumes || 0}`; // one process: its READY turn and its exit tell the same story
+    const fresh = !this.hub.alerts.some((a) => a.key === `connect:${run.id}:${role}:${at}:${why.kind}`);
+    if (fresh) {
+      this.history(run, { event: 'connect-unverified', role, sessionId: session?.id || L?.sessionId || null, reason: why.kind, note: `the ${role} ${phase === 'exit' ? 'process exited' : 'finished its READY turn'} without a verified MCP connection (${why.kind}: ${why.detail}); its enrollment stays issued` });
+      this.hub.log(`run ${run.id}: ${role} ${phase === 'exit' ? 'exited' : 'is READY'} without a verified MCP connection (${why.kind})`);
+    }
+    this.connectAlert(run, role, session?.id || L?.sessionId || null, why, at, 'Its instruction waits for agenthub_session_probe; nothing was routed.');
+    return why;
+  }
+
   /** Issue the role's enrollment token and deliver it to its session as the startup handoff (an instruction of its own, never superseded by a step). */
   async enroll(run, role, { reason = 'reissued' } = {}) {
     if (!this.enrollsRole(run, role)) throw apiError(409, 'child_enrollment', 'Enroll this worker through its child run');
@@ -965,6 +1000,10 @@ export class FlowEngine {
     // cannot include that input yet: keep the workspace with this role until its next response,
     // whether the queue holds a step prompt, an owner note or a direct session message.
     if (hadQueuedInput || session.outbox?.length) { this.hub.log(`run ${run.id}: ${session.id} ended a turn before its queued input was delivered; not routed`); return null; }
+    // Its step message was submitted to Codex's queue and no turn has started with it: this turn is another one.
+    if (this.hub.codexQueuePending?.(session, run.id)) { this.hub.log(`run ${run.id}: ${session.id} ended a turn while its step message waits in the Codex queue (not started yet); not routed`); return null; }
+    // A turn Codex started from an entry this run is no longer owed (submitted by a run that ended, or a superseded step).
+    if (this.hub.queuedTurnAnswers?.(session, run.id) === false) { this.hub.log(`run ${run.id}: ${session.id} ended a turn that ran an older Codex queue entry this run is not owed; not routed`); return null; }
     if (late) { this.hub.log(`run ${run.id}: ${session.id}'s turn was completed through the API; its Stop is not routed`); return null; }
     // The step's instruction is still held until its role verifies its MCP connection: nothing has been asked of this
     // session yet, so its turn (a report that the tools are missing, a reply to the enrollment handoff) answers nothing.
@@ -973,8 +1012,12 @@ export class FlowEngine {
     if (x0?.state === 'open' && this.awaitingConnect(run, x0)) {
       const excerpt = message.length > 200 ? `${message.slice(0, 200)}…` : message;
       const held = run.awaiting?.stepId === run.expecting.stepId;
-      this.history(run, { step: run.expecting.stepId, role: this.roleOf(run, session.id), sessionId: session.id, event: 'not-routed', execution: x0.id, note: `the ${this.roleOf(run, session.id) || 'session'} ended a turn before its MCP connection was verified; its reply is not the answer to "${run.expecting.stepId}" (${held ? 'the instruction is still held until its probe succeeds' : 'its enrollment was reissued: it must connect and probe again'}): ${JSON.stringify(excerpt)}` });
-      this.hub.log(`run ${run.id}: ${session.id} ended a turn while the instruction of "${run.expecting.stepId}" waits for its MCP connection; not routed`);
+      const roleName = this.roleOf(run, session.id);
+      // A zero exit or a reply is no enrollment: say what the turn shows (denied, failed, never called) so the owner can act.
+      let why = null; try { why = connectOutcome(session); } catch { /* unreadable transcript: no reason given */ }
+      this.history(run, { step: run.expecting.stepId, role: roleName, sessionId: session.id, event: 'not-routed', execution: x0.id, ...(why ? { reason: why.kind } : {}), note: `the ${roleName || 'session'} ended a turn before its MCP connection was verified${why ? ` (${why.kind}: ${why.detail})` : ''}; its reply is not the answer to "${run.expecting.stepId}" (${held ? 'the instruction is still held until its probe succeeds' : 'its enrollment was reissued: it must connect and probe again'}): ${JSON.stringify(excerpt)}` });
+      if (why) this.connectAlert(run, roleName, session.id, why, `turn ${session.turns || 0}`, `Step "${run.expecting.stepId}" waits for its probe; nothing was routed.`);
+      this.hub.log(`run ${run.id}: ${session.id} ended a turn while the instruction of "${run.expecting.stepId}" waits for its MCP connection${why ? ` (${why.kind})` : ''}; not routed`);
       this.persistAll(); this.touch(run);
       return null;
     }

@@ -681,6 +681,9 @@ export class Agents {
     const s = to?.sessionId ? this.hub.sessions[to.sessionId] : null;
     if (!to || !s || !this.live(to)) return null; // no session yet (the worker is starting) or gone: the reconcile pass takes it from here
     if (s.outbox.some((it) => it.deliveryId === d.id)) return 'queued';
+    // A native receipt is not an injection yet. Reconciliation must not create another
+    // outbox copy while Codex may still start the turn with this delivery.
+    if (s.codexQueued?.some(q => q.state !== 'started' && q.items.some(it => it.deliveryId === d.id))) return 'codex-queue';
     return this.hub.deliver(s.id, { kind: 'peer', text: renderDelivery(d), meta: { deliveryId: d.id, taskId: d.taskId, agentId: to.id, fromAgentId: d.fromAgentId } });
   }
 

@@ -55,6 +55,24 @@ test('hook input reaches no object prototype and no unrelated thread\'s or folde
   }
 });
 
+test('a late callback from a completed turn leaves a reused native worker on its current turn', () => {
+  for (const agent of ['codex', 'claude']) {
+    const s = { agent };
+    const event = (lifecycle, turn, at) => noteChild(s, { id: B, lifecycle }, {
+      hook_event_name: lifecycle === 'start' ? 'SubagentStart' : lifecycle === 'stop' ? 'SubagentStop' : 'PostToolUse',
+      turn_id: turn, model: turn === 'one' ? 'first' : 'second',
+    }, at);
+    event('start', 'one', 1);
+    event('stop', 'one', 2);
+    event('start', 'two', 3);
+    event('stop', 'one', 4);
+    event('start', 'one', 5);
+    const worker = event(null, 'one', 6);
+    assert.deepEqual([worker.status, worker.turnId, worker.model, worker.stoppedAt], ['running', 'two', 'second', null], agent);
+    assert.equal(event('stop', 'two', 7).status, 'stopped');
+  }
+});
+
 test('Claude worker files are listed from real folders inside the session folder only', t => {
   const dir = tmp(t, 'native-children-files-');
   const sid = 'aaaa1111-2222-4333-8444-555566667777';

@@ -121,6 +121,13 @@ export function noteChild(s, child, input, at) {
     pruneChildren(s.children);
   }
   c.events += 1; c.lastEventAt = at; c.lastEvent = String(input.hook_event_name || '').slice(0, 64);
+  const turn = text(input.turn_id, 120);
+  // A worker can be reused. A delayed hook from a known closed turn cannot change
+  // the status or model of the newer turn, including a duplicate SubagentStop.
+  if (turn && c.turnId && c.turnId !== turn && c.stoppedTurns?.includes(turn)) {
+    if (child.lifecycle === 'start') c.lateStarts = (c.lateStarts || 0) + 1;
+    return c;
+  }
   const type = text(input.agent_type, 80); if (type) c.agentType = type;
   const model = text(input.model, 120); if (model) c.model = model;
   if (child.kind) c.kind = child.kind;
@@ -130,7 +137,6 @@ export function noteChild(s, child, input, at) {
     if (verified || !c.transcriptVerified) { c.transcriptPath = child.transcriptPath; c.transcriptVerified = verified; }
   }
   if (child.conflict) c.conflicts = (c.conflicts || 0) + 1;
-  const turn = text(input.turn_id, 120);
   if (child.lifecycle === 'stop') {
     c.status = 'stopped'; c.stoppedAt = at;
     if (turn) c.stoppedTurns = [...(c.stoppedTurns || []).filter(t => t !== turn), turn].slice(-8);

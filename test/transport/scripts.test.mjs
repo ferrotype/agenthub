@@ -42,28 +42,53 @@ test('hook-client: forwards to the hub, prints only non-empty decisions, never f
   await T.stop();
 });
 
-test('hook-client: a Stop whose socket is reset mid-request is retried and still prints the decision; another event is not retried', async () => {
+test('hook-client: a reset socket is retried with the same event id, a bounded number of times; lost events are reported', async (t) => {
   const net = await import('node:net');
   const decision = JSON.stringify({ decision: 'block', reason: 'go on' });
-  let hits = 0;
-  // The first connection is reset once the request arrives (a hub that died mid-hold); later ones get the decision.
+  let hits = 0; let resetFirst = 1; let truncate = false; const bodies = [];
+  // The first `resetFirst` connections are reset once the request arrives (a hub that died mid-hold, a full accept queue); later ones get the decision.
   const server = net.createServer((sock) => {
     hits += 1;
     const mine = hits;
-    sock.once('data', () => {
-      if (mine === 1) { sock.destroy(); return; }
+    let buf = '';
+    sock.on('data', (c) => {
+      buf += c; const i = buf.indexOf('\r\n\r\n'); if (i < 0) return;
+      const len = Number(/content-length: (\d+)/i.exec(buf)?.[1] || 0); if (Buffer.byteLength(buf.slice(i + 4)) < len) return;
+      bodies.push(JSON.parse(buf.slice(i + 4)));
+      if (mine <= resetFirst) {
+        if (truncate) sock.end('HTTP/1.1 200 OK\r\ncontent-length: 10\r\nconnection: close\r\n\r\n{');
+        else sock.destroy();
+        return;
+      }
       sock.end(`HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(decision)}\r\nconnection: close\r\n\r\n${decision}`);
     });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const env = { AGENTHUB_URL: `http://127.0.0.1:${server.address().port}` };
-  try {
-    let r = await run('hook-client.mjs', ['claude'], { input: JSON.stringify({ session_id: 'rs-1', hook_event_name: 'Stop', last_assistant_message: 'x' }), env });
-    assert.equal(r.code, 0); assert.deepEqual(JSON.parse(r.out), { decision: 'block', reason: 'go on' }); assert.equal(hits, 2, 'one retry after the reset');
-    hits = 0;
-    r = await run('hook-client.mjs', ['codex'], { input: JSON.stringify({ session_id: 'rs-1', hook_event_name: 'SessionStart' }), env });
-    assert.equal(r.code, 0); assert.equal(r.out, ''); assert.equal(hits, 1, 'a reset SessionStart is not retried');
-  } finally { server.close(); }
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-hookdrops-'));
+  t.after(() => { server.close(); fs.rmSync(home, { recursive: true, force: true }); });
+  const env = { AGENTHUB_URL: `http://127.0.0.1:${server.address().port}`, AGENTHUB_HOME: home };
+  let r = await run('hook-client.mjs', ['claude'], { input: JSON.stringify({ session_id: 'rs-1', hook_event_name: 'Stop', last_assistant_message: 'x' }), env });
+  assert.equal(r.code, 0); assert.deepEqual(JSON.parse(r.out), { decision: 'block', reason: 'go on' }); assert.equal(hits, 2, 'one retry after the reset');
+  assert.ok(bodies[0].hub_event_id && bodies[0].hub_event_id === bodies[1].hub_event_id, 'the retry carries the same event id, so the hub handles it once');
+  // Any event is retried the same way (the hub answers a retry of an event it already handled with that answer).
+  hits = 0; bodies.length = 0;
+  r = await run('hook-client.mjs', ['codex'], { input: JSON.stringify({ session_id: 'rs-1', hook_event_name: 'PostToolUse', tool_use_id: 'x' }), env });
+  assert.equal(r.code, 0); assert.equal(hits, 2); assert.equal(bodies[0].hub_event_id, bodies[1].hub_event_id);
+  // A connection can also drop after the headers and only part of the decision.
+  hits = 0; bodies.length = 0; truncate = true;
+  r = await run('hook-client.mjs', ['codex'], { input: JSON.stringify({ session_id: 'rs-1', hook_event_name: 'Stop' }), env });
+  assert.equal(r.code, 0); assert.equal(hits, 2); assert.equal(bodies[0].hub_event_id, bodies[1].hub_event_id);
+  assert.deepEqual(JSON.parse(r.out), { decision: 'block', reason: 'go on' });
+  truncate = false;
+  // A hub that stays unreachable: bounded attempts (1 + 3), the event is counted as dropped and reported with the next event that gets through.
+  hits = 0; bodies.length = 0; resetFirst = 100;
+  r = await run('hook-client.mjs', ['codex'], { input: JSON.stringify({ session_id: 'rs-1', hook_event_name: 'PostToolUse', tool_use_id: 'y' }), env });
+  assert.equal(r.code, 0); assert.equal(r.out, ''); assert.equal(hits, 4, 'bounded retries');
+  assert.equal(fs.readFileSync(path.join(home, 'hooks-dropped.jsonl'), 'utf8').trim().split('\n').length, 1);
+  hits = 0; bodies.length = 0; resetFirst = 0;
+  r = await run('hook-client.mjs', ['codex'], { input: JSON.stringify({ session_id: 'rs-1', hook_event_name: 'Stop', last_assistant_message: 'y' }), env });
+  assert.equal(hits, 1); assert.deepEqual(bodies[0].hub_dropped.map((d) => [d.event, d.code]), [['PostToolUse', 'ECONNRESET']]);
+  assert.deepEqual(fs.readdirSync(home).filter((f) => f.startsWith('hooks-dropped')), [], 'reported once, then forgotten');
 });
 
 test('mailbox: exits 2 with the message when woken, 0 when replaced or on hub loss', async () => {
@@ -119,7 +144,10 @@ test('install.mjs: user-level install/uninstall against a fake HOME, idempotent'
   assert.ok(cl.hooks.Stop[1].hooks[1].asyncRewake);
   assert.ok(fs.existsSync(path.join(home, '.agenthub', 'hooks', 'hook-client.mjs')));
   const cx = JSON.parse(fs.readFileSync(path.join(home, '.codex', 'hooks.json'), 'utf8'));
-  assert.deepEqual(Object.keys(cx.hooks).sort(), ['Interrupt', 'PostToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(cx.hooks).sort(), ['Interrupt', 'PostToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(cl.hooks).filter((e) => e.startsWith('Subagent')).sort(), ['SubagentStart', 'SubagentStop'], 'native children are observed in both runtimes');
+  assert.ok(cl.hooks.StopFailure && cl.hooks.Interrupt, 'a failed or interrupted Claude turn reaches the hub');
+  assert.ok(!cl.hooks.SubagentStart.at(-1).hooks.some((h) => h.asyncRewake || h.async), 'child lifecycle hooks are ordered and never wake the session');
   assert.equal(cx.hooks.SessionEnd[0].hooks[0].timeout, 3, 'codex SessionEnd max timeout');
   execFileSync(process.execPath, [path.join(ROOT, 'install.mjs')], { env, encoding: 'utf8' }); // again
   assert.equal(JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8')).hooks.Stop.length, 2, 'idempotent');
@@ -134,8 +162,9 @@ test('install.mjs: user-level install/uninstall against a fake HOME, idempotent'
   assert.ok(fs.existsSync(path.join(proj, '.claude', 'settings.json'))); assert.ok(!fs.existsSync(path.join(proj, '.codex', 'hooks.json')));
 });
 
-test('burst: 300 concurrent hook events keep state consistent', async () => {
+test('burst: 300 concurrent hook events keep state consistent', async (t) => {
   const H = await startHub();
+  t.after(() => H.stop()); // a failed assertion must not leave the hub running
   await H.hook('claude', 'burst', 'SessionStart', { source: 'startup' });
   await H.hook('claude', 'burst', 'UserPromptSubmit', { prompt: 'go' });
   await Promise.all(Array.from({ length: 300 }, (_, i) => H.hook('claude', 'burst', 'PostToolUse', { tool_name: 'Read', tool_input: { file_path: `/f/${i}` }, tool_use_id: `t${i}` })));
@@ -152,17 +181,20 @@ test('burst: 300 concurrent hook events keep state consistent', async () => {
     assert.equal(db.prepare('SELECT count(*) AS c FROM messages WHERE session_id = ? AND kind = ?').get('claude:burst', 'tool').c, 300, 'every tool event archived, none evicted');
   } finally { db.close(); }
   assert.ok(!fs.existsSync(path.join(H.tmp, 'hub', 'state.json')), 'no JSON state file is written any more');
-  await H.stop();
 });
 
 test('inlineHooks: every lifecycle event, quoted paths, async where expected', async () => {
   const { inlineHooks } = await import('../../server/transport/adapters.mjs');
   const cx = inlineHooks('codex', '/some dir/hook-client.mjs');
-  assert.deepEqual(Object.keys(cx).sort(), ['Interrupt', 'PostToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(cx).sort(), ['Interrupt', 'PostToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit']);
   assert.match(cx.Stop[0].hooks[0].command, /"\/some dir\/hook-client.mjs" codex$/);
   assert.equal(cx.PostToolUse[0].hooks[0].async, true); assert.equal(cx.SessionEnd[0].hooks[0].timeout, 3);
   const cl = inlineHooks('claude', '/x/hook-client.mjs');
-  assert.ok(!cl.Interrupt, 'claude has no Interrupt event'); assert.match(cl.SessionStart[0].hooks[0].command, / claude$/);
+  assert.deepEqual(Object.keys(cl).sort(), ['Interrupt', 'PostToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'StopFailure', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit']);
+  assert.equal(cl.StopFailure[0].hooks[0].async, undefined, 'a failed turn is reported before the CLI moves on'); assert.match(cl.SessionStart[0].hooks[0].command, / claude$/);
+  assert.deepEqual(Object.keys(cl).filter((e) => e.startsWith('Subagent')).sort(), ['SubagentStart', 'SubagentStop']);
+  const managed = inlineHooks('claude', '/x/hook-client.mjs', '/x/mailbox.mjs', { managed: true });
+  assert.equal(managed.SubagentStop[0].hooks.length, 1, 'no mailbox poller on a child lifecycle event'); assert.match(managed.SubagentStop[0].hooks[0].command, / claude --managed$/);
 });
 
 test('managed Claude hooks suppress inherited copies only for the assigned session, including mailbox wakeups', async t => {

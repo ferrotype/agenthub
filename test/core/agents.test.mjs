@@ -157,10 +157,17 @@ test('agents: the owner enrolls a coordinator; it spawns a labelled worker; mess
     // completion: exactly once per requestId; the result is a delivery the coordinator gets at its Stop
     r = await client('/api/agents/tasks/nope/complete', { requestId: 'c1', result: 'x' }, 'POST', hW); assert.equal(r.status, 404); assert.equal(r.body.code, 'unknown_task');
     r = await client(`/api/agents/tasks/${W.taskId}/complete`, { requestId: 'c1', result: 'x' }, 'POST', hC); assert.equal(r.status, 403); assert.equal(r.body.code, 'not_worker');
-    r = await client(`/api/agents/tasks/${W.taskId}/complete`, { requestId: 'c1', result: 'Hello, coordinator. It is noon.' }, 'POST', hW);
-    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.repeated, false); const DR = r.body.receipt.deliveryId; assert.ok(DR); assert.equal(r.body.receipt.state, 'completed');
-    r = await client(`/api/agents/tasks/${W.taskId}/complete`, { requestId: 'c1', result: 'Hello, coordinator. It is noon.' }, 'POST', hW); assert.equal(r.body.repeated, true); assert.equal(r.body.receipt.deliveryId, DR);
-    r = await client(`/api/agents/tasks/${W.taskId}/complete`, { requestId: 'c2', result: 'again' }, 'POST', hW); assert.equal(r.status, 409); assert.equal(r.body.code, 'completed');
+    // Completing the task releases the worker's held Stop. Keep its process alive while
+    // we check both replay cases. Once it exits the same handle returns 410, tested below.
+    const holdExit = path.join(dir, 'fake-hold-exit');
+    fs.writeFileSync(holdExit, '');
+    let DR;
+    try {
+      r = await client(`/api/agents/tasks/${W.taskId}/complete`, { requestId: 'c1', result: 'Hello, coordinator. It is noon.' }, 'POST', hW);
+      assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.repeated, false); DR = r.body.receipt.deliveryId; assert.ok(DR); assert.equal(r.body.receipt.state, 'completed');
+      r = await client(`/api/agents/tasks/${W.taskId}/complete`, { requestId: 'c1', result: 'Hello, coordinator. It is noon.' }, 'POST', hW); assert.equal(r.body.repeated, true); assert.equal(r.body.receipt.deliveryId, DR);
+      r = await client(`/api/agents/tasks/${W.taskId}/complete`, { requestId: 'c2', result: 'again' }, 'POST', hW); assert.equal(r.status, 409); assert.equal(r.body.code, 'completed');
+    } finally { fs.rmSync(holdExit, { force: true }); }
     const stop = await H.hook('claude', 'co-1', 'Stop', { last_assistant_message: 'waiting for the worker', cwd: dir });
     assert.equal(stop.body.decision, 'block', JSON.stringify(stop.body)); assert.match(stop.body.reason, new RegExp(`Delivery ${DR} from agent ${W.agentId}: the result of task ${W.taskId}\\.`)); assert.match(stop.body.reason, /It is noon\./); assert.match(stop.body.reason, new RegExp(`This completes task ${W.taskId}`));
     r = await client('/api/agents/inbox', null, 'GET', hC); const res = r.body.items.find((x) => x.id === DR); assert.ok(res); assert.equal(res.kind, 'result'); assert.equal(r.body.pending, 2, 'the question and the result wait for acknowledgement');

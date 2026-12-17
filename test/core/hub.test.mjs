@@ -367,6 +367,12 @@ test('repos: add, worktree create/remove, spawn validation', async () => {
   assert.equal((await H.api('/api/repos')).body.find((x) => x.root === repo).worktrees.length, 1);
   assert.equal((await H.api('/api/spawn', { agent: 'codex', cwd: '/nonexistent/dir', prompt: 'x' })).status, 400);
   assert.equal((await H.api('/api/spawn', { agent: 'codex', prompt: 'x' })).status, 400);
+  for (const invalid of [{ model: 'bad model' }, { effort: 'persistent' }, { agent: 'unknown' }]) {
+    const worktree = { root: repo, branch: 'rejected' };
+    const res = await H.api('/api/spawn', { agent: 'codex', prompt: 'x', worktree, ...invalid });
+    assert.equal(res.status, 400);
+    assert.equal(fs.existsSync(path.join(repo, '.worktrees', worktree.branch)), false, 'a rejected launch must not create a checkout');
+  }
   assert.ok(added.testCommand === null || typeof added.testCommand === 'string');
   fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node --test' } }));
   assert.equal((await H.api('/api/repos/refresh', { root: repo })).status, 200);
@@ -389,7 +395,8 @@ test('transcripts: Claude jsonl and Codex rollout parsing', async () => {
   assert.deepEqual(r.entries.map((e) => `${e.role}:${e.kind}`), ['user:text', 'assistant:text', 'assistant:tool_use', 'tool:tool_result']);
   const cx = path.join(H.tmp, 'rollout.jsonl');
   fs.writeFileSync(cx, [
-    JSON.stringify({ timestamp: 'x', type: 'session_meta', payload: { id: 'abc', cwd: '/p', source: 'cli' } }),
+    // A rollout's first line names its own thread: the session whose hooks report it (another thread's file is never adopted).
+    JSON.stringify({ timestamp: 'x', type: 'session_meta', payload: { id: 'tr-x', cwd: '/p', source: 'cli' } }),
     JSON.stringify({ timestamp: 'x', type: 'event_msg', payload: { type: 'user_message', message: 'fix it' } }),
     JSON.stringify({ timestamp: 'x', type: 'response_item', payload: { type: 'function_call', name: 'shell', arguments: '{"cmd":"ls"}' } }),
     JSON.stringify({ timestamp: 'x', type: 'response_item', payload: { type: 'function_call_output', output: 'files' } }),

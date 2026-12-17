@@ -6,9 +6,11 @@
  * Claude Code starts it in the background and keeps the session idle; this process long-polls
  * the hub for a message addressed to the session. When one arrives it exits with code 2 and the
  * message on stderr, which Claude Code treats as "wake up and handle this" (asyncRewake).
- * Without a message it exits 0 quietly before the hook timeout.
+ * Without a message it exits 0 quietly before the hook timeout. With `--managed` (the hooks of a hub-launched
+ * one-shot `claude -p`) the hub also ends it as soon as a Stop returns without a continuation (410 `final`), so the
+ * exiting CLI does not wait for it.
  *
- *   node mailbox.mjs claude
+ *   node mailbox.mjs claude [--managed]
  */
 import http from 'node:http';
 import fs from 'node:fs';
@@ -34,13 +36,14 @@ if (agent === 'claude' && process.env.AGENTHUB_MANAGED_HOOK_SESSION
 
 if (!input.session_id) process.exit(0);
 const sid = `${agent}:${input.session_id}`;
+const managed = process.argv.includes('--managed');
 const started = Date.now();
 
 function poll(waitMs) {
   return new Promise((resolve) => {
     const req = http.request({
       host: hubUrl.hostname, port: hubUrl.port || 80, method: 'GET',
-      path: `/mailbox/${encodeURIComponent(sid)}?wait=${waitMs}`,
+      path: `/mailbox/${encodeURIComponent(sid)}?wait=${waitMs}${managed ? '&managed=1' : ''}`,
       headers: token ? { authorization: `Bearer ${token}` } : {},
     }, (res) => {
       let body = '';
@@ -49,7 +52,7 @@ function poll(waitMs) {
       res.on('end', () => {
         if (res.statusCode === 200) { try { resolve({ ok: true, data: JSON.parse(body) }); } catch { resolve({ ok: false }); } }
         else if (res.statusCode === 204) resolve({ ok: true, data: null });
-        else resolve({ ok: false, status: res.statusCode });
+        else { let final = false; try { final = JSON.parse(body)?.final === true; } catch { /* no body */ } resolve({ ok: false, status: res.statusCode, final }); }
       });
     });
     req.on('error', () => resolve({ ok: false, error: true }));
@@ -66,7 +69,7 @@ for (;;) {
   if (!r.ok) {
     if (r.status === 409) process.exit(0);                                              // replaced by a newer poller
     if (r.status === 410) {
-      if (Date.now() - started >= STARTUP_GRACE_MS) process.exit(0);                    // still ended after SessionStart had time to run
+      if (r.final || Date.now() - started >= STARTUP_GRACE_MS) process.exit(0);         // final: this one-shot CLI's turn is over                    // still ended after SessionStart had time to run
       await sleep(500);
       continue;
     }

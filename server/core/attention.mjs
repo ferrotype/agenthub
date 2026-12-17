@@ -21,6 +21,23 @@ export function attentionResolutions(alerts, sessions, runs) {
       const role = key.slice(`launch-link:${r.id}:`.length);
       if (r.launch?.[role]?.state === 'registered') by = 'session-registered';
       else if (r.status !== 'starting') by = 'startup-finished';
+    } else if (r && (key.startsWith(`connect:${r.id}:`) || key.startsWith(`mcp-connect:${r.id}:`))) {
+      // Registration alone is insufficient. The probe must belong to this session and role.
+      const role = key.split(':')[2];
+      const cap = r.capabilities?.[role];
+      if (cap?.sessionId === a.sessionId && cap.verifiedAt >= a.ts && !cap.revokedAt) by = 'verified';
+      else if (['stopped', 'done', 'failed'].includes(r.status) || (r.bindings?.[role] && r.bindings[role] !== a.sessionId)) by = 'run-progressed';
+    } else if (s && key === `codex-queue-ended:${s.id}:${a.runId}`) {
+      if (s.codexQueued?.some(q => q.state === 'started' && q.items.some(i => i.runId === a.runId && i.ended))) by = 'codex-queue-started';
+    } else if (s && key.startsWith(`unreachable:${s.id}:`)) {
+      const id = Number(key.slice(`unreachable:${s.id}:`.length));
+      const message = s.messages?.find(m => m.id === id);
+      if (message?.deliveredAt) by = 'message-delivered';
+      else if (['superseded', 'cancelled'].includes(message?.transport) || ['stopped', 'done', 'failed'].includes(r?.status)) by = 'run-progressed';
+    } else if (key.startsWith('turn-failed:')) {
+      // Tool callbacks, startup messages and a retry being sent are not evidence of a successful reply.
+      if (s?.messages?.some(m => m.kind === 'assistant' && m.ts > a.ts && !m.meta?.launchReady && m.text?.trim())) by = 'turn-recovered';
+      else if (['stopped', 'done', 'failed'].includes(r?.status)) by = 'run-progressed';
     } else if (key.startsWith('gate:') && r) {
       if (r.status !== 'paused' || !r.gate || r.gate.kind === 'checks' || key !== `gate:${r.id}:${r.gate.since}`) by = 'review-finished';
     } else if (key.startsWith('workspace-gate:') && r) {

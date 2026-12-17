@@ -38,8 +38,10 @@ export function chip(text, kind = '', title = null) {
   return html`<span class="${cls('chip', kind && `chip-${kind}`)}"${attr('title', title)}>${text}</span>`;
 }
 
-export function transportChip(t, { queued = false } = {}) {
+export function transportChip(t, { queued = false, codexQueue = null } = {}) {
   if (queued) return html`<span class="chip chip-queued" title="Waiting in the hub's outbox">${lamp('waiting')}queued</span>`;
+  if (codexQueue === 'uncertain') return html`<span class="chip chip-queued" title="The codex queue command did not finish: Codex may hold this message. The hub does not send it again; it counts as delivered once that thread starts a turn with it.">${lamp('waiting')}Codex queue · uncertain</span>`;
+  if (codexQueue) return html`<span class="chip chip-queued" title="Submitted to the thread's Codex queue. Not delivered yet: it runs when that thread next starts a turn, and the hub cannot recall it.">${lamp('waiting')}in Codex queue · not started</span>`;
   if (!t) return '';
   if (t === 'superseded') return html`<span class="chip chip-superseded" title="Replaced by a newer message before delivery">superseded</span>`;
   return html`<span class="chip chip-transport" title="How the hub delivered it">via ${F.transportLabel(t)}</span>`;
@@ -132,7 +134,7 @@ export function sessionCard(s) {
     ${s.attention ? html`<p class="scard-attn">${icon('alert', 14)}<span>${s.attention.message || F.humanize(s.attention.type)}</span></p>` : ''}
     ${sum?.headline ? html`<div class="scard-sum"><p class="scard-headline">${sum.headline}</p>${sum.state ? chip(sum.state, sum.needsHuman ? 'attn' : 'state', sum.needsHuman ? 'The summary says a human is needed' : 'State from the LLM summary') : ''}</div>` : ''}
     ${lm?.preview ? html`<p class="scard-last"><span class="scard-kind">${F.KIND_LABEL[lm.kind] || lm.kind}</span>${F.plain(lm.preview)}</p>` : html`<p class="scard-last scard-last-none">No messages yet</p>`}
-    <footer class="scard-foot">${runBadge(s, { link: false })}<span class="grow"></span>${s.muted ? html`<span class="tag tag-muted" title="Muted: its turns are not relayed and deliveries wait">${icon('pause', 12)}muted</span>` : ''}${s.held ? html`<span class="tag" title="Stop hook held by the hub">${icon('pause', 12)}held</span>` : ''}${s.pendingCount ? html`<span class="tag tag-queued">${s.pendingCount} queued</span>` : ''}<span class="scard-ago">${timeAgo(s.lastEventAt)}</span></footer>
+    <footer class="scard-foot">${runBadge(s, { link: false })}<span class="grow"></span>${s.muted ? html`<span class="tag tag-muted" title="Muted: its turns are not relayed and deliveries wait">${icon('pause', 12)}muted</span>` : ''}${s.held ? html`<span class="tag" title="Stop hook held by the hub">${icon('pause', 12)}held</span>` : ''}${s.pendingCount ? html`<span class="tag tag-queued" title="${s.codexQueuedCount ? `${s.codexQueuedCount} in its Codex queue (not started); the rest in the hub's outbox` : "Waiting in the hub's outbox"}">${s.pendingCount} queued</span>` : ''}<span class="scard-ago">${timeAgo(s.lastEventAt)}</span></footer>
   </article>`;
 }
 

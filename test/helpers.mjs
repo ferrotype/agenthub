@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -47,9 +48,21 @@ export async function startHub({ env = {}, home, noHomeEnv = false, port: fixedP
     let json; try { json = JSON.parse(text); } catch { json = text; }
     return { status: r.status, body: json };
   };
-  const hook = (agent, sid, ev, extra = {}) => api(`/hook/${agent}`, { session_id: sid, cwd: tmp, hook_event_name: ev, transcript_path: path.join(tmp, 'nope.jsonl'), permission_mode: 'default', model: 'test', ...extra });
+  // Like hooks/hook-client.mjs: one event id per event, and a transient connection error (a full accept queue under a
+  // burst resets new sockets) is retried a bounded number of times with that id; the hub handles the event once.
+  const hook = async (agent, sid, ev, extra = {}) => {
+    const body = { session_id: sid, cwd: tmp, hook_event_name: ev, transcript_path: path.join(tmp, 'nope.jsonl'), permission_mode: 'default', model: 'test', hub_event_id: crypto.randomUUID(), ...extra };
+    for (let attempt = 0; ; attempt += 1) {
+      try { return await api(`/hook/${agent}`, body); } catch (err) {
+        const code = err?.cause?.code || err?.code;
+        if (attempt >= 3 || !['ECONNRESET', 'EPIPE', 'ECONNREFUSED', 'UND_ERR_SOCKET'].includes(code)) throw err;
+        await sleep(25 * 2 ** attempt);
+      }
+    }
+  };
   const until = async (pred, ms = 8000) => { const t0 = Date.now(); let last; while (Date.now() - t0 < ms) { last = (await api('/api/state')).body; if (pred(last)) return last; await sleep(80); } return last; };
-  const stop = () => new Promise((resolve) => { if (child.exitCode !== null) return resolve(); child.on('exit', resolve); child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 2000); });
+  // Already gone (exited, or killed by a signal: exitCode stays null then) resolves at once.
+  const stop = () => new Promise((resolve) => { if (child.exitCode !== null || child.signalCode !== null) return resolve(); child.on('exit', resolve); child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 2000).unref(); });
   return { port, base, tmp, fakeHome, child, api, hook, until, stop, log: () => log };
 }
 

@@ -230,6 +230,7 @@ After a reconnect, refetch `/api/state`, and use `GET /api/runs/:id/summaries` t
   "hub": {
     "version": "0.2.0", "startedAt": 0, "home": "~/.agenthub",
     "holds": [], "mailboxes": [], "liveStreams": 1, "archivePending": 0,
+    "hooks": { "dropped": { "count": 0, "byEvent": {}, "last": null }, "retriesAnswered": 0 },
     "hookClient": "~/.agenthub/hooks/hook-client.mjs",
     "llm": { "enabled": true, "model": "…", "reason": null, "calls": 0, "errors": 0, "cost": 0 },
     "mcp": { "configured": true, "fingerprint": "…", "file": "…" },
@@ -294,7 +295,7 @@ After a reconnect, refetch `/api/state`, and use `GET /api/runs/:id/summaries` t
 | 1 | `stop-hook` | The session's Stop hook is held. The hook answers `{"decision":"block","reason":<text>}`. |
 | 2 | `mailbox` | An idle Claude session has a live mailbox poller |
 | 3 | `outbox-at-stop` | The session is working or waiting: injected as a `block` when its turn ends |
-| 4 | `codex-queue` | An idle Codex session: `codex queue --thread <id> --message …` |
+| 4 | `codex-queue` | An idle Codex session with no submission pending: `codex queue --thread <id> --message …`. A receipt, not a delivery (below). |
 | 5 | `outbox-next-prompt` | Anything else: `additionalContext` at the next prompt. A run message here raises an alert. |
 
 | Other value | Meaning |
@@ -310,7 +311,25 @@ After a reconnect, refetch `/api/state`, and use `GET /api/runs/:id/summaries` t
 | `resume-prompt-reserved` | Reserved for a recovery prompt about to start |
 
 - Payloads over 40,000 UTF-8 bytes go by reference. See [Run archive](#run-archive).
-- A step prompt to a launched session is queued until its READY turn ends.
+- A step prompt to a launched session is queued until its READY turn ends. Neither a mailbox poll nor an unmute flush takes it during that turn.
+
+**Codex queue receipts.** Codex holds queued text until that thread next runs a turn, which may be never, and the hub cannot recall it.
+
+- Before calling `codex queue`, the hub stores a receipt in `session.codexQueued` with
+  `{ at, state, hash, queueId, items: [{ id, runId, type, deliveryId?, superseded?, ended? }] }`.
+  It commits the receipt, messages and outbox removal in one transaction. If the write fails
+  or a caller already has an open transaction, the messages stay in the outbox and the command never starts.
+- `state` is `submitting` (the command runs), `queued` (accepted; `queueId` is the id it printed, for reference only), `uncertain` (it ended without an answer, or the hub stopped meanwhile: Codex may hold the text, which is never sent again; a warning alert says so, also after a restart) or `started`.
+- The messages are delivered (`deliveredAt`) only when the thread starts a turn whose `UserPromptSubmit` prompt is exactly the submitted text, even before the command answers. Only that turn's Stop can answer the step; any other turn of the thread is not routed. History gets `codex-queue-started`.
+- A command that reports failure keeps no receipt: the messages return to the outbox in order.
+- On SIGINT or SIGTERM the hub waits up to 1.5 s for a running command to answer, so its receipt is settled; a second signal, or a crash, leaves it `uncertain`.
+- Each thread can have one outstanding queue entry. While a run instruction is pending,
+  later messages stay in the outbox at `SessionStart` and on unrelated prompts.
+  An agent delivery uses its own acknowledgment and does not block a fresh manual enrollment.
+  The hub skips repeat dispatch of the same peer delivery while Codex may still hold it.
+- A turn started from an entry whose messages are all `ended` or `superseded` answers nothing: newer messages wait for its Stop (as its continuation), and its reply is not routed to the current step.
+- A step superseded, or a run stopped, while its text is with Codex is marked on the receipt (`superseded`, `ended`). Stopping the run raises a warning that the message cannot be recalled and its reply will not be routed.
+- The last 8 started receipts are kept so their messages still show when they were submitted.
 
 ## Flows
 
@@ -347,7 +366,7 @@ The definition format is in [Flow authoring](flow-authoring.md).
 | `provider` | `claude-cli`, `codex-cli`, `codex-app`, `claude-desktop` | Required, or `agent: "claude"` or `"codex"` for the CLI |
 | `cwd` | A directory. Not the home or the root. | Required, unless a worktree is planned |
 | `model` | Letters, digits and `. : / @ [ ] -` | The CLI's default |
-| `effort` | CLI only: `low`, `medium`, `high`, `xhigh`; Claude also accepts `max`. The selected model must support the level. | Omitted: the CLI's setting |
+| `effort` | CLI only. Claude: `low` to `max`. Codex: the fixed levels its model cache lists for the model (or the configured default model), such as `max`; else `low` to `xhigh`. | Omitted: the CLI's setting |
 | `permissionMode` | `auto`, `acceptEdits`, `plan`, `dontAsk`, `manual` | `auto` |
 | `sandbox` | `workspace-write`, `read-only`, `config` | Configured mode if allowed, else `workspace-write` |
 | `hold` | `false` to not hold | Held |
@@ -355,6 +374,7 @@ The definition format is in [Flow authoring](flow-authoring.md).
 `bypassPermissions` and `danger-full-access` are refused. Desktop providers ignore `model`, `sandbox` and `permissionMode`, reject `effort`, and are never held.
 In an MCP run (`artifacts: "mcp"`), `plan` is refused for every launched role: Claude Code does not call MCP tools in plan mode, so the role could never enrol.
 Explicit effort is passed as Claude's `--effort` or Codex's `-c model_reasoning_effort="…"`.
+Codex `ultra` and `persistent` are modes that change how work is scheduled, not fixed efforts. They are refused with a 400, as is any level the cache does not list for the model.
 
 **Workspace fields**
 
@@ -409,9 +429,18 @@ The delivery's transport is `cli-resume-prompt`, and the run history gets `proce
 | `GET /api/launch/providers` | `[{ id, agent, kind, label, available, assisted?, detail, … }]`. `available` means the CLI is on the hub's PATH, or the app is in `/Applications` or `~/Applications`. `codex-cli` adds `configuredSandbox` and `defaultSandbox`. |
 | `GET /api/launch/models` | `{ claude: Catalog, codex: Catalog, desktop }`, from local sources only |
 
-CLI providers include `effortLevels`, the allowed reasoning effort values for launch requests. Desktop providers do not expose effort overrides.
+CLI providers include `effortLevels`: Claude's levels, and Codex's fallback for a model its cache does not describe. Desktop providers do not expose effort overrides.
 
-`Catalog` is `{ configured: { model, source } | null, choices: [{ id, label, description?, source }], note, cache? }`. `configured.source` names where the default came from. A choice's `source` is `cli-help`, `local-cache`, `config` or `seen`.
+`Catalog` is `{ configured: { model, source } | null, choices: [{ id, label, description?, source }], note, cache? }`. `configured.source` names where the default came from.
+
+| `source` | Choices |
+| --- | --- |
+| `alias` | Claude Code aliases: those `claude --help` quotes, plus `opus`, `sonnet` and `haiku`. The CLI resolves each one at start. |
+| `local-cache` | Codex's `~/.codex/models_cache.json`, without hidden entries. Each adds `efforts` (fixed levels, `[]` for none), `modes` and `defaultEffort`. |
+| `config` | The configured default model |
+| `seen` | Models that sessions here reported, with `lastSeen`. These are historical. Claude lists only Claude model IDs. |
+
+The Codex catalog adds `configuredEffort` from `config.toml`. `cache` is `{ fetchedAt, clientVersion, installedVersion, stale }`, where `installedVersion` comes from one bounded `codex --version`. Nothing is fetched from a provider.
 
 ### Read a run
 
@@ -1025,6 +1054,18 @@ In an MCP run, entering a step whose role has no verified capability opens the e
 - `awaiting` is set, history gets `awaiting-connect`, and an info alert says which role must connect.
 - Terminal steps are delivered regardless. A manual advance supersedes the hold. It survives a restart.
 - Until the role verifies, nothing it says completes the step: a Stop is recorded as `not-routed`, and completing is 409 `awaiting_connect`.
+- The `not-routed` entry and a warning explain why the connection is missing. The `reason` is
+  `turn-failed` for a provider failure, `permission-denied` for a refused or unavailable approval,
+  `tool-error` for a failed call, `unverified` for a call without a successful probe, or
+  `not-enrolled` when the role never called an AgentHub tool. Only a verified probe releases the instruction.
+- A launched role's `process-exited` history notes a failed last turn and the tools its CLI reported as permission-denied.
+- When a launched role finishes READY or exits without a verified probe, the hub records
+  `connect-unverified` with a `reason` and raises a warning keyed by
+  `connect:<run>:<role>:launch <launchId>.<resumes>:<reason>`.
+  The hub checks Codex `item.completed` records for `mcp_tool_call` and Claude
+  `system` / `permission_denied` events and `result.permission_denials`.
+  New evidence can replace the earlier warning for that process. The enrollment stays issued.
+- Reasons name tools and fixed causes only. No tool result, token or handle is copied into an alert or history entry.
 - Publishing an artifact is still possible.
 
 ### Instruction reads
@@ -1188,7 +1229,8 @@ One reconcile pass runs at startup and every `AGENTHUB_AGENT_RECONCILE_SECONDS`,
 
 **Codex naming.** A worker's thread is named through `thread/name/set` on `codex app-server`. At most three attempts per runtime session, with 60-second exponential backoff; `exhausted: true` reports the bound.
 
-**The hook client** retries a Stop on `ECONNREFUSED`, `ECONNRESET` or `EPIPE`, up to five times over about three seconds, so a short hub restart keeps the hold. Other events are never retried.
+**The hook client** retries a transient connection failure up to five times for `Stop`
+and up to three times for other events. See [Hooks](#hooks) for retry and reporting details.
 
 ## Repos and worktrees
 
@@ -1200,16 +1242,26 @@ One reconcile pass runs at startup and every `AGENTHUB_AGENT_RECONCILE_SECONDS`,
 | `POST /api/repos/refresh` | `{ root? }` | `[Repo]` |
 | `POST /api/repos/worktrees` | `{ root, branch, base?, path? }` | `{ path, branch, created }`. 400 for an unwatched repository. |
 | `DELETE /api/repos/worktrees` | `{ path, force?, root? }` | `{ ok }`. 400 when no watched repository owns it. |
-| `POST /api/spawn` | `{ agent, cwd, prompt, model?, background?, worktree?: { root, branch, base? } }` | `{ pid, logFile, command, cwd, model, hooksInline, … }` |
+| `POST /api/spawn` | `{ agent, cwd, prompt, model?, effort?, background?, worktree?: { root, branch, base? } }` | `{ pid, logFile, command, cwd, model, effort, hooksInline, … }` |
 
 **Spawn** starts a new headless session with inline hooks, so it reports even without a global install.
 
 | Agent | Command |
 | --- | --- |
-| `claude` | `claude --bg`, or with `background: false`, `claude -p` |
+| `claude` | `claude --bg`, or with `background: false`, `claude -p --session-id <uuid>` |
 | `codex` | `codex exec --json` |
 
-400 when `agent` or `prompt` is missing, `cwd` is not a directory or is the home or root, a Claude background session has an untrusted folder, or the model name has unexpected characters.
+`effort` is checked like a launch's `effort` and passed the same way, including to `claude --bg`.
+
+400 when `agent` or `prompt` is missing, `cwd` is not a directory or is the home or root, a Claude background session has an untrusted folder, the model name has unexpected characters, or the model does not take the effort.
+
+A successful `claude --bg` exit means Claude accepted the background launch. The hub waits
+for a new session whose ID starts with the job ID printed by the launcher. Only when
+the launcher exits without a job ID can a new Claude session in that folder match instead.
+The hub warns after `AGENTHUB_BG_START_TIMEOUT_MS` (90 s) without registration or immediately
+on a nonzero launcher exit. The background session keeps its mailbox listener for later messages.
+
+A one-shot `claude -p` (`background: false`) gets its session id up front (`sessionId` in the response), managed hooks and `AGENTHUB_MANAGED_HOOK_SESSION`, like a launched role. Its mailbox poller ends at the Stop that has no continuation, so the CLI exits without waiting for it.
 
 ## LLM, digest and alerts
 
@@ -1241,15 +1293,47 @@ Used by the agents, not the UI.
 | 204 | Nothing yet |
 | 404 | Unknown session |
 | 409 | Replaced by a newer poller |
-| 410 | The session ended |
+| 410 | The session ended. With `{ final: true }`: the turn of a managed one-shot CLI is over. |
 
-The hook client adds `hub_agent`, `hub_env` and `hub_client_version` to the hook's own JSON. Duplicates within 3 s are ignored. Events handled: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `Interrupt`, `SessionEnd`, `Notification`, `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact`, `TaskCreated`, `TaskCompleted`.
+A poller of a hub-launched one-shot `claude -p` (`mailbox.mjs --managed`) polls with `managed=1`. Once a Stop returns without a continuation, the hub ends it with `410 { final: true }` and it exits at once, so the CLI does not wait for it. Interactive pollers keep waiting.
+
+The hook client adds `hub_agent`, `hub_env`, `hub_client_version` and `hub_event_id` to the hook's own JSON.
+
+- The hook client retries a refused, reset or aborted connection and a broken pipe with the same
+  `hub_event_id`. Including the first request, this allows up to six attempts for `Stop` and four for other events.
+  The hub reuses the result while the event is in its in-memory retry cache, including in-flight requests.
+  `hub.hooks.retriesAnswered` counts these replies. The cache holds up to 5,000 events for about two minutes
+  and does not survive a hub restart.
+- The id is bound to the provider, the session and the whole event (except `hub_dropped`). Reused for a different event of that session, it is refused with 409 `event_id_reused`, never answered from the cache.
+- An event the client could not hand over is appended to `hooks-dropped.jsonl` in the hub home. The next event that reaches the hub reports it as `hub_dropped`, counted once however often that event is retried. `hub.hooks.dropped` gives `{ count, byEvent, last }`, and a warning alert is raised.
+- Duplicates within 3 s are ignored.
+
+Events handled: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd`, `Notification`, `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact`, `TaskCreated`, `TaskCompleted`. Installed and launch hooks include Claude's `StopFailure` and `Interrupt`.
+
+**Turn lifecycle.**
+
+- `Stop`, `Interrupt` and `StopFailure` end a turn. A later tool callback for that turn is marked
+  `meta.late`. It cannot claim a launch, register an agent attempt, refresh a bootstrap or count as
+  a background start. After `SessionEnd`, tool callbacks preserve `endedAt` and `endReason`.
+- A new turn is a prompt, a continuation the hub hands over (held Stop, Stop-time outbox, mailbox), a non-compact `SessionStart`, a callback with another `turn_id`, or a `PreToolUse` for a new call.
+- `SessionStart` with `source: compact` keeps a working session working.
+- A failed turn: Claude's `StopFailure`, a provider error in a working session's transcript (Codex writes no Stop for one), or a launched CLI's output (`result.is_error`, `turn.failed`, whatever its exit status). Nothing is routed. The session becomes idle with `attention.type: turn_failed` and `lastFailure: { error, details, at, turn, source }`. Run history gets `turn-failed` and a warning alert is raised, once per turn.
+
+**Native children.** Codex spawned threads and Claude Code subagents and workflow workers send hooks
+with their root session's `session_id`. A hook is a child's when it is `SubagentStart` or
+`SubagentStop`, carries another `agent_id`, or names a sub-agent transcript (the rollout header identifies a Codex
+child when its `Stop` lacks an `agent_id`). It updates `session.children[<id>]`
+with metadata such as `agentType`, `model`, `kind`, `parentId`, `status`, timestamps, `events`,
+`transcriptPath` and `conflicts`. The session window shows start and stop events without child text.
+It never changes the session's transcript, model, status, outbox, held Stop, flow step or enrollment,
+and its answer is `{}`. Duplicates are recognised per child. A transcript whose header or folder
+places it under another session is not used.
 
 ## Usage accounting
 
 | Route | Result |
 | --- | --- |
-| `GET /api/sessions/:id/usage` | Direct session lifetime totals, excluding subagents |
+| `GET /api/sessions/:id/usage` | Direct session lifetime totals, with `children` and `combined` when native children are known |
 | `GET /api/runs/:id/usage` | Run totals, and rows per role and session with attributed and lifetime totals |
 
 The same data is on `session.usage` and `run.usage`. `hub.usage` is shared overhead, not a subtotal of any run.
@@ -1265,16 +1349,29 @@ The same data is on `session.usage` and `run.usage`. `hub.usage` is shared overh
 | `coverage` | `complete`, `partial` or `unavailable` |
 | `estimatedCost` | USD at API rates, **not a subscription charge**. `null` means unavailable. |
 | `pricedCost`, `unpricedEvents` | Known subtotal and what it leaves out |
+| `unpricedModels`, `recoveredEvents`, `rateSources` | Models without a usable rate, rows priced at read time, and how many rows each rate source priced |
 | `scope`, `scopeLabel` | `direct-session`, or `hub` for shared requests |
+| `children` | Native subagents and workflow workers (`native-children`), with `workers` |
+| `combined` | The session and its native children (`session-tree`), each request once |
+| `attribution` | Rows read from a native child's transcript before children were told apart: excluded from the direct total, and counted with the children when identifiable |
 
 **Collection**
 
-- It reads at most 8 MiB per session per pass, in a bounded batch every three seconds. It never starts or resumes an agent, and never estimates tokens from message lengths.
-- Duplicates and restarts do not add an event twice. Cached input and reasoning output stay subsets.
-- Known inherited fork history is excluded. Unknown intervals are not invented.
-- A run's share uses binding time windows, prefers a child's interval over its comparison parent's, and is marked partial, because a request may cross a boundary.
-- Claude subagent files and Codex helper threads are excluded. `complete` means the observed direct transcript, not a rollup of delegated work.
+- Every three seconds, AgentHub checks a batch of sessions for new usage. An incremental pass reads up to 8 MiB from each transcript, including up to 16 worker files per session.
+  Reading usage never starts or resumes an agent.
+- Direct usage covers the session itself. `children` counts Codex threads identified by hooks or discovery and Claude worker files under `<session>/subagents/`.
+  Coverage stays `partial` while a known worker is unread, its file is unavailable, or the file listing was truncated.
+- `combined` counts each request once, even when the same message appears in more than one file.
+  A streamed Claude message contributes its final usage. Cached input and reasoning output are already included in the token total.
+- For Codex, `token_usage_record` identifies the response and the thread that made it. Older transcripts use cumulative counts.
+  The reader excludes known inherited history from forks.
+- The first upgrade pass can also replay up to 256 MiB of a Codex transcript. It matches each saved single request to one response with the same token breakdown and preserves saved estimates.
+  For an aggregate row, it checks whether the remaining requests in the same interval add up to the saved total. Ambiguous matches and files that exceed the replay limit get `partial` coverage.
+- Run usage is a time-window estimate based on each role's binding. A comparison worker's interval takes precedence over its parent's.
+  A request can cross a run boundary, so run coverage is `partial`.
 - Recorded totals stay if a source disappears. Finished runs refresh when read. Catalog-only chats have unavailable usage.
+- Prices use the installed model catalog with published standard API rates as a fallback for supported newer models.
+  Usage with no saved price uses the available rates at read time. Rows with a saved estimate keep it.
 - Shared hub calls are stored separately with their purpose, and are not attributed to runs.
 
 ## Run archive
@@ -1322,6 +1419,10 @@ Nothing is truncated. The CLI reader needs local access to the archive; it opens
 
 **Message labels.** The UI labels from `source: "hub"`, `meta.runId` and `meta.type` (`step`, `kickoff`, `final`). `type: "manual"` and `from: "ui"` are coordinator messages. `meta.launchPrompt` marks a *Startup prompt*. Other hook prompts show as *Prompt*, because hooks do not establish who wrote them.
 
+**Codex queue echoes.** A turn that starts with text from the hub's Codex queue records `meta.queueEcho: { ids, runIds, stale }` on its prompt.
+The prompt shows as a queued delivery, not as typed text. A reply to a queue entry that the bound run is not owed records `meta.lateQueued`;
+`stale` marks such an entry on the prompt. Both stay in the session and are kept out of every run's archive.
+
 ## Objects
 
 ### SessionSummary
@@ -1331,7 +1432,7 @@ Nothing is truncated. The CLI reader needs local access to the archive; it opens
 | `id`, `agent`, `sessionId` | `claude:…` or `codex:…`; the tool; its own id |
 | `name`, `nameSource` | See below |
 | `status`, `statusAt` | `working`, `idle`, `waiting`, `ended` |
-| `attention` | `{ type, message, ts }` or null. `type` is `permission_prompt` or `elicitation_dialog`. |
+| `attention` | `{ type, message, ts }` or null. `type` is `permission_prompt`, `elicitation_dialog` or `turn_failed` (see [Hooks](#hooks)). |
 | `cwd`, `project`, `repoRoot`, `branch`, `worktree` | Where it works; `worktree` is `{ path, isMain }` or null |
 | `repoKey` | Canonical repository: the main checkout |
 | `model`, `modelSource`, `requestedModel` | What it reports (`hook`, `transcript` or `catalog`); what the hub asked for |
@@ -1340,7 +1441,9 @@ Nothing is truncated. The CLI reader needs local access to the archive; it opens
 | `run`, `launch`, `launchWorkspace` | Current run `{ id, flowId, role, step, status }`; launch record; [workspace check](#gates) |
 | `permissionMode`, `entrypoint`, `pid` | As reported |
 | `startedAt`, `endedAt`, `lastEventAt`, `lastEvent` | Lifecycle |
-| `turns`, `toolCalls`, `messageCount`, `pendingCount` | Counters |
+| `turns`, `toolCalls`, `messageCount`, `pendingCount` | Counters. `pendingCount` counts undelivered messages in the outbox and those submitted to Codex (`queued` or `uncertain`); a submission still in flight is neither. |
+| `codexQueuedCount`, `codexQueued` | Messages submitted to the Codex queue (`queued` or `uncertain`) that no turn started with; the [receipts](#delivery-ladder) |
+| `lastFailure` | The last [failed turn](#hooks), or absent |
 | `held`, `mailbox`, `muted`, `waitingFor` | Delivery state |
 | `lastMessage` | `{ kind, ts, preview }` |
 | `summary` | `{ ts, sourceAt, headline, summary, state, needsHuman, openQuestions, liveStatus, completedRunId? }` |
@@ -1391,6 +1494,7 @@ Nothing is truncated. The CLI reader needs local access to the archive; it opens
 - `fullChars` is set when the text was clipped to 40,000 characters.
 - `meta.launchReady` marks a launched session's READY turn, which is never routed.
 - `deliveredAt` is authoritative. Queued transports are written first, and superseded or cancelled rows were not injected.
+- `transport: codex-queue` without `deliveredAt` was submitted to the Codex queue but not delivered. `queueState`, `submittedAt` and `queueId` come from the session's [receipt](#delivery-ladder), including in archive pages.
 
 ### ArchivedMessage
 
@@ -1414,18 +1518,25 @@ Only conversational run messages of at least 280 characters get one, and not ste
 
 ### TranscriptEntry
 
-`{ ts, role, kind, tool, text, isError }`, read from disk.
+`{ ts, role, kind, tool, text, isError, label?, phase?, from? }`, read from disk.
 
 | Field | Values |
 | --- | --- |
-| `role` | `user`, `assistant`, `tool`, `system` |
-| `kind` | `text`, `tool_use`, `tool_result`, `thinking`, `event`, `meta` |
+| `role` | `user`, `assistant`, `tool`, `system`, and Codex's own roles, such as `developer` |
+| `kind` | `text`, `tool_use`, `tool_result`, `thinking`, `event`, `meta`, `context` |
+| `label` | What a `context` entry is: developer or system instructions, a client wrapper, `AGENTS.md` instructions |
+| `phase` | `commentary` marks progress text. Codex marks its turn's answer `final_answer`. |
+| `from` | `hub` on a prompt the hub recorded sending, such as its startup prompt or a queued delivery. `label` names which. |
+
+`context` entries are messages to the model that nobody typed, such as Codex developer messages, `<environment_context>`, and hook and command wrappers. The live drawer and run transcript fold them.
 
 ### TranscriptCacheEntry
 
 A [TranscriptEntry](#transcriptentry)'s fields (with `entryRole` for its role), plus `id`, `sessionId`, `agent`, `runId`, `role`, `source`, `file`, `pos`, `capturedAt`, `chars` and `matchedEntryId?`.
 
 `source` is `transcript` or `stop-hook`. `pos` is the byte offset of the source line.
+New entries retain `label`, `phase` and `from` when available at capture. Upgrading from schema 13 leaves older entries unchanged. A recorded delivery must match both the text and the time of the prompt within two seconds.
+When Codex starts a cancelled queued instruction, the transcript from that prompt up to the next prompt or turn stays with the session. A Stop hook continuation can start work for the current run in the same Codex turn.
 
 ### Repo
 
@@ -1483,7 +1594,7 @@ The definition format is in [Flow authoring](flow-authoring.md). The API adds `b
 
 **`workspace`** is `{ mode, root, repoName, base, baseCommit, branch, trees: [{ roles, branch, path, state, createdAt, error, residue }] }`. A tree's `state` is `planned`, `created`, `failed` or `not-created`. `residue` is `{ branch, path, registered }`: what a failed tree left behind.
 
-**History events** include `started`, `starting`, `entered`, `message`, `checks`, `routed`, `delivered`, `waiting`, `artifact`, `paused`, `resumed`, `returned`, `git-handoff`, `source-gate-retired`, `mcp-connected`, `mcp-verified`, `enrollment-issued`, `awaiting-connect`, `released`, `not-routed`, `launch-failed`, `bound-inactive`, `check-waived`, `renamed` and `manual-message`.
+**History events** include `started`, `starting`, `entered`, `message`, `checks`, `routed`, `delivered`, `waiting`, `artifact`, `paused`, `resumed`, `returned`, `git-handoff`, `source-gate-retired`, `mcp-connected`, `mcp-verified`, `enrollment-issued`, `awaiting-connect`, `released`, `not-routed`, `connect-unverified`, `turn-failed`, `codex-queue-started`, `launch-failed`, `bound-inactive`, `check-waived`, `renamed` and `manual-message`.
 
 `route.by` is `speaker`, `field`, `verdict`, `checks`, `llm`, `default`, `exhausted`, `owner` or `manual`.
 

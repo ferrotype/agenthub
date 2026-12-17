@@ -47,7 +47,7 @@ test('Sessions list: an Est. cost column at a glance, the same figures under the
     assert.match(await row('Rate limiter review').locator('td.col-usage').innerText(), /\$4\.81\s+3\.6M tokens\s+partial/);
     const unpriced = row('Checkout v2 address form').locator('td.col-usage .usage-fig');
     assert.match(await unpriced.innerText(), /\$2\.31\+\s+3\.6M tokens\s+cost incomplete/);
-    assert.match(await unpriced.getAttribute('title'), /4 usage records without a catalog price are not included/);
+    assert.match(await unpriced.getAttribute('title'), /Price unavailable for 4 usage records/);
     assert.equal(await row('Rate limiter middleware').locator('.srow-usage').isVisible(), false, 'shown once on a wide window');
     await page.setViewportSize({ width: 1100, height: 900 });
     assert.equal(await page.locator('th.col-usage').isVisible(), false);

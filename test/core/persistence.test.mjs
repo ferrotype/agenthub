@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { SCHEMA_VERSION } from '../../server/core/db.mjs';
+import { Db, MIGRATION_SQL, SCHEMA_VERSION } from '../../server/core/db.mjs';
 import { startHub, sleep } from '../helpers.mjs';
 
 const tmpHome = (tag) => fs.mkdtempSync(path.join(os.tmpdir(), `agenthub-${tag}-`));
@@ -19,6 +19,57 @@ const allPages = async (H, p) => {
   }
   throw new Error('pagination did not end');
 };
+
+test('upgrading a v13 transcript preserves old rows and retains new prompt labels and phases on restart', async t => {
+  const { ingestTranscript } = await import('../../server/transport/transcript.mjs');
+  const dir = tmpHome('transcript-labels');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'state.db');
+  const old = new DatabaseSync(file);
+  try {
+    old.exec('BEGIN');
+    for (const sql of MIGRATION_SQL.slice(0, 13)) old.exec(sql);
+    old.exec(`INSERT INTO transcript_entries (session_id, agent, run_id, source, dedup_key, captured_at, entry_role, kind, text, text_chars)
+      VALUES ('codex:s', 'codex', 'r', 'transcript', 'pre-upgrade', 1, 'user', 'text', 'queued', 6);
+      PRAGMA user_version=13; COMMIT`);
+  } finally { old.close(); }
+  const session = { id: 'codex:s', agent: 'codex', transcriptPath: path.join(dir, 'rollout.jsonl') };
+  const msg = (role, text, phase) => JSON.stringify({ type: 'response_item', timestamp: new Date().toISOString(),
+    payload: { type: 'message', role, content: [{ text }], phase } });
+  fs.writeFileSync(session.transcriptPath, [
+    msg('user', 'queued'), msg('developer', 'rules'), msg('assistant', 'working', 'commentary'), msg('assistant', 'done', 'final_answer'),
+  ].join('\n') + '\n');
+  const db = new Db(file);
+  try {
+    assert.equal(db.db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+    db.bind('r', 'role', session.id, { at: Date.now() - 60000 });
+    assert.equal(ingestTranscript(db, session, { provenance: text => text === 'queued' ? 'Queued delivery' : null }).added, 4);
+    // The hub goes down after a cancelled prompt reaches the transcript, before its reply is flushed.
+    fs.appendFileSync(session.transcriptPath, msg('user', 'cancelled') + '\n');
+    ingestTranscript(db, session, { provenance: () => ({ label: 'Late queued delivery', lateQueued: true }) });
+  } finally { db.close(); }
+  const reopened = new Db(file);
+  try {
+    assert.equal(ingestTranscript(reopened, session).added, 0);
+    const rows = reopened.transcript({ runId: 'r' }).items;
+    assert.deepEqual(rows.map(e => [e.text, e.from, e.label, e.phase]), [
+      ['queued', undefined, undefined, undefined], ['queued', 'hub', 'Queued delivery', undefined],
+      ['rules', undefined, 'Developer instructions', undefined], ['working', undefined, undefined, 'commentary'],
+      ['done', undefined, undefined, 'final_answer'],
+    ]);
+    assert.deepEqual(reopened.transcriptEntry(rows[1].id), rows[1]);
+    // A user subsequently submits the same text without a delivery receipt. Keep that real turn.
+    fs.appendFileSync(session.transcriptPath, [
+      msg('assistant', 'obsolete'), msg('user', 'cancelled'), msg('assistant', 'current'),
+    ].join('\n') + '\n');
+    ingestTranscript(reopened, session);
+    const tail = reopened.transcript({ runId: 'r' }).items.slice(rows.length);
+    assert.deepEqual(tail.map(e => e.text), ['cancelled', 'current']);
+    assert.equal(tail[0].from, undefined);
+    assert.deepEqual(reopened.transcript({ sessionId: session.id }).items.slice(-4).map(e => e.runId), [null, null, 'r', 'r']);
+    assert.deepEqual(reopened.db.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally { reopened.close(); }
+});
 
 const V1_STATE = {
   version: 1,

@@ -490,7 +490,7 @@ function onMessage(d) {
   if (update) {
     for (const l of lists) { const x = l.find((y) => y.id === m.id); if (x) Object.assign(x, m); }
     const fields = {};
-    for (const k of ['eval', 'transport', 'deliveredAt']) if (m[k] !== undefined) fields[k] = m[k];
+    for (const k of ['eval', 'transport', 'deliveredAt', 'queueState', 'submittedAt', 'queueId']) if (m[k] !== undefined) fields[k] = m[k];
     if (Object.keys(fields).length) patchArchive(m.id, fields);
     invalidate();
     return;

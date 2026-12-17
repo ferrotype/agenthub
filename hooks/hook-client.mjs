@@ -20,6 +20,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 
 const agent = process.argv[2];
 if (agent !== 'claude' && agent !== 'codex') {
@@ -50,11 +51,31 @@ for (const k of ['CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_HOST_SESSION_ID', 'CLAUD
 }
 if (process.ppid) env.PPID = String(process.ppid);
 
-const payload = JSON.stringify({ ...input, hub_agent: agent, hub_env: env, hub_client_version: 1 });
-
 // Opt-in trace for "are my hooks even firing?": touch ~/.agenthub/hooks.debug (or set AGENTHUB_HOOK_DEBUG=1)
 // and every invocation appends one line to ~/.agenthub/hooks.log.
 const HUB_HOME = process.env.AGENTHUB_HOME || process.env.AGENT_HUB_HOME || path.join(os.homedir(), '.agenthub');
+
+// Events this client could not hand over (the hub stayed unreachable through its retries) are counted in
+// hooks-dropped.jsonl and reported with the next event that reaches the hub (hub_dropped), so losses are visible.
+const DROPS = path.join(HUB_HOME, 'hooks-dropped.jsonl');
+let reporting = null; let dropped = [];
+try {
+  reporting = `${DROPS}.${process.pid}.${crypto.randomBytes(3).toString('hex')}`;
+  fs.renameSync(DROPS, reporting); // atomic: one client reports each recorded drop
+  dropped = fs.readFileSync(reporting, 'utf8').split('\n').filter(Boolean).slice(-200).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+} catch { reporting = null; }
+function recordDrop(code) {
+  try {
+    const lines = [...dropped, { event: String(input.hook_event_name || '?').slice(0, 64), agent, at: Date.now(), code: String(code || 'error').slice(0, 40) }].map((d) => JSON.stringify(d)).join('\n');
+    fs.appendFileSync(DROPS, `${lines}\n`);
+    if (reporting) fs.rmSync(reporting, { force: true });
+  } catch { /* counting only */ }
+}
+
+// One id for this event across retries: the hub answers a retry of an event it already handled with that answer
+// instead of handling it again (docs/api.md: Hooks).
+const eventId = crypto.randomUUID();
+const payload = JSON.stringify({ ...input, hub_agent: agent, hub_env: env, hub_client_version: 2, hub_event_id: eventId, ...(dropped.length ? { hub_dropped: dropped } : {}) });
 const DEBUG = process.env.AGENTHUB_HOOK_DEBUG === '1' || fs.existsSync(path.join(HUB_HOME, 'hooks.debug'));
 function trace(msg) {
   if (!DEBUG) return;
@@ -63,40 +84,52 @@ function trace(msg) {
 
 let attempt = 0;
 function post() {
-const req = http.request({
-  host: hubUrl.hostname,
-  port: hubUrl.port || 80,
-  path: `/hook/${agent}`,
-  method: 'POST',
-  headers: {
-    'content-type': 'application/json',
-    'content-length': Buffer.byteLength(payload),
-    ...(token ? { authorization: `Bearer ${token}` } : {}),
-  },
-  // No socket timeout on purpose; see header comment.
-}, (res) => {
-  let body = '';
-  res.setEncoding('utf8');
-  res.on('data', (c) => { body += c; });
-  res.on('end', () => {
-    const text = body.trim();
-    trace(`hub answered ${res.statusCode}${text && text !== '{}' ? ` with ${text.length} chars` : ''}${res.statusCode >= 400 ? `: ${text.slice(0, 120)}` : ''}`);
-    if (res.statusCode >= 200 && res.statusCode < 300 && text && text !== '{}') {
-      // Only ever print the JSON decision object — both tools parse stdout. Exit once it is flushed (pipes above 64 KiB).
-      process.stdout.write(text + '\n', () => process.exit(0));
-      return;
-    }
+  let settled = false;
+  function interrupted(err) {
+    if (settled) return;
+    settled = true;
+    trace(`hub unreachable: ${err.code || err.message}`);
+    // Transient connection errors are retried a bounded number of times with the same event id, so the hub handles the
+    // event at most once: a refused connection is the hub being down (a restart lasts a second or two); a reset socket
+    // ("socket hang up", EPIPE) is a full accept queue under a burst, or a held Stop whose hub went away mid-hold
+    // (docs/api.md: Agents). A Stop gets more attempts (losing one drops a turn from a run); other events stay fast.
+    const max = input.hook_event_name === 'Stop' ? 5 : 3;
+    if (['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ECONNABORTED'].includes(err.code) && attempt < max) { attempt += 1; setTimeout(post, (input.hook_event_name === 'Stop' ? 100 + 200 * attempt : 25 * 2 ** attempt) + Math.floor(Math.random() * 50)); return; }
+    recordDrop(err.code || err.message);
     process.exit(0);
+  }
+  const req = http.request({
+    host: hubUrl.hostname,
+    port: hubUrl.port || 80,
+    path: `/hook/${agent}`,
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'content-length': Buffer.byteLength(payload),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    // No socket timeout on purpose; see header comment.
+  }, (res) => {
+    let body = '';
+    res.setEncoding('utf8');
+    res.on('data', (c) => { body += c; });
+    // A reset after headers reaches the response stream. Keep this event id until the entire decision arrives.
+    res.on('error', interrupted);
+    res.on('end', () => {
+      if (settled) return;
+      settled = true;
+      const text = body.trim();
+      trace(`hub answered ${res.statusCode}${text && text !== '{}' ? ` with ${text.length} chars` : ''}${res.statusCode >= 400 ? `: ${text.slice(0, 120)}` : ''}`);
+      if (reporting) { try { fs.rmSync(reporting, { force: true }); } catch { /* reported */ } }
+      if (res.statusCode >= 200 && res.statusCode < 300 && text && text !== '{}') {
+        // Only ever print the JSON decision object — both tools parse stdout. Exit once it is flushed (pipes above 64 KiB).
+        process.stdout.write(text + '\n', () => process.exit(0));
+        return;
+      }
+      process.exit(0);
+    });
   });
-});
-req.on('error', (err) => {
-  trace(`hub unreachable: ${err.code || err.message}`);
-  // A hub restart lasts a second or two: retry a Stop briefly (losing one drops a turn from a run, or ends a turn whose
-  // held hook was waiting for a peer's answer); other events stay silent and fast. A refused connection is the hub
-  // being down; a reset socket ("socket hang up", EPIPE) is a held Stop whose hub went away mid-hold (docs/api.md: Agents).
-  if (['ECONNREFUSED', 'ECONNRESET', 'EPIPE'].includes(err.code) && input.hook_event_name === 'Stop' && attempt < 5) { attempt += 1; setTimeout(post, 100 + 200 * attempt); return; }
-  process.exit(0);
-});
-req.end(payload);
+  req.on('error', interrupted);
+  req.end(payload);
 }
 try { post(); } catch { process.exit(0); }

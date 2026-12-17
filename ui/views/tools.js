@@ -101,7 +101,7 @@ export function itemsFromTranscript(entries, { prefix = 't', runId = null } = {}
     } else if (e.kind === 'tool_result') {
       if (paired.has(e)) continue;
       out.push({ type: 'tool', entry: e, tool: { key: `${prefix}${e.id ?? i}`, ts: e.ts, name: e.tool || 'result', preview: F.oneLine(e.text).slice(0, 200) || '(empty)', input: null, result: e.text, isError: !!e.isError, full: ref(e), inputRef: null, resultRef: ref(e), loaded: true, orphan: true, who: whoOf(e) } });
-    } else if (e.kind === 'event' || e.kind === 'meta' || e.role === 'system') {
+    } else if (e.kind === 'event' || e.kind === 'meta' || (e.role === 'system' && e.kind !== 'context')) {
       out.push({ type: 'event', entry: e, key: `${prefix}${e.id ?? i}`, ts: e.ts, text: e.text, who: whoOf(e) });
     } else out.push({ type: 'other', entry: e });
   }

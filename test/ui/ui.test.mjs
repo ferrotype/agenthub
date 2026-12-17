@@ -583,6 +583,46 @@ test('runs: Active/Finished filters (a starting run is active, never finished), 
   assert.match(await page.locator('[role=dialog]').innerText(), /End \(started by this run\)[\s\S]*claude -p process[\s\S]*claude --resume/);
 }));
 
+test('spawn: switching models leaves a way to clear an unsupported effort even with no fixed levels', { skip: skipNote }, async () => withPage(mockBase, '#/overview', async (page) => {
+  const choices = [
+    { id: 'maximum', source: 'local-cache', efforts: ['high', 'max'] },
+    { id: 'modes-only', source: 'local-cache', efforts: [], modes: ['ultra'] },
+  ];
+  await page.route('**/api/launch/models*', route => route.fulfill({ json: { codex: { choices } } }));
+  await page.locator('[data-act=open-spawn]').first().click();
+  const dlg = page.locator('[role=dialog]');
+  await dlg.locator('label:has(input[value=codex])').click();
+  await dlg.locator('#sp-cwd').fill('/Users/dev/git/ledger-api');
+  await dlg.locator('#sp-prompt').fill('Check the build');
+  const model = dlg.locator('#sp-model'), effort = dlg.locator('#sp-effort');
+  await model.selectOption('maximum');
+  await effort.selectOption('max');
+  await model.selectOption('modes-only');
+  await dlg.locator('.field-error').waitFor();
+  assert.ok(await dlg.locator('button[type=submit]').isDisabled());
+  assert.deepEqual(await effort.locator('option:enabled').evaluateAll(opts => opts.map(opt => opt.value)), ['']);
+  await effort.selectOption('');
+  await dlg.locator('button[type=submit]:enabled').waitFor();
+}));
+
+test('spawn: Claude headless explicitly opts out of the default background launch', { skip: skipNote }, async () => withPage(mockBase, '#/overview', async (page) => {
+  for (const choice of ['claude', 'claude-bg']) {
+    await page.locator('[data-act=open-spawn]').first().click();
+    const dlg = page.locator('[role=dialog]');
+    await dlg.locator(`label:has(input[name=sp-agent][value="${choice}"])`).click();
+    await dlg.locator('#sp-cwd').fill('/Users/dev/git/ledger-api');
+    await dlg.locator('#sp-prompt').fill('Check the build');
+    const [request] = await Promise.all([
+      page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/api/spawn')),
+      dlg.locator('button[type=submit]').click(),
+    ]);
+    const body = request.postDataJSON();
+    assert.equal(body.agent, 'claude');
+    assert.equal(body.background, choice === 'claude-bg');
+    await dlg.waitFor({ state: 'hidden' });
+  }
+}));
+
 test('models: the spawn picker offers the configured default, local choices and a custom id, and keeps a choice per agent', { skip: skipNote }, async () => withPage(mockBase, '#/overview', async (page) => {
   await page.locator('[data-act=open-spawn]').first().click();
   const dlg = page.locator('[role=dialog]');

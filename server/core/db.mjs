@@ -214,6 +214,12 @@ const MIGRATIONS = [
      FOREIGN KEY (post_id, remote) REFERENCES board_post_repos(post_id, remote));`,
   // 13: preserve recorded Git context of old reviews before optional source-copy cleanup (data migration below).
   `SELECT 1;`,
+  // 14: keep native progress markers and recorded prompt labels when a run outlives its session.
+  // Leave old rows unlabelled. Their text alone cannot tell us who submitted a prompt.
+  `ALTER TABLE transcript_entries ADD COLUMN phase TEXT;
+   ALTER TABLE transcript_entries ADD COLUMN entry_label TEXT;
+   ALTER TABLE transcript_entries ADD COLUMN prompt_from TEXT;
+   ALTER TABLE transcript_cursors ADD COLUMN late_queue INTEGER NOT NULL DEFAULT 0;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const MIGRATION_SQL = MIGRATIONS; // read by the upgrade tests, which build older databases from the first migrations
@@ -270,8 +276,8 @@ export class Db {
       instructionMeta: q('SELECT id, session_id, run_id, run_role, direction, meta, text_chars FROM messages WHERE id = ?'),
       msgCountSession: q('SELECT count(*) AS c FROM messages WHERE session_id = ?'),
       msgCountRun: q('SELECT count(*) AS c FROM messages WHERE run_id = ?'),
-      teInsert: q(`INSERT OR IGNORE INTO transcript_entries (session_id, agent, run_id, run_role, source, file, line_pos, dedup_key, ts, captured_at, entry_role, kind, tool, text, text_chars, is_error, call_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      teInsert: q(`INSERT OR IGNORE INTO transcript_entries (session_id, agent, run_id, run_role, source, file, line_pos, dedup_key, ts, captured_at, entry_role, kind, tool, text, text_chars, is_error, call_id, phase, entry_label, prompt_from)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
       // The transcript copy of one Stop entry: same session and run, same text, written during that
       // turn (after the previous Stop of the session, at most 5 s after this one), not yet claimed.
       teStopsUnmatched: q("SELECT id, run_id, ts, text FROM transcript_entries WHERE session_id = ? AND source = 'stop-hook' AND matched_entry_id IS NULL ORDER BY ts, id"),
@@ -285,9 +291,9 @@ export class Db {
       sessionBindings: q('SELECT run_id AS runId, role, bound_at AS boundAt, unbound_at AS unboundAt FROM run_sessions WHERE session_id = ? ORDER BY bound_at'),
       teCountRun: q('SELECT count(*) AS c FROM transcript_entries WHERE run_id = ?'),
       cursorGet: q('SELECT * FROM transcript_cursors WHERE session_id = ? AND file = ?'),
-      cursorSet: q(`INSERT INTO transcript_cursors (session_id, file, pos, size, ino, head_len, head_hash, last_sig, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      cursorSet: q(`INSERT INTO transcript_cursors (session_id, file, pos, size, ino, head_len, head_hash, last_sig, late_queue, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(session_id, file) DO UPDATE SET pos = excluded.pos, size = excluded.size, ino = excluded.ino, head_len = excluded.head_len,
-          head_hash = excluded.head_hash, last_sig = excluded.last_sig, updated_at = excluded.updated_at`),
+          head_hash = excluded.head_hash, last_sig = excluded.last_sig, late_queue = excluded.late_queue, updated_at = excluded.updated_at`),
       alertsAll: q('SELECT data FROM alerts ORDER BY ts DESC'),
       alertsClear: q('DELETE FROM alerts'),
       alertInsert: q('INSERT OR REPLACE INTO alerts (id, ts, data) VALUES (?, ?, ?)'),
@@ -775,15 +781,15 @@ export class Db {
     };
   }
 
-  transcriptItem(r) { return { id: r.id, sessionId: r.session_id, agent: r.agent, runId: r.run_id, role: r.run_role, source: r.source, file: r.file, pos: r.line_pos, ts: r.ts, capturedAt: r.captured_at, entryRole: r.entry_role, kind: r.kind, tool: r.tool || undefined, callId: r.call_id || undefined, text: r.text, chars: r.text_chars, isError: !!r.is_error, matchedEntryId: r.matched_entry_id || undefined }; }
+  transcriptItem(r) { return { id: r.id, sessionId: r.session_id, agent: r.agent, runId: r.run_id, role: r.run_role, source: r.source, file: r.file, pos: r.line_pos, ts: r.ts, capturedAt: r.captured_at, entryRole: r.entry_role, kind: r.kind, phase: r.phase || undefined, label: r.entry_label || undefined, from: r.prompt_from || undefined, tool: r.tool || undefined, callId: r.call_id || undefined, text: r.text, chars: r.text_chars, isError: !!r.is_error, matchedEntryId: r.matched_entry_id || undefined }; }
   transcriptEntry(id) { const r = this.db.prepare('SELECT * FROM transcript_entries WHERE id = ?').get(Number(id)); return r ? this.transcriptItem(r) : null; }
 
   // ------------------------------------------------------------ transcript cache
   cursor(sessionId, file) { return this.q.cursorGet.get(sessionId, file) || null; }
-  setCursor(c) { this.q.cursorSet.run(c.sessionId, c.file, c.pos, c.size, n(c.ino), c.headLen || 0, n(c.headHash), n(c.lastSig), Date.now()); }
+  setCursor(c) { this.q.cursorSet.run(c.sessionId, c.file, c.pos, c.size, n(c.ino), c.headLen || 0, n(c.headHash), n(c.lastSig), c.lateQueue ? 1 : 0, Date.now()); }
   /** Returns true when the entry was new (dedup on session + dedup_key). */
   insertTranscriptEntry(e) {
-    const r = this.q.teInsert.run(e.sessionId, e.agent, n(e.runId), n(e.runRole), e.source, n(e.file), n(e.pos), e.dedupKey, n(e.ts), Date.now(), n(e.entryRole), n(e.kind), n(e.tool), e.text, e.chars ?? e.text.length, e.isError ? 1 : 0, n(e.callId));
+    const r = this.q.teInsert.run(e.sessionId, e.agent, n(e.runId), n(e.runRole), e.source, n(e.file), n(e.pos), e.dedupKey, n(e.ts), Date.now(), n(e.entryRole), n(e.kind), n(e.tool), e.text, e.chars ?? e.text.length, e.isError ? 1 : 0, n(e.callId), n(e.phase), n(e.label), n(e.from));
     return Number(r.changes) > 0;
   }
   matchStopEntries(sessionId) {

@@ -30,9 +30,34 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { inlineHooks } from './adapters.mjs';
+import { codexConfiguredModel, codexEfforts } from './models.mjs';
 
 export const CLAUDE_PERMISSION_MODES = ['auto', 'acceptEdits', 'plan', 'dontAsk', 'manual'];
+// Claude Code takes these for every model. Codex: what its model cache lists for the model (effortsFor); these are the
+// fallback for a model the cache does not describe (a custom ID, no cache).
 export const EFFORT_LEVELS = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], codex: ['low', 'medium', 'high', 'xhigh'] };
+
+/**
+ * The reasoning efforts a CLI launch of `agent` may request for `model` (null: the CLI's default model, which for Codex
+ * is the one ~/.codex/config.toml names): { levels, modes, model, source } with source cli | local-cache | fallback.
+ * `modes` are other values the model lists (ultra, persistent): not efforts, never accepted as one (models.mjs).
+ */
+export function effortsFor(agent, model, { home = os.homedir() } = {}) {
+  if (agent !== 'codex') return { levels: EFFORT_LEVELS.claude, modes: [], model, source: 'cli' };
+  const id = model || codexConfiguredModel(home);
+  const cached = codexEfforts(home, id);
+  return cached ? { levels: cached.efforts, modes: cached.modes, model: id, source: 'local-cache' } : { levels: EFFORT_LEVELS.codex, modes: [], model: id, source: 'fallback' };
+}
+
+/** `effort` if a CLI launch of `agent` with `model` may request it; else throws (via `bad`) naming what it accepts. */
+export function checkEffort(agent, model, effort, { home = os.homedir(), bad = (msg) => Object.assign(new Error(msg), { status: 400 }) } = {}) {
+  const e = effortsFor(agent, model, { home });
+  if (typeof effort === 'string' && e.levels.includes(effort)) return effort;
+  if (!e.levels.length) throw bad(`Codex lists no fixed reasoning effort for ${e.model}. Use the CLI default.`);
+  const which = e.source === 'local-cache' ? ` for ${e.model} (Codex's model cache)` : '';
+  if (e.modes.includes(effort)) throw bad(`${effort} is a Codex mode of ${e.model}, not a reasoning effort; the hub does not start it. Effort must be one of ${e.levels.join(', ')}${which}`);
+  throw bad(`effort must be one of ${e.levels.join(', ')}${which}`);
+}
 export const CODEX_SANDBOXES = ['workspace-write', 'read-only'];
 
 export function which(cmd, envPath = process.env.PATH || '') {
@@ -106,8 +131,7 @@ export function normalizeLaunch(role, spec, { home = os.homedir(), plannedCwd = 
   const out = { provider: p.id, agent: p.agent, cwd, model };
   if (spec.effort != null) {
     if (p.assisted) throw bad('effort is controlled by the desktop app');
-    if (!EFFORT_LEVELS[p.agent].includes(spec.effort)) throw bad(`effort must be one of ${EFFORT_LEVELS[p.agent].join(', ')}`);
-    out.effort = spec.effort;
+    out.effort = checkEffort(p.agent, model, spec.effort, { home, bad });
   }
   if (p.assisted) {
     // The app owns the session: no model, sandbox or permission flags, no held Stop hook (the thread stays open by itself).
@@ -213,7 +237,7 @@ export async function startProcess({ cmd, args, env, stdin: input }, { cwd, logD
     let reportExit = false;
     child.once('exit', (code, signal) => {
       if (!onExit || !reportExit) return;
-      try { onExit({ code, signal, ms: Date.now() - startedAt, tail: logTail(logFile) }); } catch { /* reporting only */ }
+      try { onExit({ code, signal, ms: Date.now() - startedAt, tail: logTail(logFile), outcome: processOutcome(logFile) }); } catch { /* reporting only */ }
     });
     const shown = args.map((a) => (a.length > 120 ? `${a.slice(0, 60)}…` : a));
     const receipt = { pid: child.pid, logFile, command: [cmd, ...shown].join(' ') };
@@ -232,6 +256,75 @@ export async function startProcess({ cmd, args, env, stdin: input }, { cwd, logD
     child.unref();
     return receipt;
   } finally { try { fs.closeSync(out); } catch { /* */ } }
+}
+
+/**
+ * What a launched CLI's JSON output says about how its last turn ended, beyond its exit status (both CLIs can exit 0
+ * after a failed request or a denied tool): { error, details, denials } from Claude's stream-json `result`
+ * (is_error, permission_denials) or Codex's `turn.failed` / `error` events. Nulls and [] when the log says nothing.
+ */
+export function processOutcome(file, maxBytes = 256 * 1024) {
+  const out = { error: null, details: null, denials: [] };
+  let text = '';
+  try {
+    const fd = fs.openSync(file, 'r');
+    try { const size = fs.fstatSync(fd).size; const start = Math.max(0, size - maxBytes); const buf = Buffer.alloc(size - start); fs.readSync(fd, buf, 0, buf.length, start); text = buf.toString('utf8'); } finally { fs.closeSync(fd); }
+  } catch { return out; }
+  for (const line of text.split('\n')) {
+    if (!line.startsWith('{')) continue;
+    let d; try { d = JSON.parse(line); } catch { continue; }
+    if (d.type === 'result') {
+      out.denials = Array.isArray(d.permission_denials) ? d.permission_denials.map((x) => String(x?.tool_name || x?.tool || '?').slice(0, 120)).slice(0, 16) : [];
+      if (d.is_error === true || (typeof d.subtype === 'string' && d.subtype.startsWith('error'))) { out.error = String(d.subtype && d.subtype !== 'success' ? d.subtype : 'api_error'); out.details = String(d.result || d.error || '').slice(0, 500) || null; }
+      else { out.error = null; out.details = null; }
+    } else if (d.type === 'turn.failed') { out.error = 'turn_failed'; out.details = String(d.error?.message || d.message || '').slice(0, 500) || null; }
+    else if (d.type === 'error' && (d.message || d.error)) { out.error ||= 'error'; out.details ||= String(d.message || d.error?.message || d.error).slice(0, 500); }
+    else if (d.type === 'turn.completed') { out.error = null; out.details = null; }
+  }
+  return out;
+}
+
+/**
+ * Tool calls matching `tools` in a launched CLI's JSON output (the last `maxBytes`): Codex `exec --json` reports MCP
+ * calls as item.started/item.completed (type mcp_tool_call, status completed|failed, error.message); Claude stream-json
+ * as assistant tool_use and user tool_result lines, with refusals in system permission_denied lines and in the result's
+ * permission_denials. → [{ tool, callId, answered, isError, denied, result }] (result: for classification only).
+ */
+export function launchToolCalls(file, tools, maxBytes = 1024 * 1024) {
+  const calls = new Map();
+  let text = '';
+  try {
+    const fd = fs.openSync(file, 'r');
+    try { const size = fs.fstatSync(fd).size; const start = Math.max(0, size - maxBytes); const buf = Buffer.alloc(size - start); fs.readSync(fd, buf, 0, buf.length, start); text = buf.toString('utf8'); } finally { fs.closeSync(fd); }
+  } catch { return []; }
+  const call = (id, tool) => { const k = id || `#${calls.size}`; if (!calls.has(k)) calls.set(k, { tool, callId: id || null, answered: false, isError: false, denied: false, result: '' }); return calls.get(k); };
+  const deny = (id, tool) => { const c = (id && calls.get(id)) || (tool && tools.test(tool) ? call(id, tool) : null); if (c) Object.assign(c, { answered: true, isError: true, denied: true }); };
+  for (const line of text.split('\n')) {
+    if (!line.startsWith('{')) continue;
+    let d; try { d = JSON.parse(line); } catch { continue; }
+    const item = d.item;
+    if ((d.type === 'item.started' || d.type === 'item.completed') && item?.type === 'mcp_tool_call' && tools.test(String(item.tool || ''))) {
+      const c = call(item.id, String(item.tool));
+      if (d.type === 'item.completed' || (item.status && item.status !== 'in_progress')) {
+        const err = item.error ? String(item.error.message || item.error) : '';
+        Object.assign(c, { answered: true, isError: item.status === 'failed' || !!err, result: err.slice(0, 600) });
+      }
+    } else if (d.type === 'assistant' && Array.isArray(d.message?.content)) {
+      for (const b of d.message.content) if (b?.type === 'tool_use' && tools.test(String(b.name || ''))) call(b.id, String(b.name));
+    } else if (d.type === 'user' && Array.isArray(d.message?.content)) {
+      for (const b of d.message.content) {
+        const c = b?.type === 'tool_result' && b.tool_use_id ? calls.get(b.tool_use_id) : null;
+        if (!c) continue;
+        const r = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => x?.text || '').join(' ') : '';
+        Object.assign(c, { answered: true, isError: b.is_error === true, result: r.slice(0, 600) });
+      }
+    } else if (d.type === 'system' && d.subtype === 'permission_denied') {
+      deny(d.tool_use_id || d.tool?.id || null, String(d.tool_name || d.tool?.name || d.name || ''));
+    } else if (d.type === 'result' && Array.isArray(d.permission_denials)) {
+      for (const x of d.permission_denials) deny(x?.tool_use_id || null, String(x?.tool_name || x?.tool || ''));
+    }
+  }
+  return [...calls.values()];
 }
 
 export function logTail(file, lines = 6) {

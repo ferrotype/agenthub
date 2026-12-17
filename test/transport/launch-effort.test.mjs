@@ -4,6 +4,24 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { normalizeLaunch, launchCommand } from '../../server/transport/launch.mjs';
+import { modelCatalog } from '../../server/transport/models.mjs';
+
+test('Codex cache with non-string metadata and only modes still allows a default launch', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-modes-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(home, '.codex'));
+  fs.writeFileSync(path.join(home, '.codex', 'models_cache.json'), JSON.stringify({
+    fetched_at: 1700000000, client_version: {},
+    models: [{ slug: 'modes-only', supported_reasoning_levels: ['ultra', 'persistent'] }],
+  }));
+  const { codex } = await modelCatalog({ home });
+  assert.equal(codex.cache.fetchedAt, null);
+  assert.equal(codex.cache.clientVersion, null);
+  assert.deepEqual(codex.choices[0].efforts, []);
+  const spec = { agent: 'codex', model: 'modes-only', cwd: home };
+  assert.equal(normalizeLaunch('worker', spec, { home }).effort, undefined);
+  assert.throws(() => normalizeLaunch('worker', { ...spec, effort: 'high' }, { home }), /no fixed reasoning effort/);
+});
 
 test('effort and managed hook ownership survive fresh and resumed launches without changing permissions', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-effort-'));

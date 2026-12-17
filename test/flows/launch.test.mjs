@@ -71,7 +71,15 @@ test('assisted desktop role: deep link with a startup token; registers from the 
   R = (await H.api(`/api/runs/${res.body.id}`)).body;
   assert.equal(R.step, 'review');
   assert.ok(!R.history.some((h) => h.event === 'message' && h.message === 'READY'));
-  await H.hook('codex', 'desk-rev', 'UserPromptSubmit', { prompt: 'review it', cwd: dir });
+  // The review prompt went to the idle thread's Codex queue: submitted, not delivered. A turn with other text answers nothing.
+  const queuedFile = path.join(QUEUE_DIR, 'queued-desk-rev');
+  if (!ready.decision) {
+    assert.ok(await waitFor(() => fs.existsSync(queuedFile), 8000), 'the review prompt was submitted to the Codex queue');
+    await H.hook('codex', 'desk-rev', 'UserPromptSubmit', { prompt: 'something else', cwd: dir });
+    await H.hook('codex', 'desk-rev', 'Stop', { last_assistant_message: 'APPROVED unrelated', cwd: dir });
+    assert.equal((await H.api(`/api/runs/${res.body.id}`)).body.step, 'review', 'an unrelated turn does not answer the queued step');
+    await H.hook('codex', 'desk-rev', 'UserPromptSubmit', { prompt: fs.readFileSync(queuedFile, 'utf8'), cwd: dir });
+  } else await H.hook('codex', 'desk-rev', 'UserPromptSubmit', { prompt: 'review it', cwd: dir });
   await H.hook('codex', 'desk-rev', 'Stop', { last_assistant_message: 'APPROVED fine', cwd: dir });
   R = (await H.until((s) => s.runs.find((r) => r.id === res.body.id)?.status === 'done', 8000)).runs.find((r) => r.id === res.body.id);
   assert.equal(R.status, 'done');
@@ -249,8 +257,10 @@ test('a reply that arrives while its step prompt is still being delivered (codex
     await H.hook('claude', 'q-imp-1', 'Stop', { last_assistant_message: 'implemented it', cwd: dir });
     // the review prompt is handed to `codex queue`, which has delivered it but has not exited
     assert.ok(await waitFor(() => fs.existsSync(path.join(QUEUE_DIR, `queued-${thread}`)), 8000), 'codex queue was called');
-    assert.match(fs.readFileSync(path.join(QUEUE_DIR, `queued-${thread}`), 'utf8'), /REVIEWER/);
-    await H.hook('codex', thread, 'UserPromptSubmit', { prompt: 'the review prompt', cwd: dir });
+    const queuedText = fs.readFileSync(path.join(QUEUE_DIR, `queued-${thread}`), 'utf8');
+    assert.match(queuedText, /REVIEWER/);
+    // The thread starts a turn with exactly the queued text before the command exits: that is its delivery.
+    await H.hook('codex', thread, 'UserPromptSubmit', { prompt: queuedText, cwd: dir });
     await H.hook('codex', thread, 'Stop', { last_assistant_message: 'APPROVED fine', cwd: dir });
     let R = (await H.api(`/api/runs/${run.id}`)).body;
     assert.equal(R.step, 'review', 'still delivering: not routed yet');

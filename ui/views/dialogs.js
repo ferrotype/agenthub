@@ -73,18 +73,19 @@ function keepEditing() {
 export function openSpawn({ cwd = '', root = '' } = {}) {
   const repo = st.repos.find((r) => r.root === root) || st.repos[0] || null;
   if (st.models === null) loadModels();
+  if (st.providers === null) loadProviders(); // the effort levels each CLI takes
   openDialog({
     type: 'spawn',
     title: 'Spawn an agent',
-    // models: the choice per agent, so switching Claude ↔ Codex keeps what you picked for each
-    form: { agent: 'claude', where: 'folder', cwd: cwd || '', models: {}, prompt: '', root: repo?.root || '', branch: '', base: repo?.defaultBranch || 'main' },
+    // models, efforts: the choice per agent, so switching Claude ↔ Codex keeps what you picked for each
+    form: { agent: 'claude', where: 'folder', cwd: cwd || '', models: {}, efforts: {}, prompt: '', root: repo?.root || '', branch: '', base: repo?.defaultBranch || 'main' },
   });
 }
 
 // ------------------------------------------------------------------ model picker (spawn + fresh flow roles)
 const CUSTOM = '__custom__';
 const MODEL_RE = /^[\w.:/@[\]-]{1,120}$/;
-const SOURCE_GROUP = { 'cli-help': 'Aliases from the CLI', 'local-cache': 'Codex local model list', config: 'Your configured default', seen: 'Seen in sessions here' };
+const SOURCE_GROUP = { alias: 'Claude Code aliases (resolved by the CLI)', 'cli-help': 'Aliases from the CLI', 'local-cache': 'Codex local model list', config: 'Your configured default', seen: 'Seen in earlier sessions here (historical)' };
 
 /** The model a picker state stands for: '' = the CLI's default (no flag passed). */
 export function pickedModel(m) { return m?.choice === CUSTOM ? String(m.custom || '').trim() : String(m?.choice || ''); }
@@ -106,7 +107,7 @@ function modelPicker({ id, agent, bind, state, label = 'Model' }) {
   const control = html`<div class="model-pick">
     <select id="${id}" class="input" data-bind="${`${bind}.choice`}" data-rerender aria-describedby="${`${id}-hint`}">
       <option value=""${choice === '' ? raw(' selected') : ''}>${defLabel}</option>
-      ${groups.map((src) => html`<optgroup label="${SOURCE_GROUP[src] || src}">${choices.filter((c) => c.source === src).map((c) => html`<option value="${c.id}"${choice === c.id ? raw(' selected') : ''}>${c.label && c.label !== c.id ? `${c.label} (${c.id})` : c.id}${c.description ? ` — ${F.clip(c.description, 60)}` : ''}</option>`)}</optgroup>`)}
+      ${groups.map((src) => html`<optgroup label="${SOURCE_GROUP[src] || src}">${choices.filter((c) => c.source === src).map((c) => html`<option value="${c.id}"${choice === c.id ? raw(' selected') : ''}>${c.label && c.label !== c.id ? `${c.label} (${c.id})` : c.id}${c.source === 'seen' ? (c.lastSeen ? ` — last seen ${F.rel(c.lastSeen)}` : '') : c.description ? ` — ${F.clip(c.description, 60)}` : ''}</option>`)}</optgroup>`)}
       ${!known ? html`<option value="${choice}" selected>${choice}</option>` : ''}
       <option value="${CUSTOM}"${choice === CUSTOM ? raw(' selected') : ''}>Custom model ID…</option>
     </select>
@@ -114,6 +115,39 @@ function modelPicker({ id, agent, bind, state, label = 'Model' }) {
   </div>`;
   const hint = st.models === null ? 'Loading the models known on this machine…' : cat?.note || 'No local model list from this hub; the default or a custom ID still work.';
   return html`<div class="${cls('field', err && 'has-error')}"><label class="field-label" for="${id}">${label}</label>${control}${err ? html`<p class="field-error" role="alert" id="${`${id}-hint`}">${err}</p>` : html`<p class="field-hint" id="${`${id}-hint`}">${hint}</p>`}</div>`;
+}
+
+const EFFORT_LABEL = { xhigh: 'Extra high' };
+/**
+ * The fixed reasoning efforts a CLI launch can request: for Codex the levels its model cache lists for the chosen model
+ * (or the configured default model), else the provider's common levels. Values a model lists that are no effort
+ * (ultra, persistent: Codex modes) are only named in the hint.
+ */
+export function effortOptions(agent, model, provider) {
+  const cat = st.models?.[agent];
+  const id = model || cat?.configured?.model || '';
+  const c = F.arr(cat?.choices).find((x) => x.id === id);
+  if (agent === 'codex' && Array.isArray(c?.efforts)) return { levels: c.efforts, modes: F.arr(c.modes), model: id, listed: true, modelDefault: c.defaultEffort || null };
+  return { levels: F.arr(provider?.effortLevels), modes: [], model: id, listed: false, modelDefault: null };
+}
+export function effortError(agent, model, provider, value) {
+  const e = effortOptions(agent, model, provider);
+  return value && (e.levels.length || e.listed) && !e.levels.includes(value) ? `${e.model || 'This model'} does not list ${value}. Choose ${e.levels.length ? 'another level or ' : ''}the default.` : null;
+}
+function effortField({ id, agent, model, provider, bind, value }) {
+  const e = effortOptions(agent, model, provider);
+  // After a model switch an old effort can be invalid. Keep the picker until the user can clear it.
+  if (!e.levels.length && !value) {
+    return e.listed ? html`<div class="field"><span class="field-label">Reasoning effort</span><p class="field-hint">Codex lists no fixed effort level for ${e.model}${e.modes.length ? ` (only ${e.modes.join(', ')}: Codex modes; choose them in Codex)` : ''}. The CLI setting applies.</p></div>` : '';
+  }
+  const conf = agent === 'codex' ? st.models?.codex?.configuredEffort : null;
+  const def = conf ? `Default — ${conf.effort} (from ${conf.source})` : e.modelDefault ? `Default — the CLI setting (the model’s own: ${e.modelDefault})` : 'Default — CLI setting';
+  const err = effortError(agent, model, provider, value);
+  const hint = [
+    e.listed ? `Levels Codex lists for ${e.model}.` : agent === 'codex' ? 'Codex’s model list does not describe this model; the common levels are offered.' : 'Default leaves the CLI setting unchanged.',
+    e.modes.length ? `${e.modes.join(', ')}: Codex modes that change how the work is scheduled, not effort levels; choose them in Codex.` : '',
+  ].filter(Boolean).join(' ');
+  return field('Reasoning effort', html`<select id="${id}" class="input" data-bind="${bind}" data-rerender><option value=""${!value ? raw(' selected') : ''}>${def}</option>${e.levels.map((v) => html`<option value="${v}"${value === v ? raw(' selected') : ''}>${EFFORT_LABEL[v] || F.humanize(v)}</option>`)}${err ? html`<option value="${value}" disabled selected>${value} (not listed)</option>` : ''}</select>`, { id, hint, error: err });
 }
 
 export function openSendTo(targetId = null) {
@@ -310,8 +344,9 @@ function spawnDialog(d) {
       ${field('New branch', html`<input id="sp-branch" class="input mono" type="text" data-bind="ui.dialog.form.branch" data-rerender value="${f.branch}" placeholder="feat/my-change" autocomplete="off" spellcheck="false">`, { id: 'sp-branch', required: true, hint: 'Created with git worktree add.' })}
       ${field('Base', html`<input id="sp-base" class="input mono" type="text" data-bind="ui.dialog.form.base" value="${f.base}" placeholder="${repo?.defaultBranch || 'main'}" autocomplete="off" spellcheck="false">`, { id: 'sp-base' })}` : field('Working directory', html`<input id="sp-cwd" class="input mono" type="text" list="sp-cwd-list" data-bind="ui.dialog.form.cwd" data-rerender value="${f.cwd}" placeholder="/Users/you/git/project" autocomplete="off" spellcheck="false"><datalist id="sp-cwd-list">${pathSuggestions().map((p) => html`<option value="${p}"></option>`)}</datalist>`, { id: 'sp-cwd', required: true, hint: 'Known repo and worktree folders are suggested as you type.', wide: true })}
     ${modelPicker({ id: 'sp-model', agent: agentKey, bind: `ui.dialog.form.models.${agentKey}`, state: f.models?.[agentKey] })}
+    ${effortField({ id: 'sp-effort', agent: agentKey, model: pickedModel(f.models?.[agentKey]), provider: providerById(`${agentKey}-cli`), bind: `ui.dialog.form.efforts.${agentKey}`, value: F.obj(f.efforts)[agentKey] || '' })}
     ${field('Prompt', html`<textarea id="sp-prompt" class="input" rows="5" data-bind="ui.dialog.form.prompt" data-rerender placeholder="What should the new session do?">${f.prompt}</textarea>`, { id: 'sp-prompt', required: true, wide: true })}`;
-  const ready = f.prompt.trim() && !modelError(f.models?.[agentKey]) && (f.where === 'worktree' ? f.root && /^[\w./-]+$/.test(f.branch.trim()) : f.cwd.trim());
+  const ready = f.prompt.trim() && !modelError(f.models?.[agentKey]) && !effortError(agentKey, pickedModel(f.models?.[agentKey]), providerById(`${agentKey}-cli`), F.obj(f.efforts)[agentKey]) && (f.where === 'worktree' ? f.root && /^[\w./-]+$/.test(f.branch.trim()) : f.cwd.trim());
   return frame(d, html`<div class="field-grid">${body}</div>`, html`<span class="dlg-foot-note">Spawned sessions report through the same hooks and appear in a few seconds.</span><span class="grow"></span>${cancelBtn()}${submitBtn('Spawn agent', { disabled: !ready, busy: d.busy })}`, { wide: true });
 }
 
@@ -319,10 +354,14 @@ async function submitSpawn(d) {
   const f = d.form;
   const agent = f.agent === 'codex' ? 'codex' : 'claude';
   const body = { agent, prompt: f.prompt.trim() };
-  if (f.agent === 'claude-bg') body.background = true;
+  if (agent === 'claude') body.background = f.agent === 'claude-bg'; // omitting it defaults to --bg
   const model = pickedModel(f.models?.[agent]);
   if (modelError(f.models?.[agent])) throw new Error(modelError(f.models?.[agent]));
   if (model) body.model = model;
+  const effort = F.obj(f.efforts)[agent] || '';
+  const effortBad = effortError(agent, model, providerById(`${agent}-cli`), effort);
+  if (effortBad) throw new Error(effortBad);
+  if (effort) body.effort = effort;
   if (f.where === 'worktree') {
     if (!/^[\w./-]+$/.test(f.branch.trim())) throw new Error('Branch name: letters, digits and / . _ - only.');
     body.worktree = { root: f.root, branch: f.branch.trim(), base: f.base.trim() || undefined };
@@ -332,7 +371,7 @@ async function submitSpawn(d) {
     body.cwd = f.cwd.trim();
   }
   const r = await api('/api/spawn', { method: 'POST', body });
-  toast(`${F.agentLabel(agent)} started${r?.pid ? ` (pid ${r.pid})` : ''} in ${F.shortPath(r?.cwd || body.cwd)}${model ? ` with ${model}` : ''}. It appears once its first hook fires.`, { kind: 'ok', title: 'Agent spawned' });
+  toast(`${F.agentLabel(agent)} started${r?.pid ? ` (pid ${r.pid})` : ''} in ${F.shortPath(r?.cwd || body.cwd)}${model ? ` with ${model}` : ''}${r?.effort ? ` (${r.effort} effort)` : ''}. It appears once its first hook fires.`, { kind: 'ok', title: 'Agent spawned' });
   refreshSoon();
   return true;
 }
@@ -487,6 +526,7 @@ function runCheck(flow, f) {
       else if (!L.cwd.startsWith('/') && !L.cwd.startsWith('~')) errors.push(`The ${roleLabel(flow, r).toLowerCase()}'s working directory must be an absolute path.`);
     }
     if (!p?.assisted && modelError(L.models)) errors.push(`${roleLabel(flow, r)} model: ${modelError(L.models)}`);
+    if (!p?.assisted && effortError(p?.agent, L.model, p, L.effort)) errors.push(`${roleLabel(flow, r)} reasoning effort: ${effortError(p?.agent, L.model, p, L.effort)}`);
   }
   if (f.ws && f.ws.mode !== 'folder' && fresh.length) {
     const root = f.ws.root.trim();
@@ -660,7 +700,7 @@ function roleSetup(flow, f, r, def, candidates, focus, d) {
     body = html`<div class="field-grid">
         ${field('Start with', html`<select id="${`rl-${r}-provider`}" class="input" ${bindL('provider')} data-rerender${focus ? raw(' data-dialog-focus') : ''}><optgroup label="Launched by the hub (automatic)">${cli.map(opt)}</optgroup>${desk.length ? html`<optgroup label="Desktop apps (assisted)">${desk.map(opt)}</optgroup>` : ''}</select>`, { id: `rl-${r}-provider` })}
         ${p?.assisted ? html`<div class="field"><span class="field-label">Model and reasoning effort</span><p class="field-hint">Chosen in the app: desktop sessions keep their own model and reasoning effort settings.</p></div>` : modelPicker({ id: `rl-${r}-model`, agent: p?.agent || 'claude', bind: `ui.dialog.form.launch.${r}.models.${L.provider}`, state: L.models })}
-        ${!p?.assisted && F.arr(p?.effortLevels).length ? field('Reasoning effort', html`<select id="${`rl-${r}-effort`}" class="input" data-bind="${`ui.dialog.form.launch.${r}.efforts.${L.provider}`}" data-rerender><option value=""${!L.effort ? raw(' selected') : ''}>Default — CLI setting</option>${p.effortLevels.map((v) => html`<option value="${v}"${L.effort === v ? raw(' selected') : ''}>${v === 'xhigh' ? 'Extra high' : F.humanize(v)}</option>`)}</select>`, { id: `rl-${r}-effort`, hint: 'Default leaves the CLI setting unchanged. Supported effort levels can vary by model.' }) : ''}
+        ${!p?.assisted ? effortField({ id: `rl-${r}-effort`, agent: p?.agent || 'claude', model: L.model, provider: p, bind: `ui.dialog.form.launch.${r}.efforts.${L.provider}`, value: L.effort }) : ''}
         ${p?.agent === 'codex' && !p.assisted && !comparisonReadOnly ? field('Sandbox', html`<select id="${`rl-${r}-sandbox`}" class="input" ${bindL('sandbox')}>${[['', `default (${p.defaultSandbox && p.defaultSandbox === p.configuredSandbox ? `${p.configuredSandbox}, from your config` : p.defaultSandbox || 'workspace-write'})`], ['workspace-write', 'workspace-write'], ['read-only', 'read-only (cannot edit)']].map(([v, t]) => html`<option value="${v}"${L.sandbox === v ? raw(' selected') : ''}>${t}</option>`)}</select>`, { id: `rl-${r}-sandbox`, hint: 'Never danger-full-access; approvals are not bypassed.' }) : ''}
         ${p?.agent === 'claude' && !p.assisted && !comparisonReadOnly ? field('Permission mode', html`<select id="${`rl-${r}-perm`}" class="input" ${bindL('permissionMode')}>${[['', 'auto (default)'], ['acceptEdits', 'acceptEdits'], ['plan', 'plan (read-only)'], ['dontAsk', 'dontAsk'], ['manual', 'manual']].map(([v, t]) => html`<option value="${v}"${L.permissionMode === v ? raw(' selected') : ''}>${t}</option>`)}</select>`, { id: `rl-${r}-perm`, hint: 'auto: Claude\'s safety classifier approves routine commands such as tests. acceptEdits: file edits only, other commands are denied. Never bypassPermissions.' }) : ''}
         ${comparisonReadOnly && !p?.assisted ? html`<div class="field"><span class="field-label">Permissions</span><p class="field-hint">${p?.agent === 'codex' ? 'read-only sandbox' : f.artifacts === 'mcp' || flow.collaboration ? 'auto (plan mode cannot call the MCP tools)' : 'plan (read-only)'} — this role prepares or compares results.</p></div>` : ''}

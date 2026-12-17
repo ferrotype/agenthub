@@ -74,8 +74,8 @@ export class Brain {
     while (j >= 0 && msgs[j].kind !== 'assistant') {
       const m = msgs[j];
       if (m.kind === 'tool') tools.unshift(m.text);
-      else if (m.kind === 'user' && !user) user = m.text;
-      else if ((m.kind === 'partner' || m.kind === 'hub') && !partner) partner = m.text;
+      else if (m.kind === 'user' && !m.meta?.queueEcho && !user) user = m.text;
+      else if ((m.kind === 'partner' || m.kind === 'hub' || m.meta?.queueEcho) && !partner) partner = m.text; // a queue echo is the hub's delivery
       j -= 1;
     }
     return { assistant, user, partner, tools: tools.slice(-40) };
@@ -134,6 +134,7 @@ Return {"gist": "≤15 words, what happened", "state": one of ${JSON.stringify(S
     const liveStatus = session.status;
     const turns = [];
     for (const m of session.messages) {
+      if (m.kind === 'user' && m.meta?.queueEcho) continue; // the hub's own queued delivery, already listed as HUB→AGENT
       if (m.kind === 'user') turns.push(`USER: ${clip(m.text, 300)}`);
       else if (m.kind === 'partner' || m.kind === 'hub') turns.push(`HUB→AGENT: ${clip(m.text, 300)}`);
       else if (m.kind === 'assistant') turns.push(`AGENT${m.eval ? ` [${m.eval.state}] ${m.eval.gist}` : ''}: ${clip(m.text, 500)}`);
@@ -192,7 +193,7 @@ Return {"headline": "≤12 words, present tense", "summary": "≤80 words: goal,
     const add = (t) => { const x = String(t || '').trim(); if (x && !startup(x) && !asks.includes(x) && asks.length < 3) asks.push(x); };
     const run = session.runId ? this.hub.runs?.[session.runId] : session.launch?.runId ? this.hub.runs?.[session.launch.runId] : null;
     if (typeof run?.params?.task === 'string') add(run.params.task);
-    for (const m of session.messages || []) if (m.kind === 'user' || ((m.kind === 'partner' || m.kind === 'hub') && m.direction === 'in')) add(m.text);
+    for (const m of session.messages || []) if ((m.kind === 'user' && !m.meta?.queueEcho) || ((m.kind === 'partner' || m.kind === 'hub') && m.direction === 'in')) add(m.text); // an echo repeats a delivery
     if (asks.length < 3) { try { for (const t of this.hub.db.firstPrompts(session.id, 3)) add(t); } catch { /* archive unavailable */ } }
     return asks;
   }

@@ -281,7 +281,8 @@ export class Db {
       runSessions: q('SELECT run_id AS runId, role, session_id AS sessionId, bound_at AS boundAt, unbound_at AS unboundAt, launched FROM run_sessions WHERE run_id = ? ORDER BY bound_at'),
       msgInsert: q(`INSERT INTO messages (id, session_id, run_id, run_role, ts, kind, direction, text, text_chars, meta, transport, delivered_at, eval, source)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-      msgUpdate: q('UPDATE messages SET transport = coalesce(?, transport), delivered_at = coalesce(?, delivered_at), eval = coalesce(?, eval) WHERE id = ?'),
+      msgUpdate: q(`UPDATE messages SET transport = coalesce(?, transport), delivered_at = coalesce(?, delivered_at), eval = coalesce(?, eval),
+        meta = CASE WHEN ? IS NULL THEN meta ELSE json_set(coalesce(meta, '{}'), '$.deliveredAfterId', ?) END WHERE id = ?`),
       msgMaxId: q('SELECT max(id) AS id FROM messages'),
       msgWindow: q('SELECT * FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT ?'),
       msgConversationWindow: q("SELECT * FROM messages WHERE session_id = ? AND kind NOT IN ('tool', 'event') ORDER BY id DESC LIMIT ?"),
@@ -643,7 +644,7 @@ export class Db {
         const v = JSON.stringify(value);
         if (this.cache.meta.get(key) !== v) { this.q.metaSet.run(key, v); this.remember(this.cache.meta, key, v); }
       }
-      for (const [id, u] of messageUpdates || []) this.q.msgUpdate.run(n(u.transport), n(u.deliveredAt), j(u.eval), id);
+      for (const [id, u] of messageUpdates || []) this.q.msgUpdate.run(n(u.transport), n(u.deliveredAt), j(u.eval), n(u.deliveredAfterId), n(u.deliveredAfterId), id);
     });
   }
 

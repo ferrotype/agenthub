@@ -7,7 +7,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { startCodeHub as startHub } from '../code-fixture.mjs';
 import { validateFlow } from '../../server/flows/engine.mjs';
-import { classify, consolidate, feedbackText, specialistErrors } from '../../server/flows/specialists.mjs';
+import { classify, consolidate, feedbackText, specialistErrors, Specialists, verification } from '../../server/flows/specialists.mjs';
 
 const FLOW = JSON.parse(fs.readFileSync(new URL('../../flows/specialist-review.json', import.meta.url)));
 const block = (o) => `Review follows.\n\`\`\`json\n${JSON.stringify(o, null, 1)}\n\`\`\``;
@@ -106,13 +106,18 @@ test('reviews start only after the tests pass; failures return to the implemente
   const H = await startHub(); t.after(cleanup(H));
   const s = await setup(H, 'tf', { testCommand: 'test -f ok.txt' });
   commit(H, 'first attempt');
-  await turn(H, s.I, 'implemented, tests not run');
-  let st = await H.until((x) => runOf(x, s.run.id)?.visits?.implement === 2 && pendingOf(x, s.I) > 0);
+  await H.hook('claude', 'tf-i', 'UserPromptSubmit', { prompt: 'go' });
+  const stop = await H.hook('claude', 'tf-i', 'Stop', { last_assistant_message: 'implemented, tests not run' });
+  const inline = stop.body.decision === 'block' ? stop.body.reason : '';
+  let st = await H.until((x) => runOf(x, s.run.id)?.visits?.implement === 2 && (inline || pendingOf(x, s.I) > 0));
+  assert.equal(Number(!!inline) + pendingOf(st, s.I), 1, 'exactly one repair, inline or pending');
   assert.equal(runOf(st, s.run.id).step, 'implement', H.log());
   assert.equal(kids(st, s.run.id).length, 0, 'no reviewer is asked about a commit whose tests failed');
   assert.equal(pendingOf(st, s.C) + pendingOf(st, s.T), 0);
-  const repair = await H.hook('claude', s.I.split(':')[1], 'UserPromptSubmit', { prompt: 'fix' });
-  assert.match(ctxOf(repair), /automated tests failed/); assert.match(ctxOf(repair), /test -f ok\.txt/); assert.match(ctxOf(repair), /exit 1/);
+  const repair = inline || ctxOf(await H.hook('claude', 'tf-i', 'UserPromptSubmit', { prompt: 'fix' }));
+  assert.match(repair, /automated tests failed/); assert.match(repair, /test -f ok\.txt/); assert.match(repair, /exit 1/);
+  const archive = (await H.api('/api/sessions/claude:tf-i/messages')).body.items;
+  assert.equal(archive.filter(m => m.direction === 'in' && m.text.includes('automated tests failed')).length, 1);
   fs.writeFileSync(path.join(H.repo, 'ok.txt'), 'ok');
   git(H.repo, 'add', 'ok.txt');
   const sha = commit(H, 'repaired');
@@ -182,7 +187,7 @@ test('two reviewers in parallel, one consolidated decision, one handoff; stale d
   st = (await H.api('/api/state')).body;
   const decided = runOf(st, s.run.id);
   assert.equal(decided.specialists.decisions.length, 1);
-  assert.deepEqual({ ...decided.specialists.decisions[0], at: 0 }, { round: 1, commit: sha, since: g.since, draftRev: 1, action: 'pass', at: 0, note: 'F2 can wait', kept: 2, dropped: 1, added: 0 });
+  assert.deepEqual({ ...decided.specialists.decisions[0], at: 0 }, { verification: { status: 'passed', command: 'true', detail: '' }, round: 1, commit: sha, since: g.since, draftRev: 1, action: 'pass', at: 0, note: 'F2 can wait', kept: 2, dropped: 1, added: 0 });
   const arts = (await H.api(`/api/runs/${s.run.id}/artifacts`)).body.items;
   const owner = arts.find((x) => x.source === 'owner');
   assert.ok(owner && owner.parentId === g.artifactId, 'the owner\'s set is a revision of the gathered review');
@@ -257,9 +262,13 @@ test('a timed-out reviewer blocks the round even with humanReview off; stopping 
   const sha = await implement(H, s, 'change');
   await H.hook('codex', s.C.split(':')[1], 'UserPromptSubmit', { prompt: 'c' });
   await H.hook('codex', s.C.split(':')[1], 'Stop', { last_assistant_message: block(review('approve', [], sha)) });
+  const pending = runOf((await H.api('/api/state')).body, s.run.id);
+  assert.equal(pending.specialists.reviewers[1].deliveredAt, null);
+  await H.hook('codex', s.T.split(':')[1], 'UserPromptSubmit', { prompt: 't' });
   const st = await H.until((x) => runOf(x, s.run.id)?.status === 'paused', 15000);
   const R = runOf(st, s.run.id);
   assert.equal(R.status, 'paused', H.log());
+  assert.equal(R.gate.artifactId, null, 'an incomplete round with no findings has no review artifact');
   assert.deepEqual(R.gate.reviewers.map((r) => r.status), ['valid', 'timed-out']);
   assert.equal(R.gate.complete, false);
   assert.ok(R.history.some((h) => h.event === 'reviewer-timed-out' && h.role === 'tests'));
@@ -350,4 +359,20 @@ test('runs refuse shared sessions and MCP handoffs before anything starts', asyn
   const mcp = await H.api('/api/runs', { flowId: 'specialist-review', bindings: { implementer: 'claude:x-i', correctness: 'claude:x-c', tests: 'claude:x-i' }, params: { task: 'T' }, artifacts: 'mcp' });
   assert.equal(mcp.status, 400);
   assert.equal((await H.api('/api/state')).body.runs.length, 0);
+});
+
+test('a configured skipped check or a pass on another commit requires a decision even on clean reviews', async () => {
+  const sha = 'a'.repeat(40);
+  const check = { id: 'tests', commit: sha, context: { command: 'npm test' }, pass: true };
+  assert.equal(verification([], sha).status, 'untested');
+  assert.equal(verification([{ id: 'tests', skipped: true }], sha).status, 'untested');
+  assert.equal(verification([check], sha).status, 'passed');
+  const specialists = new Specialists({});
+  specialists.results = () => ['correctness', 'tests'].map(role => ({ role, label: role, status: 'valid', verdict: 'approve', review: review('approve', [], sha) }));
+  specialists.pause = () => 'pause';
+  for (const bad of [{ ...check, skipped: true }, { ...check, commit: 'b'.repeat(40) }]) {
+    const run = { params: { humanReview: 'off' }, specialists: { round: 1, commit: sha, checks: [bad] } };
+    assert.equal(await specialists.gather(run, { id: 'review' }), 'pause');
+    assert.equal(run.specialists.verification.status, 'not-run');
+  }
 });

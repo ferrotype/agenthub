@@ -546,9 +546,23 @@ export class Usage {
       const kids = this.children(sid, s, rec, all, rows);
       if (kids) {
         out.children = kids;
-        // The session's own requests as it counted them, plus each worker request once: the sum the worker tree adds up to.
-        out.combined = { ...this.totals([...rows, ...kids.rows]), ...treeScope, coverage: joinCoverage(out.coverage, kids.coverage) };
-        delete kids.rows;
+        // A worker can carry the final sample of a request the parent only saw in progress.
+        // Preserve the direct transcript and the historical largest-copy rule for combined usage.
+        const combined = perRequest([...rows, ...kids.copies]);
+        delete kids.copies;
+        out.combined = { ...this.totals(combined), ...treeScope, coverage: joinCoverage(out.coverage, kids.coverage) };
+        const originals = new Map(rows.map(row => [row.key, row]));
+        const final = combined.filter(row => {
+          const first = originals.get(row.key);
+          return first && first !== row && (first.model !== row.model || first.cost !== row.cost || keys.some(k => num(first[k]) !== num(row[k])));
+        });
+        if (final.length) {
+          const a = this.totals(final.map(row => originals.get(row.key)));
+          const b = this.totals(final);
+          const pricedCost = b.pricedCost - a.pricedCost;
+          out.reconciliation = { requests: final.length, events: 0, total: b.total - a.total, pricedCost,
+            estimatedCost: a.estimatedCost == null || b.estimatedCost == null ? null : pricedCost };
+        }
       }
     }
     this.cache.set(sid, { sig, out }); return out;
@@ -557,7 +571,7 @@ export class Usage {
   /**
    * Native-children totals of a session, or null when it has none on record. A worker not read yet
    * (or not to the end), one named by a hook without a readable file and a truncated listing leave
-   * them partial. `rows` are the worker requests not already in the session's own total, each once.
+   * them partial. Keep duplicate parent requests in `copies` for combined totals only.
    */
   children(sid, s, rec, all, direct) {
     const agent = s?.agent || agentOf(sid);
@@ -592,8 +606,9 @@ export class Usage {
     if (!workers.size && !rows.length && !partial) return null;
     // Each request once: worker files can repeat each other's requests and the session's own.
     const own = new Set(direct.map(r => r.key));
-    rows = perRequest(rows).filter(r => !own.has(r.key));
-    return { ...this.totals(rows), ...childScope, workers: workers.size, coverage: coverageOf(rows, partial), rows };
+    const copies = perRequest(rows);
+    rows = copies.filter(r => !own.has(r.key));
+    return { ...this.totals(rows), ...childScope, workers: workers.size, coverage: coverageOf(rows, partial), copies };
   }
 
   /** How completely a worker's file was read: 'unread' before its first read, else 'partial' or 'complete'. */

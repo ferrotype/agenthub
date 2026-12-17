@@ -237,7 +237,7 @@ export async function startProcess({ cmd, args, env, stdin: input }, { cwd, logD
     let reportExit = false;
     child.once('exit', (code, signal) => {
       if (!onExit || !reportExit) return;
-      try { onExit({ code, signal, ms: Date.now() - startedAt, tail: logTail(logFile), outcome: processOutcome(logFile) }); } catch { /* reporting only */ }
+      try { onExit({ pid: child.pid, code, signal, ms: Date.now() - startedAt, tail: logTail(logFile), outcome: processOutcome(logFile) }); } catch { /* reporting only */ }
     });
     const shown = args.map((a) => (a.length > 120 ? `${a.slice(0, 60)}…` : a));
     const receipt = { pid: child.pid, logFile, command: [cmd, ...shown].join(' ') };

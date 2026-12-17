@@ -254,7 +254,7 @@ After a reconnect, refetch `/api/state`, and use `GET /api/runs/:id/summaries` t
 | `hub.archivePending` | Rows waiting to reach the archive. Above zero, a warn alert is raised too. |
 | `hub.liveStreams` | Open `/events` connections |
 | `sessions` | Helper threads and threads Codex archived are left out, also from `/events`. They stay readable at `/api/sessions/:id`. |
-| `runs` | Newest first, without the flow snapshot, except comparison/cooperative runs and their children |
+| `runs` | Newest first. Comparison, cooperative and specialist runs and their children include the saved flow definition. |
 | `alerts` | Unacknowledged first |
 
 ## Sessions
@@ -356,8 +356,10 @@ It is separate from [parallel alternatives](#parallel-alternatives), which assig
 | `DELETE /api/session-comparisons/:id` | | `{ ok, id, deleted: { comparisons, members } }` | 404 |
 
 Sessions are kept by stable id and in the order chosen, with the title each had then (`selectedTitle`): a rename
-shows the new title and never substitutes another session. A start is a `user` message of that session; a handoff
-is one of its `assistant` replies after the start, and needs a confirmed start. A number confirms the marker, `null`
+shows the new title and never substitutes another session. A start is a user prompt or a delivered flow assignment (`flow: true` in `prompts`).
+The assignment starts at delivery, excluding time spent queued. Launch handshakes and queue echoes are excluded.
+For historical assignments without a delivery position, replies in the delivery millisecond are excluded to avoid counting the preceding turn.
+A handoff is one of the session's `assistant` replies after the start and needs a confirmed start. A number confirms the marker, `null`
 clears it, and leaving it out keeps it. Moving the start past the handoff clears the handoff; clearing the start clears
 both. `rev` must be the revision read, so two tabs never overwrite each other.
 
@@ -378,7 +380,9 @@ run or no longer in the hub, usage that is partial or unavailable) and per membe
 
 A window counts the stored usage records whose time falls between the start and the handoff. Coverage is `partial`
 when part of the session's transcript was not counted, a record has no time, or usage has not been read up to the
-handoff yet. The page reloads a report when one of its sessions changes.
+handoff yet. When worker activity is recorded, `usage.workersExcluded` and a report flag explain that the window
+excludes worker requests and shared request adjustments. The worker tree shows lifetime totals separately.
+The page reloads a report when one of its sessions changes.
 
 ## Flows
 
@@ -495,7 +499,7 @@ The Codex catalog adds `configuredEffort` from `config.toml`. `cache` is `{ fetc
 
 | Route | Result |
 | --- | --- |
-| `GET /api/runs` | `[Run]`, without the flow snapshot, except comparison/cooperative runs and their children |
+| `GET /api/runs` | `[Run]`. Comparison, cooperative and specialist runs and their children include the saved flow definition. |
 | `GET /api/runs/:id` | [Run](#run), plus `flow`, `bindingHistory` and `archive: { messages }`. 404 once deleted. |
 | `GET /api/runs/:id/messages?before=&after=&limit=` | `{ items: [ArchivedMessage], hasMore, total, sessions, run: { id, status, deleted } }`. Works after forgetting and deleting. |
 | `GET /api/runs/:id/transcript?before=&after=&limit=&includeMatched=1` | The same envelope with [TranscriptCacheEntry](#transcriptcacheentry) items. With `after`, `hidden` lists Stop copies that a newer entry stands in for. |
@@ -937,6 +941,16 @@ The UI is described in [Running flows](running-flows.md#review-workspace). The o
 - A stale save of a finished review's viewed marks is 409 `draft_conflict` too. The UI merges and saves again.
 - Drafts are never deleted, not even with the run.
 - Owner only.
+
+## Parallel specialist review
+
+`specialist-review` assigns correctness and test coverage to separate sessions. Both receive the same Git commit and the implementer's check results. Each reports its own structured review. The parent collects them into one decision per round. See [Specialist review](specialist-review.md).
+
+- AgentHub starts fresh Codex CLI reviewers with the read-only sandbox and Claude CLI reviewers in plan mode. Desktop and existing sessions retain their own permissions.
+- Start with message handoffs. MCP handoffs fail with 400 `specialists_mcp`. Reusing one session across roles fails with 400 `specialists_sessions`.
+- The parent returns 409 `specialists` for `advance` or `swap`. Each child has `parentRunId`, `parentRole` and `specialist` metadata including attempt, round and commit.
+- A `specialists` gate takes `POST /api/runs/:id/gate` with `action` of `pass`, `approve`, `return` or `retry`. Send its `since`, `round` and `commit`, plus `draftRev` if a draft was saved. Stale decisions or drafts return 409.
+- Retry accepts a list of incomplete reviewer roles in `roles` and preserves valid reviews. Approving an incomplete round returns 409 `review_incomplete`. Passing sends the accepted items to the implementer in a single message.
 
 ## Parallel alternatives
 
@@ -1402,7 +1416,8 @@ The same data is on `session.usage` and `run.usage`. `hub.usage` is shared overh
 | `unpricedModels`, `recoveredEvents`, `rateSources` | Models without a usable rate, rows priced at read time, and how many rows each rate source priced |
 | `scope`, `scopeLabel` | `direct-session`, or `hub` for shared requests |
 | `children` | Native subagents and workflow workers (`native-children`), with `workers` |
-| `combined` | The session and its native children (`session-tree`), each request once: exactly the direct total plus `children` |
+| `combined` | The session and its native children (`session-tree`), each request once, including any final usage correction |
+| `reconciliation` | Optional difference when a worker has a larger or more recent usage sample than the parent for the same request. `requests` counts affected requests and `events` is zero. |
 | `attribution` | Rows read from a native child's transcript before children were told apart: excluded from the direct total, and counted with the children when identifiable |
 
 **Collection**
@@ -1412,7 +1427,7 @@ The same data is on `session.usage` and `run.usage`. `hub.usage` is shared overh
 - Direct usage covers the session itself. `children` counts Codex threads identified by hooks or discovery and Claude worker files under `<session>/subagents/`.
   Coverage stays `partial` while a known worker is unread, its file is unavailable, or the file listing was truncated.
 - `combined` counts each request once, even when the same message appears in more than one file.
-  A request in the session's own transcript counts as the session counted it; one repeated in several worker files counts with its final (largest) streamed usage. Cached input and reasoning output are already included in the token total.
+  The largest streamed sample wins, with ties going to the latest record. The direct figure stays as recorded on the session. Cached input and reasoning output are already included in the token total.
 - For Codex, `token_usage_record` identifies the response and the thread that made it. Older transcripts use cumulative counts.
   The reader excludes known inherited history from forks.
 - The first upgrade pass can also replay up to 256 MiB of a Codex transcript. It matches each saved single request to one response with the same token breakdown and preserves saved estimates.
@@ -1431,14 +1446,14 @@ It covers the session lifetime. It reads what usage collection has recorded (the
 `/usage`), small metadata files, and at most 32 MiB of the transcripts that spawned Claude workers per request, resuming the scan on the
 next request. It is read only and returns 404 for an unknown session or a native worker's own helper session.
 
-Every node has `id`, `kind` (`session`, `worker`, `workflow`, `unknown-parent`, or `more` past 1000 workers), `provider`, `nativeId`,
+Every node has `id`, `kind` (`session`, `worker`, `workflow`, `unknown-parent`, `adjustment` or `more` past 1000 workers), `provider`, `nativeId`,
 `label`, `agentType`, `model` with `modelSource`, `state` (`running`, `idle`, `finished`, `stopped`, `unknown`), `startedAt`, `endedAt`,
 `lastActivityAt`, `elapsedMs`, `parentVia`, `depth`, `flags`, `repeated`, `repeatedOfSession`, `direct`, `combined`, `workers` (below it)
 and `children`. `direct` and `combined` carry the usage totals fields with their own `coverage` and the most used `model`.
 
 - **Each request once.** A request is attributed to the session when its own transcript has it, otherwise to the worker holding its
   final copy. So a node's `combined` is its `direct` plus its children's `combined`, all `direct` figures add up to `root.combined`,
-  and `root.combined` equals the session's `combined`. `repeated` and `repeatedOfSession` count copies counted elsewhere.
+  and `root.combined` equals the session's `combined`. If the final copy changes usage or price, a separate `adjustment` row explains it without increasing the worker or request count. `repeated` and `repeatedOfSession` count copies counted elsewhere.
 - **Parents from evidence only.** A Claude worker's `agent-<id>.meta.json` names its parent (`parentAgentId`) or makes it a first-level
   worker; its `toolUseId` is then looked up among the spawning transcript's Agent results. A worker under `subagents/workflows/<run>/`
   belongs to a `workflow` node read from `<session>/workflows/<run>.json` (name, status, timing, worker count). A Claude worker without
@@ -1660,6 +1675,7 @@ The definition format is in [Flow authoring](flow-authoring.md). The API adds `b
 | `transport`, `enrollment`, `capabilities`, `awaiting` | [MCP runs](#mcp-runs) |
 | `usage` | [Usage](#usage-accounting) |
 | `parentRunId`, `parentRole`, `comparison` | [Parallel alternatives](#parallel-alternatives) |
+| `specialists`, `specialist` | [Parallel specialist review](#parallel-specialist-review) round and reviewer attempts |
 | `collaboration`, `collaborationRound`, `collaborationStage` | [Cooperative experiments](#cooperative-experiments) |
 
 **`launch.<role>`**

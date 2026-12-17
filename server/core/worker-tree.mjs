@@ -6,9 +6,10 @@
  *
  * Numbers. Every request is attributed to exactly one node: to the session when its own transcript
  * has it, otherwise to the worker whose copy is final (the largest streamed sample, as the session's
- * `combined` total picks it). So a node's combined figure is its direct figure plus its children's
- * combined figures, the direct figures of all nodes add up to the session's combined total, and
- * expanding a row never changes a total. Copies held by other workers are reported as `repeated`.
+ * `combined` total picks it). When a worker has the final sample of a parent request, a separate
+ * adjustment adds the difference without counting another request. A node's combined figure is its
+ * direct figure plus its children's combined figures. Expanding a row never changes a total.
+ * Copies held by other workers are reported as `repeated`.
  *
  * Parents. A worker is nested only under the parent its evidence names: a Claude worker's
  * `.meta.json` (`parentAgentId`, else a first-level worker whose `toolUseId` the spawning transcript
@@ -384,7 +385,9 @@ function claudeNodes(usage, sid, s, budget) {
       spawner = p ? fileOf.get(p) : null;
     } else if (n.run) {
       n.parent = `wf:${n.run}`; n.parentVia = 'workflow folder';
-    } else if (meta) {
+    } else if (meta?.depth > 1) {
+      n.parent = null; // Nested worker with no reliable link. Never imply the session spawned it directly.
+    } else if (meta?.depth === 1) {
       n.parent = ROOT; n.parentVia = 'worker metadata'; spawner = main;
     } else {
       // No metadata: the session's own Agent call naming the worker is the only evidence of a first-level parent.
@@ -504,6 +507,13 @@ export function sessionWorkerTree(usage, sid, { linkBudget = LINK_BUDGET, now = 
     coverage: summary.coverage, flags: rec.unreconciled ? [flag('unreconciled', `${rec.unreconciled} file(s).`)] : [],
   };
   const tree = buildWorkerTree({ root, nodes: found.nodes, rootRows: direct, totals: (rows) => usage.totals(rows), truncated: found.truncated, now });
+  if (summary.reconciliation) {
+    // The correction explains the difference without inventing a worker or another request.
+    const delta = summary.reconciliation;
+    tree.root.children.unshift({ id: 'reconciliation', kind: 'adjustment', depth: 1, children: [], flags: [], workers: 0,
+      label: 'Final usage from worker copies', direct: delta, combined: delta });
+    tree.root.combined = summaryOf(summary.combined, tree.root.combined.coverage);
+  }
   return {
     sessionId: sid, provider: s.agent, generatedAt: now, scope: 'session-tree',
     scopeLabel: 'Session lifetime: the session and every native worker found on this machine, each request counted once',

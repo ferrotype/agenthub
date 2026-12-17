@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { startHub } from '../helpers.mjs';
 
 const TASK = 'Add a dark mode toggle to the settings page';
@@ -114,6 +115,68 @@ test('four existing sessions are compared, confirmed, renamed and restarted with
   const left = await effects(h);
   assert.deepEqual(left.sessions, kept.sessions); assert.equal(left.messages, kept.messages); assert.deepEqual(left.runs, kept.runs); assert.equal(left.bindings, kept.bindings);
   assert.equal((await h.api(`/api/runs/${run.id}`)).status, 200);
+});
+
+const STEP_FLOW = { id: 'cmp-delivered', name: 'Delivered step fixture', hold: false, roles: { worker: {} }, params: {}, checks: {}, steps: [
+  { id: 'work', role: 'worker', prompt: 'Assigned step: shorten the toggle label', passive: true, next: 'finish' },
+  { id: 'finish', role: 'worker', prompt: 'Report', passive: true, terminal: true },
+] };
+
+test('a delivered flow step can start a comparison at its delivery time; a step still queued cannot', async (t) => {
+  const h = await startHub();
+  fs.writeFileSync(path.join(h.tmp, 'inventory.json'), JSON.stringify({
+    task: 'session-comparisons-hub delivered step', root: h.tmp, paths: ['hub/', 'HOME/', 'test-bin/', 'inventory.json'], sessions: ['claude:cmp-p', 'codex:cmp-q'],
+    flows: [STEP_FLOW.id], runs: 'one run of cmp-delivered per session', worktrees: [], processes: ['the disposable hub this test starts (stopped in t.after)'],
+    liveHubUsed: false, cleanup: 'Stop the hub and remove this exact root.',
+  }));
+  t.after(async () => { await h.stop(); fs.rmSync(h.tmp, { recursive: true, force: true }); });
+  const poll = async (fn, what) => { for (let i = 0; i < 160; i++) { const v = await fn(); if (v) return v; await sleep(50); } assert.fail(`timed out waiting for ${what}`); };
+  // The archived step message (kind partner), once the archive has it.
+  const stepMessage = async (sid) => (await h.api(`/api/sessions/${sid}/messages`)).body.items?.find((m) => m.kind === 'partner' && /shorten the toggle label/.test(m.text));
+  const member = (r, sid) => r.members.find((m) => m.sessionId === sid);
+
+  for (const [agent, sid] of [['claude', 'cmp-p'], ['codex', 'cmp-q']]) {
+    await h.hook(agent, sid, 'SessionStart');
+    await h.hook(agent, sid, 'UserPromptSubmit', { prompt: TASK });
+  }
+  await h.hook('codex', 'cmp-q', 'Stop', { last_assistant_message: 'Earlier reply (cmp-q).' }); // idle: its step waits for a next prompt that never comes
+  assert.equal((await h.api(`/api/flows/${STEP_FLOW.id}`, STEP_FLOW, 'PUT')).status, 200);
+  for (const sid of ['claude:cmp-p', 'codex:cmp-q']) {
+    const run = await h.api('/api/runs', { flowId: STEP_FLOW.id, hold: false, bindings: { worker: sid } });
+    assert.ok(run.body.id, JSON.stringify(run.body));
+  }
+  const queuedState = await h.until((s) => ['claude:cmp-p', 'codex:cmp-q'].every((id) => s.sessions.find((x) => x.id === id)?.pendingCount > 0));
+  assert.ok(['claude:cmp-p', 'codex:cmp-q'].every((id) => queuedState.sessions.find((x) => x.id === id)?.pendingCount > 0), 'both steps are queued');
+
+  // cmp-p is mid-turn: the Stop that ends that turn records its reply, then hands the step over as blocking feedback.
+  const handed = await h.hook('claude', 'cmp-p', 'Stop', { last_assistant_message: 'Earlier reply (cmp-p).' });
+  assert.equal(handed.body.decision, 'block'); assert.match(handed.body.reason, /shorten the toggle label/);
+  const delivered = await poll(async () => { const m = await stepMessage('claude:cmp-p'); return m?.deliveredAt && m; }, 'the delivered step in the archive');
+  const queued = await poll(() => stepMessage('codex:cmp-q'), 'the queued step in the archive');
+  assert.equal(queued.deliveredAt, undefined, 'still queued');
+  const queuedOutbox = (await h.api('/api/sessions/codex:cmp-q')).body.outbox;
+
+  const c = (await h.api('/api/session-comparisons', { sessionIds: ['claude:cmp-p', 'codex:cmp-q'] })).body;
+  assert.ok(member(c, 'claude:cmp-p').prompts.some((p) => p.id === delivered.id && p.ts === delivered.deliveredAt && p.flow), 'offered as a start, at its delivery time');
+  assert.ok(!member(c, 'codex:cmp-q').prompts.some((p) => p.id === queued.id), 'a queued step is not offered');
+  const refused = await h.api(`/api/session-comparisons/${c.id}`, { rev: 1, members: [{ sessionId: 'codex:cmp-q', startMessageId: queued.id }] }, 'PUT');
+  assert.equal(refused.status, 400, JSON.stringify(refused.body));
+  let rep = (await h.api(`/api/session-comparisons/${c.id}`, { rev: 1, members: [{ sessionId: 'claude:cmp-p', startMessageId: delivered.id }] }, 'PUT')).body;
+  assert.equal(rep.rev, 2, JSON.stringify(rep));
+  const p = member(rep, 'claude:cmp-p');
+  assert.deepEqual([p.start.state, p.start.ts, p.window.start], ['confirmed', delivered.deliveredAt, delivered.deliveredAt]);
+  assert.equal(p.handoff, null, 'the reply that ended the previous turn is not the step\'s handoff');
+  assert.equal(p.replies.length, 0);
+
+  // The reply that follows the handed-over step is.
+  await h.hook('claude', 'cmp-p', 'Stop', { last_assistant_message: 'Label shortened (cmp-p).', stop_hook_active: true });
+  rep = await poll(async () => { const r = (await h.api(`/api/session-comparisons/${c.id}`)).body; return member(r, 'claude:cmp-p')?.handoff && r; }, 'the reply to the step');
+  assert.equal(member(rep, 'claude:cmp-p').handoff.state, 'suggested');
+  assert.match(member(rep, 'claude:cmp-p').handoff.text, /Label shortened \(cmp-p\)/);
+
+  // Comparing delivered nothing: the queued step is still queued, exactly as it was.
+  assert.deepEqual((await h.api('/api/sessions/codex:cmp-q')).body.outbox, queuedOutbox);
+  assert.equal((await stepMessage('codex:cmp-q')).deliveredAt, undefined);
 });
 
 test('comparison routes refuse a bad selection without touching the hub', async (t) => {

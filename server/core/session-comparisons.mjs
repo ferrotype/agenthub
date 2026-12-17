@@ -48,12 +48,15 @@ export class SessionComparisons {
         handoff_message_id = ?, handoff_ts = ?, handoff_confirmed_at = ? WHERE comparison_id = ? AND session_id = ?`),
       deleteMembers: q('DELETE FROM session_comparison_members WHERE comparison_id = ?'),
       delete: q('DELETE FROM session_comparisons WHERE id = ?'),
-      // Reads of what the hub already recorded. Message ids are global and increase, so id order is time order.
+      // Message IDs reflect insertion. A queued flow assignment can be delivered later.
       sessionRow: q('SELECT id, agent, forgotten_at AS forgottenAt, data FROM sessions WHERE id = ?'),
       // Prompts keep enough text to be matched; a reply only its preview (the handoff's text is read on its own).
-      turns: q(`SELECT id, ts, kind, substr(text, 1, CASE kind WHEN 'user' THEN ${MATCH_CHARS} ELSE ${PREVIEW * 2} END) AS head, text_chars AS chars FROM messages
-        WHERE session_id = ? AND kind IN ('user', 'assistant') ORDER BY id`),
-      message: q('SELECT id, session_id AS sessionId, ts, kind, text, text_chars AS chars FROM messages WHERE id = ?'),
+      turns: q(`SELECT id, ts, kind, direction, delivered_at, meta,
+        substr(text, 1, CASE kind WHEN 'assistant' THEN ${PREVIEW * 2} ELSE ${MATCH_CHARS} END) AS head FROM messages
+        WHERE session_id = ? AND (kind IN ('user', 'assistant') OR (kind IN ('partner', 'hub') AND direction = 'in' AND delivered_at IS NOT NULL)) ORDER BY id`),
+      message: q('SELECT id, session_id AS sessionId, ts, kind, direction, delivered_at, meta, text, text_chars AS chars FROM messages WHERE id = ?'),
+      // Historical deliveries lack an exact boundary. Exclude ambiguous same-millisecond replies.
+      beforeDelivery: q("SELECT max(id) AS id FROM messages WHERE session_id = ? AND ts <= ? AND kind IN ('user', 'assistant', 'tool')"),
       tools: q("SELECT count(*) AS n FROM messages WHERE session_id = ? AND kind = 'tool' AND id > ? AND id < ?"),
       bindings: q('SELECT run_id AS runId, role, bound_at AS boundAt, unbound_at AS unboundAt FROM run_sessions WHERE session_id = ? ORDER BY bound_at'),
     };
@@ -118,7 +121,7 @@ export class SessionComparisons {
         else if (v !== start.id) {
           const msg = this.message(v, m.session_id, 'user', 'The start must be a prompt this session received');
           start = { id: msg.id, ts: msg.ts, at };
-          if (handoff.id != null && handoff.id <= msg.id) handoff = { id: null, ts: null, at: null }; // it no longer follows the start
+          if (handoff.id != null && handoff.id <= msg.position) handoff = { id: null, ts: null, at: null }; // it no longer follows the start
         }
       }
       if (change.handoffMessageId !== undefined) {
@@ -128,7 +131,8 @@ export class SessionComparisons {
         else if (v !== handoff.id) {
           if (start.id == null) throw fail(400, `Confirm the start of ${m.session_id} before its handoff`);
           const msg = this.message(v, m.session_id, 'assistant', 'The handoff must be a reply from this session');
-          if (msg.id <= start.id) throw fail(400, 'The handoff must come after the start');
+          const prompt = this.message(start.id, m.session_id, 'user', 'Choose a recorded start first');
+          if (msg.id <= prompt.position) throw fail(400, 'The handoff must come after the start');
           handoff = { id: msg.id, ts: msg.ts, at };
         }
       }
@@ -180,10 +184,30 @@ export class SessionComparisons {
     };
   }
 
+  // Both the picker and marker validation use the same archived provenance. Never infer a
+  // launch handshake from a bare "READY" in a user-authored conversation.
+  turn(row, sid) {
+    if (!row) return null;
+    const meta = parse(row.meta) || {};
+    if (meta.launchPrompt || meta.launchReady || meta.queueEcho || meta.lateQueued) return null;
+    if (row.kind === 'partner' || row.kind === 'hub') {
+      if (row.direction !== 'in' || row.delivered_at == null || meta.type !== 'step') return null;
+      const after = msgId(meta.deliveredAfterId) ?? this.q.beforeDelivery.get(sid, row.delivered_at).id;
+      // Place the assignment between the last pre-delivery record and the next archive entry.
+      return { ...row, kind: 'user', flow: true, ts: row.delivered_at, position: Math.max(row.id, after) + 0.5 };
+    }
+    if (row.kind === 'user' && sid.startsWith('claude:')) {
+      const text = row.head ?? row.text;
+      if (/^\s*<task-notification>\s*<summary>Stop hook feedback<\/summary>\s*<\/task-notification>\s*<system-reminder>/.test(text)
+        && /Stop hook blocking error from command "Stop":/.test(text)) return null;
+    }
+    return { ...row, position: row.id };
+  }
+
   /** One member's identity and recorded turns. */
   gather(m) {
     const session = this.session(m.session_id, m);
-    const turns = this.q.turns.all(m.session_id);
+    const turns = this.q.turns.all(m.session_id).map((row) => this.turn(row, m.session_id)).filter(Boolean).sort((a, b) => a.position - b.position);
     return { m, session, turns, prompts: turns.filter((t) => t.kind === 'user') };
   }
 
@@ -198,7 +222,8 @@ export class SessionComparisons {
       if (t) start = { messageId: t.id, ts: t.ts, state: 'suggested', preview: preview(t.head), recorded: true };
     }
     const startTurn = start ? turns.find((x) => x.id === start.messageId) : null;
-    const replies = start ? turns.filter((x) => x.kind === 'assistant' && x.id > start.messageId) : [];
+    const position = startTurn?.position ?? start?.messageId;
+    const replies = start ? turns.filter((x) => x.kind === 'assistant' && x.id > position) : [];
     // The first handoff: the confirmed reply, else the first reply after the start (suggested; the window stays open until confirmed).
     let handoff = null;
     if (m.handoff_message_id != null) {
@@ -218,10 +243,10 @@ export class SessionComparisons {
     if (handoff?.state === 'suggested') handoff.wallMs = Math.max(0, handoff.ts - start.ts);
     const endId = confirmed ? handoff.messageId : Infinity;
     const activity = !start ? null : {
-      prompts: prompts.filter((x) => x.id >= start.messageId && x.id < endId).length,
-      replies: turns.filter((x) => x.kind === 'assistant' && x.id > start.messageId && x.id <= endId).length,
-      toolCalls: this.q.tools.get(m.session_id, start.messageId, Number.isFinite(endId) ? endId : Number.MAX_SAFE_INTEGER).n,
-      laterPrompts: confirmed ? prompts.filter((x) => x.id > handoff.messageId).length : 0,
+      prompts: prompts.filter((x) => x.position >= position && x.position < endId).length,
+      replies: replies.filter((x) => x.id <= endId).length,
+      toolCalls: this.q.tools.get(m.session_id, position, Number.isFinite(endId) ? endId : Number.MAX_SAFE_INTEGER).n,
+      laterPrompts: confirmed ? prompts.filter((x) => x.position > handoff.messageId).length : 0,
     };
     const usage = this.usage(m.session_id, start, windowEnd);
     // The lists to choose from always hold the chosen markers, however far back or along they are.
@@ -233,7 +258,7 @@ export class SessionComparisons {
     return {
       sessionId: m.session_id, position: m.position, agent: m.agent, shortId: shortId(m.session_id),
       session: { ...session, selectedTitle: m.selected_title, selectedAt: m.selected_at, renamed: !!(session.title && m.selected_title && session.title !== m.selected_title) },
-      prompts: shownPrompts.map((x) => ({ id: x.id, ts: x.ts, preview: preview(x.head) })),
+      prompts: shownPrompts.map((x) => ({ id: x.id, ts: x.ts, preview: preview(x.head), ...(x.flow ? { flow: true } : {}) })),
       promptsTotal: prompts.length,
       replies: shownReplies.map((x) => ({ id: x.id, ts: x.ts, preview: preview(x.head) })),
       start: start ? { ...start, startMatchesCommon: !!common && !!startTurn && norm(startTurn.head) === common.key } : null,
@@ -244,7 +269,9 @@ export class SessionComparisons {
   /** Stored usage of one session inside [start, end] (end open: up to now) and before the start (setup). */
   usage(sid, start, end) {
     const u = this.hub.usage;
-    const none = (note) => ({ window: { scope: 'direct-session', scopeLabel: DIRECT, coverage: 'unavailable', notes: [note] }, setup: null });
+    const scope = { scope: 'direct-session', scopeLabel: DIRECT };
+    const exclusions = [];
+    const none = (note) => ({ window: { ...scope, coverage: 'unavailable', notes: [note, ...exclusions] }, setup: null });
     if (!start) return none('Choose a start to measure usage.');
     let rows; let life; let excluded;
     try {
@@ -252,6 +279,10 @@ export class SessionComparisons {
       excluded = (typeof u.reconcile === 'function' ? u.reconcile(sid)?.excluded : null) || new Set();
       life = u.session(sid);
     } catch (err) { return none(`Usage could not be read: ${err.message}`); }
+    if (life?.children) {
+      scope.workersExcluded = true;
+      exclusions.push('See the worker tree for lifetime totals including workers and shared request adjustments.');
+    }
     rows = rows.filter((r) => !excluded.has(r.key));
     if (!rows.length) return none('No usage recorded for this session yet (no readable transcript).');
     const placed = rows.filter((r) => Number.isFinite(r.ts));
@@ -269,7 +300,7 @@ export class SessionComparisons {
     if (end == null) notes.unshift('No handoff confirmed yet: these figures run from the start to now.');
     const pick = (x) => ({ input: x.input, cacheRead: x.cacheRead, cacheWrite: x.cacheWrite, output: x.output, reasoning: x.reasoning, total: x.total, events: x.events, estimatedCost: x.estimatedCost, pricedCost: x.pricedCost, unpricedEvents: x.unpricedEvents, models: Object.keys(x.models || {}) });
     return {
-      window: { ...pick(t), scope: 'direct-session', scopeLabel: DIRECT, coverage, notes, costLabel: 'Estimated API cost; not your subscription bill', updatedAt: life?.updatedAt || null },
+      window: { ...pick(t), ...scope, coverage, notes: [...notes, ...exclusions], costLabel: 'Estimated API cost; not your subscription bill', updatedAt: life?.updatedAt || null },
       setup: before.length ? { ...pick(u.totals(before)), scopeLabel: 'Before the start (setup)' } : null,
     };
   }
@@ -290,7 +321,7 @@ export class SessionComparisons {
   }
 
   message(id, sid, kind, wrong) {
-    const msg = this.q.message.get(id);
+    const msg = this.turn(this.q.message.get(id), sid);
     if (!msg || msg.sessionId !== sid || msg.kind !== kind) throw fail(400, `${wrong} (message ${id})`);
     return msg;
   }
@@ -354,6 +385,7 @@ function flags(members) {
     const name = x.session.title || x.sessionId;
     if (x.session.available === 'missing') out.push({ kind: 'missing', text: `${name}: the hub no longer has this session`, sessionId: x.sessionId });
     else if (x.session.available === 'forgotten') out.push({ kind: 'missing', text: `${name} was forgotten; its archived messages are still read`, sessionId: x.sessionId });
+    if (x.usage.workersExcluded) out.push({ kind: 'usage', text: `${name} has worker activity excluded from the comparison`, sessionId: x.sessionId });
     if (x.session.run) out.push({ kind: 'run', text: `${name} is in run ${x.session.run.id}; comparing observes it and changes nothing in the run`, sessionId: x.sessionId });
   }
   for (const coverage of ['partial', 'unavailable']) {

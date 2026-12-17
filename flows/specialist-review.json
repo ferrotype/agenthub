@@ -1,7 +1,7 @@
 {
   "id": "specialist-review",
   "name": "Implement → parallel specialist review",
-  "description": "The implementer commits a change and the hub tests it. Two read-only specialists then review that same tested commit at the same time: one for correctness, one for test coverage. You decide once per round on their findings, grouped by reviewer; one accepted set goes back to the implementer. A missing, timed-out, invalid or wrong-commit review never counts as approval.",
+  "description": "The implementer commits a change and the hub tests it. Two read-only specialists then review that same commit at the same time: one for correctness, one for test coverage. You decide once per round on their findings, grouped by reviewer; one accepted set goes back to the implementer. A missing, timed-out, invalid or wrong-commit review never counts as approval.",
   "specialists": {
     "reviewers": [
       {
@@ -71,7 +71,7 @@
     },
     "reviewTimeoutMin": {
       "type": "number",
-      "label": "Minutes a reviewer has before its review counts as timed out (0 for no limit)",
+      "label": "Minutes per review after delivery (0 for no limit)",
       "default": 30,
       "min": 0
     },

@@ -1,7 +1,7 @@
 // The worker tree's rows (ui/lib/worker-tree.js): expanding and paging choose rows and never change a figure.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { visibleRows, treeSignature, PAGE, nodeName } from '../../ui/lib/worker-tree.js';
+import { visibleRows, treeSignature, PAGE, nodeName, adjustmentDetail } from '../../ui/lib/worker-tree.js';
 
 const fig = (total) => ({ total, events: total ? 1 : 0, estimatedCost: total / 1000, coverage: 'complete' });
 const node = (id, total, children = [], extra = {}) => {
@@ -56,4 +56,36 @@ test('a fetched tree is stale when the session\'s usage or its workers change, n
   assert.notEqual(treeSignature({ ...u, combined: { ...u.combined, total: 10 } }, kids), sig);
   assert.equal(nodeName({ kind: 'worker', nativeId: 'abcdef0123456789' }), 'abcdef012345');
   assert.equal(nodeName({ kind: 'unknown-parent' }), 'Parent unknown');
+});
+
+test('final worker copies: the adjustment row keeps the tree\'s sum, adds no request, and a change to it alone refetches', () => {
+  // The session saw a request in progress (10 in + 1 out); its worker holds the final copy (10 + 91) and made one
+  // request of its own (10 + 5). Combined keeps the final copy: 11 + 15 + 90 = 116, not 26.
+  const adj = { id: 'reconciliation', kind: 'adjustment', label: 'Final usage from worker copies', children: [], flags: [], workers: 0,
+    direct: { requests: 1, events: 0, total: 90, pricedCost: 0.00018, estimatedCost: 0.00018 }, combined: { requests: 1, events: 0, total: 90, pricedCost: 0.00018, estimatedCost: 0.00018 } };
+  const worker = node('w', 15, [], { repeatedOfSession: 1 });
+  const t = { root: { ...node('session', 11, [worker]), kind: 'session', children: [adj, worker], combined: fig(116) } };
+  for (const expanded of [{}, { session: false }, { session: true }]) {
+    const rows = visibleRows(t, { expanded });
+    assert.equal(rows[0].node.combined.total, 116, 'opening or closing changes no figure');
+  }
+  const rows = visibleRows(t);
+  assert.deepEqual(rows.map((r) => r.node.id), ['session', 'reconciliation', 'w']);
+  assert.equal(rows.reduce((sum, r) => sum + r.node.direct.total, 0), 116, 'direct figures, the adjustment included, add up to combined');
+  assert.equal(rows.reduce((sum, r) => sum + r.node.direct.events, 0), 2, 'two requests, not three');
+  assert.equal(nodeName(adj), 'Final usage from worker copies');
+  assert.equal(nodeName({ ...adj, label: '' }), 'Final usage from worker copies', 'never named like a worker');
+  assert.equal(adjustmentDetail(adj), '1 session request · no extra request');
+  assert.equal(adjustmentDetail({ ...adj, direct: { ...adj.direct, requests: 3 } }), '3 session requests · no extra request');
+
+  // The session's usage as the panel has it; the tree is fetched again when the adjustment alone changes.
+  const u = { total: 11, events: 1, estimatedCost: 0.00002, children: { workers: 1, total: 15, events: 1, coverage: 'complete' },
+    combined: { total: 116, events: 2, estimatedCost: 0.00023, coverage: 'complete' }, reconciliation: { requests: 1, total: 90, estimatedCost: 0.00018 } };
+  const sig = treeSignature(u, {});
+  assert.equal(treeSignature(structuredClone(u), {}), sig);
+  // A worker copy with the same tokens and another model: no token total moves, the cost and the adjustment do.
+  assert.notEqual(treeSignature({ ...u, reconciliation: { ...u.reconciliation, requests: 2 } }, {}), sig);
+  assert.notEqual(treeSignature({ ...u, combined: { ...u.combined, estimatedCost: 0.0003 } }, {}), sig);
+  assert.notEqual(treeSignature({ ...u, reconciliation: { ...u.reconciliation, estimatedCost: null } }, {}), sig, 'a copy without a price');
+  assert.notEqual(treeSignature({ ...u, reconciliation: undefined }, {}), sig, 'the adjustment going away');
 });

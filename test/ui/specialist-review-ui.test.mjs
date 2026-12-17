@@ -26,7 +26,37 @@ test('browser: one decision over two reviewers — grouped findings with their s
   await H.hook('claude', 'ui-i', 'UserPromptSubmit', { prompt: 'go' });
   await H.hook('claude', 'ui-i', 'Stop', { last_assistant_message: 'saves are durable now' });
   await H.until((x) => pending(x, 'codex:ui-c') > 0 && pending(x, 'codex:ui-t') > 0);
-  for (const sid of ['ui-c', 'ui-t']) await H.hook('codex', sid, 'UserPromptSubmit', { prompt: 'review' });
+
+  // While the round runs: the commit under review, the test result recorded on it, and each reviewer's delivery.
+  const page = await browser.newPage({ viewport: { width: 1360, height: 1000 }, colorScheme: 'light' });
+  const errors = []; page.on('pageerror', (e) => errors.push(e.message));
+  const reviewerOf = (x, role) => x.runs.find((r) => r.id === id)?.specialists?.reviewers?.find((r) => r.role === role);
+  let now = (await H.api('/api/state')).body;
+  assert.deepEqual(['correctness', 'tests'].map((role) => [reviewerOf(now, role)?.status, reviewerOf(now, role)?.deliveredAt]), [['pending', null], ['pending', null]], 'queued prompts are not delivered yet');
+  await page.goto(`${H.base}/#/runs/${id}`);
+  const panel = page.locator('section.sr-panel');
+  await panel.waitFor();
+  assert.equal(await panel.locator('h3').innerText(), 'Specialist review · round 1');
+  assert.match(await panel.innerText(), new RegExp(`Every reviewer checks commit ${sha.slice(0, 12)} independently and read-only\\. Reviewers have 30 min after delivery\\.`));
+  assert.equal(await panel.locator('p.dim .mono').first().getAttribute('title'), sha, 'the full reviewed commit is one hover away');
+  assert.match(await page.locator('.detail-desc').innerText(), new RegExp(`Review round 1 of ${sha.slice(0, 12)}: 0 of 2 reviews in\\.`));
+  const ran = panel.locator('.sr-check');
+  assert.equal(await ran.locator('.chip').innerText(), 'Tests passed');
+  assert.match(await ran.locator('.chip').getAttribute('class'), /\bchip-done\b/);
+  assert.equal(await ran.locator('code').innerText(), 'true', 'the command that passed on the reviewed commit');
+  const live = panel.locator('.sr-reviewer');
+  assert.equal(await live.count(), 2);
+  for (const i of [0, 1]) { assert.match(await live.nth(i).innerText(), /Awaiting delivery/); assert.equal(await live.nth(i).getByRole('button').count(), 0); }
+  // the correctness prompt is handed over; the test reviewer's is still queued
+  await H.hook('codex', 'ui-c', 'UserPromptSubmit', { prompt: 'review' });
+  now = await H.until((x) => reviewerOf(x, 'correctness')?.deliveredAt);
+  assert.equal(reviewerOf(now, 'tests')?.deliveredAt, null);
+  await page.reload();
+  await panel.waitFor();
+  assert.match(await live.nth(0).innerText(), /Correctness reviewer[\s\S]*Reviewing/);
+  assert.doesNotMatch(await live.nth(0).innerText(), /Awaiting delivery/);
+  assert.match(await live.nth(1).innerText(), /Test coverage reviewer[\s\S]*Awaiting delivery/);
+  await H.hook('codex', 'ui-t', 'UserPromptSubmit', { prompt: 'review' });
   await H.hook('codex', 'ui-c', 'Stop', { last_assistant_message: block(review('changes_requested', [item('F1', 'major', 'Lost update on retry'), item('F2', 'nit', 'Unclear name', 'clarity')], sha)) });
   // the test reviewer answers about another commit twice: one automatic correction, then the round pauses incomplete
   for (let i = 0; i < 2; i++) {
@@ -35,16 +65,21 @@ test('browser: one decision over two reviewers — grouped findings with their s
   }
   await H.until((x) => x.runs.find((r) => r.id === id)?.status === 'paused');
 
-  const page = await browser.newPage({ viewport: { width: 1360, height: 1000 }, colorScheme: 'light' });
-  const errors = []; page.on('pageerror', (e) => errors.push(e.message));
-  await page.goto(`${H.base}/#/runs/${id}`);
+  await page.reload();
   const gate = page.locator('section.sr-gate');
   await gate.waitFor();
   await gate.getByText('Approval is blocked', { exact: false }).waitFor();
+  // the decision names the commit, the test evidence recorded on it, and what each reviewer actually reviewed
+  assert.equal(await gate.locator('.sr-round-head .mono').first().getAttribute('title'), sha);
+  const evidence = gate.locator('.sr-round .sr-check');
+  assert.equal(await evidence.locator('.chip').innerText(), 'Tests passed');
+  assert.equal(await evidence.locator('code').innerText(), 'true');
   const rows = gate.locator('.sr-round .sr-reviewer');
   assert.equal(await rows.count(), 2);
   assert.match(await rows.nth(0).innerText(), /Correctness reviewer[\s\S]*Complete/);
+  assert.match(await rows.nth(0).locator('.sr-evidence').innerText(), new RegExp(`reviewed ${sha.slice(0, 12)}`));
   assert.match(await rows.nth(1).innerText(), /Test coverage reviewer[\s\S]*Wrong commit[\s\S]*the assigned commit is/);
+  assert.match(await rows.nth(1).locator('.sr-evidence').innerText(), /reviewed b{12}/, 'the wrong commit is shown as reported, not as the assigned one');
   assert.equal(await rows.nth(0).getByRole('button').count(), 0, 'a valid review has no retry');
   const approve = gate.getByRole('button', { name: 'Approve commit' });
   await page.waitForFunction(() => document.querySelector('section.sr-gate button[data-act="sr-pass"]')?.disabled === false);
@@ -65,11 +100,16 @@ test('browser: one decision over two reviewers — grouped findings with their s
   assert.equal(pending(st, 'codex:ui-c'), 0);
   await page.locator('#run-tabpanel').waitFor();
   await page.getByText(/reviews in\. You decide once every reviewer/).waitFor();
+  // the retried reviewer waits for delivery; the kept review stays complete, and the test evidence is unchanged
+  await panel.locator('.sr-reviewer', { hasText: 'Test coverage reviewer' }).getByText('Awaiting delivery', { exact: true }).waitFor();
+  assert.match(await panel.locator('.sr-reviewer', { hasText: 'Correctness reviewer' }).innerText(), /Complete/);
+  assert.equal(await panel.locator('.sr-check .chip').innerText(), 'Tests passed');
   await H.hook('codex', 'ui-t', 'UserPromptSubmit', { prompt: 'retry' });
   await H.hook('codex', 'ui-t', 'Stop', { last_assistant_message: block(review('changes_requested', [item('T1', 'major', 'Restart not asserted', 'missing-test')], sha)) });
   await H.until((x) => x.runs.find((r) => r.id === id)?.status === 'paused' && x.runs.find((r) => r.id === id)?.gate?.complete);
 
   await gate.getByText('2 of 2 reviews valid', { exact: false }).waitFor();
+  assert.equal(await gate.locator('.sr-round .sr-check .chip').innerText(), 'Tests passed');
   assert.deepEqual(await gate.locator('.sr-group > span:first-child').allInnerTexts(), ['Correctness reviewer', 'Test coverage reviewer']);
   await page.waitForFunction(() => document.querySelector('section.sr-gate button[data-act="sr-approve"]')?.disabled === false);
   // drop the nit, send the rest: exactly one message to the implementer, with only the kept findings

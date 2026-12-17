@@ -305,3 +305,56 @@ test('a chosen start older than the latest prompts stays in the list to choose f
   assert.equal(other.prompts.length, 201, 'the latest 200 and the chosen one');
   assert.equal(other.prompts[0].id, ids.otherPrompt);
 });
+
+test('flow comparisons start at delivery and exclude startup, queue echoes and preceding work', (t) => {
+  const { db, cmp } = setup(t);
+  const sessionId = 'claude:other';
+  const insert = (id, kind, text, meta, ts = 500) => db.insertMessage({
+    id, kind, sessionId, ts: T + ts, text, meta, ...(kind === 'partner' ? { direction: 'in' } : {}),
+  });
+  insert(20, 'user', 'launch', { launchPrompt: true });
+  insert(21, 'assistant', 'READY', { launchReady: true });
+  insert(22, 'partner', 'queued', { type: 'step' });
+  insert(23, 'partner', 'actual assignment', { type: 'step' });
+  insert(24, 'tool', 'prior work');
+  insert(25, 'assistant', 'prior reply', {}, 1000);
+  db.q.msgUpdate.run('outbox', T + 1000, null, 25, 25, 23);
+  insert(26, 'user', 'echo', { queueEcho: { stale: false } }, 1000);
+  insert(27, 'user', '<task-notification><summary>Stop hook feedback</summary></task-notification>\n<system-reminder>Stop hook blocking error from command "Stop": [agent-hub] instruction</system-reminder>', {}, 1000);
+  insert(28, 'assistant', 'stale', { lateQueued: {} }, 1000);
+  insert(29, 'tool', 'new work', {}, 1000);
+  insert(30, 'assistant', 'result', {}, 1000);
+  const c = cmp.create({ sessionIds: [sessionId, 'claude:alpha'] });
+  const start = (startMessageId, handoffMessageId) => cmp.update(c.id, { rev: c.rev, members: [{ sessionId, startMessageId, handoffMessageId }] });
+  assert.deepEqual(c.members[0].prompts.filter(p => p.id >= 20), [{ id: 23, ts: T + 1000, flow: true, preview: 'actual assignment' }]);
+  for (const id of [20, 22, 26, 27]) assert.throws(() => start(id), /start must be a prompt/);
+  assert.throws(() => start(23, 25), /after the start/);
+  assert.throws(() => start(23, 28), /handoff must be a reply/);
+  const m = start(23).members[0];
+  assert.equal(m.handoff.messageId, 30);
+  assert.deepEqual(m.activity, { replies: 1, prompts: 1, toolCalls: 1, laterPrompts: 0 });
+});
+
+test('comparison flags worker exclusions without charging the lifetime total to a time window', (t) => {
+  const { db, cmp, ids } = setup(t);
+  const sessionId = 'claude:alpha';
+  db.db.prepare("INSERT INTO usage_cursors (session_id, file, data) VALUES (?, ?, ?)").run(sessionId + '/agent-w1', '/fixture/worker', '{"pos":1,"size":1}');
+  const c = cmp.create({ sessionIds: [sessionId, 'claude:beta'] });
+  const report = cmp.update(c.id, { rev: c.rev, members: [{ sessionId, startMessageId: ids.alphaStart, handoffMessageId: ids.alphaHandoff }] });
+  assert.equal(report.members[0].usage.workersExcluded, true);
+  assert.equal(report.members[0].usage.estimatedCost, 0.05);
+  assert.ok(report.flags.some(f => f.sessionId === sessionId && /worker activity/.test(f.text)));
+});
+
+test('historical review returns use the delivery time and exclude ambiguous replies', (t) => {
+  const { db, cmp } = setup(t);
+  const sessionId = 'claude:other';
+  db.insertMessage({ id: 20, sessionId, ts: T, kind: 'hub', direction: 'in', text: 'Owner returned your review',
+    meta: { type: 'step' }, deliveredAt: T + 500 });
+  db.insertMessage({ id: 21, sessionId, ts: T + 500, kind: 'assistant', text: 'Previous reply' });
+  db.insertMessage({ id: 22, sessionId, ts: T + 600, kind: 'assistant', text: 'Updated review' });
+  const c = cmp.create({ sessionIds: [sessionId, 'claude:alpha'] });
+  const m = cmp.update(c.id, { rev: c.rev, members: [{ sessionId, startMessageId: 20 }] }).members[0];
+  assert.equal(m.start.ts, T + 500);
+  assert.deepEqual(m.replies.map(r => r.id), [22]);
+});

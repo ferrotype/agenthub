@@ -183,7 +183,7 @@ function column(d, m) {
       <div class="cmp-sec-head"><span class="cmp-label">Start</span>${stateChip(m.start?.state)}</div>
       ${m.prompts.length ? html`<select class="input input-sm cmp-select" aria-label="${`Start of ${s.title || m.sessionId}`}" data-bind="${`sessionCompare.start.${d.id}`}" data-bind-key="${m.sessionId}" data-rerender>
         <option value=""${!startVal ? html` selected` : ''}>Choose the prompt that started the task</option>
-        ${m.prompts.map((p) => html`<option value="${p.id}"${String(p.id) === startVal ? html` selected` : ''}>${F.stamp(p.ts)} · ${F.clip(p.preview, 90)}</option>`)}
+        ${m.prompts.map((p) => html`<option value="${p.id}"${String(p.id) === startVal ? html` selected` : ''}>${F.stamp(p.ts)} · ${p.flow ? 'Flow · ' : ''}${F.clip(p.preview, 90)}</option>`)}
       </select>${m.promptsTotal > m.prompts.length ? html`<div class="dim cmp-small">Showing the latest ${m.prompts.length} of ${m.promptsTotal} prompts</div>` : ''}`
         : html`<p class="dim cmp-small">No prompts recorded for this session.</p>`}
       <div class="cmp-actions">${btn(startConfirmed && !canConfirmStart ? 'Start confirmed' : 'Confirm start', { act: 'cmp-confirm-start', size: 'sm', data, disabled: !canConfirmStart, busyKey: busy })}${m.start?.state === 'confirmed' ? btn('Clear', { act: 'cmp-clear-start', size: 'sm', variant: 'ghost', data, busyKey: busy }) : ''}</div>
@@ -224,7 +224,9 @@ function column(d, m) {
 
 function usageBlock(m) {
   const u = m.usage;
-  const [label, kind, tip] = COVERAGE[u.coverage] || COVERAGE.unavailable;
+  const [label, kind, tip] = u.workersExcluded && u.coverage === 'complete'
+    ? ['Direct only', 'warn', 'Worker usage is excluded from this comparison']
+    : COVERAGE[u.coverage] || COVERAGE.unavailable;
   const cost = u.estimatedCost != null ? F.money(u.estimatedCost) : u.pricedCost > 0 ? `${F.money(u.pricedCost)}+` : '—';
   const has = u.events > 0;
   return html`<div class="cmp-sec-head"><span class="cmp-label" title="${u.scopeLabel}">Direct usage</span>${chip(label, kind, tip)}</div>

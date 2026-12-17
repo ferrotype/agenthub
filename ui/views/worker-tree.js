@@ -11,7 +11,7 @@ import { html, cls } from '../lib/html.js';
 import { icon } from '../lib/icons.js';
 import * as F from '../lib/format.js';
 import { chip, lamp, timeAgo } from './components.js';
-import { visibleRows, treeSignature, nodeName, FLAG_LABELS, STATE_LABELS, PAGE } from '../lib/worker-tree.js';
+import { visibleRows, treeSignature, nodeName, adjustmentDetail, FLAG_LABELS, STATE_LABELS, PAGE } from '../lib/worker-tree.js';
 
 const KEEP = 8;        // trees kept in memory, most recently opened first
 const MIN_GAP = 2500;  // ms between two fetches of one session's tree
@@ -68,6 +68,7 @@ function flagChips(n) {
 function nodeRow(sid, { node: n, depth, open }, figure) {
   const kids = n.children?.length || 0;
   const name = nodeName(n);
+  if (n.kind === 'adjustment') return adjustmentRow({ node: n, depth }, figure);
   const group = n.kind === 'workflow' || n.kind === 'unknown-parent';
   const sub = [n.kind === 'workflow' ? 'workflow' : n.agentType && n.agentType !== name ? n.agentType : null, n.kind !== 'session' && n.nativeId ? short(n.nativeId) : null].filter(Boolean).join(' · ');
   const via = n.parentVia ? `Parent from ${n.parentVia}` : n.kind === 'unknown-parent' ? 'Workers of this session whose parent no evidence names' : '';
@@ -82,6 +83,17 @@ function nodeRow(sid, { node: n, depth, open }, figure) {
     <td class="wtree-model mono"${model ? html` title="${`From ${n.modelSource || 'the recorded requests'}`}"` : ''}>${model || html`<span class="dim">—</span>`}</td>
     <td class="wtree-time">${timeCell(n)}</td>
     <td class="num">${group ? html`<span class="dim" title="A group has no requests of its own">—</span>` : figure(n.direct)}</td>
+    <td class="num">${figure(n.combined)}</td>
+  </tr>`;
+}
+
+/** The final-copy adjustment: the session's own requests whose final usage a worker's copy holds. Not a worker, no extra request. */
+function adjustmentRow({ node: n, depth }, figure) {
+  const why = 'Worker records updated the final token count or price for requests already counted in this session. This row shows only the difference.';
+  return html`<tr class="wtree-row wtree-adjustment" data-node="${n.id}">
+    <th scope="row" class="wtree-name" style="${`--wtree-depth:${depth}`}"><span class="wtree-leaf" aria-hidden="true"></span><span class="wtree-label" title="${why}">${nodeName(n)}</span><span class="wtree-sub">${adjustmentDetail(n)}</span></th>
+    <td colspan="3"><span class="dim">—</span></td>
+    <td class="num">${figure(n.direct)}</td>
     <td class="num">${figure(n.combined)}</td>
   </tr>`;
 }
@@ -110,6 +122,7 @@ export function workerTreeSection(s, u, { figure }) {
   else {
     const rows = visibleRows(t, { expanded: wt.expanded[sid] || {}, pages: wt.pages[sid] || {} });
     const gaps = (t.gaps || []).filter((g) => g.warn);
+    const adjusted = (t.root?.children || []).some((k) => k.kind === 'adjustment');
     body = html`<p class="wtree-scope">${t.scopeLabel || 'Session lifetime'}.${e.loading ? html` <span class="dim">${icon('refresh', 12, 'spin')} updating</span>` : ''}${e.error ? html` <span class="usage-note-warn">Refresh failed: ${e.error}</span>` : ''}</p>
       <div class="usage-scroll"><table class="wtree-table" aria-label="Workers of this session">
         <thead><tr><th scope="col">Worker</th><th scope="col">State</th><th scope="col">Model</th><th scope="col">Time</th><th scope="col" class="num" title="The worker’s own requests">Direct</th><th scope="col" class="num" title="Its own requests and everything below it, each request once">Combined</th></tr></thead>
@@ -117,6 +130,7 @@ export function workerTreeSection(s, u, { figure }) {
       </table></div>
       <ul class="usage-notes">
         <li>Direct counts a worker’s own requests; Combined adds everything below it. Each request is counted once, under the session when its own transcript has it, otherwise under the worker holding its final copy, so the Direct figures add up to the session’s Combined figure.</li>
+        ${adjusted ? html`<li>The adjustment reflects final token counts or prices from worker records. Each request still counts once.</li>` : ''}
         ${gaps.map((g) => html`<li class="usage-note-warn">${FLAG_LABELS[g.code] || g.code}${g.count > 1 ? ` (${F.num(g.count)})` : ''}: ${g.text}</li>`)}
         <li>Names come from each worker’s metadata or rollout header; prompts, tool input and output are not shown.${t.generatedAt ? html` Read ${timeAgo(t.generatedAt)}.` : ''}</li>
       </ul>`;

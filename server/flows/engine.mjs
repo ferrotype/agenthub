@@ -361,7 +361,16 @@ export class FlowEngine {
     for (const role of Object.keys(flow.roles)) {
       const sid = bindings[role];
       if (sid && launch[role]) throw Object.assign(new Error(`role ${role} is both bound to a session and launched; pick one`), { status: 400 });
-      if (launch[role]) { fresh[role] = normalizeLaunch(role, launch[role], { home: this.launchOpts.home, plannedCwd: ws ? ws.trees.find((t) => t.roles.includes(role))?.path : null }); continue; }
+      if (launch[role]) {
+        const spec = normalizeLaunch(role, launch[role], { home: this.launchOpts.home, plannedCwd: ws ? ws.trees.find((t) => t.roles.includes(role))?.path : null });
+        // Enforce the specialist launch policy for API callers as well as the wizard. Desktop sessions retain their own settings.
+        if (!spec.assisted && flow.specialists?.reviewers.some(r => r.role === role)) {
+          if (spec.agent === 'codex') spec.sandbox = 'read-only';
+          else spec.permissionMode = 'plan';
+        }
+        fresh[role] = spec;
+        continue;
+      }
       if (!sid) throw Object.assign(new Error(`role ${role} is not bound to a session (bind one, or launch a fresh session for it)`), { status: 400 });
       if (typeof sid !== 'string' || !Object.hasOwn(this.hub.sessions, sid)) throw Object.assign(new Error(`unknown session ${sid}`), { status: 400 });
       const s = this.hub.sessions[sid];
@@ -553,10 +562,10 @@ export class FlowEngine {
     this.failStartup(run, `startup timed out: ${detail}`, missing[0]?.[0] || null);
   }
 
-  onLaunchExit(runId, role, { code, signal, ms, tail, outcome = null }) {
+  onLaunchExit(runId, role, { code, signal, ms, tail, outcome = null, pid }) {
     const run = this.run(runId);
     const L = run?.launch?.[role];
-    if (!L) return;
+    if (!L || (pid && L.pid !== pid)) return; // A previous attempt can exit after a retry has spawned.
     L.exit = { code, signal, at: Date.now(), ms, ...(outcome?.error ? { error: outcome.error } : {}), ...(outcome?.denials?.length ? { denials: outcome.denials } : {}) };
     const s = L.sessionId ? this.hub.sessions[L.sessionId] : null;
     if (s && s.status !== 'ended') { s.status = 'ended'; s.endedAt = Date.now(); s.endReason = `process exited (${code ?? signal})`; this.hub.releaseHold(s.id, null, { gone: true }); this.hub.emit('session', s); }
@@ -569,7 +578,7 @@ export class FlowEngine {
       return;
     }
     const workerRun = run.flow.comparison ? this.comparisons.current(run, role) : run.flow.collaboration ? this.collaborations.current(run, role) : run.flow.specialists ? this.specialists.current(run, role) : null;
-    if (workerRun && ['starting','running','paused'].includes(workerRun.status)) {
+    if (!L.killed && workerRun && ['starting','running','paused'].includes(workerRun.status)) {
       // A step completed through the API, or whose checks and routing are still in flight, is not abandoned by its process ending: the result decides.
       const completing = !!this.currentExecution(workerRun)?.completion || !!workerRun.checkActivity || this.checksPending(workerRun);
       if (completing) this.history(workerRun, { event: 'process-exited', role, sessionId: L.sessionId, note: `${L.provider} pid ${L.pid} exited with ${code ?? signal} after completing its step; its checks and routing continue` });
@@ -586,12 +595,16 @@ export class FlowEngine {
    * Returns the transport, or null when this session is not such a role (the message stays queued).
    */
   async resumeLaunched(s) {
-    const run = this.runOf(s.id);
-    if (!run || (run.status !== 'running' && run.status !== 'paused')) return null;
-    const L = this.launchOf(run, s.id);
+    const active = this.runOf(s.id);
+    if (!active || !['running', 'paused'].includes(active.status)) return null;
+    const L = this.launchOf(active, s.id);
     if (!L || L.assisted || !L.sessionId || this.resuming.has(s.id)) return null;
-    if (L.pid && !L.exit && alive(L.pid) && commandOf(L.pid).includes(L.agent)) return null;
-    const key = Object.keys(run.launch).find((k) => run.launch[k] === L);
+    if (L.pid && !L.exit && !L.killed && alive(L.pid) && commandOf(L.pid).includes(L.agent)) return null;
+    // The parent owns a launched worker across all its child attempts, including retries.
+    const run = Object.values(active.launch || {}).includes(L) ? active : this.run(active.parentRunId);
+    if (!run || !['running', 'paused'].includes(run.status)) return null;
+    const key = Object.keys(run.launch || {}).find((k) => run.launch[k] === L);
+    if (key == null) return null;
     const items = this.hub.pruneSettledOutbox(s);
     if (!items.length) return null;
     const text = this.hub.deliveryText(s, items);
@@ -823,7 +836,7 @@ export class FlowEngine {
       }
       run.status = 'done'; run.outcome = step.outcome || 'done'; run.endedAt = Date.now(); run.expecting = null;
       this.hub.log(`run ${run.id}: finished at "${stepId}" (${run.outcome})`);
-      this.hub.alert({ level: run.outcome === 'failed' ? 'warn' : 'info', runId: run.id, title: `Run ${run.id} (${run.flow.name}) ${run.outcome}`, detail: (extra.message || '').slice(0, 300), key: `run-end:${run.id}` });
+      if (!run.specialist || run.outcome === 'failed') this.hub.alert({ level: run.outcome === 'failed' ? 'warn' : 'info', runId: run.id, title: `Run ${run.id} (${run.flow.name}) ${run.outcome}`, detail: (extra.message || '').slice(0, 300), key: `run-end:${run.id}` });
       return this.finish(run);
     }
     // An MCP run releases a role's instruction only once that role verified its connection (server/core/identity.mjs: probe).

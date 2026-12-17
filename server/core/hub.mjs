@@ -291,6 +291,18 @@ class Hub {
     if (m) Object.assign(m, fields);
     const queued = this.archiveQueue.find((x) => x.id === id);
     if (queued) Object.assign(queued, fields);
+    if (fields.deliveredAt) {
+      // The first actual handoff starts a specialist's clock, including delivery from the outbox.
+      const meta = (m || queued || this.db.message(id))?.meta;
+      if (meta?.type === 'step') {
+        // An assignment may sit in the queue while the session finishes the preceding turn.
+        // Persist its place in the archive at delivery, even for replies in the same millisecond.
+        fields = { ...fields, deliveredAfterId: this.msgSeq };
+        meta.deliveredAfterId = this.msgSeq;
+        const attempt = this.runs[meta.runId]?.specialist;
+        if (attempt) attempt.deliveredAt ??= fields.deliveredAt;
+      }
+    }
     this.messageUpdates.set(id, { ...(this.messageUpdates.get(id) || {}), ...fields });
     if (s) this.emit('message', { sessionId: s.id, message: m || { id, ...fields }, update: true });
   }

@@ -274,3 +274,27 @@ test('GET /api/sessions/:id/usage/workers answers the tree from the hub, read on
   assert.equal((await H.api('/api/sessions/codex:nope/usage/workers')).status, 404);
   assert.equal(fs.readFileSync(childFile, 'utf8').split('\n').length, 3, 'the transcripts are untouched');
 });
+
+test('a later worker copy corrects combined usage without adding requests or changing direct usage', t => {
+  const { dir, db } = fixture(t);
+  const sessionId = 'copies', id = 'claude:copies';
+  const file = path.join(dir, sessionId + '.jsonl');
+  const sub = path.join(dir, sessionId, 'subagents');
+  fs.mkdirSync(sub, { recursive: true });
+  const side = { isSidechain: true };
+  fs.writeFileSync(file, claudeLine(sessionId, 'shared', 1, 1));
+  fs.writeFileSync(path.join(sub, 'agent-w1.jsonl'), claudeLine(sessionId, 'shared', 91, 2, side) + claudeLine(sessionId, 'worker-only', 5, 3, side));
+  fs.writeFileSync(path.join(sub, 'agent-w1.meta.json'), JSON.stringify({ spawnDepth: 2, agentType: 'Explore' }));
+  const s = { id, sessionId, agent: 'claude', transcriptPath: file };
+  const usage = new Usage({ db, sessions: { [id]: s }, runs: {} }, { rates: () => rates });
+  usage.collect(s); usage.collectChildren(s);
+  const u = usage.session(id);
+  assert.deepEqual([u.total, u.children.total, u.combined.total, u.combined.events], [11, 15, 116, 2]);
+  assert.deepEqual([u.reconciliation.requests, u.reconciliation.total, u.reconciliation.events], [1, 90, 0]);
+  assert.ok(close(u.reconciliation.estimatedCost, 180 / 1e6));
+  const tree = usage.workerTree(id);
+  assertConsistent(tree);
+  assert.equal(tree.workers, 1);
+  assert.equal(tree.root.combined.total, 116);
+  assert.equal(tree.root.children.find(n => n.kind === 'unknown-parent').children[0].nativeId, 'w1');
+});

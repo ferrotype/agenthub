@@ -108,6 +108,7 @@ A flow is a runbook: steps bound to roles, with checks after each step and routi
 | Flow | Roles | Use it to |
 | --- | --- | --- |
 | `implement-review` | implementer, reviewer | Loop on real code until the reviewer approves |
+| `specialist-review` | implementer, correctness, tests | Review one commit in parallel for correctness and test coverage, then decide on findings together |
 | `plan-implement-review` | planner, implementer, reviewer | Agree a plan first, then implement and review |
 | `design-review` | architect, reviewer | Challenge a solution design before any plan |
 | `review-only` | reviewer | Review a branch or pull request once |

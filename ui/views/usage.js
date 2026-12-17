@@ -62,6 +62,10 @@ export function usageLegend() {
  * are incomplete. `partial`: what a partial count means here, or false where it is expected.
  */
 export function usageFigures(u, { partial = SESSION_PARTIAL } = {}) {
+  if (u?.requests && u.events === 0) {
+    const cost = u.estimatedCost == null ? 'cost incomplete' : F.money(u.estimatedCost);
+    return html`<span class="usage-fig" title="${F.plural(u.requests, 'request')} updated from worker records. Each request counts once.">${cost} · ${F.num(u.total)} tokens</span>`;
+  }
   if (!hasUsage(u)) return html`<span class="usage-fig is-none" title="No token usage counted">—</span>`;
   const cost = costOf(u);
   const flagged = !!partial && u.coverage === 'partial';
@@ -88,7 +92,7 @@ export function subagentFigures(u, { compact = false } = {}) {
   if (!u?.children) return '';
   const combined = html`<span class="usage-tree-k" title="Direct usage plus its subagents; each request counted once">with subagents</span>${treeFigure(u.combined, COMBINED_PARTIAL)}`;
   if (compact) return html`<span class="usage-tree">${combined}</span>`;
-  return html`<span class="usage-tree"><span class="usage-tree-k" title="${u.children.scopeLabel || ''}">subagents${u.children.workers ? ` (${u.children.workers})` : ''}</span>${treeFigure(u.children, CHILD_PARTIAL)}${combined}</span>`;
+  return html`<span class="usage-tree"><span class="usage-tree-k" title="${u.children.scopeLabel || ''}">subagents${u.children.workers ? ` (${u.children.workers})` : ''}</span>${treeFigure(u.children, CHILD_PARTIAL)}${u.reconciliation ? html`<span class="usage-tree-k">final worker copies</span>${usageFigures(u.reconciliation)}` : ''}${combined}</span>`;
 }
 
 /**

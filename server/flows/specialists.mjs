@@ -78,7 +78,7 @@ const prefixOf = (r) => r.prefix || r.role.replace(/[^A-Za-z0-9_-]/g, '').slice(
 export function classify(child, commit, { timedOutAt = null, startError = null } = {}) {
   if (!child) return startError ? { status: 'failed', detail: `The review could not be started: ${startError}` } : { status: 'missing', detail: 'No review was started for this round.' };
   const base = { runId: child.id, sessionId: child.bindings?.reviewer || null, attempt: child.specialist?.attempt || 1, startedAt: child.createdAt, endedAt: child.endedAt || null };
-  if (active(child)) return { ...base, status: 'pending', detail: null };
+  if (active(child)) return { ...base, status: 'pending', deliveredAt: child.specialist?.deliveredAt || null, detail: null };
   if (timedOutAt) return { ...base, status: 'timed-out', detail: `No review arrived within the time limit; the review was stopped ${new Date(timedOutAt).toISOString()}.` };
   if (child.status !== 'done' || child.outcome === 'failed' || child.outcome === 'stopped') {
     if (child.step === 'invalid') return { ...base, status: 'invalid', detail: `No valid review.v1 block after ${FORMAT_REPAIRS} format correction(s).` };
@@ -143,6 +143,16 @@ export function feedbackText(value, sources = {}) {
     out.push('');
   }
   return out.join('\n').trim();
+}
+
+/** A skipped configured check cannot silently authorize automatic approval. */
+export function verification(checks, commit) {
+  const check = checks?.find(c => c.id === 'tests');
+  if (!check || (check.skipped && !check.context?.command && !check.workspaceMismatch && !check.commitMismatch)) {
+    return { status: 'untested', detail: check?.detail || 'No tests configured' };
+  }
+  const passed = check.pass === true && !check.skipped && check.commit === commit;
+  return { status: passed ? 'passed' : 'not-run', command: check.context?.command || '', detail: passed ? '' : check.detail || 'No passing result for this commit' };
 }
 
 export class Specialists {
@@ -225,7 +235,7 @@ Task given to the implementer:
 The implementer reported:
 {{params.report}}
 
-Automated checks on this commit (run by the hub before review):
+Automated checks in the implementer's checkout at {{params.commit}}. A skipped check is not a pass.
 {{params.checks}}
 {{#if params.previous}}
 Findings the owner accepted in the previous round. Context only: check them again on this commit and never assume they were fixed.
@@ -289,7 +299,8 @@ Stay within your question; other specialists cover the rest. Do not edit, stage,
         if (run.status !== 'running' || run.step !== step.id) break;
         const child = this.current(run, r.role, round);
         if (!child) { if (S.startErrors?.[r.role]?.round !== round) await this.startChild(run, r); continue; }
-        if (limit && active(child) && !S.timedOut[child.id] && Date.now() - child.createdAt > limit) {
+        const delivered = child.specialist.deliveredAt;
+        if (limit && delivered && active(child) && !S.timedOut[child.id] && Date.now() - delivered > limit) {
           S.timedOut[child.id] = Date.now();
           this.engine.history(run, { step: step.id, event: 'reviewer-timed-out', role: r.role, note: `${r.label}: no review of ${short(S.commit)} within ${run.params.reviewTimeoutMin} min; stopped` });
           this.engine.stop(child.id, `no review within ${run.params.reviewTimeoutMin} min (timed out by the specialist review)`);
@@ -321,7 +332,9 @@ Stay within your question; other specialists cover the rest. Do not edit, stage,
     }
     const { review, sources, complete } = consolidate(results, { round: S.round, commit: S.commit });
     const mode = String(run.params?.humanReview || 'findings');
+    S.verification = verification(S.checks, S.commit);
     const clean = complete && review.verdict === 'approve' && !review.items.length;
+    if (clean && S.verification.status === 'not-run') return this.pause(run, step, { review, sources, complete, results });
     if (clean && mode !== 'all') {
       const rev = this.publish(run, step, review, { action: 'approve', by: 'reviewers' });
       return this.proceed(run, step, 'finish', { value: review, rev, sources, note: '', by: 'reviewers', reason: 'every reviewer approved with no findings' });
@@ -342,7 +355,8 @@ Stay within your question; other specialists cover the rest. Do not edit, stage,
 
   pause(run, step, { review, sources, complete, results }) {
     const e = this.engine; const S = run.specialists;
-    const rev = this.publish(run, step, review, { action: 'gathered', by: 'reviewers' });
+    // A blocked round can have no review items. Preserve that evidence on the gate, not as an invalid review.v1.
+    const rev = !complete && !review.items.length ? null : this.publish(run, step, review, { action: 'gathered', by: 'reviewers' });
     const since = Math.max(Date.now(), (S.lastSince || 0) + 1);
     S.lastSince = since;
     run.status = 'paused'; run.expecting = null;
@@ -413,7 +427,7 @@ Stay within your question; other specialists cover the rest. Do not edit, stage,
     const step = e.stepOf(run, g.step);
     const reviewers = this.reviewers(run);
     const noteText = String(note || '').trim().slice(0, 4000);
-    const decision = { round: g.round, commit: g.commit, since: g.since, draftRev: stored, action, at: Date.now(), note: noteText || null };
+    const decision = { verification: S.verification, round: g.round, commit: g.commit, since: g.since, draftRev: stored, action, at: Date.now(), note: noteText || null };
 
     if (action === 'retry') {
       const allowed = g.reviewers.filter((r) => r.status !== 'valid').map((r) => r.role);
@@ -484,7 +498,7 @@ Stay within your question; other specialists cover the rest. Do not edit, stage,
     if (!run.flow.specialists) return null;
     const S = run.specialists || {};
     const reviewers = S.round ? this.results(run).map(({ review, ...r }) => r) : this.reviewers(run).map((r) => ({ role: r.role, label: r.label, question: r.question, status: 'missing', detail: null }));
-    return { round: S.round || 0, commit: S.commit || null, startedAt: S.startedAt || null, timeoutMin: Number(run.params?.reviewTimeoutMin) || 0, reviewers, decisions: S.decisions || [], error: S.error || null };
+    return { round: S.round || 0, commit: S.commit || null, verification: S.verification || verification(S.checks, S.commit), startedAt: S.startedAt || null, timeoutMin: Number(run.params?.reviewTimeoutMin) || 0, reviewers, decisions: S.decisions || [], error: S.error || null };
   }
 
   /** Template values for the implementer's prompts ({{specialists.feedback}} …). */

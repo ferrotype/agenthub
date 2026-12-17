@@ -1,7 +1,7 @@
 # Specialist review
 
 The `specialist-review` flow has one implementer and several read-only reviewers. Each reviewer checks one aspect of
-the same tested Git commit, and all of them work at the same time. You make one decision per round over all their
+the same Git commit, and all of them work at the same time. You make one decision per round over all their
 findings, and the implementer gets one message. The flow is opt-in. No other flow changes.
 
 [Stages](#stages) · [Parameters](#parameters) · [Reviewers](#reviewers) · [Your decision](#your-decision) ·
@@ -11,7 +11,7 @@ findings, and the implementer gets one message. The flow is opt-in. No other flo
 
 | Stage | Who | What happens |
 | --- | --- | --- |
-| **implement** | Implementer | Commits on the run's branch and ends its turn with the Git handoff. The test command then runs on that commit. If it fails, the implementer is asked again and no reviewer is asked. |
+| **implement** | Implementer | Commits on the run's branch and ends its turn with the Git handoff. The test command runs in the working folder with HEAD at that commit. If it fails, the implementer is asked again and no reviewer is asked. |
 | **reviews** | Every reviewer, in parallel | Each reviewer gets its own child run on the handed-over commit: the same folder, branch, base and commit, its own question, the implementer's report and the test results. A reviewer never sees another reviewer's review. Each answers with a `review.v1` block whose `reviewedCommit` is that commit. |
 | **review-human** | You | Every finding of the round, grouped by reviewer. See [Your decision](#your-decision). |
 | **finish** | | The commit is approved. Nothing is pushed or posted anywhere. |
@@ -25,11 +25,15 @@ stopped or timed out. Until then the run page shows each reviewer's state and th
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `task` | required | What to implement |
-| `testCommand` | detected from the repository | Runs in the implementer's checkout on the handed-over commit. It must pass before any reviewer is asked. With no command given or detected, the check is skipped |
+| `testCommand` | detected from the repository | Runs in the implementer's checkout on the handed-over commit. A failure goes back to the implementer. If the check is skipped, the review shows why |
 | `maxRounds` | `3` | Review rounds at most, at least 1. Reaching the limit ends the run as failed |
 | `humanReview` | `findings` | `findings`: pause when a reviewer reports anything or a review is missing. `all`: pause after every round. `off`: send findings to the implementer and finish a clean round without pausing |
-| `reviewTimeoutMin` | `30` | A reviewer that has not answered after this many minutes is stopped and counts as timed out. `0` means no limit |
+| `reviewTimeoutMin` | `30` | The timer starts when AgentHub delivers the review prompt. Queued prompts wait for delivery. `0` means no limit |
 | `branch`, `base` | | The Git branch, as in [`implement-review`](running-flows.md#implement-review) |
+
+**Awaiting delivery** means the reviewer has not received the assignment yet. The review timer has not started.
+If the session cannot resume, open its **Reviewer run** link and stop that child run. Once the other reviewers finish,
+choose **Retry** for the missing reviewer. AgentHub keeps the completed reviews.
 
 Every role needs its own session. A reviewer cannot share a session with the implementer or with another reviewer.
 
@@ -49,6 +53,10 @@ A reviewer must not edit, stage, commit or push anything, and must not post anyw
 - its verdict is not `blocked`.
 
 A review that names another commit, or no commit, gets one automatic correction for that reviewer alone.
+
+## Test evidence
+
+The round shows the commit and the test result. Tests run in the implementer's working folder, which can include local edits. When no command is available, the round is marked **Untested**. If a configured command could not run, even unanimous approval goes to **Your review** for an explicit decision.
 
 ## Your decision
 
@@ -119,4 +127,4 @@ See [`flows/specialist-review.json`](../flows/specialist-review.json).
 - Only the hook and message handoff. A run with `artifacts: "mcp"` is refused.
 - **Advance** and **Swap roles** are not offered. The hub refuses them for this flow.
 - Your Keep, Drop and Edit decisions on a retried reviewer's earlier findings are not carried over to its new review.
-- A reviewer works in the implementer's checkout. It is told to change nothing, and the hub does not enforce that.
+- AgentHub starts fresh CLI reviewers in the Codex read-only sandbox or Claude plan mode. Desktop and existing sessions retain their own settings and receive explicit instructions to leave files untouched.

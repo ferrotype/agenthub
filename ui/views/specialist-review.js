@@ -32,12 +32,19 @@ export function specialistStatus(run) {
 function reviewerRow(run, r, { retry = false } = {}) {
   const busy = isBusy(`sr-retry:${run.id}`);
   return html`<li class="${cls('sr-reviewer', `sr-${r.status}`)}" data-key="${r.role}">
-    <div class="sr-reviewer-head"><strong>${r.label}</strong>${statusChip(r.status)}${r.status === 'valid' || r.status === 'blocked' ? html`<span class="dim">${String(r.verdict || '').replace('_', ' ')} · ${F.plural(r.items || 0, 'finding')}</span>` : ''}${r.attempt > 1 ? html`<span class="dim">attempt ${r.attempt}</span>` : ''}</div>
+    <div class="sr-reviewer-head"><strong>${r.label}</strong>${r.status === 'pending' && !r.deliveredAt ? chip('Awaiting delivery', 'muted', 'The timer starts at delivery. If this session cannot resume, open its Reviewer run and stop it. Retry that reviewer when the round settles.') : statusChip(r.status)}${r.status === 'valid' || r.status === 'blocked' ? html`<span class="dim">${String(r.verdict || '').replace('_', ' ')} · ${F.plural(r.items || 0, 'finding')}</span>` : ''}${r.attempt > 1 ? html`<span class="dim">attempt ${r.attempt}</span>` : ''}</div>
     ${r.question ? html`<p class="sr-question dim">${r.question}</p>` : ''}
     ${r.detail ? html`<p class="${cls('sr-detail', r.status !== 'valid' && 'err-text')}">${r.detail}</p>` : ''}
     <p class="sr-evidence dim">${r.runId ? html`<a href="${`#/runs/${r.runId}`}">Reviewer run ${r.runId}</a>` : 'No reviewer run'}${r.artifactId ? html` · review <a class="mono" href="${`/api/artifacts/${enc(r.artifactId)}?download=1${apiToken ? `&token=${enc(apiToken)}` : ''}`}" download>${r.artifactId}</a>` : ''}${r.reviewedCommit ? html` · reviewed <span class="mono" title="${r.reviewedCommit}">${short(r.reviewedCommit)}</span>` : ''}${r.endedAt ? html` · ${timeAgo(r.endedAt)}` : ''}</p>
     ${retry && r.status !== 'valid' ? btn(`Retry ${r.label}`, { act: 'sr-retry', data: { id: run.id, role: r.role }, size: 'sm', ic: 'retry', disabled: busy, busyKey: `sr-retry:${run.id}`, title: 'Ask only this reviewer again on the same commit; every valid review is kept' }) : ''}
   </li>`;
+}
+
+function checkEvidence(run) {
+  const check = run.specialists?.verification;
+  if (!check) return '';
+  const label = { passed: 'Tests passed', untested: 'Untested', 'not-run': 'Tests not run' }[check.status];
+  return html`<p class="sr-check">${chip(label, check.status === 'passed' ? 'done' : 'attn')}${check.command ? html` <code>${check.command}</code>` : ''} ${check.detail}</p>`;
 }
 
 /** Each reviewer at the decision: its result, evidence and, when incomplete, a retry for it alone. */
@@ -46,6 +53,7 @@ export function specialistReviewers(run) {
   const open = list.filter((r) => r.status !== 'valid');
   return html`<div class="sr-round">
     <p class="sr-round-head">Round ${g.round} · commit <span class="mono" title="${g.commit}">${short(g.commit)}</span>${g.git?.branch ? html` on <span class="mono">${g.git.branch}</span>` : ''} · ${list.length - open.length} of ${list.length} reviews valid</p>
+    ${checkEvidence(run)}
     ${open.length ? html`<p class="sr-blocked" role="status">Approval is blocked (${open.map((r) => `${r.label}: ${(STATUS[r.status]?.[0] || r.status).toLowerCase()}`).join('; ')}). Retry the affected reviewer, send the findings you keep to the implementer, or return the work with a note.</p>` : ''}
     <ul class="sr-reviewers">${list.map((r) => reviewerRow(run, r, { retry: true }))}</ul>
     ${open.length > 1 ? btn(`Retry ${open.length} incomplete reviews`, { act: 'sr-retry', data: { id: run.id }, size: 'sm', ic: 'retry', busyKey: `sr-retry:${run.id}` }) : ''}
@@ -58,7 +66,8 @@ export function specialistPanel(run) {
   if (!s || !s.round || isSpecialistGate(run)) return '';
   const decisions = F.arr(s.decisions);
   return html`<section class="comparison-panel sr-panel"><h3>Specialist review · round ${s.round}</h3>
-    <p class="dim">Every reviewer checks commit <span class="mono" title="${s.commit}">${short(s.commit)}</span> independently and read-only.${s.timeoutMin ? ` A review counts as timed out after ${s.timeoutMin} min.` : ''}</p>
+    <p class="dim">Every reviewer checks commit <span class="mono" title="${s.commit}">${short(s.commit)}</span> independently and read-only.${s.timeoutMin ? ` Reviewers have ${s.timeoutMin} min after delivery.` : ''}</p>
+    ${checkEvidence(run)}
     ${s.error ? html`<p class="err-text">${s.error}</p>` : ''}
     <ul class="sr-reviewers">${F.arr(s.reviewers).map((r) => reviewerRow(run, r))}</ul>
     ${decisions.length ? html`<details><summary>${F.plural(decisions.length, 'decision')}</summary><ul class="sr-decisions">${decisions.map((d) => html`<li>Round ${d.round} · <span class="mono">${short(d.commit)}</span> · <strong>${d.action}</strong>${d.roles ? ` ${d.roles.join(', ')}` : ''}${d.kept != null ? ` · ${d.kept} kept, ${d.dropped} dropped${d.added ? `, ${d.added} added` : ''}` : ''}${d.note ? html` · <span class="dim">${F.clip(d.note, 120)}</span>` : ''} · ${timeAgo(d.at)}</li>`)}</ul></details>` : ''}

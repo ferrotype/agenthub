@@ -74,7 +74,7 @@ The Stop hook can stay open: the hub holds the HTTP response and answers with `{
 
 | Every | Work |
 | --- | --- |
-| 3 s | Usage collection, comparison reconcile |
+| 3 s | Usage collection and progress checks for parallel alternatives, cooperative work and specialist reviews |
 | 5 s | Claude registry sync, model observation |
 | 15 s | Summaries of long-running turns |
 | 30 s | Codex discovery, repository refresh |
@@ -119,6 +119,7 @@ server/
     artifacts.mjs        immutable revisions
     checks.mjs           check state, shared with the UI's mock
     comparisons.mjs      parallel alternatives
+    specialists.mjs      parallel reviews of one commit and the shared decision
     collaborations.mjs   cooperative task plans, worker rounds and final integration
     evidence/
       git-context.mjs    committed review source
@@ -157,7 +158,9 @@ flows/
 ui/
   index.html, app.js     shell, routing, keyboard
   styles.css             shared styles
-  worker-tree.css        the worker tree's own styles (views/worker-tree.js)
+  worker-tree.css        styles for native workers
+  session-compare.css    styles for comparing existing sessions
+  specialist-review.css  styles for the specialist review gate
   lib/                   state store, API, markdown, DOM morphing, diffs, highlighting
   views/                 one module per view, plus dialogs and the review workspace
   mock/server.mjs        mock API for UI work
@@ -252,7 +255,7 @@ Most browser tests skip when `playwright-core` or its Chromium is unavailable. `
 
 ## Storage
 
-State lives in `<AGENTHUB_HOME>/state.db`, through `node:sqlite`, in WAL mode with `synchronous=NORMAL`. The schema version is in `PRAGMA user_version`, and migrations are numbered in `MIGRATIONS` in `server/core/db.mjs`. The current version is 14.
+State lives in `<AGENTHUB_HOME>/state.db`, through `node:sqlite`, in WAL mode with `synchronous=NORMAL`. The schema version is in `PRAGMA user_version`, and migrations are numbered in `MIGRATIONS` in `server/core/db.mjs`. The current version is 15.
 
 | Tables | Hold |
 | --- | --- |
@@ -267,6 +270,7 @@ State lives in `<AGENTHUB_HOME>/state.db`, through `node:sqlite`, in WAL mode wi
 | `workspace_snapshots`, `blob_refs` | Legacy source rows, retained until explicit scoped cleanup |
 | `review_drafts` | The owner's working copies |
 | `usage_events`, `usage_cursors` | Usage ledger and read positions |
+| `session_comparisons`, `session_comparison_members` | Saved reports, ordered session IDs and confirmed start and handoff markers. Deleting a report leaves the original sessions intact. |
 | `agents`, `agent_tasks`, `agent_attempts`, `agent_deliveries` | Delegation |
 | `board_posts`, `board_post_repos` | Board posts, supersession links, typed task holders and immutable authoring commits |
 | `board_votes`, `board_confirmations`, `board_repo_checks` | Ratings, confirmation history and disposable checkout-specific Git checks |

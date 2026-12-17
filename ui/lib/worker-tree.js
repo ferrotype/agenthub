@@ -30,12 +30,18 @@ export function visibleRows(tree, { expanded = {}, pages = {} } = {}) {
   return out;
 }
 
-/** What makes a fetched tree stale: the session's own usage summary and its hook-reported workers. */
+/**
+ * What makes a fetched tree stale: the session's own usage summary, its workers' and combined figures,
+ * the final-copy adjustment (`reconciliation`, which can change cost or model with no change in tokens)
+ * and its hook-reported workers.
+ */
 export function treeSignature(usage, children) {
   const kids = children && typeof children === 'object' ? Object.values(children) : [];
+  const fig = (u) => [u?.total ?? null, u?.events ?? null, u?.estimatedCost ?? null, u?.pricedCost ?? null, u?.coverage ?? null];
+  const r = usage?.reconciliation;
   return JSON.stringify([
-    usage?.total ?? null, usage?.events ?? null, usage?.combined?.total ?? null, usage?.combined?.events ?? null,
-    usage?.children?.workers ?? null, usage?.children?.coverage ?? null, usage?.combined?.coverage ?? null,
+    fig(usage), fig(usage?.combined), fig(usage?.children), usage?.children?.workers ?? null,
+    r ? [r.requests ?? null, r.total ?? null, r.estimatedCost ?? null, r.pricedCost ?? null] : null,
     kids.map((c) => [c?.id, c?.status, c?.model]).sort(),
   ]);
 }
@@ -66,5 +72,15 @@ export const STATE_LABELS = { running: 'Working', idle: 'Idle', finished: 'Done'
 export function nodeName(n) {
   if (n.kind === 'session') return n.label || 'This session';
   if (n.kind === 'unknown-parent') return 'Parent unknown';
+  if (n.kind === 'adjustment') return n.label || 'Final usage from worker copies';
   return n.label || n.agentType || (n.nativeId ? String(n.nativeId).slice(0, 12) : 'Worker');
+}
+
+/**
+ * What the final-copy adjustment row says beside its name. It is not a worker and adds no request: it is
+ * the difference between a parent sample and the final sample of the same request.
+ */
+export function adjustmentDetail(n) {
+  const k = Number(n?.direct?.requests) || 0;
+  return `${k === 1 ? '1 session request' : `${k} session requests`} · no extra request`;
 }

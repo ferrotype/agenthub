@@ -220,6 +220,19 @@ const MIGRATIONS = [
    ALTER TABLE transcript_entries ADD COLUMN entry_label TEXT;
    ALTER TABLE transcript_entries ADD COLUMN prompt_from TEXT;
    ALTER TABLE transcript_cursors ADD COLUMN late_queue INTEGER NOT NULL DEFAULT 0;`,
+  // 15: read-only comparisons of existing sessions (docs/api.md: Session comparisons): the sessions the owner chose, by
+  //     stable id and in order, the title each had when chosen, and the start and first handoff confirmed for each.
+  //     Nothing references sessions, messages or runs, so forgetting a session or deleting a run leaves a comparison
+  //     in place, and deleting a comparison removes only these rows. Parallel alternatives (runs) are separate.
+  `CREATE TABLE session_comparisons (
+     id TEXT PRIMARY KEY, title TEXT NOT NULL, rev INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+   CREATE TABLE session_comparison_members (
+     comparison_id TEXT NOT NULL REFERENCES session_comparisons(id) ON DELETE CASCADE, position INTEGER NOT NULL,
+     session_id TEXT NOT NULL, agent TEXT NOT NULL, selected_title TEXT, selected_at INTEGER NOT NULL,
+     start_message_id INTEGER, start_ts INTEGER, start_confirmed_at INTEGER,
+     handoff_message_id INTEGER, handoff_ts INTEGER, handoff_confirmed_at INTEGER,
+     PRIMARY KEY (comparison_id, session_id), UNIQUE (comparison_id, position));
+   CREATE INDEX session_comparison_members_session ON session_comparison_members(session_id);`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const MIGRATION_SQL = MIGRATIONS; // read by the upgrade tests, which build older databases from the first migrations

@@ -101,6 +101,7 @@ server/
     usage.mjs            durable provider usage per session and run
     usage-prices.mjs     published fallback rates for usage estimates
     worker-tree.mjs      a session's native workers as a tree, each with direct and combined usage
+    session-comparisons.mjs read-only comparisons of existing sessions: markers, windows, direct usage
     board.mjs            shared learnings, private tasks, ratings and contextual Git freshness
     board-tasks.mjs      atomic typed claims and lifecycle cleanup
     board-freshness.mjs  vote rules, checkout discovery and bounded Git checks

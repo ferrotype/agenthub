@@ -85,6 +85,7 @@ Errors are `{ error, code?, … }`. `code` is machine-readable and stable. Extra
 | GET | `/api/sessions/:id/messages` | [Session history](#read-and-forget) |
 | GET | `/api/sessions/:id/transcript` | [Transcript from disk](#read-and-forget) |
 | GET | `/api/sessions/:id/usage` | [Usage](#usage-accounting) |
+| GET | `/api/sessions/:id/usage/workers` | [Worker tree](#worker-tree) |
 | POST | `/api/sessions/:id/send` | [Deliver a message](#act-on-a-session) |
 | POST | `/api/sessions/:id/release` | [Release a held Stop hook](#act-on-a-session) |
 | POST | `/api/sessions/:id/mute` | [Mute or unmute](#act-on-a-session) |
@@ -1334,6 +1335,7 @@ places it under another session is not used.
 | Route | Result |
 | --- | --- |
 | `GET /api/sessions/:id/usage` | Direct session lifetime totals, with `children` and `combined` when native children are known |
+| `GET /api/sessions/:id/usage/workers` | The session's native workers as a tree, with each worker's direct and combined totals ([Worker tree](#worker-tree)) |
 | `GET /api/runs/:id/usage` | Run totals, and rows per role and session with attributed and lifetime totals |
 
 The same data is on `session.usage` and `run.usage`. `hub.usage` is shared overhead, not a subtotal of any run.
@@ -1352,7 +1354,7 @@ The same data is on `session.usage` and `run.usage`. `hub.usage` is shared overh
 | `unpricedModels`, `recoveredEvents`, `rateSources` | Models without a usable rate, rows priced at read time, and how many rows each rate source priced |
 | `scope`, `scopeLabel` | `direct-session`, or `hub` for shared requests |
 | `children` | Native subagents and workflow workers (`native-children`), with `workers` |
-| `combined` | The session and its native children (`session-tree`), each request once |
+| `combined` | The session and its native children (`session-tree`), each request once: exactly the direct total plus `children` |
 | `attribution` | Rows read from a native child's transcript before children were told apart: excluded from the direct total, and counted with the children when identifiable |
 
 **Collection**
@@ -1362,7 +1364,7 @@ The same data is on `session.usage` and `run.usage`. `hub.usage` is shared overh
 - Direct usage covers the session itself. `children` counts Codex threads identified by hooks or discovery and Claude worker files under `<session>/subagents/`.
   Coverage stays `partial` while a known worker is unread, its file is unavailable, or the file listing was truncated.
 - `combined` counts each request once, even when the same message appears in more than one file.
-  A streamed Claude message contributes its final usage. Cached input and reasoning output are already included in the token total.
+  A request in the session's own transcript counts as the session counted it; one repeated in several worker files counts with its final (largest) streamed usage. Cached input and reasoning output are already included in the token total.
 - For Codex, `token_usage_record` identifies the response and the thread that made it. Older transcripts use cumulative counts.
   The reader excludes known inherited history from forks.
 - The first upgrade pass can also replay up to 256 MiB of a Codex transcript. It matches each saved single request to one response with the same token breakdown and preserves saved estimates.
@@ -1373,6 +1375,37 @@ The same data is on `session.usage` and `run.usage`. `hub.usage` is shared overh
 - Prices use the installed model catalog with published standard API rates as a fallback for supported newer models.
   Usage with no saved price uses the available rates at read time. Rows with a saved estimate keep it.
 - Shared hub calls are stored separately with their purpose, and are not attributed to runs.
+
+### Worker tree
+
+`GET /api/sessions/:id/usage/workers` answers `{ sessionId, provider, generatedAt, scope: 'session-tree', scopeLabel, costLabel, root, workers, coverage, gaps }`.
+It covers the session lifetime. It reads what usage collection has recorded (the route first runs the same bounded collection pass as
+`/usage`), small metadata files, and at most 32 MiB of the transcripts that spawned Claude workers per request, resuming the scan on the
+next request. It is read only and returns 404 for an unknown session or a native worker's own helper session.
+
+Every node has `id`, `kind` (`session`, `worker`, `workflow`, `unknown-parent`, or `more` past 1000 workers), `provider`, `nativeId`,
+`label`, `agentType`, `model` with `modelSource`, `state` (`running`, `idle`, `finished`, `stopped`, `unknown`), `startedAt`, `endedAt`,
+`lastActivityAt`, `elapsedMs`, `parentVia`, `depth`, `flags`, `repeated`, `repeatedOfSession`, `direct`, `combined`, `workers` (below it)
+and `children`. `direct` and `combined` carry the usage totals fields with their own `coverage` and the most used `model`.
+
+- **Each request once.** A request is attributed to the session when its own transcript has it, otherwise to the worker holding its
+  final copy. So a node's `combined` is its `direct` plus its children's `combined`, all `direct` figures add up to `root.combined`,
+  and `root.combined` equals the session's `combined`. `repeated` and `repeatedOfSession` count copies counted elsewhere.
+- **Parents from evidence only.** A Claude worker's `agent-<id>.meta.json` names its parent (`parentAgentId`) or makes it a first-level
+  worker; its `toolUseId` is then looked up among the spawning transcript's Agent results. A worker under `subagents/workflows/<run>/`
+  belongs to a `workflow` node read from `<session>/workflows/<run>.json` (name, status, timing, worker count). A Claude worker without
+  metadata is first-level only when the session's transcript names it in an Agent result. A Codex worker's parent is its rollout
+  header's parent thread, else Codex discovery, else a hook. Any other worker, and one whose link would close a cycle, is listed under
+  `unknown-parent`: counted in the session's total and in no worker's.
+- **Gaps are flags.** `flags` holds `{ code, warn, text }`; `gaps` counts them per code. Codes: `parent-unknown`, `parent-missing`,
+  `parent-ambiguous`, `cycle`, `no-transcript`, `not-read`, `partial-read`, `transcript-gone`, `unreconciled`, `legacy-rows`,
+  `link-missing`, `link-pending`, `header-conflict`, `workflow-missing`, `unidentified`, `overflow`. Any of them that leaves usage
+  missing makes the `combined` coverage of the node and of everything above it `partial`.
+- **No content.** Labels are a Claude worker's short Agent description or a Codex worker's nickname or role, clipped. No prompt, tool
+  input or output, reasoning, workflow script or file path is returned.
+
+The session window's usage panel shows the tree under **Workers**. It is fetched when opened and again when the session's events change
+its usage or its workers' status; expanding a row only shows more rows.
 
 ## Run archive
 

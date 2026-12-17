@@ -1869,6 +1869,12 @@ const server = http.createServer(async (req, res) => {
       if (s) { hub.usage.collect(s); hub.usage.collectChildren(s); }
       return send(res, 200, hub.usage.session(sid));
     }
+    if ((m = p.match(/^\/api\/sessions\/([^/]+)\/usage\/workers$/)) && req.method === 'GET') {
+      const sid = decodeURIComponent(m[1]); const s = hub.sessions[sid];
+      if (!s || s.helper) return send(res, 404, { error: 'unknown session' });
+      hub.usage.collect(s); hub.usage.collectChildren(s);
+      return send(res, 200, hub.usage.workerTree(sid));
+    }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/usage$/)) && req.method === 'GET') {
       const run = hub.flows.run(m[1]); if (!run) return send(res, 404, { error: 'unknown run' });
       for (const sid of Object.values(run.bindings)) if (hub.sessions[sid]) { hub.usage.collect(hub.sessions[sid]); hub.usage.collectChildren(hub.sessions[sid]); }

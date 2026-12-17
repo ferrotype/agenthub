@@ -100,6 +100,7 @@ server/
     native-children.mjs  provider child ownership, lifecycle and transcript discovery
     usage.mjs            durable provider usage per session and run
     usage-prices.mjs     published fallback rates for usage estimates
+    worker-tree.mjs      a session's native workers as a tree, each with direct and combined usage
     board.mjs            shared learnings, private tasks, ratings and contextual Git freshness
     board-tasks.mjs      atomic typed claims and lifecycle cleanup
     board-freshness.mjs  vote rules, checkout discovery and bounded Git checks
@@ -154,10 +155,12 @@ flows/
   blueprints/            format guides injected into prompts; *.mcp.md for MCP runs
 ui/
   index.html, app.js     shell, routing, keyboard
-  styles.css             all styles
+  styles.css             shared styles
+  worker-tree.css        the worker tree's own styles (views/worker-tree.js)
   lib/                   state store, API, markdown, DOM morphing, diffs, highlighting
   views/                 one module per view, plus dialogs and the review workspace
   mock/server.mjs        mock API for UI work
+  mock/worker-tree.mjs   a mock worker tree, built with the hub's own tree builder
 test/                    see Tests
 experiments/agent-comm/  probes and raw results for runtime behaviour
 docs/                    see Other documents

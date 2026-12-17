@@ -281,3 +281,5 @@ A flow with `comparison` runs independent workers as child runs.
 - Routing back to `workers` starts a new round: every worker gets a child run again. In a `discussion` its prompt carries the coordinator's last message and the results of the round before. Bound the loop with `maxVisits` on the step that routes back; `{{comparison.round}}` is the round number.
 
 See [`flows/parallel-research.json`](../flows/parallel-research.json) and [`flows/brainstorm.json`](../flows/brainstorm.json).
+
+A flow with `specialists` runs read-only reviewers in parallel on the implementer's tested commit: see [Specialist review](specialist-review.md#defining-your-own).

@@ -2211,7 +2211,7 @@ process.on('uncaughtException', (err) => { hub.log(`uncaught exception: ${err?.s
 server.listen(PORT, HOST, async () => {
   hub.log(`agenthub ${VERSION} listening on http://${HOST}:${PORT} (state in ${path.join(HOME, 'state.db')})`);
   hub.reportStartup();
-  setInterval(() => { hub.usage.tick(); for (const r of Object.values(hub.runs)) if (r.flow.comparison) hub.flows.comparisons.reconcile(r); else if (r.flow.collaboration) hub.flows.collaborations.reconcile(r); }, 3000).unref();
+  setInterval(() => { hub.usage.tick(); for (const r of Object.values(hub.runs)) if (r.flow.comparison) hub.flows.comparisons.reconcile(r); else if (r.flow.collaboration) hub.flows.collaborations.reconcile(r); else if (r.flow.specialists) hub.flows.specialists.reconcile(r); }, 3000).unref();
   hub.syncCodexThreads(); // first: it records catalog names, which the registry pass then keeps
   setInterval(() => hub.syncCodexThreads(), 30_000).unref();
   hub.syncRegistry();

@@ -1,0 +1,87 @@
+// The specialist review decision in a browser, on a disposable hub and Git fixture (startCodeHub's temp folder).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chromium } from 'playwright-core';
+import { startCodeHub } from '../code-fixture.mjs';
+
+const available = fs.existsSync(chromium.executablePath());
+const block = (o) => `Review follows.\n\`\`\`json\n${JSON.stringify(o)}\n\`\`\``;
+const review = (verdict, items, reviewedCommit) => ({ schema: 'review.v1', subject: 'code', verdict, summary: 'Summary of this review.', items, notes: null, reviewedCommit });
+const item = (id, severity, title, kind = 'bug') => ({ id, severity, kind, file: 'src/a.js', lines: [5, 9], step: null, title, detail: `Why ${title} matters.`, suggestion: 'Do this.' });
+const ctxOf = (r) => r.body?.hookSpecificOutput?.additionalContext || '';
+
+test('browser: one decision over two reviewers — grouped findings with their source, approval blocked by a wrong-commit review, retry of that reviewer alone, one handoff', { skip: !available }, async (t) => {
+  const H = await startCodeHub();
+  t.after(async () => { await H.stop(); fs.rmSync(H.tmp, { recursive: true, force: true }); });
+  const browser = await chromium.launch({ headless: true }); t.after(() => browser.close());
+  for (const [agent, id] of [['claude', 'ui-i'], ['codex', 'ui-c'], ['codex', 'ui-t']]) await H.hook(agent, id, 'SessionStart', { source: 'startup' });
+  const created = await H.api('/api/runs', { flowId: 'specialist-review', bindings: { implementer: 'claude:ui-i', correctness: 'codex:ui-c', tests: 'codex:ui-t' }, params: { task: 'Make saves durable', testCommand: 'true' } });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  const id = created.body.id;
+  const pending = (st, sid) => st.sessions.find((s) => s.id === sid)?.pendingCount || 0;
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '--allow-empty', '-qm', 'durable saves'], { cwd: H.repo });
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: H.repo, encoding: 'utf8' }).trim();
+  await H.hook('claude', 'ui-i', 'UserPromptSubmit', { prompt: 'go' });
+  await H.hook('claude', 'ui-i', 'Stop', { last_assistant_message: 'saves are durable now' });
+  await H.until((x) => pending(x, 'codex:ui-c') > 0 && pending(x, 'codex:ui-t') > 0);
+  for (const sid of ['ui-c', 'ui-t']) await H.hook('codex', sid, 'UserPromptSubmit', { prompt: 'review' });
+  await H.hook('codex', 'ui-c', 'Stop', { last_assistant_message: block(review('changes_requested', [item('F1', 'major', 'Lost update on retry'), item('F2', 'nit', 'Unclear name', 'clarity')], sha)) });
+  // the test reviewer answers about another commit twice: one automatic correction, then the round pauses incomplete
+  for (let i = 0; i < 2; i++) {
+    await H.hook('codex', 'ui-t', 'Stop', { last_assistant_message: block(review('approve', [], 'b'.repeat(40))) });
+    if (!i) { await H.until((x) => pending(x, 'codex:ui-t') > 0); await H.hook('codex', 'ui-t', 'UserPromptSubmit', { prompt: 'again' }); }
+  }
+  await H.until((x) => x.runs.find((r) => r.id === id)?.status === 'paused');
+
+  const page = await browser.newPage({ viewport: { width: 1360, height: 1000 }, colorScheme: 'light' });
+  const errors = []; page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${H.base}/#/runs/${id}`);
+  const gate = page.locator('section.sr-gate');
+  await gate.waitFor();
+  await gate.getByText('Approval is blocked', { exact: false }).waitFor();
+  const rows = gate.locator('.sr-round .sr-reviewer');
+  assert.equal(await rows.count(), 2);
+  assert.match(await rows.nth(0).innerText(), /Correctness reviewer[\s\S]*Complete/);
+  assert.match(await rows.nth(1).innerText(), /Test coverage reviewer[\s\S]*Wrong commit[\s\S]*the assigned commit is/);
+  assert.equal(await rows.nth(0).getByRole('button').count(), 0, 'a valid review has no retry');
+  const approve = gate.getByRole('button', { name: 'Approve commit' });
+  await page.waitForFunction(() => document.querySelector('section.sr-gate button[data-act="sr-pass"]')?.disabled === false);
+  assert.equal(await approve.isDisabled(), true);
+  assert.match(await approve.getAttribute('title'), /Test coverage reviewer/);
+  // findings under their reviewer, each with its source
+  assert.deepEqual(await gate.locator('.sr-group > span:first-child').allInnerTexts(), ['Correctness reviewer']);
+  const cards = gate.locator('.gate-item');
+  assert.equal(await cards.count(), 2);
+  assert.match(await cards.nth(0).locator('.sr-source').innerText(), /From Correctness reviewer · reviewer item F1/);
+  assert.equal(await gate.getByRole('button', { name: 'Return to implementer' }).isDisabled(), true, 'returning needs a note');
+
+  // retry only the test reviewer; the valid correctness review stays
+  await rows.nth(1).getByRole('button', { name: 'Retry Test coverage reviewer' }).click();
+  await H.until((x) => pending(x, 'codex:ui-t') > 0);
+  let st = (await H.api('/api/state')).body;
+  assert.equal(st.runs.filter((r) => r.parentRunId === id && r.parentRole === 'correctness').length, 1);
+  assert.equal(pending(st, 'codex:ui-c'), 0);
+  await page.locator('#run-tabpanel').waitFor();
+  await page.getByText(/reviews in\. You decide once every reviewer/).waitFor();
+  await H.hook('codex', 'ui-t', 'UserPromptSubmit', { prompt: 'retry' });
+  await H.hook('codex', 'ui-t', 'Stop', { last_assistant_message: block(review('changes_requested', [item('T1', 'major', 'Restart not asserted', 'missing-test')], sha)) });
+  await H.until((x) => x.runs.find((r) => r.id === id)?.status === 'paused' && x.runs.find((r) => r.id === id)?.gate?.complete);
+
+  await gate.getByText('2 of 2 reviews valid', { exact: false }).waitFor();
+  assert.deepEqual(await gate.locator('.sr-group > span:first-child').allInnerTexts(), ['Correctness reviewer', 'Test coverage reviewer']);
+  await page.waitForFunction(() => document.querySelector('section.sr-gate button[data-act="sr-approve"]')?.disabled === false);
+  // drop the nit, send the rest: exactly one message to the implementer, with only the kept findings
+  const nit = gate.locator('.gate-item', { hasText: 'Unclear name' });
+  await nit.getByRole('button', { name: 'Drop' }).click();
+  await nit.getByText('Dropped', { exact: true }).waitFor();
+  await gate.getByRole('button', { name: 'Send 2 findings → Implement' }).click();
+  st = await H.until((x) => pending(x, 'claude:ui-i') > 0);
+  assert.equal(pending(st, 'claude:ui-i'), 1);
+  const handoff = ctxOf(await H.hook('claude', 'ui-i', 'UserPromptSubmit', { prompt: 'round 2' }));
+  assert.match(handoff, /correctness\.F1: Lost update on retry/); assert.match(handoff, /tests\.T1: Restart not asserted/);
+  assert.doesNotMatch(handoff, /Unclear name/);
+  await page.getByText(/Specialist review · round 1/).waitFor();
+  assert.deepEqual(errors, []);
+});

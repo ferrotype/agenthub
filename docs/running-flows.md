@@ -109,6 +109,10 @@ Each session's final message reaches the other as context at its next turn. If s
 
 See [Parallel alternatives](#parallel-alternatives).
 
+### specialist-review
+
+One implementer and read-only reviewers who check the same tested commit in parallel, then one decision over all their findings. See [Specialist review](specialist-review.md).
+
 ### brainstorm
 
 A coordinator poses a question to 2–12 participants. In every round all participants answer at the same time,

@@ -1,0 +1,17 @@
+/* Parallel specialist review (ui/views/specialist-review.js): reviewer states, findings grouped by reviewer. */
+.sr-round { display: grid; gap: 8px; margin: 8px 0 12px; }
+.sr-round-head { margin: 0; color: var(--text-2); }
+.sr-blocked { margin: 0; padding: 8px 10px; border-radius: 6px; background: color-mix(in srgb, var(--need) 12%, transparent); color: var(--text); }
+.sr-reviewers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.sr-reviewer { display: grid; gap: 4px; align-content: start; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+.sr-reviewer:not(.sr-valid):not(.sr-pending) { border-color: color-mix(in srgb, var(--need) 45%, var(--line)); }
+.sr-reviewer-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sr-reviewer p { margin: 0; }
+.sr-reviewer .btn { justify-self: start; }
+.sr-question { font-size: 12px; }
+.sr-evidence { font-size: 12px; }
+.sr-group { display: flex; gap: 8px; align-items: baseline; margin: 14px 0 2px; padding-bottom: 4px; border-bottom: 1px solid var(--line); font-weight: 600; list-style: none; }
+.sr-group:first-child { margin-top: 4px; }
+.sr-source { margin: 0; font-size: 12px; }
+.sr-decisions { margin: 6px 0 0; padding-left: 18px; }
+.sr-panel .sr-reviewers { margin: 10px 0; }

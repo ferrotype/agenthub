@@ -25,6 +25,7 @@ import { planGitHandoff, validateGitHandoff, parseGitHandoff, existingGitHandoff
 import { enrollmentText } from '../core/identity.mjs';
 import { Comparisons, expandComparison, MODES as COMPARISON_MODES } from './comparisons.mjs';
 import { Collaborations, expandCollaboration, collaborationPlanErrors } from './collaborations.mjs';
+import { Specialists, specialistErrors } from './specialists.mjs';
 import { connectOutcome, connectReason } from '../core/turn-outcome.mjs';
 
 const CHECK_TYPES = ['shell', 'regex', 'llm', 'git-clean', 'schema'];
@@ -135,7 +136,8 @@ export function validateFlow(flow) {
     for (const id of ['plan', 'workers', 'verify', 'done']) if (!flow.steps?.some(s => s.id === id)) errors.push(`collaboration needs the ${id} step`);
   }
   if (!flow.comparison && flow.steps?.some(s => s.userChoice)) errors.push('userChoice steps need a comparison flow');
-  if (!flow.comparison && !flow.collaboration && flow.steps?.some(s => s.parallel)) errors.push('parallel steps need a comparison or collaboration flow');
+  errors.push(...specialistErrors(flow));
+  if (!flow.comparison && !flow.collaboration && !flow.specialists && flow.steps?.some(s => s.parallel)) errors.push('parallel steps need a comparison, collaboration or specialists flow');
   if (flow.git && (!flow.roles?.[flow.git.role] || !['implementation','review'].includes(flow.git.mode))) errors.push('git needs a role and implementation or review mode');
   if (!flow.roles || typeof flow.roles !== 'object' || !Object.keys(flow.roles).length) errors.push('roles required');
   if (!Array.isArray(flow.steps) || !flow.steps.length) errors.push('steps required');
@@ -217,6 +219,7 @@ export class FlowEngine {
     this.executions = new Map(); // runId -> the live copy of the run's current step execution (its step_executions row)
     this.comparisons = new Comparisons(this);
     this.collaborations = new Collaborations(this);
+    this.specialists = new Specialists(this);
     this.loadFlows();
   }
 
@@ -316,7 +319,7 @@ export class FlowEngine {
     this.checkState(run);
     const { flow, taskSummary, title, ...rest } = run;
     const ts = this.hub.taskSummaries?.stateFor(run);
-    const out = { ...rest, usage: this.hub.usage?.run(run), ...(run.parentRunId || flow.comparison || flow.collaboration ? { flow } : {}), ...(flow.comparison ? { comparison: this.comparisons.view(run) } : {}), ...(flow.collaboration ? { collaboration: this.collaborations.view(run) } : {}), title: this.hub.runTitles ? this.hub.runTitles.stateFor(run) : title };
+    const out = { ...rest, usage: this.hub.usage?.run(run), ...(run.parentRunId || flow.comparison || flow.collaboration || flow.specialists ? { flow } : {}), ...(flow.comparison ? { comparison: this.comparisons.view(run) } : {}), ...(flow.specialists ? { specialists: this.specialists.view(run) } : {}), ...(flow.collaboration ? { collaboration: this.collaborations.view(run) } : {}), title: this.hub.runTitles ? this.hub.runTitles.stateFor(run) : title };
     return ts ? { ...out, taskSummary: ts } : out;
   }
 
@@ -348,6 +351,7 @@ export class FlowEngine {
     for (const role of [...Object.keys(bindings), ...Object.keys(launch)]) if (!Object.hasOwn(flow.roles, role)) throw Object.assign(new Error(`unknown role ${role}`), { status: 400 });
     this.comparisons.validate(flow, bindings, launch, workspace);
     this.collaborations.validate(flow, bindings, launch, workspace, transport, params);
+    this.specialists.validate(flow, bindings, transport);
     // Validated before anything is created or launched: a bad workspace is a 400 with nothing left behind.
     const ws = await this.planWorkspace(flow, workspace, Object.keys(flow.roles).filter((r) => launch[r] && !bindings[r]));
     if (internal.parent && (internal.parent.status !== 'running' || !this.stepOf(internal.parent, internal.parent.step)?.parallel)) throw Object.assign(new Error('The parent run is no longer dispatching workers'), { status: 409 });
@@ -389,7 +393,7 @@ export class FlowEngine {
     const freshRoles = Object.keys(fresh);
     const { builtin, ...snapshot } = flow;
     const run = {
-      id, flowId, ...(internal.parent ? { parentRunId: internal.parent.id, parentRole: internal.parentRole, ...(internal.collaborationStage ? { collaborationRound: internal.collaborationRound, collaborationStage: internal.collaborationStage } : {}), ...(internal.comparisonRound ? { comparisonRound: internal.comparisonRound } : {}) } : {}), flow: structuredClone(snapshot), status: freshRoles.length ? 'starting' : 'running', outcome: null,
+      id, flowId, ...(internal.parent ? { parentRunId: internal.parent.id, parentRole: internal.parentRole, ...(internal.collaborationStage ? { collaborationRound: internal.collaborationRound, collaborationStage: internal.collaborationStage } : {}), ...(internal.comparisonRound ? { comparisonRound: internal.comparisonRound } : {}), ...(internal.specialist ? { specialist: internal.specialist } : {}) } : {}), flow: structuredClone(snapshot), status: freshRoles.length ? 'starting' : 'running', outcome: null,
       bindings: { ...bindings }, params: p, step: null, expecting: null, visits: {},
       createdAt: Date.now(), endedAt: null, hold: hold ?? flow.hold === true, history: [], lastMessage: '', lastChecks: null, checkState: emptyCheckState(), stepMessages: {},
       artifacts: { plan: null, design: null, reviews: [] }, lastArtifact: null, execution: null,
@@ -398,7 +402,9 @@ export class FlowEngine {
       launch: freshRoles.length ? {} : null,
       workspace: ws ? { mode: ws.mode, root: ws.root, repoName: ws.repoName, base: ws.base, baseCommit: ws.baseCommit, branch: ws.branch, trees: ws.trees.map((t) => ({ roles: t.roles, branch: t.branch, path: t.path, state: 'planned' })) } : null,
     };
-    if (flow.git) {
+    // A specialist reviewer reviews the parent's tested commit: the same handoff every reviewer of the round gets, never a branch head read later.
+    if (flow.git && internal.git) { run.gitPlan = structuredClone(internal.gitPlan); run.git = structuredClone(internal.git); }
+    else if (flow.git) {
       const role = flow.git.role; const tree = ws?.trees.find((t) => t.roles.includes(role)) || internal.parent?.workspace?.trees.find(t => t.roles.includes(internal.parentRole));
       const cwd = tree ? (ws?.root || tree.path) : p.cwd || fresh[role]?.cwd || this.hub.sessions[bindings[role]]?.cwd;
       run.gitPlan = await planGitHandoff({ cwd, branch: tree?.branch || p.branch || workspace?.branch || internal.parent?.gitPlan?.branch, base: p.base || workspace?.base || internal.parent?.gitPlan?.base || internal.parent?.workspace?.base, id, flowId: flow.id, mode: flow.git.mode, provisioned: !!tree });
@@ -562,7 +568,7 @@ export class FlowEngine {
       this.failStartup(run, `${role} (${L.provider}) exited with ${code ?? signal} after ${(ms / 1000).toFixed(1)} s ${when}${tail ? `:\n${tail}` : ' (no output)'}`, role);
       return;
     }
-    const workerRun = run.flow.comparison ? this.comparisons.current(run, role) : run.flow.collaboration ? this.collaborations.current(run, role) : null;
+    const workerRun = run.flow.comparison ? this.comparisons.current(run, role) : run.flow.collaboration ? this.collaborations.current(run, role) : run.flow.specialists ? this.specialists.current(run, role) : null;
     if (workerRun && ['starting','running','paused'].includes(workerRun.status)) {
       // A step completed through the API, or whose checks and routing are still in flight, is not abandoned by its process ending: the result decides.
       const completing = !!this.currentExecution(workerRun)?.completion || !!workerRun.checkActivity || this.checksPending(workerRun);
@@ -675,7 +681,7 @@ export class FlowEngine {
     }
     const primary = roles[run.flow.git?.role] || roles.implementer || roles[step.role] || Object.values(roles)[0] || {};
     return {
-      params: run.params, roles, comparison: this.comparisons.context(run), collaboration: this.collaborations.context(run),
+      params: run.params, roles, comparison: this.comparisons.context(run), collaboration: this.collaborations.context(run), specialists: this.specialists.context(run),
       auto: { testCommand: primary.testCommand || (!run.flow.git && Object.values(roles).map((r) => r.testCommand).find(Boolean)) || '' },
       run: { id: run.id, round: run.rounds?.[step.id] || run.visits[step.id] || 0, fromStep: extra.fromStep || '', fromRound: extra.fromStep ? (run.rounds?.[extra.fromStep] || run.visits[extra.fromStep] || 0) : 0, exchanges: run.history.filter((h) => h.event === 'message').length, step: step.id },
       step: { id: step.id, label: step.label }, flow: { id: run.flow.id, name: run.flow.name },
@@ -768,6 +774,7 @@ export class FlowEngine {
     const step = this.stepOf(run, stepId);
     if (!step) return this.fail(run, `step ${stepId} does not exist`);
     if (step.human) throw badRequest('Human stages are entered by their review gate, not as agent steps');
+    if (step.parallel && run.flow.specialists) return this.specialists.enter(run, step, extra);
     if (step.parallel || step.userChoice) return (run.flow.collaboration ? this.collaborations : this.comparisons).enter(run, step);
     // A successful end needs every failed check resolved (passed again or waived): otherwise the run waits at a check gate.
     // A retry in progress decides first; the run may have been stopped meanwhile.
@@ -951,6 +958,7 @@ export class FlowEngine {
   finish(run, { release = true } = {}) {
     if (run.parentRunId && ['stopped','failed'].includes(run.status)) { const parent = this.run(run.parentRunId); const L = parent?.launch?.[run.parentRole]; if (L) this.killLaunched({ ...parent, launch: { [run.parentRole]: L } }, 'worker alternative stopped'); }
     if (run.flow.comparison) { this.comparisons.stopChildren(run, 'parent run ended'); if (run.status === 'stopped' || run.status === 'failed') this.killLaunched(run, 'comparison stopped'); }
+    if (run.flow.specialists) this.specialists.stopChildren(run, 'parent run ended');
     if (run.flow.collaboration) { this.collaborations.stopChildren(run, 'parent run ended'); if (['stopped','failed'].includes(run.status)) this.killLaunched(run, 'cooperative run stopped'); }
     this.closeExecution(run, 'cancelled', `the run ${run.status === 'done' ? 'ended' : run.status}`);
     if (run.transport === 'mcp') { try { this.hub.mcp?.revoke(run, null, `run ${run.status === 'done' ? 'ended' : run.status}`); } catch (err) { this.hub.log(`run ${run.id}: revoking its MCP handles failed: ${err.message}`); } run.awaiting = null; }
@@ -967,6 +975,8 @@ export class FlowEngine {
     }
     this.hub.db?.unbindRun(run.id, run.endedAt || Date.now());
     this.touch(run);
+    // A specialist reviewer's run ended: its parent gathers the round now rather than at the next tick.
+    if (run.specialist && run.parentRunId) { const parent = this.run(run.parentRunId); if (parent?.flow.specialists) setImmediate(() => this.specialists.reconcile(parent)); }
     return run;
   }
 
@@ -1600,9 +1610,11 @@ export class FlowEngine {
   }
 
   /** pass: the edited review goes on as if the reviewer had sent it; approve: verdict set to approve; return: back to the reviewer with a note; continue: a check gate's pending step. */
-  async resolveGate(id, { action = 'pass', review = null, note = '', since = null } = {}) {
+  async resolveGate(id, body = {}) {
+    const { action = 'pass', review = null, note = '', since = null } = body || {};
     const run = this.run(id); if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
     if (run.status !== 'paused' || !run.gate) throw Object.assign(new Error('run is not paused at a review'), { status: 409 });
+    if (run.gate.kind === 'specialists') return this.specialists.resolve(run, body);
     if (since !== null && since !== run.gate.since) throw conflict('this review pause has changed; refresh before submitting');
     this.notRetrying(run);
     if (run.gate.kind === 'workspace') {
@@ -2109,6 +2121,7 @@ export class FlowEngine {
   }
 
   async advance(id, stepId) {
+    if (this.run(id)?.flow.specialists) throw apiError(409, 'specialists', 'Specialist review advances from the reviewers\' results and your decision; stop the run to end it');
     if (this.run(id)?.flow.collaboration) throw apiError(409, 'collaboration', 'Cooperative stages and bindings follow the task graph; stop the run to change them');
     if (this.run(id)?.flow.comparison) throw apiError(409, 'comparison', 'Comparison stages advance from worker results and your explicit choice');
     const run = this.run(id); if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });
@@ -2137,6 +2150,7 @@ export class FlowEngine {
   }
 
   swap(id, a, b) {
+    if (this.run(id)?.flow.specialists) throw apiError(409, 'specialists', 'Specialist roles stay bound to their own reviews');
     if (this.run(id)?.flow.collaboration) throw apiError(409, 'collaboration', 'Cooperative stages and bindings follow the task graph; stop the run to change them');
     if (this.run(id)?.flow.comparison) throw apiError(409, 'comparison', 'Comparison roles stay bound to their independent alternatives');
     const run = this.run(id); if (!run) throw Object.assign(new Error('unknown run'), { status: 404 });

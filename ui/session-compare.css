@@ -1,0 +1,52 @@
+/* Session comparisons (ui/views/session-compare.js): picking on the Sessions page and the side-by-side report. */
+
+/* Picking on the Sessions page */
+.col-pick { width: 34px; text-align: center; }
+.cmp-check { margin: 0; cursor: pointer; }
+.srow.is-picked td { background: color-mix(in srgb, var(--focus) 10%, transparent); }
+.cmp-saved-link { margin-left: 4px; }
+.cmp-pickbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); }
+.cmp-pickbar-count { font-size: 12.5px; font-weight: 620; }
+.cmp-pickbar-note { font-size: 12px; }
+.cmp-pickchip { gap: 6px; max-width: 220px; }
+
+/* Saved comparisons and one report */
+.cmp-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 6px; }
+.cmp-title { margin: 0; font-size: 17px; font-weight: 650; }
+.cmp-back { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; }
+.cmp-back .cmp-back-ic { transform: rotate(180deg); }
+.cmp-rev { font-size: 12px; }
+.cmp-readonly { margin: 0 0 12px; font-size: 12.5px; }
+.cmp-error { color: var(--need); font-size: 13px; }
+.cmp-list td { vertical-align: top; }
+.cmp-listsess { display: inline-flex; align-items: center; gap: 5px; margin-right: 12px; white-space: nowrap; }
+
+.cmp-flags { display: flex; flex-direction: column; gap: 4px; margin: 0 0 12px; padding: 0; list-style: none; }
+.cmp-flag { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text-2); }
+.cmp-flag .ic { flex-shrink: 0; color: var(--wait); }
+.cmp-flag-in-progress .ic, .cmp-flag-run .ic { color: var(--work); }
+
+.cmp-common { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 0 0 14px; font-size: 13px; }
+.cmp-common-text { min-width: 0; max-width: 70ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.cmp-grid { display: grid; grid-template-columns: repeat(var(--cmp-cols, 2), minmax(260px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 8px; align-items: start; }
+.cmp-col { min-width: 0; border: 1px solid var(--line); border-top: 3px solid var(--line-strong); border-radius: 10px; background: var(--surface); }
+.cmp-col-claude { border-top-color: var(--claude); }
+.cmp-col-codex { border-top-color: var(--codex); }
+.cmp-sec { padding: 10px 12px; border-top: 1px solid var(--line); min-width: 0; }
+.cmp-sec:first-child { border-top: 0; }
+.cmp-sec-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.cmp-label { color: var(--text-3); font-size: 11.5px; font-weight: 620; letter-spacing: .02em; text-transform: uppercase; }
+.cmp-ident-top { display: flex; align-items: center; gap: 8px; }
+.cmp-status { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 12px; }
+.cmp-name { margin: 6px 0 2px; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+.cmp-small { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.cmp-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.cmp-chips:empty { display: none; }
+.cmp-select { width: 100%; }
+.cmp-actions { display: flex; gap: 6px; margin-top: 8px; }
+.cmp-figure { display: flex; align-items: baseline; gap: 8px; font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.cmp-figure-sub { color: var(--text-2); font-size: 12.5px; font-weight: 500; }
+.cmp-notes { margin: 6px 0 0; padding-left: 16px; color: var(--text-2); font-size: 12px; line-height: 1.5; }
+.cmp-output { font-size: 13px; }
+.cmp-foot { display: flex; justify-content: flex-end; }

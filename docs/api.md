@@ -94,6 +94,8 @@ Errors are `{ error, code?, … }`. `code` is machine-readable and stable. Extra
 | POST | `/api/topics/generate` | [Queue topics](#act-on-a-session) |
 | GET | `/api/messages/:id` | [One archived message](#read-and-forget) |
 | POST | `/api/messages/:id/summary` | [Regenerate a hub summary](#read-and-forget) |
+| GET, POST | `/api/session-comparisons` | [List or create session comparisons](#session-comparisons) |
+| GET, PUT, DELETE | `/api/session-comparisons/:id` | [Read, confirm or delete a comparison](#session-comparisons) |
 
 **Flows and runs**
 
@@ -330,6 +332,52 @@ After a reconnect, refetch `/api/state`, and use `GET /api/runs/:id/summaries` t
 - A turn started from an entry whose messages are all `ended` or `superseded` answers nothing: newer messages wait for its Stop (as its continuation), and its reply is not routed to the current step.
 - A step superseded, or a run stopped, while its text is with Codex is marked on the receipt (`superseded`, `ended`). Stopping the run raises a warning that the message cannot be recalled and its reply will not be routed.
 - The last 8 started receipts are kept so their messages still show when they were submitted.
+
+## Session comparisons
+
+Compare 2–6 sessions the hub already knows, side by side: Claude or Codex, working, idle, ended, forgotten (its archive
+is still read) or bound to a run. In the UI: **Sessions → Compare sessions**, select, **Compare**; saved ones are at
+`#/sessions/compare`. Owner only: the MCP client credential is refused.
+
+A comparison is read-only toward its sessions. Creating, reading, confirming or deleting one sends no prompt, runs no
+model, binds, launches or enrolls nothing, acknowledges nothing, does not open a conversation and leaves unread counts
+alone. It reads the message archive, stored usage rows and the session list, and writes only its own two tables
+(`session_comparisons`, `session_comparison_members`; migration 15). Nothing there references sessions, messages or
+runs: forgetting a session or deleting a run keeps the comparison, and deleting the comparison keeps everything else.
+It is separate from [parallel alternatives](#parallel-alternatives), which assign work.
+
+| Route | Body | Result | Errors |
+| --- | --- | --- | --- |
+| `GET /api/session-comparisons` | | `{ items: [{ id, title, rev, createdAt, updatedAt, sessions: [{ sessionId, agent, title, available }], starts, handoffs }] }`, newest first | |
+| `POST /api/session-comparisons` | `{ sessionIds, title? }` | 201 report | 400 fewer than 2 or more than 6, a repeat, or an unknown id |
+| `GET /api/session-comparisons/:id` | | Report | 404 |
+| `PUT /api/session-comparisons/:id` | `{ rev, title?, members?: [{ sessionId, startMessageId?, handoffMessageId? }] }` | Report, `rev` + 1 | 400 invalid marker; 404; 409 `stale_revision` (with the current `rev`) |
+| `DELETE /api/session-comparisons/:id` | | `{ ok, id, deleted: { comparisons, members } }` | 404 |
+
+Sessions are kept by stable id and in the order chosen, with the title each had then (`selectedTitle`): a rename
+shows the new title and never substitutes another session. A start is a `user` message of that session; a handoff
+is one of its `assistant` replies after the start, and needs a confirmed start. A number confirms the marker, `null`
+clears it, and leaving it out keeps it. Moving the start past the handoff clears the handoff; clearing the start clears
+both. `rev` must be the revision read, so two tabs never overwrite each other.
+
+The report has `commonPrompt` (the prompt at least two sessions received, earliest first on a tie), `flags` (what
+makes the sessions harder to compare: unconfirmed markers, open windows, different prompts or folders, a session in a
+run or no longer in the hub, usage that is partial or unavailable) and per member:
+
+| Field | Meaning |
+| --- | --- |
+| `session` | Current title, `selectedTitle`, `renamed`, `available` (`live`, `stored`, `forgotten`, `missing`), agent, project, branch, folder, model, status, last activity, current `run` |
+| `prompts`, `replies` | The latest 200 prompts, and up to 50 replies after the start, to choose markers from |
+| `start` | `{ messageId, ts, state }`: `confirmed`, or `suggested` (the first prompt matching the common one) |
+| `handoff` | `{ messageId, ts, state, text, chars, clipped }`: `confirmed`, or `suggested` (the first reply after a confirmed start). Text up to 20,000 characters |
+| `window` | `{ state, start, end, open, wallMs }`. Open until the handoff is confirmed: `wallMs` runs to now, or to the session's end (`endedWithoutHandoff`) |
+| `activity` | Prompts, tool calls and replies in the window; `laterPrompts` after the handoff, not counted |
+| `usage` | Direct usage in the window (subagents excluded): tokens, `estimatedCost` (null when a record has no price; `pricedCost` is then a lower bound), `coverage` (`complete`, `partial`, `unavailable`, `in-progress`) and `notes` saying why |
+| `setup` | Direct usage before the start, shown apart and not counted |
+
+A window counts the stored usage records whose time falls between the start and the handoff. Coverage is `partial`
+when part of the session's transcript was not counted, a record has no time, or usage has not been read up to the
+handoff yet. The page reloads a report when one of its sessions changes.
 
 ## Flows
 

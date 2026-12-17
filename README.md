@@ -15,6 +15,7 @@ A local hub for **Claude Code** and **Codex** sessions. See what every session i
 | **Run flows** | Implementer and reviewer loops with checks, routing and round limits |
 | **Review a Git branch** | Commit handoffs, test feedback, and optional pauses to edit findings |
 | **Compare alternatives** | Independent workers on one task; you pick the result |
+| **Compare sessions** | Outputs, wall time and estimated cost of 2–6 existing chats on one task, read-only; see [Session comparisons](docs/api.md#session-comparisons) |
 | **Delegate across tools** | A session starts Claude Code or Codex workers and collects their results |
 | **Share board posts** | Shared learnings, private tasks and checkout-specific freshness; see [Boards](docs/api.md#boards) |
 | **Summarize** (optional) | Digest, session summaries, topics and run titles from a cheap model |

@@ -30,6 +30,7 @@ import { RoleIdentity, PROTOCOL as MCP_PROTOCOL, fail as apiFail } from './ident
 import { Agents } from './delegation.mjs';
 import { AgentBootstrap } from './agent-bootstrap.mjs';
 import { Board, BOARD_SENTENCE } from './board.mjs';
+import { SessionComparisons } from './session-comparisons.mjs';
 import { gitReviewContext } from '../flows/evidence/git-context.mjs';
 import { ReviewDrafts } from '../flows/evidence/review-drafts.mjs';
 import { Brain } from '../brain/brain.mjs';
@@ -177,6 +178,7 @@ class Hub {
     this.startedAt = now();
     this.llm = new LLM({ log: (t) => this.log(t) });
     this.usage = new Usage(this, { rates: (agent, model) => catalogUsageRates(this.llm.models, agent, model) });
+    this.sessionComparisons = new SessionComparisons(this); // read-only comparisons of existing sessions (server/core/session-comparisons.mjs)
     this.llm.recordUsage = event => this.usage.hubCall(event);
     this.brain = new Brain(this, this.llm);
     this.summaries = new MessageSummaries(this, this.llm);
@@ -1868,6 +1870,11 @@ const server = http.createServer(async (req, res) => {
       if (!s && !hub.usage.rows(sid).length) return send(res, 404, { error: 'unknown session' });
       if (s) { hub.usage.collect(s); hub.usage.collectChildren(s); }
       return send(res, 200, hub.usage.session(sid));
+    }
+    // ---- session comparisons (owner only: the client credential never reaches these paths). Read-only toward sessions.
+    if (p === '/api/session-comparisons' || p.startsWith('/api/session-comparisons/')) {
+      const r = await hub.sessionComparisons.http(req.method, p, () => json(req));
+      if (r) return send(res, r.status, r.body);
     }
     if ((m = p.match(/^\/api\/runs\/([\w-]+)\/usage$/)) && req.method === 'GET') {
       const run = hub.flows.run(m[1]); if (!run) return send(res, 404, { error: 'unknown run' });

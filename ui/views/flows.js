@@ -197,7 +197,8 @@ export const flowsActions = {
     const prompt = li.querySelector('details.step-prompt');
     if (prompt) prompt.open = true;
     const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    li.scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' });
+    // Its top, under the step's scroll margin: an opened step can be taller than the view, and centring it would hide its title.
+    li.scrollIntoView({ block: 'start', behavior: calm ? 'auto' : 'smooth' });
     li.querySelector('.step-title')?.focus({ preventScroll: true });
     li.classList.remove('is-target');
     void li.offsetWidth; // restart the highlight when the same step is picked twice

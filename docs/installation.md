@@ -44,6 +44,10 @@ Hooks are how the hub sees your sessions and reaches them. Install them for all 
 
 `npm run install-hooks` runs the same script.
 
+**Upgrading hooks.** Restarting the hub reloads the server. Run `node install.mjs` again after a hook update to refresh both the installed scripts and the events each client reports. Repeat your original scope and mailbox flags, such as `--claude`, `--project <dir>` or `--no-mailbox`.
+
+Start a new local session to pick up the registrations. If the client requests hook review, check the commands against the installed paths below before accepting them.
+
 **What it writes**
 
 | Path | Content |
@@ -65,8 +69,11 @@ Hooks are how the hub sees your sessions and reaches them. Install them for all 
 | `UserPromptSubmit` | yes | yes | Records the prompt, injects queued messages |
 | `PostToolUse` | yes | yes | Reports tool use |
 | `Notification` | yes | | Reports permission prompts |
-| `Stop` | yes | yes | Records the turn; can wait here for the next instruction |
-| `Interrupt` | | yes | Notes the interrupted turn |
+| `Stop` | yes | yes | Records the turn and can wait for the next instruction |
+| `StopFailure` | yes | | Reports a turn that ended with an API error |
+| `Interrupt` | yes | yes | Notes the interrupted turn |
+| `SubagentStart` | yes | yes | Records a native worker starting under the parent session |
+| `SubagentStop` | yes | yes | Records a native worker stopping without advancing the parent flow |
 | `SessionEnd` | yes | yes | Tells the hub the session ended |
 
 On Claude Code, the mailbox poller also runs on `SessionStart` and `Stop`.
@@ -214,7 +221,7 @@ The bridge checks fail when it read another home's credential, its profile point
 After updating the checkout:
 
 1. Restart the hub.
-2. Run `node install.mjs` again. The hook scripts are installed copies.
+2. [Refresh the hooks](#hooks) with `node install.mjs` and the flags you used for the original installation.
 3. Run `agenthub mcp install --client <client>` for each client. The bridge is an installed copy too.
 4. Reload the client's MCP connection or start a new session.
 

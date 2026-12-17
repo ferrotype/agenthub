@@ -8,6 +8,7 @@ import { html, cls } from '../lib/html.js';
 import { icon } from '../lib/icons.js';
 import * as F from '../lib/format.js';
 import { chip, timeAgo, agentMark, convHref } from './components.js';
+import { workerTreeSection, workerTreeActions } from './worker-tree.js';
 
 /** The parts of a token count in bar order: input by price (full, cache write, cache read), then output. */
 const PARTS = [
@@ -20,6 +21,7 @@ const SESSION_PARTIAL = 'Partial: some transcript lines were not counted (histor
 const RUN_ESTIMATE = 'Time-window estimate: requests crossing run boundaries may be counted partly.';
 const CHILD_PARTIAL = 'Partial: a subagent or workflow worker was named but its transcript was not found or not read to the end yet, so the subagent total may be low.';
 const COMBINED_PARTIAL = 'Partial: the session’s own count or its subagents’ count is incomplete.';
+const NODE_PARTIAL = 'Partial: some requests of this worker, or of the workers below it, are not counted yet; its flags say which.';
 /** How each kind of usage reads: what "partial" means for it and what to say when there is none. */
 const KINDS = {
   session: { flag: 'partial', partial: SESSION_PARTIAL, complete: 'The whole transcript is counted.' },
@@ -60,6 +62,10 @@ export function usageLegend() {
  * are incomplete. `partial`: what a partial count means here, or false where it is expected.
  */
 export function usageFigures(u, { partial = SESSION_PARTIAL } = {}) {
+  if (u?.requests && u.events === 0) {
+    const cost = u.estimatedCost == null ? 'cost incomplete' : F.money(u.estimatedCost);
+    return html`<span class="usage-fig" title="${F.plural(u.requests, 'request')} updated from worker records. Each request counts once.">${cost} · ${F.num(u.total)} tokens</span>`;
+  }
   if (!hasUsage(u)) return html`<span class="usage-fig is-none" title="No token usage counted">—</span>`;
   const cost = costOf(u);
   const flagged = !!partial && u.coverage === 'partial';
@@ -74,6 +80,9 @@ function treeFigure(u, partial) {
   return html`<span class="usage-fig is-none" title="${partial}">none counted yet <span class="usage-fig-flag">partial</span></span>`;
 }
 
+/** The session's worker tree, under its usage figures (views/worker-tree.js). */
+const workers = (u, id) => workerTreeSection(sessionById(id), u, { figure: (x) => treeFigure(x, NODE_PARTIAL) });
+
 /**
  * A session's native subagents and the combined total, beside its own (direct) figures and never added to them:
  * the combined total counts each request once, under the thread that made it. '' for a session without subagents.
@@ -83,7 +92,7 @@ export function subagentFigures(u, { compact = false } = {}) {
   if (!u?.children) return '';
   const combined = html`<span class="usage-tree-k" title="Direct usage plus its subagents; each request counted once">with subagents</span>${treeFigure(u.combined, COMBINED_PARTIAL)}`;
   if (compact) return html`<span class="usage-tree">${combined}</span>`;
-  return html`<span class="usage-tree"><span class="usage-tree-k" title="${u.children.scopeLabel || ''}">subagents${u.children.workers ? ` (${u.children.workers})` : ''}</span>${treeFigure(u.children, CHILD_PARTIAL)}${combined}</span>`;
+  return html`<span class="usage-tree"><span class="usage-tree-k" title="${u.children.scopeLabel || ''}">subagents${u.children.workers ? ` (${u.children.workers})` : ''}</span>${treeFigure(u.children, CHILD_PARTIAL)}${u.reconciliation ? html`<span class="usage-tree-k">final worker copies</span>${usageFigures(u.reconciliation)}` : ''}${combined}</span>`;
 }
 
 /**
@@ -99,7 +108,7 @@ export function usagePanel(u, { kind = 'session', agent = null, id = '', transcr
       : !transcript ? 'The session has no transcript to read usage from.'
         : u.events ? 'Its usage records carry no tokens.'
           : 'No requests counted from its transcript.');
-    return html`<section class="usage usage-none" aria-label="${label}"><span class="usage-k">${u?.children ? 'Direct usage' : 'Token usage'}</span><span class="usage-none-v">Not available</span><span class="usage-none-why">${why}</span>${kind === 'session' ? subagentFigures(u) : ''}</section>`;
+    return html`<section class="usage usage-none" aria-label="${label}"><span class="usage-k">${u?.children ? 'Direct usage' : 'Token usage'}</span><span class="usage-none-v">Not available</span><span class="usage-none-why">${why}</span>${kind === 'session' ? html`${subagentFigures(u)}${workers(u, id)}` : ''}</section>`;
   }
   const open = !!st.ui.usageOpen[kind];
   const cost = costOf(u);
@@ -116,7 +125,7 @@ export function usagePanel(u, { kind = 'session', agent = null, id = '', transcr
       <button type="button" class="usage-toggle" data-act="toggle-usage" data-k="${kind}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${moreId}">${icon(open ? 'chevD' : 'chevR', 14)}<span>Details</span></button>
     </div>
     ${bar ? usageBar(u) : ''}
-    ${kind === 'session' && u.children ? html`<p class="usage-tree-row"><span class="usage-tree-k">this session</span>${usageFigures(u)}${subagentFigures(u)}</p>` : ''}
+    ${kind === 'session' && u.children ? html`<p class="usage-tree-row"><span class="usage-tree-k">this session</span>${usageFigures(u)}${subagentFigures(u)}</p>${workers(u, id)}` : ''}
     <div class="usage-more" id="${moreId}"${open ? '' : html` hidden`}>
       <div class="usage-scroll"><table class="usage-models">
         <thead><tr><th scope="col">Model</th><th scope="col" title="Usage records read from the transcripts, about one per model request">Records</th>${PARTS.map((p) => html`<th scope="col">${p.label}</th>`)}<th scope="col">Est. cost</th></tr></thead>
@@ -168,5 +177,6 @@ export function runUsage(run) {
 }
 
 export const usageActions = {
+  ...workerTreeActions,
   'toggle-usage': (el) => { const k = el.dataset.k || 'session'; st.ui.usageOpen[k] = !st.ui.usageOpen[k]; savePref('usageDetails', st.ui.usageOpen); invalidate(); },
 };

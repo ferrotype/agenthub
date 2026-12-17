@@ -104,16 +104,22 @@ const hub = read('server/core/hub.mjs');
 const server = hub.slice(hub.indexOf('http.createServer'));
 const codeRoutes = [];
 {
-  const lines = server.split('\n');
+  // Include delegated routes only when the server dispatches to their handler.
+  const comparisons = server.includes('hub.sessionComparisons.http(') ? read('server/core/session-comparisons.mjs') : '';
+  const lines = [server, comparisons].join('\n').split('\n');
   lines.forEach((line, i) => {
     const eq = line.match(/\bp === '(\/[^']+)'/);
     const re = line.match(/p\.match\(\/\^(.+?)\$\/\)/);
     if ((!eq && !re) || /\bp === '\/' \|\|/.test(line)) return;
+    if (comparisons && line.includes("p.startsWith('/api/session-comparisons/')")) return;
     const source = eq ? `^${eq[1].replace(/\//g, '\\/')}$` : `^${re[1]}$`;
     let methods = [...line.matchAll(/req\.method === '(\w+)'/g)].map((x) => x[1]);
-    if (!methods.length && /\{\s*$/.test(line)) {
-      const indent = line.match(/^\s*/)[0];
-      for (let j = i + 1; j < lines.length && lines[j].startsWith(`${indent}  `); j += 1) methods.push(...[...lines[j].matchAll(/^\s*if \(req\.method === '(\w+)'\)/g)].map((x) => x[1]));
+    if (!methods.length && (/\{\s*$/.test(line) || line.includes('const m = p.match('))) {
+      const indent = line.match(/^\s*/)[0] + (line.endsWith('{') ? '  ' : '');
+      for (let j = i + 1; j < lines.length && lines[j].startsWith(indent); j += 1) {
+        const method = lines[j].match(/^\s*if \((?:req\.)?method === '(\w+)'\)/);
+        if (method) methods.push(method[1]);
+      }
     }
     codeRoutes.push({ source, re: new RegExp(source), methods: unique(methods) });
   });

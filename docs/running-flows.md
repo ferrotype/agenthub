@@ -109,6 +109,20 @@ Each session's final message reaches the other as context at its next turn. If s
 
 See [Parallel alternatives](#parallel-alternatives).
 
+### specialist-review
+
+Two specialists review the same commit in parallel, one for correctness and one for test coverage. You decide which findings to send back in one message. See [Specialist review](specialist-review.md).
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `branch` | empty | Continue an existing branch or create one for the task |
+| `base` | repository default | Base for the review diff |
+| `task` | empty | The implementation request. Leave empty for a session already working. |
+| `testCommand` | auto-detected | Shell command to run in the implementer’s checkout before review |
+| `maxRounds` | `3` | Maximum rounds of specialist review |
+| `humanReview` | `findings` | Pause for findings, always (`all`) or only for issues that require intervention (`off`) |
+| `reviewTimeoutMin` | `30` | Timeout per reviewer in minutes. Zero disables the timeout. |
+
 ### brainstorm
 
 A coordinator poses a question to 2–12 participants. In every round all participants answer at the same time,

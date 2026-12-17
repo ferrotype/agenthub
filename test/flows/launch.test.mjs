@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { sleep, makeRepo } from '../helpers.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -106,6 +107,23 @@ test('a hold run keeps a bound role that is not expected held (it is not dropped
   assert.match(got.body.reason, /first ping/);
   await H.api(`/api/runs/${run.id}/stop`, {});
   for (const [ag, id] of [['claude', 'hr-a'], ['codex', 'hr-b']]) await H.hook(ag, id, 'SessionEnd', { reason: 'other' });
+});
+
+test('specialist review restricts fresh CLI reviewers even when the API requests write access', async () => {
+  const dir = workdir({ claude: { mode: 'silent' }, codex: { mode: 'silent' } });
+  await H.hook('claude', 'specialist-author', 'SessionStart', { cwd: dir });
+  const result = await H.api('/api/runs', {
+    flowId: 'specialist-review', bindings: { implementer: 'claude:specialist-author' },
+    launch: { correctness: { provider: 'claude-cli', cwd: dir, permissionMode: 'acceptEdits' }, tests: { provider: 'codex-cli', cwd: dir, sandbox: 'workspace-write' } },
+    params: { task: 'Review the commit' },
+  });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  try {
+    assert.ok(await waitFor(() => argsOf(dir, 'claude') && argsOf(dir, 'codex')));
+    const cl = argsOf(dir, 'claude').argv, cx = argsOf(dir, 'codex').argv;
+    assert.equal(cl[cl.indexOf('--permission-mode') + 1], 'plan');
+    assert.equal(cx[cx.indexOf('--sandbox') + 1], 'read-only');
+  } finally { await H.api(`/api/runs/${result.body.id}/stop`, {}); }
 });
 
 test('launch validation: sandbox and permission bypasses, both-bound-and-launched, bad cwd', async () => {
@@ -321,4 +339,41 @@ test('launched comparison workers stay held through a slow check and survive the
   for (const role of ['worker1', 'worker2']) assert.ok(st.hub.holds.includes(R.bindings[role]), `${role} stays held between steps: ${JSON.stringify(st.hub.holds)}`);
   await H.api(`/api/runs/${run.id}/stop`, {});
   assert.ok(await waitFor(async () => { const x = (await H.api(`/api/runs/${run.id}`)).body; return x.launch.worker1.exit && x.launch.worker2.exit; }), 'both worker processes exited once the run ended');
+});
+
+test('a timed-out specialist can resume from its parent launch and complete the same review exactly once', async () => {
+  const dir = workdir({ codex: { reviewAfterResume: true } });
+  for (const id of ['retry-impl','retry-correct']) await H.hook('claude', id, 'SessionStart', { cwd: dir });
+  const result = await H.api('/api/runs', {
+    flowId: 'specialist-review', bindings: { implementer: 'claude:retry-impl', correctness: 'claude:retry-correct' },
+    launch: { tests: { provider: 'codex-cli', cwd: dir } },
+    params: { task: 'Review', testCommand: 'true', reviewTimeoutMin: 0.035 },
+  });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  const { id } = result.body;
+  const parent = st => st.runs.find(r => r.id === id);
+  try {
+    await H.until(s => parent(s)?.status === 'running');
+    const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+    git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '--allow-empty', '-qm', 'change');
+    const sha = git('rev-parse', 'HEAD');
+    const hook = (sid, event, extra) => H.hook('claude', sid, event, { cwd: dir, ...extra });
+    await hook('retry-impl', 'UserPromptSubmit', { prompt: 'go' });
+    await hook('retry-impl', 'Stop', { last_assistant_message: 'Ready to review' });
+    await H.until(s => s.sessions.some(x => x.id === 'claude:retry-correct' && x.pendingCount));
+    await hook('retry-correct', 'UserPromptSubmit', { prompt: 'review' });
+    const approval = { schema: 'review.v1', subject: 'code', verdict: 'approve', summary: 'Ready to approve', items: [], notes: null, reviewedCommit: sha };
+    await hook('retry-correct', 'Stop', { last_assistant_message: '```json\n' + JSON.stringify(approval) + '\n```' });
+    const paused = parent(await H.until(s => parent(s)?.status === 'paused', 15000));
+    assert.equal(paused.gate?.reviewers[1]?.status, 'timed-out', H.log().slice(-1600));
+    const retry = await H.api(`/api/runs/${id}/gate`, { action: 'retry', since: paused.gate.since });
+    assert.equal(retry.status, 200, retry.body.error);
+    const st = await H.until(s => parent(s)?.status !== 'running', 12000);
+    const done = parent(st);
+    assert.equal(done.outcome, 'approved', H.log().slice(-1400));
+    assert.equal(done.launch.tests.resumes, 1);
+    assert.equal(argsOf(dir, 'codex').resume, done.bindings.tests.slice('codex:'.length));
+    assert.equal(st.runs.filter(r => r.parentRunId === id && r.parentRole === 'correctness').length, 1);
+    assert.ok(!st.alerts.some(a => st.runs.some(r => r.parentRunId === id && a.key === 'run-end:' + r.id && a.level === 'info')));
+  } finally { await H.api(`/api/runs/${id}/stop`, {}); }
 });

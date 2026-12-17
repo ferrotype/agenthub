@@ -20,6 +20,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { selectTask, fallbackTitle, normalizeTitle } from '../lib/task.js';
 import { createBoardMock } from './board.mjs';
+import { mockWorkerTree } from './worker-tree.mjs';
 import { emptyCheckState, applyChecks, checkKey, waiveCheck, openFailures } from '../../server/flows/checks.mjs';
 import { EFFORT_LEVELS } from '../../server/transport/launch.mjs';
 
@@ -48,6 +49,7 @@ const LLM_MODEL = 'openai-codex/gpt-5.4-mini';
 
 // ------------------------------------------------------------------ helpers
 const T0 = Date.now();
+const workerTrees = new Map(); // session id -> its worker tree (mock of GET /api/sessions/:id/usage/workers)
 const now = () => Date.now();
 const ago = (minutes) => T0 - Math.round(minutes * 60_000);
 const uuid = () => crypto.randomUUID();
@@ -317,6 +319,7 @@ function seed() {
   addMsg(s3, 3, 'event', 'permission_prompt: Claude needs your permission to use Bash');
   s3.attention = { type: 'permission_prompt', message: 'Claude needs your permission to use Bash: docker compose -f test/compose.yml up -d ledger-db', ts: ago(3) };
   s3.usage = mockUsage({ 'claude-opus-5-5': { input: 96, cacheRead: 2_104_778, cacheWrite: 141_032, output: 18_455, events: 21, estimatedCost: 4.2316 }, 'claude-sonnet-5-5': { input: 40, cacheRead: 388_120, cacheWrite: 30_544, output: 4_012, events: 6, estimatedCost: 0.3381 } }, { updated: 3 });
+  { const w = mockWorkerTree(s3, ago); s3.usage = { ...s3.usage, children: w.children, combined: w.combined }; workerTrees.set(S3, w.tree); }
   s3.summary = { ts: ago(2.5), headline: 'Found a race in test DB setup; needs Docker to verify', summary: 'The settlement worker starts polling before the test helper finishes migrations, so the first poll sometimes hits an empty schema and times out. Patched the helper to await migrations and wants to start the integration Postgres to confirm across 20 runs.', state: 'blocked', needsHuman: true, openQuestions: ['Allow `docker compose -f test/compose.yml up -d ledger-db` so the fix can be checked against a real Postgres?'] };
 
   // S4 — Codex, idle after run r2 (implementer)
@@ -1169,6 +1172,10 @@ async function route(req, res, url) {
       emit('state', { reason: 'session forgotten' });
       return send(res, 200, { ok: true });
     }
+  }
+  if ((m = p.match(/^\/api\/sessions\/([^/]+)\/usage\/workers$/)) && M === 'GET') {
+    const tree = workerTrees.get(getSession(m[1]).id);
+    return tree ? send(res, 200, tree) : send(res, 404, { error: 'unknown session' });
   }
   if ((m = p.match(/^\/api\/sessions\/([^/]+)\/transcript$/)) && M === 'GET') {
     const s = getSession(m[1]);

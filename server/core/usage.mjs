@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { publishedUsageRates } from './usage-prices.mjs';
 import { transcriptOwner, claudeChildFiles, childOf, validId as validChildId } from './native-children.mjs';
+import { SpawnLinks, sessionWorkerTree } from './worker-tree.mjs';
 const hash = x => crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const num = v => Number.isFinite(v) && v >= 0 ? v : 0;
 const keys = ['input', 'cacheRead', 'cacheWrite', 'output', 'reasoning'];
@@ -282,6 +283,7 @@ export class Usage {
     this.childOffsets = new Map();  // session id -> rotation through its native workers
     this.legacyChildren = new Map(); // session id -> Codex child files it read itself before children were told apart
     this.covers = new Map();        // `${key}\0${file}` -> legacyCoverage() of a file being re-read with request records
+    this.links = new SpawnLinks();  // Claude transcripts scanned for the Agent calls that spawned workers (worker-tree.mjs)
     const db = hub.db.db;
     this.getCursor = db.prepare('SELECT data FROM usage_cursors WHERE session_id = ? AND file = ?');
     this.putCursor = db.prepare('INSERT INTO usage_cursors VALUES (?, ?, ?) ON CONFLICT(session_id,file) DO UPDATE SET data=excluded.data');
@@ -499,7 +501,7 @@ export class Usage {
    * partial instead of guessed. Read only.
    */
   reconcile(sid, s = this.hub.sessions?.[sid], cursors = this.cursorsOf.all(sid)) {
-    const out = { own: [], excluded: new Set(), moved: new Set(), files: 0, unreconciled: 0, unreconciledChildren: new Set() };
+    const out = { own: [], excluded: new Set(), moved: new Set(), movedFrom: new Map(), files: 0, unreconciled: 0, unreconciledChildren: new Set() };
     const agent = s?.agent || agentOf(sid); const native = nativeOf(s, sid);
     const children = [];
     for (const row of cursors) {
@@ -515,7 +517,7 @@ export class Usage {
       if (!r || r.pos !== c.pos || r.headHash !== c.headHash) { r = { pos: c.pos, headHash: c.headHash, ...replayLegacyKeys('codex', row.file, native, c, { maxBytes: this.replayBytes, recordsOf: o.id }) }; this.replays.set(id, r); }
       if (!r.ok) { out.unreconciled++; if (childOf) out.unreconciledChildren.add(`codex:${o.id}`); continue; }
       // With request records the child's own usage is read exactly from the same file; without them these rows are the only copy.
-      for (const k of r.keys) { out.excluded.add(k); if (childOf && !r.records) out.moved.add(k); }
+      for (const k of r.keys) { out.excluded.add(k); if (childOf && !r.records) { out.moved.add(k); out.movedFrom.set(k, `codex:${o.id}`); } }
     }
     if (children.length) this.legacyChildren.set(sid, children); else this.legacyChildren.delete(sid);
     return out;
@@ -544,8 +546,23 @@ export class Usage {
       const kids = this.children(sid, s, rec, all, rows);
       if (kids) {
         out.children = kids;
-        out.combined = { ...this.totals(perRequest([...rows, ...kids.copies])), ...treeScope, coverage: joinCoverage(out.coverage, kids.coverage) };
-        delete kids.rows; delete kids.copies;
+        // A worker can carry the final sample of a request the parent only saw in progress.
+        // Preserve the direct transcript and the historical largest-copy rule for combined usage.
+        const combined = perRequest([...rows, ...kids.copies]);
+        delete kids.copies;
+        out.combined = { ...this.totals(combined), ...treeScope, coverage: joinCoverage(out.coverage, kids.coverage) };
+        const originals = new Map(rows.map(row => [row.key, row]));
+        const final = combined.filter(row => {
+          const first = originals.get(row.key);
+          return first && first !== row && (first.model !== row.model || first.cost !== row.cost || keys.some(k => num(first[k]) !== num(row[k])));
+        });
+        if (final.length) {
+          const a = this.totals(final.map(row => originals.get(row.key)));
+          const b = this.totals(final);
+          const pricedCost = b.pricedCost - a.pricedCost;
+          out.reconciliation = { requests: final.length, events: 0, total: b.total - a.total, pricedCost,
+            estimatedCost: a.estimatedCost == null || b.estimatedCost == null ? null : pricedCost };
+        }
       }
     }
     this.cache.set(sid, { sig, out }); return out;
@@ -554,7 +571,7 @@ export class Usage {
   /**
    * Native-children totals of a session, or null when it has none on record. A worker not read yet
    * (or not to the end), one named by a hook without a readable file and a truncated listing leave
-   * them partial. `copies` keeps worker rows that repeat the session's own requests, for the combined total.
+   * them partial. Keep duplicate parent requests in `copies` for combined totals only.
    */
   children(sid, s, rec, all, direct) {
     const agent = s?.agent || agentOf(sid);
@@ -588,11 +605,20 @@ export class Usage {
     if (rec.moved.size) { rows.push(...all.filter(r => rec.moved.has(r.key)).map(r => ({ ...r, attribution: 'legacy-parent-cursor' }))); partial = true; }
     if (!workers.size && !rows.length && !partial) return null;
     // Each request once: worker files can repeat each other's requests and the session's own.
-    const copies = perRequest(rows);
     const own = new Set(direct.map(r => r.key));
+    const copies = perRequest(rows);
     rows = copies.filter(r => !own.has(r.key));
-    return { ...this.totals(rows), ...childScope, workers: workers.size, coverage: coverageOf(rows, partial), rows, copies };
+    return { ...this.totals(rows), ...childScope, workers: workers.size, coverage: coverageOf(rows, partial), copies };
   }
+
+  /** How completely a worker's file was read: 'unread' before its first read, else 'partial' or 'complete'. */
+  workerCoverage(key) {
+    const cursors = this.cursorsOf.all(key).map(c => JSON.parse(c.data));
+    return !cursors.length ? 'unread' : cursors.some(cursorPartial) ? 'partial' : 'complete';
+  }
+
+  /** The session's native workers as a tree, each with its own and its subtree's usage (worker-tree.mjs). Read only. */
+  workerTree(sid, opts) { return sessionWorkerTree(this, sid, opts); }
 
   run(run) {
     const cacheKey = JSON.stringify([run.id, run.status, run.history?.length, run.bindings]);

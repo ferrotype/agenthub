@@ -41,6 +41,8 @@ try { input = raw.trim() ? JSON.parse(raw) : {}; } catch { input = { raw }; }
 if (agent === 'claude' && process.env.AGENTHUB_MANAGED_HOOK_SESSION
     && process.env.AGENTHUB_MANAGED_HOOK_SESSION === input.session_id
     && input.hook_event_name !== 'Notification' && !process.argv.includes('--managed')) process.exit(0);
+// The end of a `claude mcp ...` command that our installer or doctor ran (cli/mcp-install.mjs): there was no conversation.
+if (agent === 'claude' && process.env.AGENTHUB_NO_CONVERSATION === '1' && String(input.hook_event_name).toLowerCase() === 'sessionend') process.exit(0);
 
 // A few environment facts the hooks' JSON does not carry.
 const env = {};

@@ -72,6 +72,7 @@ These are set for you. Do not set them yourself.
 | `AGENTHUB_LAUNCH_ID` | The hub, on sessions it starts | Identifies a launched session |
 | `AGENTHUB_REQUESTED_MODEL` | The hub, on sessions it starts | The model the hub asked for |
 | `AGENTHUB_MANAGED_HOOK_SESSION` | The hub, on managed Claude launches | Exact runtime session whose installed AgentHub hooks defer to launch-injected hooks |
+| `AGENTHUB_NO_CONVERSATION` | The MCP installer and `doctor`, on the `claude mcp` commands they run | The hook client does not report the `SessionEnd` of such a command |
 | `AGENTHUB_NODE_FALLBACK` | The MCP installer, in its launcher | The Node that ran the installer |
 
 ## MCP bridge and launcher

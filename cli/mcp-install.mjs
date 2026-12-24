@@ -340,8 +340,9 @@ function claudeBin(env = process.env) {
   for (const dir of (env.PATH || '').split(path.delimiter)) { if (!dir) continue; const f = path.join(dir, 'claude'); try { fs.accessSync(f, fs.constants.X_OK); return f; } catch { /* next */ } }
   return null;
 }
+/** `claude mcp ...` opens no conversation, and yet Claude Code fires SessionEnd when it exits: the variable tells our hook client that this one is not to be reported. */
 function runClaude(bin, args, { cwd } = {}) {
-  const r = spawnSync(bin, args, { cwd: cwd || process.cwd(), encoding: 'utf8', timeout: 30_000 });
+  const r = spawnSync(bin, args, { cwd: cwd || process.cwd(), encoding: 'utf8', timeout: 30_000, env: { ...process.env, AGENTHUB_NO_CONVERSATION: '1' } });
   if (r.error) throw new CliError(`${bin} MCP operation: ${r.error.message}`, 1);
   return { code: r.status, out: `${r.stdout || ''}${r.stderr || ''}` };
 }

@@ -7,14 +7,14 @@ import * as F from '../lib/format.js';
 import { st, invalidate, sessionById, flowForRun, runTitle, toast, isBusy, savePref } from '../lib/store.js';
 import { api, enc } from '../lib/api.js';
 import { attempt, loadTranscript, loadSession, refreshSessionSoon, refreshSoon, persistUnreadSoon, loadOlderMessages, loadFullMessage, archiveLeft } from '../lib/ops.js';
-import { agentBadge, agentMark, statusPill, whereLine, runBadge, timeAgo, chip, transportChip, btn, empty, skeleton, lamp, convHref, runHref, unreadBadge, modelInfo, copyId } from './components.js';
+import { agentBadge, agentMark, statusPill, whereLine, runBadge, timeAgo, chip, transportChip, btn, empty, skeleton, lamp, convHref, runHref, unreadBadge, modelInfo, copyId, messageBody, resumeCommand } from './components.js';
 import { foldTools, toolFromMessage, itemsFromTranscript, toolSwitches } from './tools.js';
 import { pipelineStrip } from './diagram.js';
-import { messagePresentation, agentNotification, summaryIsStale, promptParts, shellInput, agentMessage, peerDelivery, codexQueueState } from '../lib/message.js';
+import { messagePresentation, agentNotification, summaryIsStale, promptParts, shellInput, agentMessage, peerDelivery, collabDelivery, collabTitle, lastLine, codexQueueState } from '../lib/message.js';
+import { kindLabel } from '../lib/collab.js';
+import { appOf, lastSeenIn, reachOf, openHref } from '../lib/reach.js';
 import { openDialog } from './dialogs.js';
-
-const LONG_CHARS = 1400;
-const LONG_LINES = 18;
+import { sessionCollaborations, assignmentChip } from './collaborations.js';
 
 export function currentSession() {
   const id = st.route.id;
@@ -28,7 +28,7 @@ function pickerRow(s) {
   const k = F.statusKey(s);
   return html`<li data-key="${s.id}"><a class="${cls('pick', active && 'is-active', `st-${k}`)}" href="${convHref(s.id)}"${active ? raw(' aria-current="page"') : ''}>
     ${agentMark(s.agent, 'pick-mark')}
-    <span class="pick-body"><span class="pick-title">${F.sessionTitle(s)}</span><span class="pick-sub">${F.plain(s.lastMessage?.preview) || s.summary?.headline || F.basename(s.cwd)}</span></span>
+    <span class="pick-body"><span class="pick-title">${F.sessionTitle(s)}</span><span class="pick-sub">${lastLine(s.lastMessage) || s.summary?.headline || F.basename(s.cwd)}</span></span>
     <span class="pick-side">${unreadBadge(s.id) || lamp(k, F.STATUS[k].label)}<span class="pick-ago">${F.rel(s.lastEventAt)}</span></span>
   </a></li>`;
 }
@@ -53,7 +53,7 @@ function picker() {
 
 // ------------------------------------------------------------------ timeline
 function partnerOf(m) {
-  const from = m.meta?.from;
+  const from = m.meta?.from || m.meta?.fromSessionId;
   if (!from || from === 'hub' || from === 'ui') return null;
   return sessionById(from) || { id: from, agent: String(from).split(':')[0], name: null, sessionId: String(from).split(':')[1] };
 }
@@ -73,6 +73,11 @@ function entryOf(m, s) {
   if (m.kind === 'peer') {
     const d = peerDelivery(m.text);
     return { type: 'in', icon: 'send', label: d?.result ? 'Peer result' : 'Peer delivery', from: d ? html`agent <span class="mono">${d.from}</span>` : null, task: d?.task || m.meta?.taskId || null, body: d ? d.body : m.text, blocks: d ? [{ label: 'Delivery header', text: d.header }] : [], fold: 'Delivery header the agent received' };
+  }
+  if (m.kind === 'collab') {
+    const from = partnerOf(m);
+    const c = collabDelivery(m.text);
+    return { type: 'in', icon: 'conversations', label: kindLabel(m.meta?.collabKind), sender: from, from: from ? sender(from) : 'another session', assignment: m.meta?.assignmentId, body: c.body, blocks: c.header ? [{ label: 'Delivery header', text: c.header }] : [], fold: 'Delivery header the agent received' };
   }
   if (p.manual) return { type: 'own', via: 'via the hub', body: m.text };
   if (m.meta?.launchPrompt) return { type: 'in', icon: 'terminal', label: 'Startup prompt', body: m.text };
@@ -115,34 +120,19 @@ function evalChips(m) {
 }
 
 /** Waiting in the hub's outbox: not delivered, and not settled another way (read and acknowledged, cancelled, replaced). */
-const isQueued = (m) => m.direction === 'in' && !m.deliveredAt && !['superseded', 'cancelled', 'acknowledged', 'codex-queue'].includes(m.transport);
-/** An outbox transport names where a message waited; once delivered, say when it went out. */
-const DELIVERED = { 'outbox-at-stop': 'delivered at its next Stop', 'outbox-next-prompt': 'delivered with its next prompt', 'outbox-muted': 'delivered after unmute', outbox: 'delivered from the outbox' };
+const isQueued = (m) => m.direction === 'in' && !m.deliveredAt && !['superseded', 'cancelled', 'withdrawn', 'acknowledged', 'receive', 'reply', 'codex-queue'].includes(m.transport);
 
 function deliveryChips(m, e) {
   return [
     e.step ? chip(F.humanize(e.step), 'meta', 'Flow step') : '',
     e.task ? chip(`task ${e.task}`, 'meta', 'Delegated task') : '',
-    m.transport === 'acknowledged' ? chip('acknowledged', 'transport', 'The agent read this delivery and acknowledged it')
-      : m.deliveredAt && DELIVERED[m.transport] ? chip(DELIVERED[m.transport], 'transport', 'How the hub delivered it')
-        : m.direction === 'in' || m.kind === 'peer' ? transportChip(m.transport, { queued: isQueued(m), codexQueue: codexQueueState(m) }) : '',
+    assignmentChip(e.assignment),
+    m.transport === 'withdrawn' ? chip('withdrawn', 'muted', 'Taken back before delivery: its assignment was released')
+      : m.transport === 'acknowledged' ? chip('acknowledged', 'transport', 'The agent read this delivery and acknowledged it')
+        : m.deliveredAt && F.wentOut(m.transport) ? chip(`delivered ${F.wentOut(m.transport)}`, 'transport', 'How the hub delivered it')
+          : m.direction === 'in' || m.kind === 'peer' ? transportChip(m.transport, { queued: isQueued(m), codexQueue: codexQueueState(m) }) : '',
     m.meta?.runId ? html`<a class="chip chip-run" href="${runHref(m.meta.runId)}">run ${m.meta.runId}</a>` : '',
   ];
-}
-
-function isLong(text) {
-  const t = String(text || '');
-  return t.length > LONG_CHARS || t.split('\n').length > LONG_LINES;
-}
-
-/** Markdown body, clamped when long, with the control that opens it. */
-function body(m, text) {
-  const t = String(text ?? '');
-  const long = isLong(t);
-  const open = !!st.ui.conv.expanded[m.id];
-  const lines = t.split('\n').length;
-  return html`<div class="${cls('msg-body', 'md', long && !open && 'is-clamped')}">${raw(md(t))}</div>
-    ${long ? html`<button type="button" class="msg-more" data-act="toggle-msg" data-id="${m.id}" aria-expanded="${open ? 'true' : 'false'}">${icon(open ? 'chevU' : 'chevD', 14)}<span>${open ? 'Show less' : 'Show the whole message'}</span><span class="dim">${lines > LONG_LINES ? F.plural(lines, 'line') : `${F.compact(t.length)} characters`}</span></button>` : ''}`;
 }
 
 /** Blocks folded out of a message (injected context, a delivery header): labelled, one click away. */
@@ -170,14 +160,14 @@ function msgItem(m, s, freshAfter) {
   let inner;
   if (e.type === 'own') {
     inner = html`<header class="msg-head"><span class="who who-you">You</span>${e.via ? html`<span class="who-sub">${e.via}</span>` : ''}<span class="msg-chips">${deliveryChips(m, e)}</span>${time}</header>
-      <div class="msg-bubble">${e.shell ? html`<pre class="msg-shell">$ ${e.shell.command}</pre>${e.shell.stdout || e.shell.stderr ? folded(m, [{ label: 'Output', text: [e.shell.stdout, e.shell.stderr && `[stderr]\n${e.shell.stderr}`].filter(Boolean).join('\n') }], 'Output') : ''}` : body(m, e.body)}${clipped(m, s)}</div>
+      <div class="msg-bubble">${e.shell ? html`<pre class="msg-shell">$ ${e.shell.command}</pre>${e.shell.stdout || e.shell.stderr ? folded(m, [{ label: 'Output', text: [e.shell.stdout, e.shell.stderr && `[stderr]\n${e.shell.stderr}`].filter(Boolean).join('\n') }], 'Output') : ''}` : messageBody(m.id, e.body)}${clipped(m, s)}</div>
       ${folded(m, e.blocks)}`;
   } else if (e.type === 'reply' || e.type === 'progress') {
     inner = html`<header class="msg-head">${e.type === 'reply' ? agentBadge(s.agent) : html`<span class="who who-progress">${agentMark(s.agent)}<span>Progress</span></span>`}${m.meta?.launchReady ? html`<span class="who-sub">startup reply</span>` : ''}<span class="msg-chips">${e.late ? chip('not routed', 'muted', 'Answers a Codex queue entry the current run is not owed (an ended run’s or a replaced step). Kept with the session, not in the run.') : ''}${e.type === 'reply' ? evalChips(m) : ''}</span><span class="grow"></span>${time}</header>
-      ${body(m, e.body)}${clipped(m, s)}`;
+      ${messageBody(m.id, e.body)}${clipped(m, s)}`;
   } else if (e.type === 'in') {
     inner = html`<header class="msg-head"><span class="who">${icon(e.icon, 14)}<span>${e.label}</span></span>${e.from ? html`<span class="who-from"><span class="who-sub">from</span>${e.from}</span>` : ''}<span class="msg-chips">${deliveryChips(m, e)}</span><span class="grow"></span>${time}</header>
-      <div class="msg-main">${body(m, e.body)}${clipped(m, s)}${folded(m, e.blocks, e.fold)}</div>`;
+      <div class="msg-main">${messageBody(m.id, e.body)}${clipped(m, s)}${folded(m, e.blocks, e.fold)}</div>`;
   } else {
     inner = html`<header class="msg-head"><span class="who">${icon(e.icon, 14)}<span>${e.label}</span></span><span class="msg-note-preview">${e.preview}</span><span class="grow"></span>${time}</header>
       ${e.details ? html`<details class="msg-notification msg-ctx" data-key="${key}-notification"><summary>${icon('chevR', 13, 'msg-ctx-chev')}<span>${e.details}</span></summary><div class="msg-body md">${raw(md(m.text))}</div></details>` : folded(m, e.blocks, 'Show context')}`;
@@ -233,8 +223,31 @@ function outboxBar(det) {
   const out = F.arr(det?.outbox);
   if (!out.length) return '';
   return html`<details class="outbox"><summary>${lamp('waiting')}<span>${F.plural(out.length, 'message')} waiting in the hub's outbox</span></summary>
-    <ul>${out.map((o) => html`<li><span class="chip chip-transport">${F.transportLabel(o.transport)}</span><span class="outbox-text">${F.clip(F.oneLine(o.text), 220)}</span></li>`)}</ul>
+    <ul>${out.map((o) => {
+      const c = o.linkDeliveryId ? collabDelivery(o.text) : null; // from another session: who asked and its words, not the hub's header
+      return html`<li><span class="chip chip-transport">${F.transportLabel(o.transport)}</span><span class="outbox-text">${c?.header ? html`<strong>${collabTitle(o.text)}</strong> ` : ''}${F.clip(c?.header ? F.plain(c.body) : F.oneLine(o.text), 220)}</span></li>`;
+    })}</ul>
   </details>`;
+}
+
+/** The app this conversation belongs to, and the last one seen when that was another. */
+function appFact(s) {
+  const app = appOf(s);
+  const reported = s.entrypoint || s.originator;
+  if (app.kind === 'unknown' && !reported) return '';
+  return html`<span class="meta-item"><span class="meta-k">app</span><span title="${reported ? `Last reported as ${reported}` : app.label}">${app.label}</span>${app.lastSeen ? html`<span class="dim">${lastSeenIn(app)}</span>` : ''}</span>`;
+}
+
+/** What a message sent now would wait for, beside the button that sends it. */
+function composerNote(s, last) {
+  const reach = reachOf(s);
+  if (reach.key === 'reopen') {
+    const href = openHref(reach);
+    return html`${icon('clock', 14)}<span>${last ? html`Message ${F.deliveryPhrase(last.transport)} ${timeAgo(last.ts)}. ` : ''}<strong>${reach.label}</strong>: ${reach.next} ${resumeCommand(s)}${href ? html` <a class="linkbtn" href="${href}">Open it</a>` : ''}</span>`;
+  }
+  if (last) return html`${icon('check', 14)}<span>Last message <strong>${F.deliveryPhrase(last.transport)}</strong> ${timeAgo(last.ts)}</span>`;
+  if (reach.key === 'turn') return html`${icon('clock', 14)}<span><strong>${reach.label}</strong>: ${reach.next}</span>`;
+  return html`The hub picks the path: held Stop hook, mailbox, Codex queue, or next prompt.`;
 }
 
 function composer(s) {
@@ -244,9 +257,9 @@ function composer(s) {
   const ended = s.status === 'ended';
   return html`<form class="composer" data-submit="send-session" data-id="${s.id}">
     <label class="sr-only" for="composer-text">Message to ${F.sessionTitle(s)}</label>
-    <textarea id="composer-text" class="input composer-text" rows="2" data-bind="ui.conv.drafts" data-bind-key="${s.id}" data-rerender data-enter-submit placeholder="${ended ? 'This session has ended; it only gets messages if it is resumed.' : `Tell ${F.sessionTitle(s)} what to do next…`}">${draft}</textarea>
+    <textarea id="composer-text" class="input composer-text" rows="2" data-bind="ui.conv.drafts" data-bind-key="${s.id}" data-rerender data-enter-submit placeholder="${ended ? 'This conversation is closed. A message waits in the hub until it is open again.' : `Tell ${F.sessionTitle(s)} what to do next…`}">${draft}</textarea>
     <div class="composer-foot">
-      <span class="composer-note">${last ? html`${icon('check', 14)}<span>Last message <strong>${F.deliveryPhrase(last.transport)}</strong> ${timeAgo(last.ts)}</span>` : html`The hub picks the path: held Stop hook, mailbox, Codex queue, or next prompt.`}</span>
+      <span class="composer-note">${composerNote(s, last)}</span>
       <span class="grow"></span>
       <span class="kbd-hint"><kbd>${navigator.platform?.includes('Mac') ? '⌘' : 'Ctrl'}</kbd><kbd>↵</kbd></span>
       <button type="submit" class="btn btn-primary"${busy || !draft.trim() ? raw(' disabled') : ''}>${icon('send')}<span>${busy ? 'Sending…' : 'Send'}</span></button>
@@ -300,7 +313,7 @@ function pane(s) {
         <span class="meta-item"><span class="meta-k">turns</span>${F.num(s.turns ?? 0)}</span>
         <span class="meta-item"><span class="meta-k">tool calls</span>${F.num(s.toolCalls ?? 0)}</span>
         ${s.permissionMode ? html`<span class="meta-item"><span class="meta-k">mode</span><span class="mono">${s.permissionMode}</span></span>` : ''}
-        ${s.entrypoint ? html`<span class="meta-item"><span class="meta-k">via</span><span class="mono">${s.entrypoint}</span></span>` : ''}
+        ${appFact(s)}
         ${s.pid ? html`<span class="meta-item"><span class="meta-k">pid</span><span class="mono">${s.pid}</span></span>` : ''}
         <span class="meta-item"><span class="meta-k">last event</span>${s.lastEvent ? html`<span class="mono">${s.lastEvent}</span>` : ''} ${timeAgo(s.lastEventAt)}</span>
         <span class="meta-item"><span class="meta-k">id</span>${copyId(s.id)}</span>
@@ -311,6 +324,7 @@ function pane(s) {
     ${s.muted ? html`<div class="banner banner-muted" role="status">${icon('pause')}<div><strong>Muted</strong><p>Its turn-final messages are not relayed into flows and hub deliveries wait in its outbox${s.pendingCount ? ` (${F.plural(s.pendingCount, 'message')} waiting)` : ''} until you unmute.</p></div></div>` : ''}
     ${summaryBox(s)}
     ${runContext(s, det)}
+    ${sessionCollaborations(s)}
     <div class="tl-bar">
       ${toolSwitches()}
       <span class="dim">${F.plural(shown.length - hidden, 'message')}${hidden ? `, ${counts.tool || 0} tool calls, ${counts.event || 0} events` : ''}</span>

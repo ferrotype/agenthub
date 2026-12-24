@@ -41,6 +41,8 @@ try { input = raw.trim() ? JSON.parse(raw) : {}; } catch { input = { raw }; }
 if (agent === 'claude' && process.env.AGENTHUB_MANAGED_HOOK_SESSION
     && process.env.AGENTHUB_MANAGED_HOOK_SESSION === input.session_id
     && input.hook_event_name !== 'Notification' && !process.argv.includes('--managed')) process.exit(0);
+// The end of a `claude mcp ...` command that our installer or doctor ran (cli/mcp-install.mjs): there was no conversation.
+if (agent === 'claude' && process.env.AGENTHUB_NO_CONVERSATION === '1' && String(input.hook_event_name).toLowerCase() === 'sessionend') process.exit(0);
 
 // A few environment facts the hooks' JSON does not carry.
 const env = {};
@@ -56,7 +58,8 @@ if (process.ppid) env.PPID = String(process.ppid);
 const HUB_HOME = process.env.AGENTHUB_HOME || process.env.AGENT_HUB_HOME || path.join(os.homedir(), '.agenthub');
 
 // Events this client could not hand over (the hub stayed unreachable through its retries) are counted in
-// hooks-dropped.jsonl and reported with the next event that reaches the hub (hub_dropped), so losses are visible.
+// hooks-dropped.jsonl and reported with the next event that reaches the hub (hub_dropped), so losses are visible. The
+// hub also learns from it which answer never arrived, when it stopped while it wrote one.
 const DROPS = path.join(HUB_HOME, 'hooks-dropped.jsonl');
 let reporting = null; let dropped = [];
 try {
@@ -66,7 +69,7 @@ try {
 } catch { reporting = null; }
 function recordDrop(code) {
   try {
-    const lines = [...dropped, { event: String(input.hook_event_name || '?').slice(0, 64), agent, at: Date.now(), code: String(code || 'error').slice(0, 40) }].map((d) => JSON.stringify(d)).join('\n');
+    const lines = [...dropped, { event: String(input.hook_event_name || '?').slice(0, 64), agent, at: Date.now(), code: String(code || 'error').slice(0, 40), id: eventId, session: input.session_id }].map((d) => JSON.stringify(d)).join('\n');
     fs.appendFileSync(DROPS, `${lines}\n`);
     if (reporting) fs.rmSync(reporting, { force: true });
   } catch { /* counting only */ }

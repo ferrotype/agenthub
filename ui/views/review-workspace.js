@@ -97,6 +97,7 @@ function mergeFiles(files) {
   }
   return [...byPath.values()];
 }
+const isRead = (ctx) => !ctx.loading && !ctx.error; // until its files are read, a change set has nothing to count and is not empty either
 const sourceKey = (ctx, path) => `${ctx.mode}:${path}`; // a file's length differs between the Git commit and the live tree
 
 /** What the workspace shows: the entries (one per changed file), where they come from and their state. */
@@ -552,8 +553,8 @@ function rail(ctx) {
       <input type="search" class="input input-sm rv-filter" placeholder="Filter files" aria-label="Filter files" aria-keyshortcuts="/" data-bind="${bind}" data-rerender data-escape="rv-blur" value="${d.filter || ''}">
       <div class="seg seg-sm" role="group" aria-label="File list layout"><button type="button" class="${cls('seg-btn', prefs.railMode === 'tree' && 'is-on')}" data-act="rv-rail-mode" data-v="tree" aria-pressed="${prefs.railMode === 'tree' ? 'true' : 'false'}" title="Folder tree (t)">Tree</button><button type="button" class="${cls('seg-btn', prefs.railMode === 'list' && 'is-on')}" data-act="rv-rail-mode" data-v="list" aria-pressed="${prefs.railMode === 'list' ? 'true' : 'false'}" title="Flat list (t)">List</button></div>
     </div>
-    ${order.length ? html`<ul class="rv-tree" aria-label="Changed files">${prefs.railMode === 'tree' && !filtered ? railTree(ctx, tree(order)) : order.map((e) => railItem(ctx, e))}</ul>` : html`<p class="dim rv-rail-empty">${filtered ? 'No file matches the filter.' : 'No changed files.'}</p>`}
-    <p class="dim rv-rail-foot">${F.plural(ctx.entries.length, 'file')}${filtered ? ` · ${order.length} shown` : ''}${completeCounts ? html` · <span class="rv-plus">+${added}</span> <span class="rv-minus">−${removed}</span>` : ' · line counts unavailable'}${ctx.ident?.filesTruncated ? ' · list truncated' : ''}</p>
+    ${order.length ? html`<ul class="rv-tree" aria-label="Changed files">${prefs.railMode === 'tree' && !filtered ? railTree(ctx, tree(order)) : order.map((e) => railItem(ctx, e))}</ul>` : isRead(ctx) ? html`<p class="dim rv-rail-empty">${filtered ? 'No file matches the filter.' : 'No changed files.'}</p>` : ''}
+    ${isRead(ctx) ? html`<p class="dim rv-rail-foot">${F.plural(ctx.entries.length, 'file')}${filtered ? ` · ${order.length} shown` : ''}${completeCounts ? html` · <span class="rv-plus">+${added}</span> <span class="rv-minus">−${removed}</span>` : ' · line counts unavailable'}${ctx.ident?.filesTruncated ? ' · list truncated' : ''}</p>` : ''}
   </aside>`;
 }
 
@@ -601,7 +602,7 @@ function toolbar(ctx) {
     <label class="check" title="Show whitespace-only changes as unchanged lines (w)"><input type="checkbox" data-act="rv-ws"${prefs.ws ? ' checked' : ''}> Fold whitespace</label>
     ${btn('Expand all', { act: 'rv-fold-all', data: { id: ctx.run.id, v: 'open' }, size: 'sm', variant: 'ghost' })}${btn('Collapse all', { act: 'rv-fold-all', data: { id: ctx.run.id, v: 'close' }, size: 'sm', variant: 'ghost' })}
     ${btn(prefs.railOpen ? 'Hide files' : 'Show files', { act: 'rv-rail', ic: 'sidebar', size: 'sm', variant: 'ghost', title: 'Show or hide the file list' })}
-    <span class="rv-viewed-count" role="status">${viewedN} of ${ctx.entries.length} viewed</span>
+    ${isRead(ctx) ? html`<span class="rv-viewed-count" role="status">${viewedN} of ${ctx.entries.length} viewed</span>` : ''}
     <span class="rv-spacer"></span>
     ${draftStatus(ctx.run, d)}
     <button type="button" class="help-btn" data-act="help-toggle" data-k="${helpKey}" aria-expanded="${st.ui.help[helpKey] ? 'true' : 'false'}" aria-controls="${`help-${helpKey}`}" aria-label="Keyboard shortcuts (?)" title="Keyboard shortcuts (?)">${icon('keyboard', 14)}</button>

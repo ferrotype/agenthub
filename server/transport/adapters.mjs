@@ -14,7 +14,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import net from 'node:net';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -440,6 +440,31 @@ export function claudeTrusts(cwd, home = HOME) {
   } catch { return false; }
 }
 
+const PS = { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] };
+/** The parent of every process: ids only, nobody's command line or environment. */
+const parentIds = () => new Map(execFileSync('ps', ['-axo', 'pid=,ppid='], PS).trim().split('\n').map((line) => line.trim().split(/\s+/).map(Number)));
+/** Whether process `pid` runs below process `ancestor`, as a CLI started from another conversation's shell does. */
+export function runsInside(pid, ancestor) {
+  let parents;
+  try { parents = parentIds(); } catch { return false; }
+  const seen = new Set(); // the table is not read in one instant: a pid reused meanwhile must not make a loop
+  for (let p = parents.get(pid); p > 1 && !seen.has(p); p = parents.get(p)) { if (p === ancestor) return true; seen.add(p); }
+  return false;
+}
+
+/** Whether nothing but process 1 is above process `pid`, as with a CLI whose shell has exited, while something still is above process `other`. */
+export function leftBehind(pid, other) {
+  try { const parents = parentIds(); return parents.get(pid) === 1 && parents.get(other) > 1; } catch { return false; }
+}
+
+/** When process `pid` started (ms), or null. `ps` prints its age as [[dd-]hh:]mm:ss, in every locale. */
+export function processStartedAt(pid) {
+  try {
+    const [, days = 0, hours = 0, minutes, seconds] = /^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$/.exec(execFileSync('ps', ['-o', 'etime=', '-p', String(pid)], PS).trim());
+    return Date.now() - (((+days * 24 + +hours) * 60 + +minutes) * 60 + +seconds) * 1000;
+  } catch { return null; }
+}
+
 export async function spawnSession({ agent, cwd, prompt, model, effort = null, background, logDir, hookClient = null, mailboxScript = null, hubUrl = null, onExit = null }) {
   if (agent !== 'claude' && agent !== 'codex') throw Object.assign(new Error(`unknown agent ${agent}`), { status: 400 });
   const dir = logDir || path.join(HOME, '.agenthub', 'spawned');
@@ -477,6 +502,7 @@ export async function spawnSession({ agent, cwd, prompt, model, effort = null, b
   }
   const env = { ...process.env };
   delete env.CLAUDECODE; // allow starting claude from inside a claude session
+  delete env.CLAUDE_CODE_ENTRYPOINT; delete env.CLAUDE_CODE_HOST_SESSION_ID; // the app and window this hub was started in, not the new session's
   delete env.AGENTHUB_LAUNCH_ID; delete env.AGENTHUB_MANAGED_HOOK_SESSION; // not a flow launch; managed only when set below
   if (sessionUuid && hookClient) env.AGENTHUB_MANAGED_HOOK_SESSION = sessionUuid;
   if (hubUrl) { env.AGENTHUB_URL = hubUrl; env.AGENT_HUB_URL = hubUrl; }

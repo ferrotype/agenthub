@@ -1,9 +1,15 @@
 /** Small building blocks shared by the views. Every function returns escaped markup. */
 import { html, raw, cls, attr, esc } from '../lib/html.js';
 import { icon } from '../lib/icons.js';
+import { md } from '../lib/md.js';
 import * as F from '../lib/format.js';
 import { st, sessionById, flowById, runById, runTitle, isBusy } from '../lib/store.js';
 import { enc } from '../lib/api.js';
+import { appOf, lastSeenIn, reachOf } from '../lib/reach.js';
+import { lastLine } from '../lib/message.js';
+
+const LONG_CHARS = 1400;
+const LONG_LINES = 18;
 
 export const convHref = (id) => `#/conversations/${enc(id)}`;
 export const runHref = (id) => `#/runs/${enc(id)}`;
@@ -24,7 +30,19 @@ export function lamp(key, title = null) {
 
 export function statusPill(s) {
   const k = F.statusKey(s);
-  return html`<span class="${cls('pill', `pill-${k}`)}" title="${F.statusTitle(s)}">${lamp(k)}<span>${F.STATUS[k].label}</span></span>`;
+  return html`<span class="${cls('pill', `pill-${k}`)}" title="${stateTitle(s)}">${lamp(k)}<span>${F.STATUS[k].label}</span></span>`;
+}
+
+/** The status in words. An ended conversation is still there, so its title says how it comes back. */
+export function stateTitle(s) {
+  const back = F.statusKey(s) === 'ended' ? reachOf(s).label : '';
+  return back ? `Ended. ${back}` : F.statusTitle(s);
+}
+
+/** The terminal command the hub gives for a conversation. Where it has seen no app, that holds only if a terminal is where it ran. */
+export function resumeCommand(s, command = reachOf(s).command) {
+  if (!command) return '';
+  return html`<code class="mono path">${command}</code>${appOf(s).kind === 'terminal' ? '' : html` <span class="dim">only if it ran in a terminal</span>`}`;
 }
 
 export function timeAgo(ts, { prefix = '' } = {}) {
@@ -67,8 +85,26 @@ export function empty(title, body = null, action = null, { tone = '' } = {}) {
   return html`<div class="${cls('empty', tone && `empty-${tone}`)}"><p class="empty-title">${title}</p>${body ? html`<p class="empty-body">${body}</p>` : ''}${action ? html`<div class="empty-actions">${action}</div>` : ''}</div>`;
 }
 
+/** A message's markdown, clamped when long, with the control that opens it. `id` keeps it open across renders. */
+export function messageBody(id, text) {
+  const t = String(text ?? '');
+  const lines = t.split('\n').length;
+  const long = t.length > LONG_CHARS || lines > LONG_LINES;
+  const open = !!st.ui.conv.expanded[id];
+  return html`<div class="${cls('msg-body', 'md', long && !open && 'is-clamped')}">${raw(md(t))}</div>
+    ${long ? html`<button type="button" class="msg-more" data-act="toggle-msg" data-id="${id}" aria-expanded="${open ? 'true' : 'false'}">${icon(open ? 'chevU' : 'chevD', 14)}<span>${open ? 'Show less' : 'Show the whole message'}</span><span class="dim">${lines > LONG_LINES ? F.plural(lines, 'line') : `${F.compact(t.length)} characters`}</span></button>` : ''}`;
+}
+
 export function skeleton(lines = 3) {
   return html`<div class="skel" aria-busy="true" aria-label="Loading">${Array.from({ length: lines }, (_, i) => html`<span class="skel-line" style="width:${[92, 76, 84, 60, 70][i % 5]}%"></span>`)}</div>`;
+}
+
+/** The desktop app or editor a conversation belongs to, else what Codex says it runs in. A Claude terminal session has no tag. */
+function appTag(s) {
+  const app = appOf(s);
+  const label = ['desktop', 'ide'].includes(app.kind) ? app.label : s.originator ? F.originLabel(s.originator) : '';
+  if (!label) return '';
+  return html`<span class="tag" title="${app.lastSeen ? `Belongs to ${app.label}; ${lastSeenIn(app)}` : `Runs in: ${s.originator || app.label}`}">${label}</span>`;
 }
 
 export function whereLine(s, { showCwd = false } = {}) {
@@ -77,7 +113,7 @@ export function whereLine(s, { showCwd = false } = {}) {
     <span class="where-project">${s.project || F.basename(s.cwd) || 'no folder'}</span>
     ${s.branch ? html`<span class="where-branch" title="Branch">${icon('branch', 13)}<span class="mono">${s.branch}</span></span>` : ''}
     ${wt ? html`<span class="tag tag-wt" title="${`Git worktree: ${s.worktree.path}`}">${icon('worktree', 13)}worktree</span>` : ''}
-    ${s.originator ? html`<span class="tag" title="${`Runs in: ${s.originator}`}">${F.originLabel(s.originator)}</span>` : ''}
+    ${appTag(s)}
     ${s.discovered && !s.hookSeen ? html`<span class="tag" title="Found in ~/.codex; no hook event from it yet, so its state is inferred from file activity">discovered</span>` : ''}
     ${showCwd && s.cwd ? html`<span class="where-cwd mono" title="${s.cwd}">${F.shortPath(s.cwd)}</span>` : ''}
   </span>`;
@@ -108,7 +144,7 @@ export function copyBtn(id) {
 /** Short session id with a button that copies it in full. */
 export function copyId(id) {
   const full = toolId(id);
-  return html`<span class="copy-id"><span class="mono" title="${full}">${full.slice(0, 8)}</span>${copyBtn(id)}</span>`;
+  return html`<span class="copy-id"><span class="mono" title="${full}">${F.shortId({ id })}</span>${copyBtn(id)}</span>`;
 }
 
 export function sessionChip(id, { showStatus = true } = {}) {
@@ -133,7 +169,7 @@ export function sessionCard(s) {
     <div class="scard-where">${whereLine(s)}${modelInfo(s, { compact: true })}</div>
     ${s.attention ? html`<p class="scard-attn">${icon('alert', 14)}<span>${s.attention.message || F.humanize(s.attention.type)}</span></p>` : ''}
     ${sum?.headline ? html`<div class="scard-sum"><p class="scard-headline">${sum.headline}</p>${sum.state ? chip(sum.state, sum.needsHuman ? 'attn' : 'state', sum.needsHuman ? 'The summary says a human is needed' : 'State from the LLM summary') : ''}</div>` : ''}
-    ${lm?.preview ? html`<p class="scard-last"><span class="scard-kind">${F.KIND_LABEL[lm.kind] || lm.kind}</span>${F.plain(lm.preview)}</p>` : html`<p class="scard-last scard-last-none">No messages yet</p>`}
+    ${lm?.preview ? html`<p class="scard-last"><span class="scard-kind">${F.KIND_LABEL[lm.kind] || lm.kind}</span>${lastLine(lm)}</p>` : html`<p class="scard-last scard-last-none">No messages yet</p>`}
     <footer class="scard-foot">${runBadge(s, { link: false })}<span class="grow"></span>${s.muted ? html`<span class="tag tag-muted" title="Muted: its turns are not relayed and deliveries wait">${icon('pause', 12)}muted</span>` : ''}${s.held ? html`<span class="tag" title="Stop hook held by the hub">${icon('pause', 12)}held</span>` : ''}${s.pendingCount ? html`<span class="tag tag-queued" title="${s.codexQueuedCount ? `${s.codexQueuedCount} in its Codex queue (not started); the rest in the hub's outbox` : "Waiting in the hub's outbox"}">${s.pendingCount} queued</span>` : ''}<span class="scard-ago">${timeAgo(s.lastEventAt)}</span></footer>
   </article>`;
 }

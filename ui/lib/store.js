@@ -46,6 +46,7 @@ export const st = {
   digest: null,
   alerts: [],
   pairs: [],
+  collaborations: [], // assignments between two sessions: open ones, and those released in the last day (lib/collab.js)
   llm: null,
   log: [],
   logSeq: 0,

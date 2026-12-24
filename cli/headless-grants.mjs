@@ -5,11 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 
+/** What a worker needs, and a conversation that another one asks for work: neither has anybody at its window to approve a call. */
 export const DELEGATION_TOOLS = Object.freeze([
   'agenthub_session_connect', 'agenthub_instruction_read', 'agenthub_agent_enroll',
   'agenthub_agent_spawn', 'agenthub_agent_cancel', 'agenthub_agent_peers', 'agenthub_agent_send',
   'agenthub_agent_receive', 'agenthub_agent_complete', 'agenthub_agent_acknowledge',
   'agenthub_agent_status',
+  'agenthub_session_find', 'agenthub_session_assign', 'agenthub_session_send', 'agenthub_session_release',
   'agenthub_board_post', 'agenthub_board_list', 'agenthub_board_get', 'agenthub_board_retract', 'agenthub_board_claim', 'agenthub_board_rate',
 ]);
 const object = x => !!x && typeof x === 'object' && !Array.isArray(x);
@@ -184,7 +186,7 @@ function claudeAudit(result, env, userHome, dirs) {
 }
 
 export function auditHeadlessGrants({ client, cwd = process.cwd(), userHome = os.homedir(), env = process.env } = {}) {
-  const result = { client, cwd: path.resolve(cwd), assessment: 'unknown', scope: 'cross-runtime delegation tool grants in inspected configuration files', effectivePolicyVerified: false, inferenceRun: false, readOnly: true, sources: [], tools: [], limitations: ['This is a static grant audit, not proof that the runtime will execute a tool. No configuration or permissions are changed.'] };
+  const result = { client, cwd: path.resolve(cwd), assessment: 'unknown', scope: 'session collaboration and delegation tool grants in inspected configuration files', effectivePolicyVerified: false, inferenceRun: false, readOnly: true, sources: [], tools: [], limitations: ['This is a static grant audit, not proof that the runtime will execute a tool. No configuration or permissions are changed.'] };
   if (client === 'claude-desktop') return { ...result, assessment: 'not-applicable', reason: 'Claude desktop is not a headless worker runtime; audit codex or claude-code instead.' };
   if (!['codex', 'claude-code'].includes(client)) return unknownTools(result, 'Unsupported headless runtime.');
   try {

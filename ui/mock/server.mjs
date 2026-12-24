@@ -20,9 +20,11 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { selectTask, fallbackTitle, normalizeTitle } from '../lib/task.js';
 import { createBoardMock } from './board.mjs';
+import { createCollabMock } from './collaborations.mjs';
 import { mockWorkerTree } from './worker-tree.mjs';
 import { emptyCheckState, applyChecks, checkKey, waiveCheck, openFailures } from '../../server/flows/checks.mjs';
 import { EFFORT_LEVELS } from '../../server/transport/launch.mjs';
+import { recoveryOf } from '../../server/core/reach.mjs';
 
 // ------------------------------------------------------------------ options
 const argv = process.argv.slice(2);
@@ -643,6 +645,7 @@ function sessionView(s) {
   const last = messages[messages.length - 1];
   return {
     ...rest,
+    ...collabMock.facts(s),
     repoKey: s.repoRoot || null,
     runs: sessionRuns(s.id),
     messageCount: messages.length,
@@ -728,6 +731,7 @@ function stateView() {
   return {
     hub: hubInfo(),
     agents: boardMock.agents,
+    collaborations: collabMock.listed(),
     sessions: [...sessions.values()].map(sessionView).sort((a, b) => b.lastEventAt - a.lastEventAt),
     runs: [...runs.values()].sort((a, b) => b.createdAt - a.createdAt || (order[a.status] ?? 9) - (order[b.status] ?? 9)).map(runSummaryView),
     flows: [...flows.values()],
@@ -758,12 +762,12 @@ const sim = { tick: 0, queue: [], phaseTicks: 0, restartAt: null, attentionToggl
 
 function deliver(s, text, { kind = 'hub', meta = {} } = {}) {
   if (s.status === 'ended') {
-    if (!meta.runId) throw new HttpError(409, `${s.name || shortSid(s.id)} has ended; it can't receive messages`);
-    // Like the hub: a run's instruction for an inactive session waits until that same session resumes.
+    // Like the hub: a message for a closed conversation waits until that same session is open again; only a run's raises an alert.
     const m = { id: ++msgSeq, ts: now(), kind, text, direction: 'in', meta };
     s.messages.push(m);
-    s.outbox.push({ id: m.id, text, transport: 'outbox-next-prompt', runId: meta.runId });
-    addAlert({ level: 'warn', sessionId: s.id, runId: meta.runId, title: `${s.agent} "${s.name || shortSid(s.id)}" is inactive — run ${meta.runId} waits for its next prompt`, detail: 'Resume this session with the same session ID to receive the queued message.' });
+    s.outbox.push({ id: m.id, text, transport: 'outbox-next-prompt', runId: meta.runId || null });
+    const back = recoveryOf(s);
+    if (meta.runId) addAlert({ level: 'warn', sessionId: s.id, runId: meta.runId, title: `${s.agent} "${s.name || shortSid(s.id)}" is inactive — run ${meta.runId} waits for its next prompt`, detail: ['desktop', 'ide'].includes(back.app.kind) ? `${back.text} It receives the queued message there, under the same session ID. ${back.wake}` : 'Resume this session with the same session ID to receive the queued message.' });
     log(`→ ${shortSid(s.id)} queued (inactive): ${preview(text, 80)}`);
     emitSession(s);
     return 'outbox-next-prompt';
@@ -1147,13 +1151,14 @@ const getRun = (raw) => {
 };
 
 const boardMock = createBoardMock({ repos, runs, send, readJson });
+const collabMock = createCollabMock({ sessions, runRefFor, now, ago, emit, emitSession, send, readJson, addSession, addMsg, log });
 
 // ------------------------------------------------------------------ routes
 async function route(req, res, url) {
   const p = url.pathname;
   const M = req.method;
   let m;
-  if (await boardMock.route(req, res, url)) return;
+  if (await boardMock.route(req, res, url) || await collabMock.route(req, res, url)) return;
 
   if (p === '/api/state' && M === 'GET') return send(res, 200, stateView());
   if (p === '/api/log' && M === 'GET') return send(res, 200, logs.slice(-300));
@@ -1686,6 +1691,7 @@ const server = http.createServer(async (req, res) => {
 
 if (!PROXY) {
   seed(); seedCoordinator(); seedRuns(); seedEdgeRuns(); seedRepos(); seedAlerts(); seedLog(); boardMock.seed();
+  collabMock.seed({ checkout: sessions.get(S4), copy: sessions.get(S5), limits: sessions.get(S2), flaky: sessions.get(S3), audit: sessions.get(S6), coordinator: sessions.get(S7) });
   for (const r of runs.values()) if (!r.checkState) for (const h of r.history) if (h.event === 'checks') trackChecks(r, h);
   digest = makeDigest();
   digest.ts = ago(2);

@@ -18,7 +18,7 @@ import { validateFlow } from '../../server/flows/engine.mjs';
 import { page, slug } from './build-readme-html.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const DOCS = ['README.md', 'docs/installation.md', 'docs/configuration.md', 'docs/running-flows.md', 'docs/flow-authoring.md', 'docs/delegation.md', 'docs/mcp-tools.md', 'docs/api.md', 'docs/developer-guide.md'];
+const DOCS = ['README.md', 'docs/installation.md', 'docs/configuration.md', 'docs/running-flows.md', 'docs/flow-authoring.md', 'docs/delegation.md', 'docs/session-collaboration.md', 'docs/mcp-tools.md', 'docs/api.md', 'docs/developer-guide.md'];
 const CODE_DIRS = ['server', 'cli', 'hooks', 'mcp', 'shared', 'install.mjs'];
 const problems = [];
 const counts = {};
@@ -184,6 +184,7 @@ for (const doc of DOCS) for (const m of docText[doc].matchAll(/\bagenthub_[a-z_]
   if (!text.includes(`${TOOLS.length} tools`)) bad('docs/mcp-tools.md', `the tool count is not ${TOOLS.length}`);
   if (!docText['README.md'].includes(`The ${TOOLS.length} tools`)) bad('README.md', `the tool count is not ${TOOLS.length}`);
   if (!text.includes(`| Version | ${BRIDGE_VERSION} |`)) bad('docs/mcp-tools.md', `the bridge version is not ${BRIDGE_VERSION}`);
+  if (!docText['docs/api.md'].includes(`Bridge ${BRIDGE_VERSION} has ${TOOLS.length} tools`)) bad('docs/api.md', `the bridge is not ${BRIDGE_VERSION} with ${TOOLS.length} tools`);
   for (const tool of TOOLS) {
     note('tools');
     const body = text.split(`\n### ${tool.name}\n`)[1]?.split(/\n#{2,3} /)[0];
@@ -434,6 +435,41 @@ const FACTS = [
   ['docs/api.md', /over 120 characters/, 'ui/lib/task.js', /TITLE_MAX = 120/],
   ['docs/api.md', /\(72 characters\)/, 'ui/lib/task.js', /FALLBACK_MAX = 72/],
   ['docs/api.md', /Duplicates within 3 s/, 'server/core/hub.mjs', /DEDUP_MS = 3000/],
+  ['docs/api.md', /those released in the last 24 hours/, 'server/core/hub.mjs', /const since = now\(\) - 24 \* 3600_000/],
+  ['docs/api.md', /A proof is `agenthub-proof:`/, 'server/core/agent-bootstrap.mjs', /PROOF_PREFIX = 'agenthub-proof:'/],
+  ['docs/api.md', /the first 8 or more characters of one\./, 'server/core/session-discovery.mjs', /const ID_CHARS = 8;/],
+  ['docs/api.md', /`limit` is 1–100, 20 by default/, 'server/core/session-discovery.mjs', /const LIMIT = 20;\nconst MAX_LIMIT = 100;/],
+  ['docs/api.md', /latest first, at most 200\. `state` is `open` or `released`; without it, the open ones and those released in the last day/, 'server/core/session-links.mjs', /const RECENT_MS = 24 \* 3600_000;[^\n]*\nconst LIST_MAX = 200;/],
+  ['docs/api.md', /`task` is its first 400 characters/, 'server/core/session-links.mjs', /const TASK_PREVIEW = 400;/],
+  ['docs/api.md', /at most 60 letters, digits, spaces and `- _ \/ & \+`/, 'server/core/session-links.mjs', /\[\\p\{L\}\\p\{N\} _\/&\+-\]\{0,59\}/],
+  ['docs/api.md', /`task` is the text the target reads, at most 100,000 characters/, 'server/core/delegation.mjs', /export const TEXT_MAX_CHARS = 100_000;/],
+  ['docs/api.md', /`Reply with agenthub_session_send \(assignmentId "sa…", replyTo "sd…", kind question \\\| update \\\| blocker \\\| follow-up \\\| result\)\.`/, 'server/core/session-links.mjs', /`Reply with agenthub_session_send \(assignmentId "\$\{a\.id\}", replyTo "\$\{d\.id\}", kind question \| update \| blocker \| follow-up \| result\)\.`/],
+  ['docs/api.md', /`No reply is expected\. To continue, use agenthub_session_send \(assignmentId "sa…", replyTo "sd…"\)\.`/, 'server/core/session-links.mjs', /`No reply is expected\. To continue, use agenthub_session_send \(assignmentId "\$\{a\.id\}", replyTo "\$\{d\.id\}"\)\.`/],
+  ['docs/api.md', /\| `update`, `result` \| `No reply is expected/, 'server/core/session-links.mjs', /const CLOSING_KINDS = \['update', 'result'\];/],
+  ['docs/api.md', /A `replyTo` that names a delivery the hub has not handed over yet is 409 `not_delivered`/, 'server/core/session-links.mjs', /this\.mustHaveArrived\(d\);\n    return d;/],
+  ['docs/api.md', /stored and shown as `agenthub-session:…`, `agenthub-bootstrap:…` or `agenthub-proof:…`/, 'server/core/identity.mjs', /agenthub-\(session\|bootstrap\|proof\):[^\n]*'agenthub-\$1:…'/],
+  ['docs/api.md', /\| 409 \| `worker_conflict` \| `agentId`, `coordinatorId` \|/, 'server/core/hub.mjs', /code: 'worker_conflict',[^\n]*agentId: worker\.id, coordinatorId: /],
+  ['docs/api.md', /\| `held-worker` \| The recipient's agent ends or fails/, 'server/core/hub.mjs', /if \(this\.workerOf\(s\)\) return 'worker';/],
+  ['docs/api.md', /an installed bridge older than 0\.14\.0 gets no proof with a start or a prompt/, 'server/core/agent-bootstrap.mjs', /this\.hasOldBridge\(s\) \? this\.upgradeLine\(s\) : this\.proofLine\(s, proof\)/],
+  ['docs/api.md', /A start of a Claude conversation begins no turn and carries none of them/, 'server/core/hub.mjs', /const forPoll = s\.agent === 'claude' && !inTurn;/],
+  ['docs/api.md', /A Claude compaction outside a turn is like a start: it carries none\./, 'server/core/hub.mjs', /const inTurn = input\.source === 'compact' && s\.status === 'working';/],
+  ['docs/api.md', /An assign or a send waits up to 2 s for that turn\./, 'server/core/hub.mjs', /const WAKE_CONFIRM_MS = 2000;/],
+  ['docs/api.md', /One that sent a `hub_event_id` has 5 s to repeat the event first\./, 'server/core/handoff.mjs', /const HOOK_RETRY_MS = 5000;/],
+  ['docs/api.md', /the `hub_event_id` of that event, or `true` for a client that sent none/, 'server/core/handoff.mjs', /a\.mark\.event = event \|\| true; this\.hub\.commitSoon\(\);/],
+  ['docs/api.md', /polls again under the same `listener` id never got it/, 'server/core/handoff.mjs', /listenerAgain\(s, listener\) \{ if \(listener\) this\.unread\(s, \(it\) => it\.taken\.listener === listener,/],
+  ['docs/api.md', /Names \[`agenthub_agent_receive`\]\(mcp-tools\.md#agenthub_agent_receive\) first/, 'server/core/delivery.mjs', /Call agenthub_agent_receive with your proof or handle/],
+  ['docs/api.md', /the newest 50 for each caller/, 'server/core/session-links.mjs', /const EXISTING_KEPT = 50;/],
+  ['docs/api.md', /`\{ on, reach, deliveryId, kind, state, uncertain \}`/, 'server/core/session-links.mjs', /deliveryId: next\.id, kind: next\.kind, state: this\.stateOf\(next\), uncertain:/],
+  ['docs/api.md', /quoted in `task`, `text` or a release `reason` is replaced/, 'server/core/session-links.mjs', /return redactSecrets\(v\);\n\};[\s\S]*return redactSecrets\(v\)\.trim\(\) \|\| null;/],
+  ['docs/api.md', /It reads them with `agenthub_agent_receive` and the `assignmentId`/, 'server/core/session-links.mjs', /Answers wait while you take part in a flow run: read them with agenthub_agent_receive \(assignmentId /],
+  ['docs/api.md', /A `SessionStart` counts with its `source`/, 'server/core/hub.mjs', /typeof input\.source === 'string' \? input\.source : ''\]\)\);/],
+  ['docs/api.md', /A `SessionEnd` from a process that another one has replaced/, 'server/core/hub.mjs', /pid !== known\.proc && known\.status !== 'ended'\) \{[^\n]*return \{\}; \}/],
+  ['docs/api.md', /with label `Not known to the hub`/, 'server/core/reach.mjs', /label: 'Not known to the hub'/],
+  ['docs/api.md', /filed in no run's archive/, 'server/core/hub.mjs', /meta\.linkDeliveryId \? \{ runId: null \} : \{\}/],
+  ['docs/installation.md', /need bridge 0\.14\.0 and no enrollment/, 'server/core/agent-bootstrap.mjs', /const COLLABORATION_BRIDGE = '0\.14\.0';/],
+  ['docs/installation.md', /the installed bridge is <version>, this checkout has <version>/, 'cli/mcp-install.mjs', /the installed bridge is \$\{have \|\| 'of an unknown version'\}, this checkout has \$\{latest\}/],
+  ['docs/installation.md', /says the installed AgentHub tools are too old/, 'server/core/agent-bootstrap.mjs', /The installed AgentHub tools are too old to work with another existing conversation\./],
+  ['docs/api.md', /It lasts ten minutes, and after that until the session starts a newer turn/, 'server/core/agent-bootstrap.mjs', /this\.clock\(\) - issuedAt > this\.ttlMs && issuedAt < \(s\.turnStartedAt \|\| 0\)/],
   ['docs/api.md', /every 15 s|arrives every 15 s/, 'server/core/hub.mjs', /': ping\\n\\n'\); \} catch \{ \/\* \*\/ \} \}, 15000/],
   ['docs/api.md', /retried every 2 s/, 'server/core/hub.mjs', /2000/],
   ['docs/api.md', /at most three attempts per runtime session|At most three attempts per runtime session/, 'server/core/delegation.mjs', /attempts|exhausted/],
@@ -470,6 +506,26 @@ for (const [doc, claim, file, code] of FACTS) {
   note('facts');
   if (!claim.test(docText[doc])) bad(doc, `fact no longer stated: ${claim}`);
   if (!code.test(read(file))) bad(file, `fact not found in the code: ${code}`);
+}
+// Session collaboration: the values a client branches on, against the modules that produce them, in both directions.
+{
+  const api = docText['docs/api.md'];
+  const inTable = (from, to) => unique([...(api.split(from)[1]?.split(to)[0] || '').matchAll(/^\| `([\w-]+)` \|.*\n(?!\| ---)/gm)].map((m) => m[1])); // first cells, without the header row
+  const compare = (what, documented, inCode) => {
+    for (const v of inCode) { note('collaboration values'); if (!documented.includes(v)) bad('docs/api.md', `${what} ${v} is in the code but not documented`); }
+    for (const v of documented) if (!inCode.includes(v)) bad('docs/api.md', `${what} ${v} is documented but not in the code`);
+  };
+  const reach = read('server/core/reach.mjs');
+  compare('reach key', inTable('**`reach`**', '**`nameSource`**'), unique([...reach.matchAll(/\bkey: '([\w-]+)'/g)].map((m) => m[1])));
+  const kinds = api.match(/`kind` is ((?:`\w+`(?:, | or )?)+)\. `lastSeen`/)?.[1] || '';
+  compare('app kind', [...kinds.matchAll(/`(\w+)`/g)].map((m) => m[1]), unique([...reach.matchAll(/\bkind: '(\w+)'/g)].map((m) => m[1])));
+  {
+    const links = read('server/core/session-links.mjs');
+    const list = (name) => [...(links.match(new RegExp(`\\b${name} = (?:new Set\\()?\\[([^\\]]*)\\]`))?.[1] || '').matchAll(/'([\w-]+)'/g)].map((m) => m[1]);
+    const sendKinds = [...(api.match(/`kind` is ((?:`[\w-]+`(?:, | or )?)+); only an assign makes a `request`/)?.[1] || '').matchAll(/`([\w-]+)`/g)].map((m) => m[1]);
+    compare('delivery kind', ['request', ...sendKinds], list('KINDS'));
+    compare('delivery state', inTable('**Kinds and states**', 'An assignment is `open` or `released`'), list('DELIVERY_STATES'));
+  }
 }
 // The views and their keys, and the run tabs.
 {

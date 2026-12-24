@@ -1,0 +1,73 @@
+/* Assignments between two conversations (ui/views/collaborations.js), on Conversations and Sessions. Kept apart from styles.css. */
+.collabs { margin: 10px 24px 0; border: 1px solid var(--line); border-radius: 10px; font-size: 12.5px; }
+.view-pad .collabs { margin: 0 0 14px; }
+.collabs-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 7px 14px 7px 10px; }
+.collabs-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: var(--text); font-weight: 620; cursor: pointer; }
+.collabs-toggle .ic, .collab-toggle .ic { flex: none; color: var(--text-3); }
+.collabs-list { max-height: min(420px, 48vh); margin: 0; padding: 0; overflow: auto; border-top: 1px solid var(--line); list-style: none; }
+.collabs-list > .collab-status { padding: 8px 14px; }
+
+/* In a conversation on a roomy window everything fits: the section gives way before the timeline does, and its list scrolls.
+   While an exchange is open the timeline gives way to that. */
+@media (min-width: 1181px) and (min-height: 801px) {
+  .conv-main > .collabs.is-open { display: flex; flex: 0 1 auto; flex-direction: column; min-height: 92px; }
+  .conv-main > .collabs.is-reading { min-height: min(260px, 30vh); }
+  .conv-main > .collabs.is-reading ~ .tl { min-height: 72px; }
+}
+/* On a smaller one (mqSmall in collaborations.js) the column scrolls, so the list does not. */
+@media (max-width: 1180px), (max-height: 800px) { .conv-main .collabs-list { max-height: none; } }
+/* Folded, it takes no height from the message box: the timeline's least height (160px) gives way by the 46px of its head line.
+   Narrower windows scroll in any case, so there the timeline keeps its height. */
+@media (min-width: 961px) { .conv-main > .collabs:not(.is-open) ~ .tl { min-height: 114px; } }
+/* The message box stays beside what someone reads, and never covers what the keyboard reaches there. */
+.conv-main > .collabs.is-reading ~ .composer { position: sticky; bottom: 0; z-index: 2; }
+.conv-main > .collabs.is-reading :is(a, button) { scroll-margin-bottom: 180px; } /* its height at 390 px, and some room */
+
+.collab { padding: 7px 14px 8px 8px; }
+.collab + .collab { border-top: 1px solid var(--line); }
+/* Everything in a row lines up with its text, also what wraps. The toggle stands beside the first line. */
+.collab-row { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding-left: 28px; }
+.collab-toggle { position: absolute; top: 1px; left: 0; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: none; cursor: pointer; }
+.collab-toggle:hover { background: var(--hover); }
+.collab-who { flex: 1 1 280px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; }
+.collab-party { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 7px; min-width: 0; max-width: 100%; }
+.collab-lead { display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; }
+.collab-lead .who-sub { flex: none; white-space: nowrap; }
+.collab-link { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--text); font-weight: 620; text-decoration: none; }
+a.collab-link:hover .collab-name { text-decoration: underline; }
+.collab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.collab-sub { flex: none; color: var(--text-3); font-size: 11.5px; white-space: nowrap; }
+.collab-sub .mono { font-size: 11px; }
+.collab-side { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.collab-side time { color: var(--text-3); font-size: 11.5px; white-space: nowrap; }
+.collab-side .btn-sm { height: 24px; padding: 0 8px; font-size: 12px; }
+
+.collab-task, .collab-next, .collab-body { margin-left: 28px; }
+.collab-task { display: -webkit-box; margin-top: 1px; overflow: hidden; color: var(--text-2); -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow-wrap: anywhere; }
+.collab-role { margin-right: 7px; color: var(--text); font-weight: 560; }
+.collab.is-released .collab-name, .collab.is-released .collab-role { color: var(--text-2); }
+.collab-next { display: flex; gap: 7px; margin-top: 5px; color: var(--text-2); overflow-wrap: anywhere; }
+.collab-next .ic { flex: none; margin-top: 2px; color: var(--wait); }
+.collab-next strong { color: var(--text); font-weight: 600; }
+
+.collab-body { margin-top: 9px; padding-left: 12px; border-left: 2px solid var(--line); }
+.collab-facts { margin-top: 10px; }
+.collab-facts .kv-row { padding: 2px 0; border-top: 0; font-size: 12px; }
+.collab-status { display: flex; align-items: center; gap: 7px; margin-top: 8px; }
+.collab-log { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.collab-msg { padding: 8px 11px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.collab-msg .msg-body { font-size: 13px; }
+.collab-id { color: var(--text-3); font-size: 11px; }
+.collab-trail { margin-top: 6px; color: var(--text-3); font-size: 11.5px; }
+
+/* On a timeline message: opens the assignment it belongs to. */
+.collab-chip { border: 0; font-family: var(--mono); font-size: 11px; cursor: pointer; }
+
+@media (max-width: 960px) { .collabs { margin-left: 18px; margin-right: 18px; } }
+@media (max-width: 700px) {
+  .collabs { margin-left: 14px; margin-right: 14px; }
+  .collabs-list { max-height: none; } /* the page scrolls */
+  .collab-task { -webkit-line-clamp: 2; }
+  .collab-body { margin-left: 0; padding-left: 0; border-left: 0; }
+  .collab-facts .kv-row { grid-template-columns: 92px minmax(0, 1fr); }
+}

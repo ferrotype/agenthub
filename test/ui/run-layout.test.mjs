@@ -323,7 +323,7 @@ test('roles tab: full cards, launch details collapsed per role, opened by keyboa
   await page.keyboard.press('Enter');
   const panelId = await card('Reviewer').locator('.disc-btn').getAttribute('aria-controls');
   await page.locator(`#${panelId}:not([hidden])`).waitFor();
-  assert.match(await page.locator(`#${panelId}`).innerText(), /codex resume 019a3f2e/);
+  assert.match(await page.locator(`#${panelId}`).innerText(), /codex resume 019a3f2e/, 'a terminal conversation names the command that continues it');
   assert.equal(await card('Implementer').locator('.disc-btn').getAttribute('aria-expanded'), 'false', 'per role, not one global toggle');
   await page.keyboard.press(' ');
   await page.locator(`#${panelId}[hidden]`).waitFor({ state: 'attached' });
@@ -727,6 +727,23 @@ test('swapped roles: provider, model, launch details, resume command and hold fo
   assert.match(dlg, /Stay available[^]*Left/);
   await page.keyboard.press('Escape');
   await post(`/api/runs/${run.id}/stop`, {});
+  // Where a conversation lives decides, not the role or the provider: a Claude Desktop one gets no terminal command in
+  // either slot, and the terminal one beside it keeps its own.
+  const desk = st.sessions.find((x) => x.status === 'idle' && !x.run && x.app.kind === 'desktop');
+  assert.ok(desk, 'the mock has a free Desktop conversation');
+  const mixed = await post('/api/runs', { flowId: 'relay', hold: false, bindings: { left: desk.id, right: codex.id } });
+  await openRun(page, mixed.id);
+  await page.locator('#runtab-roles').click();
+  for (const role of ['Left', 'Right']) await card(role).locator('.disc-btn').click();
+  for (const [desktop, terminal] of [['Left', 'Right'], ['Right', 'Left']]) {
+    // The page redraws shortly after a click or a swap, so one card may still be closed when the other is ready: each
+    // has to show its own conversation before either is read.
+    for (const [role, s] of [[desktop, desk], [terminal, codex]]) await card(role).locator('.launch-info:not([hidden])', { hasText: s.id }).waitFor();
+    assert.doesNotMatch(await card(desktop).innerText(), /--resume|codex resume/);
+    assert.match(await card(terminal).innerText(), new RegExp(`codex resume ${codex.id.split(':')[1]}`));
+    await post(`/api/runs/${mixed.id}/swap`, { a: 'left', b: 'right' });
+  }
+  await post(`/api/runs/${mixed.id}/stop`, {});
 }));
 
 test('roleHeld shows the hub\'s hold policy: the run\'s hold or the hold of the launch behind the current session', { skip: skipNote }, async () => withPage(mockBase, '#/runs', async (page) => {

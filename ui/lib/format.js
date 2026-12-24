@@ -132,7 +132,11 @@ export const agentLabel = (a) => AGENTS[a]?.label || (a ? humanize(a) : 'Agent')
 const ORIGINS = { 'Codex Desktop': 'ChatGPT app', codex_exec: 'codex exec', codex_cli_rs: 'Codex TUI', codex_vscode: 'VS Code', 'claude-desktop': 'desktop app', cli: 'terminal' };
 export const originLabel = (o) => (o ? ORIGINS[o] || humanize(o) : '');
 
-export const shortId = (s) => String(s?.sessionId || s?.id || '').replace(/^\w+:/, '').slice(0, 8);
+/** As the hub shortens it (server/core/reach.mjs): a version 7 id begins with a time, so its first eight characters are not enough. */
+export const shortId = (s) => {
+  const id = String(s?.sessionId || s?.id || '').replace(/^\w+:/, '');
+  return id.slice(0, /^[0-9a-f]{8}-[0-9a-f]{4}-7/i.test(id) ? 13 : 8);
+};
 
 export function sessionTitle(s) {
   if (!s) return 'Unknown session';
@@ -181,12 +185,22 @@ const TRANSPORTS = {
   'outbox-muted': 'held while muted',
   'cli-resume-prompt': 'resumed with it as the prompt',
   muted: 'held while muted',
+  'held-flow': 'held until its flow run ends',
+  'held-worker': 'held until its worker task ends',
+  'held-uncertain': 'held until the original session is back',
+  'held-terminal': 'held until it is open in its own app again',
+  receive: 'its own receive call',
+  reply: 'its own reply',
+  acknowledged: 'its own acknowledgement',
   cancelled: 'cancelled (run ended)',
   outbox: 'outbox',
   superseded: 'superseded',
 };
 export const transportLabel = (t) => TRANSPORTS[t] || humanize(t || '');
-export const isQueuedTransport = (t) => /^outbox/.test(t || '') || t === 'muted';
+/** An outbox transport names where a message waited; once delivered, how it went out. Null for a direct transport. */
+const WENT_OUT = { 'outbox-at-stop': 'at its next Stop', 'outbox-next-prompt': 'with its next prompt', 'outbox-muted': 'after unmute', 'held-flow': 'after its flow run', 'held-worker': 'after its worker task', 'held-uncertain': 'once its session was back', 'held-terminal': 'once it was open in its own app', outbox: 'from the outbox' };
+export const wentOut = (t) => WENT_OUT[t] || null;
+export const isQueuedTransport = (t) => /^(outbox|held-)/.test(t || '') || t === 'muted';
 /** "delivered via the held Stop hook" / "queued for its next Stop" / "sent". */
 export function deliveryPhrase(t) {
   if (!t) return 'sent';
@@ -224,7 +238,7 @@ export function routeLabel(key, pattern) {
   return p ? `${humanize(key).toLowerCase()}: ${p}` : humanize(key).toLowerCase();
 }
 
-export const KIND_LABEL = { user: 'Prompt', assistant: 'Reply', progress: 'Progress', tool: 'Tool', event: 'Event', partner: 'Partner', hub: 'Hub' };
+export const KIND_LABEL = { user: 'Prompt', assistant: 'Reply', progress: 'Progress', tool: 'Tool', event: 'Event', partner: 'Partner', collab: 'Collaboration', hub: 'Hub' };
 
 export function countBy(list, fn) {
   const out = {};

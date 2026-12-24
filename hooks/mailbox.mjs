@@ -14,6 +14,7 @@
  */
 import http from 'node:http';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 
 const agent = process.argv[2] || 'claude';
 const hubUrl = new URL(process.env.AGENTHUB_URL || process.env.AGENT_HUB_URL || 'http://127.0.0.1:4777');
@@ -37,18 +38,31 @@ if (agent === 'claude' && process.env.AGENTHUB_MANAGED_HOOK_SESSION
 if (!input.session_id) process.exit(0);
 const sid = `${agent}:${input.session_id}`;
 const managed = process.argv.includes('--managed');
+// The Claude process this listener belongs to. It can outlive that process.
+const claudePid = /^\d+$/.test(process.env.CLAUDE_PID || '') ? process.env.CLAUDE_PID : null;
+/**
+ * Ends this listener once that process is gone (killed): a message would wake nobody. The hub gives it none either, but
+ * cannot always tell: it knows only the latest process of a conversation, and it cannot see one in a container.
+ */
+function endWithClaude() {
+  if (!claudePid) return;
+  try { process.kill(Number(claudePid), 0); } catch (err) { if (err.code === 'ESRCH') process.exit(0); }
+}
+// This listener, in all its polls. It ends once it has a text, so when it asks again the hub knows that it never got one.
+const self = crypto.randomUUID();
 const started = Date.now();
 
 function poll(waitMs) {
   return new Promise((resolve) => {
     const req = http.request({
       host: hubUrl.hostname, port: hubUrl.port || 80, method: 'GET',
-      path: `/mailbox/${encodeURIComponent(sid)}?wait=${waitMs}${managed ? '&managed=1' : ''}`,
+      path: `/mailbox/${encodeURIComponent(sid)}?wait=${waitMs}&listener=${self}${managed ? '&managed=1' : ''}${claudePid ? `&pid=${claudePid}` : ''}`,
       headers: token ? { authorization: `Bearer ${token}` } : {},
     }, (res) => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', (c) => { body += c; });
+      res.on('error', () => resolve({ ok: false, error: true })); // the hub stopped in the middle of its answer
       res.on('end', () => {
         if (res.statusCode === 200) { try { resolve({ ok: true, data: JSON.parse(body) }); } catch { resolve({ ok: false }); } }
         else if (res.statusCode === 204) resolve({ ok: true, data: null });
@@ -62,7 +76,9 @@ function poll(waitMs) {
 
 let downSince = null;
 let notFound = 0;
+setInterval(endWithClaude, 2000).unref(); // a poll can last 20 minutes
 for (;;) {
+  endWithClaude();
   const left = DEADLINE_MS - (Date.now() - started);
   if (left < 5000) process.exit(0);
   const r = await poll(Math.min(POLL_MS, left - 2000));

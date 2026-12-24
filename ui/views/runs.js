@@ -11,10 +11,11 @@ import * as F from '../lib/format.js';
 import { selectTask, paramLabel, normalizeTitle } from '../lib/task.js';
 import { retrySummary } from '../lib/retry.js';
 import { messagePresentation, senderRole, agentNotification } from '../lib/message.js';
+import { appOf, reachOf, openHref } from '../lib/reach.js';
 import { st, invalidate, sessionById, runById, flowForRun, runTitle, toast, isBusy, setBusy, savePref } from '../lib/store.js';
 import { api, enc, token as apiToken } from '../lib/api.js';
 import { attempt, loadRun, refreshSoon, runArchive, loadRunArchive, requestSummary, requestTaskSummary, reconcileRunTitle } from '../lib/ops.js';
-import { agentMark, btn, chip, copyBtn, empty, secHead, sessionChip, skeleton, timeAgo, lamp, transportChip, runHref, convHref, modelInfo, helpTip } from './components.js';
+import { agentMark, btn, chip, copyBtn, empty, secHead, sessionChip, skeleton, timeAgo, lamp, transportChip, runHref, convHref, modelInfo, helpTip, stateTitle, resumeCommand } from './components.js';
 import { flowDiagram, routesText, roleLabel } from './diagram.js';
 import { openDialog, openStartRun } from './dialogs.js';
 import { reviewWorkspace, findingsToolbar, reviewOpenSection, reviewActions, visibleFinding, cardId } from './review-workspace.js';
@@ -117,7 +118,7 @@ function roleView(run, role) {
   let state;
   if (L && L.state !== 'registered') { const [label, kind] = LAUNCH_CHIP[L.state] || [L.state || 'unknown', 'muted']; state = { label, kind, title: L.state === 'awaiting-user' ? 'Open the link and press Send; the role joins once its startup prompt reaches the hub' : null }; }
   else if (sid && !s) state = { label: 'session missing', kind: 'attn', title: `The hub no longer lists session ${sid} (forgotten or removed)` };
-  else if (s) { const k = F.statusKey(s); state = { label: F.STATUS[k].label.toLowerCase(), kind: k === 'attention' ? 'attn' : k === 'working' ? 'live' : 'muted', title: F.statusTitle(s) }; }
+  else if (s) { const k = F.statusKey(s); state = { label: F.STATUS[k].label.toLowerCase(), kind: k === 'attention' ? 'attn' : k === 'working' ? 'live' : 'muted', title: L && !L.assisted ? F.statusTitle(s) : stateTitle(s) }; } // the hub resumes the CLIs it launched itself
   else state = { label: L ? 'not registered yet' : 'unbound', kind: 'muted', title: L ? null : 'No session is bound to this role' };
   const agent = s?.agent || L?.agent || (String(L?.provider || '').startsWith('claude') ? 'claude' : String(L?.provider || '').startsWith('codex') ? 'codex' : null);
   const provider = L ? PROVIDER[L.provider] || F.humanize(L.provider || L.agent || '') : s ? F.agentLabel(s.agent) : '';
@@ -560,11 +561,18 @@ function histItem(h, run, flow, i, isLast) {
   </li>`;
 }
 
-/** The resume command of a CLI session (never for a desktop app's thread). */
-function resumeCommand(sid, agent) {
-  if (!sid) return null;
-  const id = String(sid).replace(/^\w+:/, '');
-  return agent === 'claude' ? `claude --resume ${id}` : agent === 'codex' ? `codex resume ${id}` : null;
+/**
+ * How a role's own conversation is continued, as the hub says it (reach.js); nothing before the role has one.
+ * Of a session the hub has forgotten only the launch record is left: a CLI launch still names its command.
+ */
+function resumeRows(v) {
+  if (!v.sid || (v.L && v.L.state !== 'registered')) return [];
+  if (!v.s) {
+    const cli = { 'claude-cli': 'claude --resume', 'codex-cli': 'codex resume' }[v.L?.provider];
+    return cli ? [['Resume', html`<code class="mono path">${cli} ${v.sid.replace(/^\w+:/, '')}</code>`]] : [];
+  }
+  const { key, next, command } = reachOf(v.s);
+  return [key === 'reopen' && appOf(v.s).kind !== 'terminal' && ['Reopen', next], command && ['Resume', resumeCommand(v.s)]].filter(Boolean);
 }
 
 /** Desktop app deep link while it waits for you to press Send. */
@@ -591,8 +599,7 @@ function launchDetails(v) {
     if (L.registeredAt) rows.push(['Registered', timeAgo(L.registeredAt)]);
   } else if (s?.cwd) rows.push(['Folder', html`<span class="mono path">${s.cwd}</span>`]);
   if (sid) rows.push(['Session id', html`<span class="mono path">${sid}</span>`]);
-  const resume = !L?.assisted && (!L || L.state === 'registered') ? resumeCommand(sid, s?.agent || L?.agent) : null;
-  if (resume) rows.push(['Resume', html`<code class="mono path">${resume}</code>`]);
+  rows.push(...resumeRows(v));
   return rows.length ? html`<dl class="kv launch-kv">${rows.map(([k, val]) => html`<div class="kv-row"><dt>${k}</dt><dd>${val}</dd></div>`)}</dl>` : html`<p class="dim">Nothing launched or bound yet.</p>`;
 }
 
@@ -871,6 +878,13 @@ function runAlerts(run, flow, { startFailed = false } = {}) {
   if (run.awaiting && ['starting', 'running'].includes(run.status)) items.push(html`<li class="ralert ralert-act" data-key="mcp-awaiting">${icon('clock', 14)}<span><strong>${roleLabel(flow, run.awaiting.role)}</strong> has not connected through MCP yet: the instruction of <strong>${stepName(flow, run.awaiting.stepId)}</strong> waits for its probe (its token went with its first prompt).</span>${btn('Reissue enrollment', { act: 'run-enroll', data: { id: run.id, role: run.awaiting.role }, size: 'sm', variant: 'ghost', busyKey: `enroll:${run.id}` })}</li>`);
   for (const role of runRoles(run, flow)) {
     const L = launchFor(run, role);
+    // A role whose turn it is, in a conversation nothing runs: only you can reopen it (the hub resumes the CLIs it launched itself).
+    const v = roleView(run, role);
+    if (v.expecting && v.s?.status === 'ended' && run.status === 'running' && (!L || L.assisted)) {
+      const reach = reachOf(v.s);
+      const href = openHref(reach);
+      items.push(html`<li class="ralert ralert-act" data-key="${`reopen-${role}`}">${icon('clock', 14)}<span>The run waits for <strong>${roleLabel(flow, role)}</strong>, whose conversation is closed. ${reach.next || ''}</span>${href ? html`<a class="linkbtn" href="${href}">Open it</a>` : reach.command ? html`<button type="button" class="linkbtn" data-act="run-role-details" data-run="${run.id}" data-role="${role}">How to resume</button>` : ''}</li>`);
+    }
     if (!L) continue;
     if (assistedOpen(L)) items.push(html`<li class="ralert ralert-act" data-key="${`open-${role}`}">${icon('external', 14)}<span><strong>${roleLabel(flow, role)}</strong> waits for you in ${APP_NAME[L.provider] || 'the app'}.</span>${assistedOpen(L, { short: true })}</li>`);
     if (!startFailed && roleFailed(L)) items.push(html`<li class="ralert ralert-attn" data-key="${`fail-${role}`}">${icon('alert', 14)}<span><strong>${roleLabel(flow, role)}</strong> could not start${L.error ? html`: <span class="ralert-msg">${F.clip(F.oneLine(L.error), 160)}</span>` : ''}</span><button type="button" class="linkbtn" data-act="run-role-details" data-run="${run.id}" data-role="${role}">Launch details</button></li>`);

@@ -26,6 +26,7 @@ import crypto from 'node:crypto';
 import { normalizeLaunch, launchCommand, startProcess, alive, commandOf, killGroup, newLaunchId, newUuid, logTail } from '../transport/launch.mjs';
 import { codexSetThreadName } from '../transport/adapters.mjs';
 import { fail, agentEnrollmentText } from './identity.mjs';
+import { cliResumable, recoveryOf } from './reach.mjs';
 
 export const RUNTIMES = ['claude', 'codex'];
 export const TEXT_MAX_CHARS = 100_000; // a message, a task prompt or a result; larger payloads reach the agent as an archive reference anyway
@@ -366,7 +367,10 @@ export class Agents {
       // hooks from the old process must not end it or release its held Stop.
       if (pid && observation.retiredPids?.includes(pid)) return rejected('external_process_mismatch', 'hook belongs to a retired external process');
       if (observation.ambiguous && (event === 'sessionend' || (event === 'sessionstart' && pid === observation.pid))) return rejected('external_process_mismatch', 'an unidentified session restart cannot be resolved by an older process hook');
-      if (observation.pid && event !== 'sessionstart' && ((pid && pid !== observation.pid) || (!pid && event === 'sessionend'))) {
+      // The hub can miss that SessionStart (it was restarting). Once the process seen last is gone, the new one's first
+      // prompt opens it instead, as it does after a managed attempt.
+      const successor = event === 'userpromptsubmit' && !!pid && !observation.ambiguous && !this.processAlive(observation.pid);
+      if (observation.pid && event !== 'sessionstart' && !successor && ((pid && pid !== observation.pid) || (!pid && event === 'sessionend'))) {
         // SessionStart may have been lost. Reject the attempted ownership
         // change, but retain the newly observed process before deciding death.
         if (pid && pid !== observation.pid && !observation.conflictingPids?.includes(pid)) {
@@ -439,7 +443,7 @@ export class Agents {
     // process, and a retired process's delayed hook cannot restore ownership.
     const pid = suppliedPid || previous.pid || null;
     const retiredPids = [...(previous.retiredPids || [])];
-    if (event === 'sessionstart' && suppliedPid && previous.pid && suppliedPid !== previous.pid && !retiredPids.includes(previous.pid)) retiredPids.push(previous.pid);
+    if (['sessionstart', 'userpromptsubmit'].includes(event) && suppliedPid && previous.pid && suppliedPid !== previous.pid && !retiredPids.includes(previous.pid)) retiredPids.push(previous.pid);
     const overflow = !!previous.overflow || retiredPids.length > 32;
     // The old process being alive now cannot account for a second, unidentified
     // process whose SessionStart was lost. Keep that evidence after it exits.
@@ -1011,6 +1015,7 @@ export class Agents {
         if (this.attemptLive(a, this.current(a)) || (a.sessionId && (this.hub.holds.has(a.sessionId) || this.hub.mailboxes.has(a.sessionId)))) {
           // A crash may leave an accepted delivery committed before Hub.deliver
           // archived/queued it. Reach the existing actor before considering resume.
+          if (a.recovery?.waitingReopen) this.reopened(a);
           await this.flushPending(a);
           continue;
         }
@@ -1018,6 +1023,9 @@ export class Agents {
         if (rec.blocked) continue;
         const pending = this.db.pendingDeliveries(a.id);
         if (!a.sessionId) { this.block(a, pending, 'no runtime session id is known for this agent, so it cannot be resumed'); continue; }
+        // A conversation that lives in a desktop app or an IDE comes back only there: never continued through a CLI.
+        const home = this.hub.sessions[a.sessionId];
+        if (home && !cliResumable(home)) { this.awaitReopen(a, pending, home); continue; }
         if (rec.attempts >= this.resumeAttempts) { this.block(a, pending, `resumed ${rec.attempts} time(s) without an acknowledgement`); continue; }
         if (rec.nextAt && t < rec.nextAt) continue;
         await this.resume(a, pending);
@@ -1120,6 +1128,33 @@ export class Agents {
       });
     }
     catch (err) { this.log(`agent ${a.id}: resume failed: ${err.message}`); }
+  }
+
+  /**
+   * The agent's conversation belongs to a desktop app or an IDE and nothing has it open: its pending deliveries wait,
+   * queued, until the owner opens it there again. No process is started, no attempt is counted and nothing is
+   * blocked; one alert per wait says where to open it. They are handed over by that conversation's own next hook.
+   */
+  awaitReopen(a, pending, s) {
+    const rec = a.recovery || { attempts: 0 };
+    const ids = pending.map((d) => d.id);
+    if (rec.waitingReopen && ids.length === (rec.pending || []).length && ids.every((id) => rec.pending.includes(id))) return;
+    const r = recoveryOf(s);
+    const since = rec.waitingReopen ? rec.waitingSince : now();
+    a.recovery = { ...rec, waitingReopen: true, waitingSince: since, pending: ids };
+    this.db.tx(() => { if (!rec.waitingReopen) this.history(a, { event: 'waiting-reopen', note: `${pending.length} pending deliver${pending.length === 1 ? 'y' : 'ies'} wait until ${s.id} is open again in ${r.app.label}; not continued through a CLI` }); this.save(a); });
+    this.hub.alert({ level: 'warn', sessionId: a.sessionId, title: `Agent ${a.id} (${a.label}) waits to be reopened in ${r.app.label}: ${pending.length} pending deliver${pending.length === 1 ? 'y' : 'ies'}`, detail: `${r.text} ${r.wake} The hub does not continue a ${r.app.label} conversation through a terminal. Pending: ${ids.join(', ')}.`, key: `agent-reopen:${a.id}:${since}` });
+    if (!rec.waitingReopen) this.log(`agent ${a.id}: ${s.id} lives in ${r.app.label}; ${pending.length} pending deliver${pending.length === 1 ? 'y' : 'ies'} wait for it to be reopened there`);
+    this.emit(a);
+  }
+
+  /** The conversation an agent waited for is open again. */
+  reopened(a) {
+    const { waitingReopen, waitingSince, ...rest } = a.recovery || {};
+    a.recovery = { ...rest, reopenedAt: now() };
+    this.db.tx(() => { this.history(a, { event: 'reopened', note: `${a.sessionId} is open again` }); this.save(a); });
+    this.hub.resolveAlerts((al) => String(al.key || '').startsWith(`agent-reopen:${a.id}:`), { by: 'reopened' });
+    this.emit(a);
   }
 
   /** At the limit (or with nothing to resume): one alert, and no more attempts until the owner acts or a new delivery arrives. */

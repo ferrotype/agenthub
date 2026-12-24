@@ -23,14 +23,19 @@ import { fileURLToPath } from 'node:url';
 import { Db } from './db.mjs';
 import { attentionResolutions, stallActivity } from './attention.mjs';
 import { deliveryText } from './delivery.mjs';
+import { describe as describeReach, desktopEvidence, inTerminal, interfaceOf, recoveryOf, shortId, titleOf } from './reach.mjs';
 import { readInstructionPage } from './instructions.mjs';
 import { FlowEngine, SCHEMAS } from '../flows/engine.mjs';
 import { Artifacts, canonical } from '../flows/artifacts.mjs';
-import { RoleIdentity, PROTOCOL as MCP_PROTOCOL, fail as apiFail } from './identity.mjs';
+import { RoleIdentity, PROTOCOL as MCP_PROTOCOL, fail as apiFail, redactSecrets } from './identity.mjs';
 import { Agents } from './delegation.mjs';
 import { AgentBootstrap } from './agent-bootstrap.mjs';
 import { Board, BOARD_SENTENCE } from './board.mjs';
 import { SessionComparisons } from './session-comparisons.mjs';
+import { SessionDiscovery } from './session-discovery.mjs';
+import { SessionLinks } from './session-links.mjs';
+import { checkCode, reviewsByCommit, samePlace } from './checkout.mjs';
+import { Handoffs } from './handoff.mjs';
 import { gitReviewContext } from '../flows/evidence/git-context.mjs';
 import { ReviewDrafts } from '../flows/evidence/review-drafts.mjs';
 import { Brain } from '../brain/brain.mjs';
@@ -40,10 +45,10 @@ import { TaskSummaries } from '../brain/task-summaries.mjs';
 import { RunTitles } from '../brain/run-titles.mjs';
 import { observedModel, modelCatalog } from '../transport/models.mjs';
 import { BIND_GRACE_MS, readTranscript, ingestTranscript, recordStopEntry } from '../transport/transcript.mjs';
-import { providers as launchProviders, which, checkEffort } from '../transport/launch.mjs';
-import { gitInfo, readClaudeRegistry, readCodexIndex, codexQueue, spawnSession, claudeTrusts, readCodexThreads, readRolloutMeta } from '../transport/adapters.mjs';
+import { providers as launchProviders, which, checkEffort, alive } from '../transport/launch.mjs';
+import { gitInfo, readClaudeRegistry, readCodexIndex, codexQueue, spawnSession, claudeTrusts, readCodexThreads, readRolloutMeta, runsInside, leftBehind } from '../transport/adapters.mjs';
 import { reviewContext } from '../flows/evidence/review-context.mjs';
-import { repoInfo, createWorktree, removeWorktree, repoRootOf, mainRootOf } from '../integrations/git.mjs';
+import { repoInfo, createWorktree, removeWorktree, repoRootOf, mainRootOf, canonicalPath } from '../integrations/git.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -75,6 +80,7 @@ const BOARDS_ENABLED = !['false', '0'].includes(String(env('BOARDS_ENABLED', 'tr
 const BOARD_EXPIRY_MS = Number(env('BOARD_EXPIRY_DAYS', 30)) * 86_400_000; // boards (docs/api.md: Boards): a shared post expires this long after its last confirmed use
 const ASSISTED_LAUNCH_TIMEOUT_MS = Number(env('ASSISTED_LAUNCH_TIMEOUT_SECONDS', 900)) * 1000; // a desktop role: a person opens the link and presses Send
 const DEDUP_MS = 3000;
+const WAKE_CONFIRM_MS = 2000; // how long a sender waits to hear that the turn its message causes began (about 0.1 s)
 const CAPTURE_DELAYS_MS = [0, 1500, 5000, 15000]; // transcript passes after a Stop: the file is often flushed after the hook fires
 
 /** First run after the rename: move ~/.agent-hub to ~/.agenthub and leave a symlink so older hook configs keep working. */
@@ -110,8 +116,13 @@ const preview = (s, n = 140) => asText(s).replace(/\s+/g, ' ').trim().slice(0, n
 const realDir = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(String(p)); } };
 const HELPER_PROMPT = /^\s*This is an app-generated request/i; // ChatGPT app helper forks (suggested next message etc.)
 const promptHash = (text) => crypto.createHash('sha256').update(text).digest('hex');
-/** The duplicate-hook guard compares digests: no prompt or reply text is kept for it. */
-const hookDedupKey = (key, input) => promptHash(JSON.stringify([key, input.turn_id || '', input.prompt_id || '', input.tool_use_id || '', input.stop_hook_active ? 1 : 0, String(input.prompt ?? input.last_assistant_message ?? '').slice(0, 2000)]));
+/**
+ * The duplicate-hook guard compares digests: no prompt or reply text is kept for it. A SessionStart names its source:
+ * a compaction right after a start is another event (it wiped the context the first one filled), never a duplicate.
+ */
+/** The provider process a hook reports from (the hook client passes it on), or null. */
+const hookPid = (agent, input) => { const pid = Number(input?.hub_env?.[agent === 'claude' ? 'CLAUDE_PID' : 'PPID']); return Number.isSafeInteger(pid) && pid > 1 ? pid : null; };
+const hookDedupKey = (key, input) => promptHash(JSON.stringify([key, input.turn_id || '', input.prompt_id || '', input.tool_use_id || '', input.stop_hook_active ? 1 : 0, String(input.prompt ?? input.last_assistant_message ?? '').slice(0, 2000), typeof input.source === 'string' ? input.source : '']));
 /** Count under a name taken from hook input (an own property, whatever the name). */
 const bump = (o, k) => { const n = (Object.hasOwn(o, k) && Number.isFinite(o[k]) ? o[k] : 0) + 1; Object.defineProperty(o, k, { value: n, enumerable: true, writable: true, configurable: true }); return n; };
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
@@ -128,14 +139,21 @@ function hostAllowed(hostHeader) {
 function summarizeToolInput(name, input) {
   if (!input || typeof input !== 'object') return '';
   const i = input;
-  if (i.command) return String(i.command).slice(0, 200);
+  // Cut after the secrets are: a handle or proof passed as an argument must not survive as a clipped half.
+  if (i.command) return unsecret(String(i.command)).slice(0, 200);
   if (i.file_path) return String(i.file_path);
   if (i.path) return String(i.path);
   if (i.pattern) return String(i.pattern);
   if (i.url) return String(i.url);
-  if (i.description) return String(i.description).slice(0, 200);
-  const s = JSON.stringify(i); return s.length > 200 ? `${s.slice(0, 200)}…` : s;
+  if (i.description) return unsecret(String(i.description)).slice(0, 200);
+  const s = unsecret(JSON.stringify(i)); return s.length > 200 ? `${s.slice(0, 200)}…` : s;
 }
+/**
+ * What a runtime reports (a prompt, a reply, a tool call with its arguments and result) is recorded without the
+ * session handles, tickets and proofs in it: a record must not hand a session's identity to whoever reads it.
+ */
+const unsecret = (text) => (typeof text === 'string' && text.includes('agenthub-') ? redactSecrets(text) : text);
+const unsecretMeta = (meta) => (meta && typeof meta === 'object' && Object.values(meta).some((v) => typeof v === 'string' && v.includes('agenthub-')) ? Object.fromEntries(Object.entries(meta).map(([k, v]) => [k, unsecret(v)])) : meta);
 
 class Hub {
   constructor() {
@@ -147,6 +165,8 @@ class Hub {
     this.hookEvents = new Map(); // client event id -> { at, result } (retried hook events: docs/api.md Hooks)
     this.recentChildren = new Map(); // `${sessionId}\0${childId}` -> { key, at }, the same guard per native child
     this.stopping = new Set(); // sessions whose Stop hook is being answered right now (a mailbox poll must not drain them)
+    this.arriving = new Set(); // sessions whose SessionStart or prompt hook is being answered: what another session sends them now goes with that hook
+    this.hostIndex = new Map(); // desktop host session id -> { sessionId, at }: the conversation that host showed last (identityOf)
     this.sse = new Set();
     this.logs = [];
     this.saveTimer = null;
@@ -167,6 +187,17 @@ class Hub {
     // `appHelper` records the prompt even on a session already hidden for another reason, so lifting that other mark keeps it hidden.
     for (const x of Object.values(this.sessions)) if (!x.appHelper && (x.messages || []).some((m) => m.kind === 'user' && HELPER_PROMPT.test(m.text || ''))) { x.appHelper = true; if (!x.helper) { x.helper = true; x.helperKind = 'app helper'; if (!x.name) x.name = 'app helper (suggested next message)'; } }
     for (const x of Object.values(this.sessions)) this.repairChildPollution(x);
+    // Sessions recorded before desktop evidence was kept apart: what their last entrypoint proves, and which conversation each host showed last.
+    // A worker is a CLI this hub launched, whatever its process inherited (a hub started from a shell inside a desktop app
+    // hands its entrypoint down): it never gets a desktop home, or it would wait to be reopened there.
+    const launchedHere = new Set(this.db.agents().filter((a) => a.role === 'worker' && a.sessionId).map((a) => a.sessionId));
+    for (const x of Object.values(this.sessions)) if (!x.desktop && launchedHere.has(x.id)) x.hubStarted = true;
+    // Claude's variables on a Codex conversation came from the shell it was started in: neither they nor a home they proved are its own.
+    for (const x of Object.values(this.sessions)) if (x.agent === 'codex') { delete x.entrypoint; delete x.hostSessionId; if (x.desktop && x.desktop.entrypoint !== x.originator) delete x.desktop; }
+    for (const x of Object.values(this.sessions).sort((a, b) => (a.desktop?.seenAt || a.lastEventAt || 0) - (b.desktop?.seenAt || b.lastEventAt || 0))) {
+      if (!x.desktop && !x.hubStarted && !/-cli$/.test(x.launch?.provider || '')) { const ev = desktopEvidence(x.agent, { entrypoint: x.entrypoint || (x.agent === 'codex' ? x.originator : null), hostSessionId: x.hostSessionId }); if (ev) x.desktop = { ...ev, at: x.createdAt || now(), seenAt: x.lastEventAt || x.createdAt || now() }; }
+      if (x.desktop?.hostSessionId) this.hostIndex.set(x.desktop.hostSessionId, { sessionId: x.id, at: x.desktop.seenAt || 0 });
+    }
     // A Codex queue submission the hub stopped during may or may not have reached Codex; its receipt fields live only here.
     this.recoveredQueue = [];
     for (const x of Object.values(this.sessions)) if (x.codexQueued?.length) {
@@ -195,6 +226,11 @@ class Hub {
     // Cross-runtime delegation (server/core/delegation.mjs): agents, tasks, attempts, deliveries; the same launcher and hook client as flow roles.
     this.agents = new Agents(this, { launch: { hookClient: path.join(ROOT, 'hooks', 'hook-client.mjs'), hubUrl: `http://${HOST}:${PORT}`, logDir: path.join(HOME, 'spawned'), home: os.homedir() }, maxWorkers: AGENT_MAX_WORKERS, launchTimeoutMs: LAUNCH_TIMEOUT_MS, resumeAttempts: AGENT_RESUME_ATTEMPTS, resumeBackoffMs: AGENT_RESUME_BACKOFF_MS });
     this.bootstrap = new AgentBootstrap(this);
+    // Collaboration between two existing sessions (docs/api.md: Session collaboration): finding one by name, and the
+    // assignments and deliveries between them. Neither starts, stops or resumes anything; delivery uses this hub's one ladder.
+    this.discovery = new SessionDiscovery(this);
+    this.links = new SessionLinks(this);
+    this.handoffs = new Handoffs(this); // what a hook's answer or a listener has in hand, until it was read
     // Boards (server/core/board.mjs): pull-only shared learnings and private run/tree notes; nothing here emits or delivers.
     this.board = new Board({ db: this.db, identity: this.mcp, agents: this.agents, session: (id) => this.sessions[id] || null, run: (id) => this.runs[id] || null, checkouts: () => [...Object.values(this.sessions).filter((s) => !s.helper && s.status !== 'ended').map((s) => s.cwd), ...this.repoRoots(), ...Object.values(this.repos).flatMap(r => (r.worktrees || []).map(w => w.path))], log: (t) => this.log(t), expiryMs: BOARD_EXPIRY_MS });
     let repairedEnds = 0;
@@ -231,7 +267,9 @@ class Hub {
       if (n.level) this.alert({ level: n.level, title: n.level === 'warn' ? 'Hub state needs attention' : 'Hub state migrated to SQLite', detail: n.text, key: n.key });
     }
     this.startupNotes = [];
-    for (const { s, q } of this.recoveredQueue || []) this.codexQueueUncertain(s, q);
+    this.recoverStartedQueue();
+    this.handoffs.recover(this.sessions);
+    for (const { s, q } of this.recoveredQueue || []) if (q.state === 'uncertain') this.codexQueueUncertain(s, q);
     if (this.recoveredQueue?.length) this.save();
     this.recoveredQueue = [];
   }
@@ -359,7 +397,7 @@ class Hub {
   alert({ level = 'info', sessionId = null, runId = null, title, detail = '', key = null, check = null }) {
     if (sessionId && this.sessions[sessionId]?.helper) return null;
     if (key && this.alerts.some((a) => a.key === key)) return null;
-    const a = { id: crypto.randomBytes(3).toString('hex'), ts: now(), level, sessionId, runId, title, detail: String(detail).slice(0, 1000), acked: false, key, ...(check ? { check } : {}) };
+    const a = { id: crypto.randomBytes(3).toString('hex'), ts: now(), level, sessionId, runId, title: unsecret(title), detail: unsecret(String(detail)).slice(0, 1000), acked: false, key, ...(check ? { check } : {}) };
     this.alerts.unshift(a);
     if (this.alerts.length > 100) this.alerts.length = 100;
     this.save(); this.emit('alert', a);
@@ -409,10 +447,254 @@ class Hub {
       pendingCount: (outbox?.length || 0) + codexHeld,
       codexQueuedCount: codexHeld,
       held: this.holds.has(s.id),
-      mailbox: this.mailboxes.has(s.id),
+      mailbox: !!this.listener(s),
+      // Where it lives, what it is doing, how the next message gets in, and whether its id is still the one its app shows (server/core/reach.mjs).
+      ...this.reach(s),
+      collab: this.links.counts(s.id) || { open: 0, pending: 0, total: 0 },
       lastMessage: last ? { kind: last.kind, ts: last.ts, preview: preview(last.text) } : null,
       run: run ? { id: run.id, flowId: run.flowId, role: this.flows.roleOf(run, s.id), step: run.step, status: run.status } : null,
     };
+  }
+
+  // ------------------------------------------------------------------ interface and reachability
+  /**
+   * One hook of a conversation says where it runs. `entrypoint` and `hostSessionId` stay what was seen last. What
+   * the conversation showed first is kept apart and never rewritten: a desktop home (`s.desktop`), or a start by
+   * this hub's own CLI launch (`s.hubStarted`). So a later CLI attempt on a desktop conversation does not erase
+   * its home, and a CLI the hub started is a terminal conversation whatever environment it inherited.
+   * Both values are Claude's own variables, and a process started from a conversation's shell inherits them: they say
+   * nothing about a Codex conversation, nor about a CLI that runs inside another conversation (startedInside).
+   */
+  noteInterface(s, { entrypoint = null, hostSessionId = null, hubLaunch = false, shown = true, pid = null } = {}) {
+    if (s.agent !== 'claude') { entrypoint = null; hostSessionId = null; }
+    else if (!hubLaunch && this.startedInside(s, hostSessionId, pid)) { entrypoint = 'cli'; hostSessionId = null; }
+    if (entrypoint) s.entrypoint = entrypoint;
+    if (hostSessionId) s.hostSessionId = hostSessionId;
+    if (hubLaunch) { if (!s.desktop) s.hubStarted = true; return; }
+    if (s.hubStarted) return;
+    const ev = desktopEvidence(s.agent, { entrypoint: entrypoint || (s.agent === 'codex' ? s.originator : null), hostSessionId });
+    if (!ev) return;
+    const t = now();
+    if (pid && s.agent === 'claude') s.appPid = pid; // the process that runs it in its app
+    // `shown` false: the hook proves where this conversation lived, not that its window shows it now (the index is
+    // rebuilt from `seenAt` at a restart, so neither moves).
+    s.desktop = { entrypoint: s.desktop?.entrypoint || ev.entrypoint, hostSessionId: ev.hostSessionId || s.desktop?.hostSessionId || null, at: s.desktop?.at || t, seenAt: shown || !s.desktop ? t : s.desktop.seenAt };
+    if (s.desktop.hostSessionId && (shown || !this.hostIndex.has(s.desktop.hostSessionId))) this.hostIndex.set(s.desktop.hostSessionId, { sessionId: s.id, at: t });
+  }
+
+  /** Whether this process of `s`, which names a window that shows another conversation, is a CLI that inherited that window
+   * from the other one's shell. It is if it runs below the process of the one shown. If that shell is gone, nothing leads
+   * there any more, and two other signs tell:
+   * - The hooks of `s` have already said that it lives elsewhere, in a window of its own or outside the desktop app. The app
+   *   never opens such a conversation in another one's window.
+   * - As the hub first hears of its process, nothing is above it, though the app runs the one shown now, with the app above
+   *   it. The app starts a fork, a new conversation or an earlier one of that window the same way. Later on this proves
+   *   nothing: a chat can lose the helper above it. Nor does another process above it, a script say: the one shown may be
+   *   such a CLI itself.
+   * `nestedPid` keeps the answer for as long as that process reports, also after the other one is gone. */
+  startedInside(s, hostSessionId, pid) {
+    if (!pid) return false;
+    if (s.nestedPid === pid) return true;
+    const shows = hostSessionId ? this.sessions[this.hostIndex.get(hostSessionId)?.sessionId] : null;
+    if (!shows || shows.id === s.id) return false;
+    const elsewhere = s.desktop ? !!s.desktop.hostSessionId && s.desktop.hostSessionId !== hostSessionId : !!s.proc && s.proc !== pid;
+    const alone = () => s.proc !== pid && shows.status !== 'ended' && !inTerminal(shows) && leftBehind(pid, shows.pid);
+    if (!elsewhere && !(shows.pid && (runsInside(pid, shows.pid) || alone()))) return false;
+    s.nestedPid = pid;
+    return true;
+  }
+
+  /**
+   * Whether this id is still the conversation its desktop app shows. A host session id is supporting evidence only:
+   * when the app's record of this conversation was last seen under another session id, messages for this one pause
+   * until its own id reports again. A name or a folder never settles that, and a fork is another conversation.
+   * A held Stop hook or a mailbox poll under this id is its own process reporting now: no doubt while one is there, unless
+   * nothing was heard from that process itself (unheard).
+   */
+  identityOf(s) {
+    if (this.unheard(s)) return { state: 'uncertain', note: `This conversation is open again but has not reported to the hub yet, so it is not known whether ${interfaceOf(s).label} opened it. Messages for ${shortId(s)} wait until it does, at the latest with its next prompt.` };
+    const host = s?.desktop?.hostSessionId;
+    const cur = host ? this.hostIndex.get(host) : null;
+    if (!cur || cur.sessionId === s.id || this.holds.has(s.id) || this.listener(s)) return { state: 'confirmed', note: null };
+    const other = this.sessions[cur.sessionId];
+    const app = interfaceOf(s).label;
+    return { state: 'uncertain', note: `${app} last showed this conversation's window under another session id${other ? `, "${titleOf(other)}" (${shortId(other)})` : ''}. Messages for ${shortId(s)} wait until this id reports again; if the work continued under the other id, send them there.` };
+  }
+
+  /**
+   * Whether process `pid` of a conversation of the desktop app has not said where it runs: Claude's list of sessions or a
+   * listener names it, but it is neither the one that ran the conversation in the app nor the one that started or prompted
+   * it last. It may be a CLI that another conversation's shell started.
+   */
+  unheard(s, pid = s?.pid) {
+    if (s?.agent !== 'claude' || !s.desktop || s.status === 'ended' || !pid || inTerminal(s)) return false;
+    return !!(s.appPid || s.proc) && pid !== s.appPid && pid !== s.proc;
+  }
+
+  /**
+   * The open poll that can wake this conversation now, or null. A listener outlives the process it was started in: one
+   * whose process is gone, or was replaced by a newer one that runs, wakes nobody.
+   */
+  listener(s) {
+    const mb = this.mailboxes.get(s.id);
+    return mb && !this.listenerOver(s, mb.pid) ? mb : null;
+  }
+
+  /**
+   * Why a listener of process `pid` gets nothing: 'gone', 'replaced', 'unheard' (until the start hook of that process, or
+   * Claude's list, shows it), or null. One installed before listeners said whose they are has no pid.
+   */
+  listenerOver(s, pid) {
+    if (!pid) return null;
+    if (!alive(pid)) return 'gone';
+    if (s.proc && s.proc !== pid && alive(s.proc)) return 'replaced';
+    return pid !== s.pid && this.unheard(s, pid) ? 'unheard' : null;
+  }
+
+  /** How to bring a conversation back to a prompt, for alert text: never a terminal command for one that lives in a desktop app or an IDE. */
+  reopenHint(s) {
+    const r = recoveryOf(s);
+    if (r.app.kind === 'desktop' || r.app.kind === 'ide') return r.text;
+    if (s.agent === 'codex') return r.app.kind === 'terminal' ? `Run \`${r.command}\`.` : `Open the thread in ChatGPT or run \`${r.command}\`.`;
+    return r.command ? `${r.text} (\`${r.command}\`)` : r.text;
+  }
+
+  /** What an ended conversation needs before it can take a queued message. */
+  inactiveHint(s) {
+    const r = recoveryOf(s);
+    if (r.app.kind === 'desktop' || r.app.kind === 'ide') return `${r.text} It receives the queued message there, under the same session ID. ${r.wake}`;
+    return 'Resume this session with the same session ID to receive the queued message.';
+  }
+
+  /** The four facts of one session: { app, activity, reach, identity } (docs/api.md: Sessions). */
+  reach(s) {
+    const run = s ? this.flows.runOf(s.id) : null;
+    const worker = s ? this.workerOf(s) : null;
+    return describeReach(s, { held: !!s && this.holds.has(s.id), mailbox: !!s && !!this.listener(s), run: run ? { id: run.id, role: this.flows.roleOf(run, s.id) } : null, worker: worker ? { id: worker.id, coordinator: this.coordinatorLabel(worker) } : null, identity: s ? this.identityOf(s) : null, behindQueue: !!s && this.codexQueueHoldsLinks(s) });
+  }
+
+  /**
+   * The live worker this session is in a coordinator's delegation (docs/delegation.md), or null. Its turns belong to
+   * that task: only its coordinator and teammates reach it. A coordinator is no worker: it works with other
+   * sessions as any conversation does, whatever it has delegated.
+   */
+  workerOf(s) {
+    const a = s ? this.agents.agentOfSession(s.id) : null;
+    return a?.role === 'worker' ? a : null;
+  }
+
+  /** `coordinator ag… ("its conversation")`, for a sentence about one of its workers. */
+  coordinatorLabel(worker) {
+    const c = this.agents.agent(worker.delegatedBy);
+    const cs = c ? this.sessions[c.sessionId] : null;
+    return `coordinator ${c?.id || worker.delegatedBy || 'unknown'}${cs ? ` ("${titleOf(cs)}")` : ''}`;
+  }
+
+  /**
+   * Why a message from another session must not go to this one now: 'flow' while it is bound to an active run
+   * (the message would take one of the flow's turns), 'worker' while it is a coordinator's live worker (it would
+   * take one of that task's turns), 'terminal' while a conversation of a desktop app is open in a terminal (the
+   * message is for the one in the app), 'uncertain' while its identity is in doubt, else null. Flow instructions, the
+   * owner's notes and agent deliveries are not held by any of them.
+   */
+  linkHold(s) {
+    if (this.flows.runOf(s.id)) return 'flow';
+    if (this.workerOf(s)) return 'worker';
+    if (s.status !== 'ended' && inTerminal(s)) return 'terminal';
+    return this.identityOf(s).state === 'uncertain' ? 'uncertain' : null;
+  }
+
+  /**
+   * May `fromId` work with `toId` under an assignment (docs/api.md: Session collaboration)?
+   * → { ok: true, code? } | { ok: false, status, code, reason, ...extra }. Besides a caller the hub does not list, only a new assignment is ever refused, before
+   * anything is stored: a target bound to an active run (flow_conflict), a target that is a coordinator's live worker
+   * (worker_conflict), a working folder in another checkout than the one the
+   * target reports (folder_mismatch, with both paths: the caller corrects it and asks again), a commit the target's
+   * checkout cannot read (commit_inaccessible), a repository, branch, base or commit that do not fit (code_mismatch).
+   * A muted, ended, busy or doubtful target is no refusal: its delivery is accepted and waits. A review that names a
+   * commit is judged by that commit, since a reviewer may sit in another worktree of the same repository. `code` comes
+   * back with the whole commit hash.
+   */
+  async routeCheck(fromId, toId, { assign = false, role = null, cwd = null, code = null } = {}) {
+    const to = this.sessions[toId];
+    // A message under an assignment that exists is taken also for a party the owner has forgotten: it waits, wakes
+    // nothing, and goes to that conversation if it reports under this id again. Only a new assignment needs its target listed.
+    if (!this.sessions[fromId] || (assign && !to)) return { ok: false, status: 404, code: 'unknown_session', reason: `no session ${this.sessions[fromId] ? toId : fromId}` };
+    if (!assign) return { ok: true };
+    const run = this.flows.runOf(toId);
+    if (run) return { ok: false, status: 409, code: 'flow_conflict', reason: `"${titleOf(to)}" takes part in flow run ${run.id}: a request from another session would take one of that flow's turns. Ask again when the run has ended.`, runId: run.id };
+    const worker = this.workerOf(to);
+    if (worker) return { ok: false, status: 409, code: 'worker_conflict', reason: `"${titleOf(to)}" is worker ${worker.id} of ${this.coordinatorLabel(worker)}: a request from another session would take one of that task's turns. Nothing was sent. Ask its coordinator instead, which reaches it with agenthub_agent_send.`, agentId: worker.id, coordinatorId: worker.delegatedBy || null };
+    const reported = to.cwd ? canonicalPath(to.cwd) : null;
+    const requested = cwd ? canonicalPath(String(cwd)) : null;
+    if (requested && !(reported && samePlace(requested, reported)) && !reviewsByCommit({ role, code })) return { ok: false, status: 409, code: 'folder_mismatch', reason: `the request names ${requested}, but "${titleOf(to)}" reports ${reported || 'no folder'}. Nothing was sent. Ask again with the folder it reports, or without one.`, requested, reported };
+    if (code?.commit == null) return { ok: true };
+    const checked = await checkCode(code, { folder: requested, caller: this.sessions[fromId].cwd, target: reported, targetName: `"${titleOf(to)}"` });
+    return checked.ok ? checked : { status: 409, ...checked };
+  }
+
+  /**
+   * The outbox items that may be handed over now: all of them, minus session deliveries that a listener or a hook has in
+   * hand (handoff.mjs), and all session deliveries while a hold is on, or while an older one sits in this thread's Codex
+   * queue (it runs first: what follows it goes with the turn it starts).
+   */
+  deliverable(s, items = s.outbox) {
+    if (!items?.some((it) => it.linkDeliveryId)) return items;
+    const held = this.linkHold(s) || this.codexQueueHoldsLinks(s);
+    return items.filter((it) => !it.linkDeliveryId || (!held && !it.taken));
+  }
+
+  /** Whether a peer delivery (agent or session) still wants handing over, and the note that a transport handed it over. */
+  owed(it) {
+    if (it.deliveryId) return this.agents.deliveryPending(it.deliveryId);
+    if (it.linkDeliveryId) return !!it.again || this.links.deliveryPending(it.linkDeliveryId); // again: it counts as read, and was not (handoff.mjs)
+    return true;
+  }
+
+  handedOver(it, transport) {
+    if (it.deliveryId) this.agents.injected(it.deliveryId, transport);
+    if (it.linkDeliveryId) this.links.injected(it.linkDeliveryId, transport);
+  }
+
+  /**
+   * This session can take deliveries again (its own SessionStart or prompt, an unmute, the end of its run): the
+   * assignment service puts what is still queued for it into the outbox, so it goes with this very hook.
+   */
+  async collectLinked(s, reason) {
+    this.arriving.add(s.id);
+    try { await this.links.wake(s.id, reason); }
+    catch (err) { this.log(`${s.id}: collecting session deliveries (${reason}) failed: ${err.message}`); }
+    finally { this.arriving.delete(s.id); }
+    // A hold may have begun or ended since these were queued: their route says what they wait for now.
+    const held = this.linkHold(s);
+    for (const it of s.outbox || []) {
+      if (!it.linkDeliveryId || it.taken) continue;
+      const route = held ? `held-${held}` : String(it.transport).startsWith('held-') ? 'outbox-next-prompt' : it.transport;
+      if (route !== it.transport) { it.transport = route; this.handoffs.route(s, it, route); }
+    }
+  }
+
+  /** A hold on this session ended (unmuted, run over, identity confirmed): hand over what waited, and ask for what never got queued. */
+  async releaseLinked(s, reason) {
+    if (!s || s.status === 'ended') return;
+    await this.collectLinked(s, reason);
+    if ((s.outbox || []).some((it) => it.linkDeliveryId)) this.flushOutbox(s);
+  }
+
+  /** This session answered through the collaboration tools before, with the bridge credential installed now. */
+  replyReady(s) { try { return this.bootstrap.replyChannel(s).state === 'ready'; } catch { return false; } }
+
+  /**
+   * The reply capability that goes with session deliveries (never archived): the proof to answer with, and, until
+   * this session has used the tools, what its user has to do when it does not have them (install the bridge again
+   * after an upgrade, restart the app). Where a hook context already carries a proof to a session that has
+   * answered before, the caller passes `linked` false.
+   */
+  withReplyCapability(s, linked, text) {
+    if (!text || !linked) return text;
+    let line = null;
+    try { line = this.bootstrap.replyCapability(s) || null; } catch (err) { this.log(`${s.id}: reply capability: ${err.message}`); }
+    return line ? `${text}\n\n${line}` : text;
   }
 
   // ------------------------------------------------------------------ sessions
@@ -440,8 +722,11 @@ class Hub {
     if (input.permission_mode) s.permissionMode = input.permission_mode;
     if (input.hub_env) {
       const e = input.hub_env;
-      if (e.CLAUDE_CODE_ENTRYPOINT) s.entrypoint = e.CLAUDE_CODE_ENTRYPOINT;
-      if (e.CLAUDE_CODE_HOST_SESSION_ID) s.hostSessionId = e.CLAUDE_CODE_HOST_SESSION_ID;
+      // A start or a prompt shows the conversation in its window. Its SessionEnd does not, nor does a callback that
+      // arrives after it ended (PostToolUse and Notification are installed async and may come late).
+      const event = String(input.hook_event_name || '').toLowerCase();
+      const shown = event === 'sessionstart' || event === 'userpromptsubmit' || (s.status !== 'ended' && event !== 'sessionend');
+      this.noteInterface(s, { entrypoint: e.CLAUDE_CODE_ENTRYPOINT, hostSessionId: e.CLAUDE_CODE_HOST_SESSION_ID, hubLaunch: !!e.AGENTHUB_LAUNCH_ID, shown, pid: hookPid(agent, input) });
       if (e.CLAUDE_PID) s.pid = Number(e.CLAUDE_PID);
       if (e.CLAUDE_CODE_MESSAGING_SOCKET) s.sock = e.CLAUDE_CODE_MESSAGING_SOCKET;
       if (e.PPID && agent === 'codex') s.pid = Number(e.PPID);
@@ -513,8 +798,9 @@ class Hub {
    * message out of every run's archive (it stays in the session's): text the current run neither sent nor is owed.
    */
   addMessage(s, m, { archiveMeta = null, runId: only } = {}) {
-    const full = asText(m.text ?? '');
-    const msg = { id: ++this.msgSeq, ts: now(), ...m, text: clip(full) };
+    const full = unsecret(asText(m.text ?? ''));
+    archiveMeta = unsecretMeta(archiveMeta);
+    const msg = { id: ++this.msgSeq, ts: now(), ...m, ...(m.meta ? { meta: unsecretMeta(m.meta) } : {}), text: clip(full) };
     if (full.length > MAX_TEXT) msg.fullChars = full.length;
     const bound = s.runId && this.runs[s.runId] && ['running', 'starting', 'paused'].includes(this.runs[s.runId].status) ? s.runId : null;
     const runId = only !== undefined ? only : (typeof m.meta?.runId === 'string' && m.meta.runId) || bound;
@@ -546,7 +832,7 @@ class Hub {
   pruneSettledOutbox(s, items = s.outbox) {
     // The acknowledgement transaction may have committed before the debounced
     // session save. Never replay a stale queued copy after a restart (or stop).
-    const settled = items.filter((it) => it.deliveryId && !this.agents.deliveryPending(it.deliveryId));
+    const settled = items.filter((it) => (it.deliveryId || it.linkDeliveryId) && !this.owed(it));
     if (settled.length) {
       const settledIds = new Set(settled.map((it) => it.id));
       s.outbox = s.outbox.filter((it) => !settledIds.has(it.id));
@@ -556,24 +842,45 @@ class Hub {
     return items;
   }
 
-  takeOutbox(s, transport = null, items = s.outbox, deliveredText = null) {
+  /**
+   * What goes out now, as one text, or null. With a `mark`, what another session sent is only taken with it: it is
+   * delivered once it was read (handoff.mjs). Everything else is delivered here.
+   */
+  takeOutbox(s, transport = null, items = s.outbox, deliveredText = null, mark = null) {
     if (!items?.length || (s.muted && !transport)) return null; // muted: nothing is injected until unmuted
     const before = items.length;
-    items = this.pruneSettledOutbox(s, items);
+    items = this.deliverable(s, this.pruneSettledOutbox(s, items)); // a held session delivery stays queued
     if (!items.length) return null;
-    if (items.length !== before) deliveredText = null; // an earlier rendering may include settled copies
+    if (items.length !== before) deliveredText = null; // an earlier rendering may include settled or held copies
     const text = deliveredText ?? this.deliveryText(s, items);
-    const ids = new Set(items.map((it) => it.id));
+    const taken = mark ? items.filter((it) => it.linkDeliveryId) : [];
+    const ids = new Set(items.filter((it) => !taken.includes(it)).map((it) => it.id));
     s.outbox = s.outbox.filter((it) => !ids.has(it.id));
+    this.handoffs.take(s, taken, mark);
     const t = now();
     for (const it of items) {
-      this.noteMessage(it.id, { deliveredAt: t, transport: transport || it.transport || 'outbox' }, s);
+      if (ids.has(it.id)) this.noteMessage(it.id, { deliveredAt: t, transport: transport || it.transport || 'outbox' }, s);
       this.expectCompletionReply(s, it, text);
-      if (it.deliveryId) this.agents.injected(it.deliveryId, transport || it.transport || 'outbox'); // a peer delivery handed over at a prompt or a Stop (docs/api.md: Agents)
+      if (ids.has(it.id)) this.handedOver(it, transport || it.transport || 'outbox'); // a peer delivery handed over at a prompt or a Stop (docs/api.md: Agents, Session collaboration)
     }
     this.noteHandoff(s);
     this.save();
     return text;
+  }
+
+  /**
+   * The answer for a poll: { text, mark }, or null when nothing may go. It is on disk before the listener has it, so a
+   * hub that stops in between does not start with a message it already gave away.
+   */
+  takeForListener(s, { pid, listener }, items = s.outbox) {
+    const linked = this.deliverable(s, items)?.some((it) => it.linkDeliveryId);
+    const mark = this.handoffs.mark('mailbox', { pid, listener, transport: 'mailbox' });
+    const text = this.takeOutbox(s, 'mailbox', items, null, mark);
+    if (!text) return null;
+    this.setStatus(s, 'working');
+    mark.since = s.statusAt;
+    if (linked) this.commitSoon();
+    return { text: this.withReplyCapability(s, linked, text), mark };
   }
 
   /**
@@ -585,7 +892,13 @@ class Hub {
 
   deliveryText(s, items) {
     const mcpReader = () => this.mcp.instructionReaderFor(s.id, items);
-    return deliveryText(items, { db: this.db, dbPath: path.resolve(HOME, 'state.db'), sessionId: s.id, mcpReader, instructionCommand: INSTRUCTION_COMMAND });
+    const text = deliveryText(items, { db: this.db, dbPath: path.resolve(HOME, 'state.db'), sessionId: s.id, mcpReader, instructionCommand: INSTRUCTION_COMMAND });
+    // A long delivery is replaced by a pointer to the archive. The head of each session delivery stays above it: who
+    // sent it, under which assignment, that it is another session's data, and how to answer.
+    const joined = items.map((it) => it.text).join('\n\n');
+    if (text === joined || !items.some((it) => it.linkDeliveryId)) return text;
+    const heads = items.filter((it) => it.linkDeliveryId).map((it) => String(it.text).split('\n\n', 1)[0]);
+    return `${heads.join('\n\n')}\n\n${text}`;
   }
 
   /** Only an actually delivered terminal prompt owns the next Stop, even after unbinding. */
@@ -702,7 +1015,7 @@ class Hub {
   captureStop(s, msg, text) {
     const run = (msg.meta?.completionPromptId && this.runs[msg.meta.runId]) || (msg.meta?.lateQueued ? null : this.flows.runOf(s.id));
     if (run) {
-      try { recordStopEntry(this.db, s, { messageId: msg.id, text, runId: run.id, role: this.flows.roleOf(run, s.id) }); }
+      try { recordStopEntry(this.db, s, { messageId: msg.id, text, runId: run.id, role: this.flows.roleOf(run, s.id), redact: unsecret }); }
       catch (err) { this.log(`run ${run.id}: could not cache the final message of ${s.id}: ${err.message}`); }
     }
     this.scheduleCapture(s.id, run?.id, CAPTURE_DELAYS_MS);
@@ -732,9 +1045,9 @@ class Hub {
       let origin;
       const provenance = (text, ts) => {
         if (origin === undefined) origin = this.promptProvenance(s);
-        return origin?.(text, ts);
+        return origin?.(unsecret(text), ts); // compared with the archived prompt, which is kept without its secrets
       };
-      const r = ingestTranscript(this.db, s, { maxPasses, provenance, onFailure: (f) => failures.push(f), onProgress: (e) => {
+      const r = ingestTranscript(this.db, s, { maxPasses, provenance, redact: unsecret, onFailure: (f) => failures.push(f), onProgress: (e) => {
         // Progress of a turn that answers a queue entry the run is not owed is the session's, like its reply.
         const runId = late && e.ts >= (s.turnStartedAt || 0) - 1000 ? null : e.runId;
         const msg = { id: ++this.msgSeq, ts: e.ts, kind: 'progress', source: 'transcript', text: clip(e.text),
@@ -773,13 +1086,15 @@ class Hub {
   /** After an unmute (or when a push path appears): push what is queued to an idle session now. */
   async flushOutbox(s) {
     if (!s.outbox?.length || s.status !== 'idle' || s.muted || this.awaitingReady(s)) return null;
-    if (!this.pruneSettledOutbox(s).length) return null;
-    const mb = this.mailboxes.get(s.id);
-    if (mb) { const text = this.takeOutbox(s, 'mailbox'); if (!text) return null; mb.resolve({ id: 0, text }); this.setStatus(s, 'working'); this.log(`→ ${s.id} flushed ${text.length} chars via mailbox`); return 'mailbox'; }
+    const ready = this.deliverable(s, this.pruneSettledOutbox(s)); // a held session delivery stays where it is
+    if (!ready.length) return null;
+    const mb = this.listener(s);
+    if (mb) { const got = this.takeForListener(s, mb, ready); if (!got) return null; mb.resolve({ id: 0, ...got }); this.log(`→ ${s.id} flushed ${got.text.length} chars via mailbox`); return 'mailbox'; }
     if (s.agent === 'codex' && s.status !== 'ended' && !this.codexQueuePending(s)) {
-      const items = [...s.outbox];
+      const items = [...ready];
       const text = this.deliveryText(s, items);
-      s.outbox = []; // reserved for the queue: nothing else injects these while the CLI runs
+      const reserved = new Set(items.map((it) => it.id));
+      s.outbox = s.outbox.filter((it) => !reserved.has(it.id)); // reserved for the queue: nothing else injects these while the CLI runs
       const r = await this.submitCodexQueue(s, items, text);
       if (r.state !== 'failed') { this.log(`→ ${s.id} ${r.state === 'uncertain' ? 'may have reached' : 'submitted to'} the codex queue (${items.length} message(s)); delivered once that thread starts a turn with it`); return 'codex-queue'; }
       const back = items.filter((it) => r.keep.has(it.id)); // Codex did not take them: back to the front of the outbox, in order
@@ -789,6 +1104,9 @@ class Hub {
     }
     return null;
   }
+
+  /** What other sessions sent this one goes to its open poll, once the hook that is being handled was answered. */
+  flushSoon(s) { if (s.outbox?.some((it) => it.linkDeliveryId)) setTimeout(() => this.flushOutbox(s).catch((err) => this.log(`flush ${s.id}: ${err.message}`)), 0).unref(); }
 
   /**
    * Hand text to this thread's Codex queue (`codex queue`). Codex holds it until that thread next runs a turn,
@@ -802,7 +1120,7 @@ class Hub {
    *   keep: ids the caller still owes delivery after a failure (not superseded, not of an ended run) }
    */
   async submitCodexQueue(s, items, text) {
-    const receipt = { at: now(), state: 'submitting', hash: promptHash(String(text).trim()), queueId: null, items: items.map((it) => ({ id: it.id, runId: it.runId || null, type: it.type || null, ...(it.deliveryId ? { deliveryId: it.deliveryId } : {}) })) };
+    const receipt = { at: now(), state: 'submitting', hash: promptHash(String(text).trim()), queueId: null, items: items.map((it) => ({ id: it.id, runId: it.runId || null, type: it.type || null, ...(it.deliveryId ? { deliveryId: it.deliveryId } : {}), ...(it.linkDeliveryId ? { linkDeliveryId: it.linkDeliveryId } : {}) })) };
     s.codexQueued = [...(s.codexQueued || []), receipt];
     this.markCodexQueued(s, receipt);
     // The receipt, its messages and the caller's outbox removal are durable before Codex can hold the text: a hub that
@@ -833,7 +1151,7 @@ class Hub {
       const keep = new Set(); const why = new Map();
       for (const it of receipt.items) {
         if (it.superseded || it.ended) { why.set(it.id, it.superseded ? 'superseded' : 'cancelled'); this.noteMessage(it.id, { transport: why.get(it.id), queueState: undefined, submittedAt: undefined }, s); continue; }
-        if (it.deliveryId && !this.agents.deliveryPending(it.deliveryId)) { why.set(it.id, 'settled-before-outbox'); continue; } // read and settled meanwhile
+        if ((it.deliveryId || it.linkDeliveryId) && !this.owed(it)) { why.set(it.id, 'settled-before-outbox'); continue; } // read and settled meanwhile
         keep.add(it.id);
       }
       if (receipt.items.some((it) => it.ended)) this.resolveAlerts((a) => a.key === `codex-queue-ended:${s.id}:${receipt.items.find((it) => it.ended).runId}`, { by: 'codex-queue-failed' });
@@ -842,6 +1160,8 @@ class Hub {
       return { state: 'failed', keep, why };
     }
     this.markCodexQueued(s, receipt);
+    // A session delivery Codex holds is submitted, not delivered: only the turn that starts with it delivers it.
+    if (receipt.state === 'queued' || receipt.state === 'uncertain') for (const it of receipt.items) if (it.linkDeliveryId) this.links.submitted(it.linkDeliveryId, receipt.state === 'uncertain' ? 'codex-queue-uncertain' : 'codex-queue');
     this.commitSoon(); this.emit('session', s);
     return { state: receipt.state === 'started' ? 'queued' : receipt.state, keep: new Set() };
   }
@@ -919,6 +1239,57 @@ class Hub {
     return (s.codexQueued || []).some((q) => q.state !== 'started' && q.items.some((it) => it.runId));
   }
 
+  /**
+   * Codex holds a message from another session that no turn has started with and that is still owed: a newer one
+   * from a session must not overtake it at a prompt or a Stop, or a follow-up would arrive before its request. Not
+   * for an uncertain receipt (Codex may never run it, and what follows must not wait for good), and not once the
+   * queued one was read with the inbox or withdrawn.
+   */
+  codexQueueHoldsLinks(s) {
+    return (s.codexQueued || []).some((q) => (q.state === 'queued' || q.state === 'submitting') && !q.passed && q.items.some((it) => it.linkDeliveryId && this.owed(it)));
+  }
+
+  /**
+   * When a turn started with this receipt's text, as one of its peer deliveries recorded it, or null. That record is
+   * written at once; the receipt is saved a moment later.
+   */
+  queueTurnRecorded(q) {
+    for (const it of q.items) {
+      if (it.linkDeliveryId) { const d = this.db.linkDelivery(it.linkDeliveryId); if (d?.deliveredAt && d.transport === 'codex-queue' && d.deliveredAt >= q.at) return d.deliveredAt; }
+      if (it.deliveryId) { const at = this.db.delivery(it.deliveryId)?.attempts?.findLast((a) => a.transport === 'codex-queue' && a.at >= q.at)?.at; if (at) return at; }
+    }
+    return null;
+  }
+
+  /**
+   * A hub that stopped right after a turn started with queued text restarts with that receipt still pending, and
+   * Codex will not start that turn again: the thread's queue would stay taken and every later message wait for a
+   * prompt. Where a delivery says the turn started, the receipt is settled as that turn left it.
+   */
+  recoverStartedQueue() {
+    let n = 0;
+    for (const s of Object.values(this.sessions)) for (const q of s.codexQueued || []) {
+      if (q.state === 'started') continue;
+      let at = null;
+      try { at = this.queueTurnRecorded(q); } catch (err) { this.log(`${s.id}: its Codex queue receipt could not be checked: ${err.message}`); }
+      if (!at) continue;
+      const was = q.state;
+      q.state = 'started'; q.startedAt = at; delete q.error;
+      for (const it of q.items) {
+        this.noteMessage(it.id, { deliveredAt: at }, s);
+        if (it.deliveryId && !this.db.delivery(it.deliveryId)?.attempts?.some((a) => a.transport === 'codex-queue' && a.at >= q.at)) this.agents.injected(it.deliveryId, 'codex-queue');
+        if (it.linkDeliveryId) this.links.injected(it.linkDeliveryId, 'codex-queue', at);
+      }
+      this.markCodexQueued(s, q);
+      this.trimCodexQueued(s);
+      if (was === 'uncertain') this.resolveAlerts((a) => a.key === `codex-queue-uncertain:${s.id}:${q.at}`, { by: 'codex-queue-started' });
+      this.log(`${s.id}: a turn had started with text submitted to its codex queue before the hub stopped (receipt was ${was}); settled as delivered`);
+      n += 1;
+    }
+    if (n) this.save();
+    return n;
+  }
+
   /** Settled receipts are kept (the last 8) so their messages still show when they were submitted after a restart. */
   trimCodexQueued(s) {
     const started = (s.codexQueued || []).filter((q) => q.state === 'started');
@@ -940,7 +1311,7 @@ class Hub {
     for (const it of q.items) {
       this.noteMessage(it.id, { deliveredAt: t }, s);
       if (!it.ended && !it.superseded) this.expectCompletionReply(s, it, prompt);
-      if (it.deliveryId) this.agents.injected(it.deliveryId, 'codex-queue');
+      this.handedOver(it, 'codex-queue');
     }
     this.markCodexQueued(s, q);
     this.noteHandoff(s);
@@ -979,7 +1350,7 @@ class Hub {
   }
 
   // ------------------------------------------------------------------ delivery
-  async deliver(sessionId, { kind = 'partner', text, meta = {} }) {
+  async deliver(sessionId, { kind = 'partner', text, meta = {}, messageId = null }) {
     const s = this.sessions[sessionId];
     if (!s) throw new Error(`unknown session ${sessionId}`);
     const stepLike = (t) => t === 'step' || t === 'final' || t === 'kickoff';
@@ -996,29 +1367,62 @@ class Hub {
       for (const it of old) it.superseded = true; // still with Codex: it runs first when the thread next starts, and this message goes with it
       if (old.length) { this.save(); this.log(`${sessionId}: a step message ${q.state === 'submitting' ? 'being submitted' : 'submitted'} to its codex queue was superseded but cannot be recalled`); }
     }
-    const m = this.addMessage(s, { kind, text, meta, direction: 'in' });
+    // A second try of a delivery whose archived message exists (its outbox entry was lost before a save) reuses that
+    // message, so the conversation shows it once.
+    const prior = messageId != null ? this.db.messageRow(messageId) : null;
+    // A message from another session is no part of a run the recipient is bound to: it stays out of that run's archive.
+    const m = prior && prior.session_id === s.id ? { id: prior.id } : this.addMessage(s, { kind, text, meta, direction: 'in' }, meta.linkDeliveryId ? { runId: null } : {});
     if (meta.deliveryId) this.agents.noteDeliveryMessage(meta.deliveryId, m.id); // a peer delivery: the archived message is its text's single source
-    const deliveredText = this.deliveryText(s, [{ id: m.id, text: asText(text) }]);
-    const done = (transport) => { const f = { transport, deliveredAt: now() }; this.noteMessage(m.id, f, s); this.expectCompletionReply(s, { id: m.id, ...meta }, deliveredText); this.noteHandoff(s); if (meta.deliveryId) this.agents.injected(meta.deliveryId, transport); this.save(); this.emit('session', s); this.log(`→ ${sessionId} via ${transport}: ${preview(text, 80)}`); return transport; };
+    const link = !!meta.linkDeliveryId; // from another session under an assignment (docs/api.md: Session collaboration)
+    if (link) this.links.noteMessage(meta.linkDeliveryId, m.id);
+    const deliveredText = this.deliveryText(s, [{ id: m.id, text: asText(text), ...(link ? { linkDeliveryId: meta.linkDeliveryId } : {}) }]);
+    const done = (transport) => { const f = { transport, deliveredAt: now() }; this.noteMessage(m.id, f, s); this.expectCompletionReply(s, { id: m.id, ...meta }, deliveredText); this.noteHandoff(s); this.handedOver(meta, transport); this.save(); this.emit('session', s); this.log(`→ ${sessionId} via ${transport}: ${preview(text, 80)}`); return transport; };
     const queued = (transport) => { this.noteMessage(m.id, { transport }, s); return transport; };
     const notYet = this.awaitingReady(s); // a launched session's READY turn: queue for its Stop, never wake or push
 
-    const item = { id: m.id, text, runId: meta.runId, type: meta.type || kind, ...(meta.deliveryId ? { deliveryId: meta.deliveryId } : {}) };
+    const item = { id: m.id, text, runId: meta.runId, type: meta.type || kind, ...(meta.deliveryId ? { deliveryId: meta.deliveryId } : {}), ...(link ? { linkDeliveryId: meta.linkDeliveryId } : {}) };
     if (s.muted) {
       s.outbox.push({ ...item, transport: 'outbox-muted' });
       this.save(); this.emit('session', s);
       this.log(`→ ${sessionId} queued (muted); delivered when unmuted`);
       return queued('muted');
     }
+    if (link) {
+      // It waits in the outbox like any queued message while this session works for a flow (it would take one of the
+      // flow's turns) or its identity is in doubt, and is handed over at the first turn boundary after that. During the
+      // session's own SessionStart or prompt it goes with that hook. No alert, and nothing is ever resumed for it.
+      const held = this.linkHold(s);
+      const wait = held ? `held-${held}` : this.arriving.has(sessionId) ? 'outbox-next-prompt' : null;
+      if (wait) {
+        s.outbox.push({ ...item, transport: wait });
+        this.save(); this.emit('session', s);
+        this.log(`→ ${sessionId} queued (${held ? `held: ${held}` : 'goes with the hook being answered'}): session delivery ${meta.linkDeliveryId}`);
+        return queued(wait);
+      }
+    }
 
     const hold = this.holds.get(sessionId);
     if (hold) {
       if (hold.dead()) { this.log(`${sessionId}: its held Stop hook is gone (client left); not using it`); hold.resolve(undefined); }
-      else { hold.resolve({ decision: 'block', reason: deliveredText }); return done('stop-hook'); }
+      else {
+        const out = { decision: 'block', reason: this.withReplyCapability(s, link, deliveredText) };
+        if (!link) { hold.resolve(out); return done('stop-hook'); }
+        const mark = this.handoffs.mark('hook', { transport: 'stop-hook' });
+        const copy = { ...item, transport: 'outbox-at-stop' };
+        s.outbox.push(copy);
+        this.handoffs.take(s, [copy], mark);
+        this.expectCompletionReply(s, copy, deliveredText); this.noteHandoff(s); this.save(); this.emit('session', s);
+        hold.resolve(this.handoffs.carry(out, s, mark, { continues: true }));
+        this.log(`→ ${sessionId} via stop-hook: ${preview(text, 80)}`);
+        return this.routeOf(s, item.id, mark);
+      }
     }
 
     if (!meta.passive && !notYet) {
-      const mb = this.mailboxes.get(sessionId);
+      const mb = this.listener(s);
+      // A session delivery goes through the outbox: it joins what already waits there, the open poll gets it all in
+      // order, and it stays there until the turn it causes begins.
+      if (link && mb && s.status === 'idle' && !this.stopping.has(sessionId)) return this.sendInOrder(s, item);
       if (mb && s.status === 'idle' && !this.stopping.has(sessionId)) { mb.resolve({ id: m.id, text: deliveredText }); this.setStatus(s, 'working'); return done('mailbox'); }
     }
 
@@ -1033,6 +1437,7 @@ class Hub {
     // with that turn's prompt (the hub cannot recall or reorder what Codex already holds).
     let triedQueue = false;
     if (!meta.passive && s.status !== 'ended' && s.agent === 'codex' && !this.codexQueuePending(s)) {
+      if (link && this.deliverable(s).some((it) => it.linkDeliveryId)) return this.sendInOrder(s, item); // older ones wait: one submission carries them and this one
       triedQueue = true;
       const r = await this.submitCodexQueue(s, [item], deliveredText);
       if (r.state !== 'failed') {
@@ -1045,11 +1450,13 @@ class Hub {
 
     // A native push already submitted before acknowledgement cannot be recalled.
     // If it fails after the delivery was settled, do not create a new queued copy.
-    if (meta.deliveryId && !this.agents.deliveryPending(meta.deliveryId)) { if (triedQueue) this.commitSoon(); return queued('settled-before-outbox'); }
-    s.outbox.push({ ...item, transport: 'outbox-next-prompt' });
+    if ((meta.deliveryId || link) && !this.owed(item)) { if (triedQueue) this.commitSoon(); return queued('settled-before-outbox'); }
+    // While the CLI ran, newer messages were queued: this one goes back before them.
+    const newer = triedQueue ? s.outbox.findIndex((it) => it.id > item.id) : -1;
+    s.outbox.splice(newer < 0 ? s.outbox.length : newer, 0, { ...item, transport: 'outbox-next-prompt' });
     if (triedQueue) this.commitSoon(); else this.save(); // the receipt the CLI failed on is replaced by this outbox entry in one write
     this.emit('session', s);
-    if (!meta.passive && s.status === 'ended') {
+    if (!link && !meta.passive && s.status === 'ended') { // a session delivery waits for its conversation to come back: it starts no process
       const resumed = await this.flows.resumeLaunched(s);
       if (resumed) { this.emit('session', s); this.log(`→ ${sessionId} via ${resumed}: ${preview(text, 80)}`); return resumed; }
     }
@@ -1061,13 +1468,31 @@ class Hub {
       const title = waiting ? `Run ${meta.runId} is waiting behind an earlier Codex message for "${name}"`
         : `${s.agent} "${name}" ${inactive ? 'is inactive' : 'cannot be reached'} — run ${meta.runId} waits for its next prompt`;
       const detail = waiting
-        ? `Open the thread in ChatGPT or run \`codex resume ${s.sessionId}\`. Codex may still hold an earlier message. The hub keeps the new instruction in its outbox until a turn can receive it.`
-        : inactive ? 'Resume this session with the same session ID to receive the queued message.'
-        : s.agent === 'codex' ? `Codex did not accept the queue request. Open the thread in ChatGPT or run \`codex resume ${s.sessionId}\` to receive the instruction at the next prompt.`
+        ? `${this.reopenHint(s)} Codex may still hold an earlier message. The hub keeps the new instruction in its outbox until a turn can receive it.`
+        : inactive ? this.inactiveHint(s)
+        : s.agent === 'codex' ? `Codex did not accept the queue request. ${this.reopenHint(s)} The instruction arrives at the next prompt.`
         : 'No mailbox poller answered. Type anything in that session, or install the hooks user-level so idle sessions can be woken.';
       this.alert({ level: 'warn', sessionId, runId: meta.runId, title, detail, key: `unreachable:${sessionId}:${m.id}` });
     }
     return queued('outbox-next-prompt');
+  }
+
+  /** A session delivery goes out behind the older ones that still wait in the outbox. → its route */
+  async sendInOrder(s, item) {
+    s.outbox.push({ ...item, transport: 'outbox-next-prompt' });
+    this.save();
+    const sent = await this.flushOutbox(s);
+    const it = s.outbox.find((x) => x.id === item.id);
+    if (it?.taken) return this.routeOf(s, item.id, it.taken);
+    if (it) this.noteMessage(item.id, { transport: it.transport }, s);
+    return it ? it.transport : sent || 'settled-before-outbox';
+  }
+
+  /** The route of a session delivery that a listener or a held hook just took: that one, unless it is known by now that nobody read it. */
+  async routeOf(s, id, mark) {
+    await this.handoffs.settled(mark, WAKE_CONFIRM_MS);
+    const it = s.outbox.find((x) => x.id === id);
+    return it ? it.taken?.transport || it.transport : mark.transport;
   }
 
   waitForHold(sessionId, req, res) {
@@ -1091,6 +1516,13 @@ class Hub {
     const mb = this.mailboxes.get(sessionId); if (mb) mb.resolve(gone ? { gone: true } : null);
   }
 
+  /** The process that started or prompted this conversation last. `procSeen`: the hub saw it running, so it can tell when it is gone (not one in a container). */
+  noteProcess(s, pid) {
+    if (!pid) return;
+    s.proc = pid;
+    if (alive(pid)) s.procSeen = pid; else delete s.procSeen;
+  }
+
   // ------------------------------------------------------------------ hooks
   async handleHook(agent, input, req, res) {
     const ev = input.hook_event_name;
@@ -1102,6 +1534,13 @@ class Hub {
     // A native child's hook names its root session: record it under that session's children, never as the session's own event.
     const child = hookChild(agent, input);
     if (child) return this.handleChildHook(agent, input, ev, key, child);
+    // An app may restart a conversation under the same id and the old process report its end late. The conversation is
+    // open in the process that started or prompted it last: the end of another one ends nothing (the session's proof
+    // generation follows the same rule, agent-bootstrap.mjs).
+    if (key === 'sessionend') {
+      const known = this.sessions[`${agent}:${input.session_id}`]; const pid = hookPid(agent, input);
+      if (known?.proc && pid && pid !== known.proc && known.status !== 'ended') { this.log(`${known.id}: SessionEnd of process ${pid} ignored: the conversation runs in process ${known.proc}`); return {}; }
+    }
     const s = this.upsert(agent, input);
     // A callback of a turn that already ended (after its Stop, failure, interrupt or the session's end) is recorded, but
     // never revives it, and is no proof of a launch, a registration or a live process.
@@ -1118,9 +1557,19 @@ class Hub {
       s.duplicatesByEvent ||= {};
       const n = bump(s.duplicatesByEvent, key);
       if (!prev.warnedAt || now() - prev.warnedAt > 60_000) { prev.warnedAt = now(); this.log(`${s.id}: duplicate ${ev} ignored (${n} ${ev}; ${s.duplicates} total across events; check overlapping installed and launch-injected hooks)`); }
+      // The same start from another process is still one event, but that process got nothing of the first answer:
+      // it is told who it is and what it takes part in. The same process twice (hooks installed twice) gets nothing.
+      const pid = hookPid(agent, input);
+      if (key === 'sessionstart' && pid && prev.pid && pid !== prev.pid) {
+        this.noteProcess(s, pid); // the later process is the one that stays: the end of the first must not close the conversation
+        this.handoffs.started(s, pid); this.flushSoon(s);
+        const again = this.bootstrap.context(s);
+        if (again) return { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: again } };
+      }
       return {};
     }
-    this.recent.set(s.id, { key: dedupKey, at: now(), warnedAt: prev?.warnedAt || 0 });
+    this.recent.set(s.id, { key: dedupKey, at: now(), warnedAt: prev?.warnedAt || 0, pid: hookPid(agent, input) });
+    if (key === 'sessionstart' || key === 'userpromptsubmit') this.noteProcess(s, hookPid(agent, input));
     // A new human turn, interruption or session restart must not inherit an old completion.
     // Codex queue may report the delivered instruction itself as UserPromptSubmit.
     if (s.completionReply && ((['sessionstart', 'interrupt', 'sessionend', 'stopfailure'].includes(key) && input.source !== 'compact')
@@ -1142,10 +1591,16 @@ class Hub {
     switch (key) {
       case 'sessionstart': {
         s.endedAt = null; s.endReason = null; s.source = input.source; delete s.hookEnded;
-        if (input.source !== 'compact') delete s.turnClosed; // a (re)started process: what it does next is its own
+        if (input.source !== 'compact') {
+          delete s.turnClosed; // a (re)started process: what it does next is its own
+          const pid = hookPid(agent, input);
+          this.handoffs.started(s, pid);
+          const mb = this.mailboxes.get(s.id); if (mb?.pid && pid && mb.pid !== pid) mb.resolve({ gone: true }); // the listener of the process this one replaces
+        }
         if (input.session_title && s.nameSource !== 'user') { s.name = input.session_title; s.nameSource = 'hook'; }
-        // Compaction happens inside a turn: the agent keeps working through it.
-        if (!(input.source === 'compact' && s.status === 'working')) this.setStatus(s, 'idle');
+        // A compaction inside a turn: the agent keeps working through it. One outside a turn (/compact, or Claude's own while idle) starts none.
+        const inTurn = input.source === 'compact' && s.status === 'working';
+        if (!inTurn) this.setStatus(s, 'idle');
         this.addMessage(s, { kind: 'event', text: `session start (${input.source || 'startup'})` });
         const ctx = [];
         const bootstrap = this.bootstrap.context(s);
@@ -1156,16 +1611,30 @@ class Hub {
         if (this.boardsEnabled && (bootstrap || run || this.agents.sessionAgents.has(s.id))) ctx.push(`[agenthub] ${BOARD_SENTENCE}`);
         if (input.source !== 'compact') delete s.queuedTurn;
         // While Codex holds (or may hold) a queued entry, that entry runs first: newer messages wait for its turn's Stop.
-        const pending = this.awaitingReady(s) || this.codexQueueHoldsBack(s) ? null : this.takeOutbox(s);
-        if (pending) ctx.push(pending);
+        await this.collectLinked(s, 'sessionstart'); // what other sessions sent while it was away is in the outbox now
+        // A start begins no turn, and an opened conversation is no proof of delivery. For Claude, what other sessions sent
+        // stays in the outbox: the mailbox poll that comes with the start wakes the conversation with it, and without a
+        // poll it goes with the next prompt (until then the session reads "Needs a turn"). A compaction inside a turn is
+        // read by that turn: there it goes now. Codex has no poll: its start carries it.
+        const forPoll = s.agent === 'claude' && !inTurn;
+        const linked = !forPoll && this.deliverable(s).some((it) => it.linkDeliveryId);
+        const mark = this.handoffs.mark('hook');
+        const pending = this.awaitingReady(s) || this.codexQueueHoldsBack(s) ? null : this.takeOutbox(s, null, forPoll ? s.outbox.filter((it) => !it.linkDeliveryId) : s.outbox, null, mark);
+        if (pending) ctx.push(this.withReplyCapability(s, linked && !(bootstrap && this.replyReady(s)), pending)); // the hook context above carries a proof, but not what to do when the tools are missing
+        if (forPoll) this.flushSoon(s); // a poll that is already open
         this.save();
-        return ctx.length ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: ctx.join('\n\n') } } : {};
+        return ctx.length ? this.handoffs.carry({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: ctx.join('\n\n') } }, s, mark) : {};
       }
       case 'userpromptsubmit': {
+        this.handoffs.turnBegan(s, input.prompt || '', hookPid(agent, input));
         s.turns += 1; s.turnId = input.turn_id || null; s.attention = null; s.turnStartedAt = now(); delete s.hookEnded; delete s.turnPermission;
         this.setStatus(s, 'working');
         delete s.queuedTurn;
         const started = this.consumeCodexQueue(s, input.prompt);
+        // Codex starts a queued entry when the running turn ends. A turn ended and another prompt came next: the entry
+        // is not next in line (its start was lost with the hub down, or it was removed in the app), so it holds no
+        // newer message back any more (codexQueueHoldsLinks).
+        if (!started) for (const q of s.codexQueued || []) if (q.state !== 'started' && q.turnEnded) q.passed = true;
         // A prompt that is exactly text the hub handed to the Codex queue echoes those (archived) messages: nobody typed
         // it. It is kept in the session, outside every run's archive; `stale` when no run is owed it any more.
         const echo = started ? { ids: started.items.map((it) => it.id), runIds: [...new Set(started.items.map((it) => it.runId).filter(Boolean))], stale: !!s.queuedTurn?.stale } : null;
@@ -1179,10 +1648,14 @@ class Hub {
         // While Codex holds (or may hold) a queued entry, and in a turn started from one no run is owed any more, newer
         // messages are not mixed in: they wait for this turn's Stop (its continuation) or the turn after it.
         const holdBack = this.awaitingReady(s) || started?.items.every((it) => it.ended || it.superseded) || this.codexQueueHoldsBack(s);
-        const pending = holdBack ? null : this.takeOutbox(s);
+        if (!holdBack) await this.collectLinked(s, 'userpromptsubmit');
+        const bootstrap = this.bootstrap.context(s);
+        const linked = this.deliverable(s).some((it) => it.linkDeliveryId);
+        const mark = this.handoffs.mark('hook');
+        const pending = holdBack ? null : this.takeOutbox(s, null, s.outbox, null, mark);
         if (holdBack && !this.awaitingReady(s) && s.outbox?.length) this.log(`${s.id}: ${s.outbox.length} queued message(s) wait for this turn's Stop (${started ? 'it runs a Codex queue entry no run is owed any more' : 'an earlier message is still in its Codex queue'})`);
-        const ctx = [this.bootstrap.context(s), pending].filter(Boolean);
-        return ctx.length ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: ctx.join('\n\n') } } : {};
+        const ctx = [bootstrap, this.withReplyCapability(s, linked && !(bootstrap && this.replyReady(s)), pending)].filter(Boolean);
+        return ctx.length ? this.handoffs.carry({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: ctx.join('\n\n') } }, s, mark) : {};
       }
       case 'pretooluse':
       case 'posttooluse': {
@@ -1206,8 +1679,10 @@ class Hub {
         return {};
       }
       case 'stop': {
+        this.handoffs.turnEnded(s, hookPid(agent, input));
         const text = input.last_assistant_message || '';
         const completion = s.completionReply;
+        for (const q of s.codexQueued || []) if (q.state !== 'started') q.turnEnded = true; // see `passed` at UserPromptSubmit
         delete s.completionReply; // one delivered instruction, at most one final reply
         const completionMeta = completion && !this.flows.runOf(s.id) && this.runs[completion.runId]?.status === 'done'
           ? { runId: completion.runId, completionPromptId: completion.messageId } : {};
@@ -1244,8 +1719,11 @@ class Hub {
           } else if (run?.status === 'running') {
             try { relay = await this.flows.onStop(s, text, stopMeta); } catch (err) { this.log(`flow error on ${s.id}: ${err.message}`); }
           }
-          const pending = this.takeOutbox(s);
-          if (pending) decision = { decision: 'block', reason: pending };
+          await this.collectLinked(s, 'stop');
+          const linked = this.deliverable(s).some((it) => it.linkDeliveryId);
+          const mark = this.handoffs.mark('hook');
+          const pending = this.takeOutbox(s, null, s.outbox, null, mark);
+          if (pending) decision = this.handoffs.carry({ decision: 'block', reason: this.withReplyCapability(s, linked, pending) }, s, mark, { continues: true }); // a Stop has no hook context to carry the proof
           else if (!s.muted && (relay?.hold || this.flows.idleHold(this.flows.runOf(s.id), s.id) || this.agents.idleHold(s))) {
             // Held: the partner's answer (or, for a launched one-shot CLI, its next step; for an agent with an open task, its peer's delivery) arrives through this hook.
             this.setStatus(s, 'waiting');
@@ -1269,6 +1747,7 @@ class Hub {
       }
       case 'stopfailure': {
         // Claude ended the turn on an API error instead of a Stop (docs/api.md: Hooks).
+        this.handoffs.turnEnded(s, hookPid(agent, input));
         this.turnFailed(s, { error: input.error || input.error_type || 'api_error', details: input.error_details || input.error_message || input.message || '', source: 'hook', turnId: input.turn_id || null });
         return {};
       }
@@ -1277,6 +1756,7 @@ class Hub {
         this.addMessage(s, { kind: 'event', text: `session end (${s.endReason})` });
         this.setStatus(s, 'ended');
         this.releaseHold(s.id, null, { gone: true });
+        this.handoffs.ended(s, 'the conversation was closed');
         const run = this.flows.runOf(s.id);
         if (run) this.scheduleCapture(s.id, run.id, [0, 2000]);
         if (run && s.endReason !== 'clear' && s.endReason !== 'resume') this.alert({ level: 'warn', sessionId: s.id, runId: run.id, title: `${s.agent} session in run ${run.id} ended`, detail: `role ${this.flows.roleOf(run, s.id)}; the run cannot continue until it is resumed or rebound`, key: `ended:${s.id}:${run.id}` });
@@ -1287,7 +1767,7 @@ class Hub {
         const t = input.notification_type || 'notification';
         this.addMessage(s, { kind: 'event', text: `${t}: ${input.message || ''}` });
         if (['permission_prompt', 'elicitation_dialog'].includes(t)) { // idle_prompt only means "idle for a minute": not an alert
-          s.attention = { type: t, message: input.message || '', ts: now() };
+          s.attention = { type: t, message: unsecret(input.message || ''), ts: now() };
           if (t === 'permission_prompt') s.turnPermission = 'permission_prompt';
           this.emit('session', s);
           if (t === 'permission_prompt') this.alert({ level: 'warn', sessionId: s.id, title: `${s.agent} "${s.name || s.project || s.sessionId.slice(0, 8)}" needs a permission`, detail: input.message || '', key: `perm:${s.id}:${s.toolCalls}` });
@@ -1372,7 +1852,10 @@ class Hub {
     const items = list.slice(0, 200).filter((d) => d && typeof d === 'object');
     if (!items.length) return;
     const d = this.hookDrops ||= { count: 0, byEvent: {}, last: null };
-    for (const x of items) { d.count += 1; bump(d.byEvent, String(x.event || '?').slice(0, 64)); }
+    for (const x of items) {
+      d.count += 1; bump(d.byEvent, String(x.event || '?').slice(0, 64));
+      const s = this.handoffs.unanswered(`${x.agent}:${x.session}`, x.id); if (s) this.flushSoon(s);
+    }
     const last = items[items.length - 1];
     d.last = { agent, event: String(last.event || '?').slice(0, 64), at: Number(last.at) || now(), code: String(last.code || '').slice(0, 40), reportedAt: now() };
     this.log(`${agent} hook client reports ${items.length} hook event(s) it could not deliver (${d.count} since the hub started; last ${d.last.event}: ${d.last.code})`);
@@ -1381,7 +1864,7 @@ class Hub {
   }
 
   /** A managed one-shot CLI's turn ended with no continuation (it exits): nothing more comes through its mailbox poller. */
-  managedTurnOver(s) { return !!s.turnClosed && s.status !== 'working' && !this.holds.has(s.id) && !this.stopping.has(s.id) && !s.outbox?.length; }
+  managedTurnOver(s) { return !!s.turnClosed && s.status !== 'working' && !this.holds.has(s.id) && !this.stopping.has(s.id) && !this.deliverable(s)?.length; } // a held session delivery keeps no poller alive
 
   endManagedPoll(s) {
     const mb = this.mailboxes.get(s.id);
@@ -1424,10 +1907,10 @@ class Hub {
    * needs attention. Reported once per turn.
    */
   turnFailed(s, { error, details = '', source, turnId = null }) {
-    const err = preview(error || 'error', 120);
+    const err = preview(unsecret(error) || 'error', 120); // a provider error may quote what the session was handed
     const turnKey = `${s.turns || 0}:${s.handoff?.n || 0}`; // a turn, or its continuation after a handoff
     if (s.lastFailure?.turnKey === turnKey) return false; // reported once (by its hook, its transcript or its process)
-    const more = preview(details, 500);
+    const more = preview(unsecret(details), 500);
     s.lastFailure = { error: err, details: more || null, at: now(), turn: s.turns || 0, turnKey, turnId, source };
     delete s.completionReply;
     this.endTurn(s, { turn_id: turnId });
@@ -1555,8 +2038,12 @@ class Hub {
   syncRegistry() {
     let changed = false;
     const seen = new Set();
-    for (const r of readClaudeRegistry()) {
+    const running = readClaudeRegistry();
+    for (const r of running) {
       const id = `claude:${r.sessionId}`; seen.add(id);
+      // Open in two processes at once: the one that started or prompted it last speaks for it.
+      const proc = this.sessions[id]?.proc;
+      if (proc && r.pid !== proc && running.some((x) => x.sessionId === r.sessionId && x.pid === proc)) continue;
       let s = this.sessions[id];
       if (!s) { s = this.upsert('claude', { session_id: r.sessionId, cwd: r.cwd }, { fromRegistry: true }); changed = true; }
       const before = JSON.stringify([s.status, s.name, s.pid, s.registryStatus, s.cwd]);
@@ -1567,7 +2054,12 @@ class Hub {
         s.cwd = r.cwd;
         this.enrich(s);
       }
-      s.pid = r.pid; s.sock = r.sock; s.entrypoint = r.entrypoint || s.entrypoint; s.hostSessionId = r.hostSessionId || s.hostSessionId;
+      // A process can be here before its first hook, or without one. Where the list names its window, that is judged as in a hook.
+      const inside = r.pid === s.pid ? r.pid === s.nestedPid : this.startedInside(s, r.hostSessionId, r.pid);
+      if (!inside && r.hostSessionId && r.hostSessionId === s.desktop?.hostSessionId) s.appPid = r.pid;
+      s.pid = r.pid; s.sock = r.sock;
+      if (inside) s.entrypoint = 'cli';
+      else { s.entrypoint = r.entrypoint || s.entrypoint; s.hostSessionId = r.hostSessionId || s.hostSessionId; } // the interface seen last; a desktop home needs the session's own hook (noteInterface)
       s.registryStatus = r.status; s.alive = true;
       if (r.name && s.nameSource !== 'user') s.name = r.name;
       if (s.status === 'ended') { s.status = 'idle'; s.endedAt = null; s.endReason = null; }
@@ -1579,9 +2071,12 @@ class Hub {
       if (before !== JSON.stringify([s.status, s.name, s.pid, s.registryStatus, s.cwd])) changed = true;
     }
     for (const s of Object.values(this.sessions)) {
-      if (s.agent === 'claude' && s.alive && !seen.has(s.id)) {
+      // One that came and went between two passes was never listed: its own hook showed the process.
+      const gone = s.agent === 'claude' && !seen.has(s.id) && (s.alive || (s.status !== 'ended' && s.procSeen === s.proc && !!s.proc && !alive(s.proc)));
+      if (gone) {
         s.alive = false;
         if (s.status !== 'ended') { s.status = 'ended'; s.endedAt = now(); s.endReason = 'process gone'; this.releaseHold(s.id, null); changed = true; }
+        this.handoffs.ended(s, 'its process is gone');
       }
     }
     const index = readCodexIndex();
@@ -1623,6 +2118,12 @@ class Hub {
   }
 
   // ------------------------------------------------------------------ views
+  /** Assignments between sessions for the state view: the open ones and those released in the last 24 hours, without delivery text. */
+  collaborations() {
+    const since = now() - 24 * 3600_000;
+    return this.links.status(null, {}).items.filter((a) => a.state !== 'released' || (a.releasedAt || 0) >= since).map(({ deliveries, ...a }) => a).sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+  }
+
   stateView() {
     const sessions = Object.values(this.sessions).filter((s) => !s.helper && !s.codexArchived).map((s) => this.publicSession(s)).sort((a, b) => (b.lastEventAt || 0) - (a.lastEventAt || 0));
     return {
@@ -1630,6 +2131,7 @@ class Hub {
       sessions,
       runs: Object.values(this.runs).map((r) => this.flows.publicRun(r)).sort((a, b) => b.createdAt - a.createdAt),
       agents: this.agents.list().map((a) => this.agents.publicAgent(a)).sort((a, b) => b.createdAt - a.createdAt),
+      collaborations: this.collaborations(),
       flows: this.flows.list(),
       repos: Object.values(this.repos).sort((a, b) => a.name.localeCompare(b.name)),
       digest: this.digest,
@@ -1670,7 +2172,7 @@ function authKind(req, url) {
   if (!TOKEN) return 'owner';
   return bearer === TOKEN ? 'owner' : null;
 }
-const CLIENT_PATHS = /^\/(healthz|api\/mcp\/(connect|agent-enroll|probe|whoami|instructions)|api\/board(\/[\w-]+(\/(rate|claim|retract))?)?|api\/artifacts(\/[\w-]+(\/findings(\/[^/]+)?)?)?|api\/runs\/[\w-]+\/(context|artifacts|review-(files|source|diff)|executions(\/[\w-]+(\/complete)?)?)|api\/agents\/(spawn|peers|deliveries|inbox|me|ag[\w-]*(\/cancel)?|tasks\/[\w-]+\/complete|deliveries\/[\w-]+\/acknowledge))$/; // owner enrollment/list/stop stay separate from hook-proven self-enrollment
+const CLIENT_PATHS = /^\/(healthz|api\/mcp\/(connect|agent-enroll|probe|whoami|instructions)|api\/board(\/[\w-]+(\/(rate|claim|retract))?)?|api\/artifacts(\/[\w-]+(\/findings(\/[^/]+)?)?)?|api\/runs\/[\w-]+\/(context|artifacts|review-(files|source|diff)|executions(\/[\w-]+(\/complete)?)?)|api\/agents\/(spawn|peers|deliveries|inbox|me|ag[\w-]*(\/cancel)?|tasks\/[\w-]+\/complete|deliveries\/[\w-]+\/acknowledge)|api\/collab\/(find|inbox|assignments(\/[\w-]+(\/(messages|release))?)?|deliveries\/[\w-]+\/acknowledge))$/; // owner enrollment/list/stop stay separate from hook-proven self-enrollment
 
 function serveStatic(res, rel) {
   const file = path.normalize(path.join(ROOT, 'ui', rel));
@@ -1715,7 +2217,8 @@ const server = http.createServer(async (req, res) => {
     // A session handle names the role acting: required of a client beyond connect/whoami, honoured from an owner too.
     const handleHeader = req.headers['x-agenthub-session'];
     const principal = handleHeader ? hub.mcp.resolve(String(handleHeader)) : null;
-    if (auth === 'client' && !principal && !/^\/(healthz|api\/mcp\/(connect|agent-enroll|whoami))$/.test(p)) return send(res, 401, { error: 'a session handle is required (X-AgentHub-Session header): connect first', code: 'handle_required' });
+    // Session collaboration also takes the proof a session's own hook context carries (X-AgentHub-Proof): its routes name the missing identity themselves.
+    if (auth === 'client' && !principal && !p.startsWith('/api/collab/') && !/^\/(healthz|api\/mcp\/(connect|agent-enroll|whoami))$/.test(p)) return send(res, 401, { error: 'a session handle is required (X-AgentHub-Session header): connect first', code: 'handle_required' });
     const ownRun = (runId) => { if (principal && principal.runId !== runId) throw Object.assign(new Error(`this session handle belongs to run ${principal.runId}`), { status: 403, body: { code: 'wrong_run' } }); };
     const hasBody = Number(req.headers['content-length'] || 0) > 0 || !!req.headers['transfer-encoding'];
     if (req.method !== 'GET' && hasBody && !/^application\/json\b/i.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'send JSON with Content-Type: application/json' });
@@ -1743,36 +2246,50 @@ const server = http.createServer(async (req, res) => {
         const out = await prior.result;
         hub.log(`${m[1]} ${input.hook_event_name || 'hook'} retried (event ${clientEvent.slice(0, 8)}): answered with its first result`);
         if (out === null) return send(res, 200, {}); // its first connection left while held: the hold is gone; never routed twice
-        return out?.error ? send(res, 400, out) : send(res, 200, out);
+        return out?.error ? send(res, 400, out) : send(res, 200, await hub.handoffs.answering(res, out, clientEvent));
       }
+      if (clientEvent) hub.handoffs.unanswered(`${m[1]}:${input.session_id}`, clientEvent); // asked again after a restart
       const handled = hub.handleHook(m[1], input, req, res);
       if (eventId) hub.rememberHookEvent(eventId, handled, digest);
       const out = await handled;
       if (out === null) return;
       if (out?.error) { hub.log(`rejected ${m[1]} hook (${input.hook_event_name || 'no event'} from ${String(input.session_id || '?').slice(0, 8)}): ${out.error}`); return send(res, 400, out); }
-      return send(res, 200, out);
+      return send(res, 200, await hub.handoffs.answering(res, out, clientEvent));
     }
 
     // ---- mailbox long-poll
     if ((m = p.match(/^\/mailbox\/([^/]+)$/)) && req.method === 'GET') {
       const sid = decodeURIComponent(m[1]); const s = safeId(sid) ? hub.sessions[sid] : null;
       if (!s) return send(res, 404, { error: 'unknown session' });
+      // `pid`: the process this listener was started in (hooks/mailbox.mjs). It outlives that process, and one that was
+      // replaced. The listener of a new process may be here before its start hook: it asks again. A process the hub
+      // cannot see (a container) is not judged.
+      const asked = Number(url.searchParams.get('pid'));
+      const pid = Number.isSafeInteger(asked) && asked > 1 && (alive(asked) || asked === s.procSeen) ? asked : null;
+      const over = hub.listenerOver(s, pid);
+      if (over === 'gone') return send(res, 410, { error: 'the process of this listener is gone', final: true });
       if (s.status === 'ended') return send(res, 410, { error: 'session ended' });
+      if (over) return send(res, 410, { error: over === 'unheard' ? 'this process has not reported yet' : 'another process has this conversation now' });
+      const by = url.searchParams.get('listener'); const listener = /^[\w-]{8,64}$/.test(by || '') ? by : null; // this listener, in all its polls
+      hub.handoffs.listenerAgain(s, listener);
       // Only an idle session that is not mid-Stop may be woken by a poll; otherwise the outbox waits for its turn end.
       // Never during a launched session's READY turn: its first instruction goes with that turn's Stop.
-      const pending = s.status === 'idle' && !hub.stopping.has(sid) && !s.muted && !hub.awaitingReady(s) ? hub.takeOutbox(s, 'mailbox') : null;
-      if (pending) { hub.setStatus(s, 'working'); hub.log(`→ ${sid} via mailbox (a poll picked up the outbox)`); return send(res, 200, { text: pending }); }
+      const wakeable = s.status === 'idle' && !hub.stopping.has(sid) && !s.muted && !hub.awaitingReady(s);
+      const pending = wakeable ? hub.takeForListener(s, { pid, listener }) : null;
+      if (pending) { hub.log(`→ ${sid} via mailbox (a poll picked up the outbox)`); await hub.handoffs.toListener(res, s, pending.mark); return send(res, 200, { text: pending.text }); }
       // A hub-launched one-shot CLI (`claude -p`, managed hooks) exits once a Stop returns without a continuation:
       // its poller ends now instead of keeping the exiting CLI waiting for it.
       const managed = url.searchParams.get('managed') === '1';
       if (managed && hub.managedTurnOver(s)) return send(res, 410, { error: 'turn over; this one-shot CLI exits', final: true });
       const wait = Math.min(Number(url.searchParams.get('wait') || 25000), MAILBOX_MAX_MS);
       const got = await new Promise((resolve) => {
-        const entry = { managed, resolve: (v) => { clearTimeout(entry.timer); if (hub.mailboxes.get(sid) === entry) hub.mailboxes.delete(sid); resolve(v); } };
+        const entry = { managed, pid, listener, resolve: (v) => { clearTimeout(entry.timer); if (hub.mailboxes.get(sid) === entry) hub.mailboxes.delete(sid); resolve(v); } };
         entry.timer = setTimeout(() => entry.resolve(null), wait);
         req.on('close', () => entry.resolve(undefined));
         const stale = hub.mailboxes.get(sid); if (stale) stale.resolve({ replaced: true });
         hub.mailboxes.set(sid, entry); hub.emit('session', s);
+        // The outbox was read before this poll stood for its conversation: what waited only for that proof goes to it now.
+        if (wakeable) hub.flushOutbox(s).catch((err) => hub.log(`flush ${s.id}: ${err.message}`));
       });
       hub.emit('session', s);
       if (got === undefined) return;
@@ -1780,7 +2297,9 @@ const server = http.createServer(async (req, res) => {
       if (got?.gone) return send(res, 410, { error: 'session ended' });
       if (got?.final) return send(res, 410, { error: 'turn over; this one-shot CLI exits', final: true });
       if (!got) { res.writeHead(204); return res.end(); }
-      return send(res, 200, got);
+      const { mark, ...answer } = got;
+      if (mark) await hub.handoffs.toListener(res, s, mark);
+      return send(res, 200, answer);
     }
 
     // ---- SSE
@@ -1805,6 +2324,7 @@ const server = http.createServer(async (req, res) => {
         // Forget hides the session; its archived messages and cached transcript stay (run history keeps working).
         const run = hub.flows.runOf(s.id); if (run) hub.flows.stop(run.id, 'session forgotten');
         hub.releaseHold(s.id); hub.flush(); hub.db.forgetSession(s.id); delete hub.sessions[s.id];
+        if (s.desktop?.hostSessionId && hub.hostIndex.get(s.desktop.hostSessionId)?.sessionId === s.id) hub.hostIndex.delete(s.desktop.hostSessionId); // a forgotten conversation holds no window
         hub.log(`${s.id} forgotten (archive kept)`); hub.emit('state', {});
         return send(res, 200, { ok: true });
       }
@@ -1824,7 +2344,10 @@ const server = http.createServer(async (req, res) => {
     }
     if ((m = p.match(/^\/api\/sessions\/([^/]+)\/transcript$/)) && req.method === 'GET') {
       const s = sessionById(res, m[1]); if (!s) return;
-      return send(res, 200, readTranscript(s, { limit: Number(url.searchParams.get('limit') || 300), provenance: hub.promptProvenance(s) }));
+      // The provider's own file, read as it is: shown like every record, without the session secrets in its tool calls.
+      const origin = hub.promptProvenance(s);
+      const view = readTranscript(s, { limit: Number(url.searchParams.get('limit') || 300), provenance: origin && ((text, ts) => origin(unsecret(text), ts)) });
+      return send(res, 200, { ...view, entries: view.entries.map((e) => (typeof e.text === 'string' ? { ...e, text: unsecret(e.text) } : e)) });
     }
     if ((m = p.match(/^\/api\/sessions\/([^/]+)\/send$/)) && req.method === 'POST') {
       const s = sessionById(res, m[1]); if (!s) return;
@@ -1850,7 +2373,7 @@ const server = http.createServer(async (req, res) => {
       s.muted = body.muted !== false;
       hub.log(`${s.id} ${s.muted ? 'muted' : 'unmuted'}`);
       let flushed = null;
-      if (!s.muted) flushed = await hub.flushOutbox(s);
+      if (!s.muted) { await hub.collectLinked(s, 'unmuted'); flushed = await hub.flushOutbox(s); }
       hub.save(); hub.emit('session', s);
       return send(res, 200, { ok: true, muted: s.muted, flushed });
     }
@@ -2028,6 +2551,33 @@ const server = http.createServer(async (req, res) => {
       if ((m = p.match(/^\/api\/agents\/([\w-]+)\/stop$/)) && req.method === 'POST') { ownerOnly(); const body = await json(req); return send(res, 200, await hub.agents.stop(m[1], typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 200) : 'stopped by the owner')); }
       if ((m = p.match(/^\/api\/agents\/([\w-]+)\/deliveries$/)) && req.method === 'GET') { ownerOnly(); return send(res, 200, hub.agents.deliveries(m[1])); }
       if ((m = p.match(/^\/api\/agents\/([\w-]+)$/)) && req.method === 'GET') { const who = principal?.agentId ? principal : auth === 'client' ? agentPrincipal() : null; return send(res, 200, hub.agents.status(who, m[1])); }
+    }
+    // ---- session collaboration (docs/api.md: Session collaboration): two existing conversations work together under a
+    // temporary assignment. A caller is a session, named by its handle or by the proof its own hook context carries;
+    // the owner without one may list, read and release. Nothing here starts, stops or resumes a process.
+    if (p.startsWith('/api/collab/')) {
+      const proofHeader = req.headers['x-agenthub-proof'];
+      const proof = proofHeader ? String(proofHeader) : null;
+      let who;
+      const caller = () => {
+        if (who === undefined) who = principal || proof ? hub.bootstrap.caller({ principal, proof }) : null;
+        if (!who) throw apiFail(401, 'identity_required', 'name the calling session: its session handle (X-AgentHub-Session) or the proof from its AgentHub hook context (X-AgentHub-Proof)');
+        return who;
+      };
+      const callerOrOwner = () => (principal || proof || auth === 'client' ? caller() : null);
+      if (p === '/api/collab/find' && req.method === 'POST') { const body = await json(req); return send(res, 200, await hub.discovery.find(callerOrOwner(), body)); }
+      if (p === '/api/collab/assignments' && req.method === 'POST') { const c = caller(); const body = await json(req); return send(res, 200, await hub.links.assign(c, body)); }
+      if (p === '/api/collab/assignments' && req.method === 'GET') {
+        const c = callerOrOwner();
+        const q = (k) => url.searchParams.get(k) || undefined;
+        if (c && q('sessionId')) throw apiFail(403, 'client_scope', 'listing another session\'s assignments is the owner\'s');
+        return send(res, 200, await hub.links.status(c, { assignmentId: q('assignmentId'), state: q('state'), sessionId: q('sessionId') }));
+      }
+      if (p === '/api/collab/inbox' && req.method === 'GET') { const c = caller(); return send(res, 200, await hub.links.receive(c, { assignmentId: url.searchParams.get('assignmentId') || undefined, after: url.searchParams.get('after') || undefined })); }
+      if ((m = p.match(/^\/api\/collab\/assignments\/([\w-]+)$/)) && req.method === 'GET') return send(res, 200, await hub.links.get(callerOrOwner(), m[1]));
+      if ((m = p.match(/^\/api\/collab\/assignments\/([\w-]+)\/messages$/)) && req.method === 'POST') { const c = caller(); const body = await json(req); return send(res, 200, await hub.links.send(c, { ...body, assignmentId: m[1] })); }
+      if ((m = p.match(/^\/api\/collab\/assignments\/([\w-]+)\/release$/)) && req.method === 'POST') { const c = callerOrOwner(); const body = await json(req); return send(res, 200, await hub.links.release(c, { ...body, assignmentId: m[1] })); }
+      if ((m = p.match(/^\/api\/collab\/deliveries\/([\w-]+)\/acknowledge$/)) && req.method === 'POST') { const c = caller(); const body = await json(req); return send(res, 200, await hub.links.acknowledge(c, m[1], body)); }
     }
     // ---- boards (docs/api.md: Boards): the owner without a handle, or any live handle; private scopes need participation. Pull-only: nothing here emits.
     if (p === '/api/board' || p.startsWith('/api/board/')) {
@@ -2244,6 +2794,10 @@ server.listen(PORT, HOST, async () => {
   // Agents (docs/api.md: Agents): attempts that died with the hub, stale reservations, and agents whose pending deliveries have nobody alive to receive them.
   hub.agents.reconcile('startup').catch((err) => hub.log(`agents: startup reconcile failed: ${err.message}`));
   setInterval(() => hub.agents.reconcile('interval').catch((err) => hub.log(`agents: reconcile failed: ${err.message}`)), AGENT_RECONCILE_MS).unref();
+  // Session collaboration: pending deliveries are settled against the archive, the outboxes and the Codex receipts before anything is sent again.
+  const settleLinks = (reason) => Promise.resolve().then(() => hub.links.reconcile(reason)).catch((err) => hub.log(`session links: reconcile (${reason}) failed: ${err.message}`));
+  settleLinks('startup');
+  setInterval(() => settleLinks('interval'), AGENT_RECONCILE_MS).unref();
   hub.refreshRepos().catch(() => {});
   setInterval(() => { hub.refreshRepos().catch(() => {}); if (hub.boardsEnabled) hub.board.checkDrift().catch(e => hub.log(`board check: ${e.message}`)); }, REPO_REFRESH_MS).unref();
 });

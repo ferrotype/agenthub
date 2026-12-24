@@ -12,6 +12,7 @@
  *                            (not from the rolling summary, whose headline changes every turn)
  */
 import { readTranscript } from '../transport/transcript.mjs';
+import { redactSecrets } from '../core/identity.mjs';
 import { ACTIVE_SUMMARY_INTERVAL_MS } from '../../ui/lib/constants.js';
 export { ACTIVE_SUMMARY_INTERVAL_MS } from '../../ui/lib/constants.js';
 
@@ -141,8 +142,9 @@ Return {"gist": "≤15 words, what happened", "state": one of ${JSON.stringify(S
     }
     const recent = turns.slice(-8).join('\n');
     const tools = session.messages.filter((m) => m.kind === 'tool').slice(-12).map((m) => clip(m.text, 240));
+    // The provider's own file, unlike the hub's messages, still has the session's handle, tickets and proofs in it.
     const progress = readTranscript(session, { limit: 100, maxBytes: 512 * 1024 }).entries
-      .filter((e) => e.role === 'assistant' && e.kind === 'text').slice(-4).map((e) => clip(e.text, 500));
+      .filter((e) => e.role === 'assistant' && e.kind === 'text').slice(-4).map((e) => clip(redactSecrets(e.text), 500));
     const launchedRun = this.hub.runs?.[session.launch?.runId];
     const activeLaunch = launchedRun && ['starting', 'running', 'paused'].includes(launchedRun.status)
       && Object.values(launchedRun.bindings || {}).includes(session.id);

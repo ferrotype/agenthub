@@ -4,7 +4,7 @@ A local hub for **Claude Code** and **Codex** sessions. See what every session i
 
 ![Claude Code and Codex sessions report to a local hub, which delivers instructions back and serves a web UI](docs/assets/overview.svg)
 
-[Quick start](#quick-start) · [Web UI](#web-ui) · [Message a session](#message-a-session) · [Run a flow](#run-a-flow) · [Review work](#review-work) · [Delegate](#delegate-to-workers) · [Configure](#configure) · [Troubleshoot](#troubleshoot) · [All docs](#documentation)
+[Quick start](#quick-start) · [Web UI](#web-ui) · [Message a session](#message-a-session) · [Collaborate](#work-with-another-session) · [Run a flow](#run-a-flow) · [Review work](#review-work) · [Delegate](#delegate-to-workers) · [Configure](#configure) · [Troubleshoot](#troubleshoot) · [All docs](#documentation)
 
 ## What it does
 
@@ -12,6 +12,7 @@ A local hub for **Claude Code** and **Codex** sessions. See what every session i
 | --- | --- |
 | **See every session** | Status, project, branch, model and token usage in one list |
 | **Message any session** | Send text to a session; the hub finds a way to deliver it |
+| **Work with another session** | A session asks an existing one by name for a review or a task, and the answer returns to it |
 | **Run flows** | Implementer and reviewer loops with checks, routing and round limits |
 | **Review a Git branch** | Commit handoffs, test feedback, and optional pauses to edit findings |
 | **Compare alternatives** | Independent workers on one task; you pick the result |
@@ -47,7 +48,7 @@ node install.mjs
 
 **3. Start a session.** Run `claude` or `codex` in any project. It appears under **Sessions**.
 
-**4. Optional: install the MCP server.** Delegation and artifact handoffs by id need it.
+**4. Optional: install the MCP server.** Delegation, work between existing sessions and artifact handoffs by id need it.
 
 ```bash
 node cli/agenthub.mjs mcp install --client claude-code
@@ -92,6 +93,24 @@ Open it in **Conversations**, or press `Cmd/Ctrl-K` and choose *Send to a sessio
 
 - **Mute** a session to keep its messages out of flows. Deliveries wait until you unmute.
 - **Forget** a session to hide it and stop its run. Its archive stays. It returns at its next hook, and a live Claude session returns within seconds.
+
+## Work with another session
+
+A session can hand a task to a session that already exists, once the hooks and the MCP server are installed. Name it in a prompt:
+
+> Use the Claude session "Checkout review" to review this branch. Ask it to flag blockers as it goes.
+
+- The hub finds the session by name. A request goes only to a title that exactly one session has, or to a whole session id.
+  For anything looser it lists the ones that come close, and nothing is sent until you choose one.
+- The two sessions exchange questions, updates, blockers and results under one assignment. Each reply returns to the session it answers.
+- Nothing is started: no new session, flow, branch or worktree.
+- A closed session gets its message after you open it again in its own app.
+  Claude is woken with the message, or reads it with your first prompt when nothing is listening. A Codex thread reads it with its next turn.
+- A Claude Desktop conversation is never continued in a terminal.
+- **Sessions** and **Conversations** list each collaboration under **Collaborations**, with what it waits on, who owes an answer and a **Release** button.
+- A release tells the other session nothing. A result that is still on its way is not taken back: the session that releases is told to wait for it, or to read it first.
+
+See [Session collaboration](docs/session-collaboration.md) and the [MCP tools](docs/mcp-tools.md).
 
 ## Run a flow
 
@@ -194,6 +213,8 @@ The default model list starts with `openai-codex/gpt-5.6-luna`. See [Configurati
 | `agenthub_*` tools are missing | Run `node cli/agenthub.mjs mcp doctor --client <client>`, then start a new session |
 | No enrollment ticket in the session | Check the hooks and the MCP server, then start a new turn. An enrolled coordinator keeps its handle and gets no new ticket. |
 | A run waits on a session | The session is inactive or unreachable. Its step arrives at its next prompt. |
+| A message for another session waits | **Collaborations** says why: the session is closed, muted, busy or in a flow run. Open it in its app, or unmute it. |
+| A session got a request and cannot answer | It has no `agenthub_session_send` tool. Claude: open `/mcp` in that conversation when it is idle and choose **Reconnect** for agenthub. Codex: restart the app. |
 | Summaries and topics are missing | Open **Activity** to see why the LLM is off, or run `npm run llm:smoke` |
 
 ## Documentation
@@ -205,7 +226,8 @@ The default model list starts with `openai-codex/gpt-5.6-luna`. See [Configurati
 | [Running flows](docs/running-flows.md) | Roles, workspaces, checks, gates, the review workspace |
 | [Flow authoring](docs/flow-authoring.md) | Flow file format, routing, templates, artifact schemas |
 | [Delegation](docs/delegation.md) | Coordinators, workers, recovery, headless permissions |
-| [MCP tools](docs/mcp-tools.md) | The 25 tools: parameters, results, errors |
+| [Session collaboration](docs/session-collaboration.md) | Working with an existing session by name: assignments, replies, waiting, release |
+| [MCP tools](docs/mcp-tools.md) | The 29 tools: parameters, results, errors |
 | [HTTP API](docs/api.md) | Every endpoint, object and event |
 | [Developer guide](docs/developer-guide.md) | Architecture, repository layout, tests, conventions |
 

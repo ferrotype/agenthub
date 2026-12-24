@@ -257,6 +257,20 @@ process.exit(1);`);
   } finally { F.done(); }
 });
 
+test('status names an installed bridge that is not this checkout\'s, until it is installed again', () => {
+  const F = fixture('outdated');
+  try {
+    const note = () => JSON.parse(cli(F, ['mcp', 'status', '--client', 'codex', '--json']).out).entry.note;
+    assert.equal(cli(F, ['mcp', 'install', '--client', 'codex']).code, 0);
+    assert.doesNotMatch(note(), /installed bridge is/);
+    const bridge = path.join(F.hubHome, 'mcp', 'agenthub-mcp.mjs');
+    fs.writeFileSync(bridge, fs.readFileSync(bridge, 'utf8').replace(/BRIDGE_VERSION = '[^']+'/, "BRIDGE_VERSION = '0.13.0'"));
+    assert.match(note(), /the installed bridge is 0\.13\.0, this checkout has \d+\.\d+\.\d+: install again to update it, then restart the client/);
+    assert.equal(cli(F, ['mcp', 'install', '--client', 'codex']).code, 0);
+    assert.doesNotMatch(note(), /installed bridge is/);
+  } finally { F.done(); }
+});
+
 test('doctor against a running hub: installed, reachable, credential accepted, bridge handshake and self-test', async () => {
   const F = fixture('doctor');
   const file = path.join(F.userHome, '.codex', 'config.toml');
@@ -269,10 +283,10 @@ test('doctor against a running hub: installed, reachable, credential accepted, b
     const d = cli(F, ['mcp', 'doctor', '--client', 'codex', '--json']);
     const j = JSON.parse(d.out);
     assert.equal(d.code, 0, `${d.err}\n${d.out}`);
-    assert.equal(j.installed, true); assert.equal(j.hub.reachable, true); assert.equal(j.hub.url, H.base); assert.equal(j.credential.accepted, true); assert.equal(j.bridge.ok, true); assert.equal(j.bridge.tools, 25); assert.equal(j.bridge.stdoutClean, true); assert.equal(j.guiBridge.ok, true); assert.equal(j.guiBridge.stdoutClean, true); assert.equal(j.verified.count, 0);
+    assert.equal(j.installed, true); assert.equal(j.hub.reachable, true); assert.equal(j.hub.url, H.base); assert.equal(j.credential.accepted, true); assert.equal(j.bridge.ok, true); assert.equal(j.bridge.tools, 29); assert.equal(j.bridge.stdoutClean, true); assert.equal(j.guiBridge.ok, true); assert.equal(j.guiBridge.stdoutClean, true); assert.equal(j.verified.count, 0);
     assert.equal(j.bridge.selfTest.home, F.hubHome); assert.equal(j.bridge.selfTest.credentialFile, path.join(F.hubHome, 'mcp', 'client.token'));
     const human = cli(F, ['mcp', 'doctor', '--client', 'codex']);
-    assert.match(human.out, /credential accepted:\s+yes/); assert.match(human.out, /bridge self-test:\s+ok \(25 tools/);
+    assert.match(human.out, /credential accepted:\s+yes/); assert.match(human.out, /bridge self-test:\s+ok \(29 tools/);
     // the generated command itself, as a GUI client would run it: a clean environment, another HOME, nothing inherited
     const entry = JSON.parse(fs.readFileSync(path.join(F.hubHome, 'mcp', 'install.json'), 'utf8')).entries['codex:user:-'];
     const clean = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^AGENT_?HUB_/.test(k))), HOME: F.userHome };

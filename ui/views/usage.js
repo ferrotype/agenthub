@@ -147,7 +147,7 @@ export function usagePanel(u, { kind = 'session', agent = null, id = '', transcr
 function roleRow(r) {
   const s = sessionById(r.sessionId);
   const agent = s?.agent || String(r.sessionId || '').split(':')[0];
-  const who = s ? F.sessionTitle(s) : String(r.sessionId || '').replace(/^\w+:/, '').slice(0, 8);
+  const who = s ? F.sessionTitle(s) : F.shortId({ id: r.sessionId });
   return html`<tr class="${`ag-${F.agentKey(agent)}`}">
     <th scope="row">${r.name || F.humanize(r.role)}</th>
     <td class="usage-roles-who"><a href="${convHref(r.sessionId)}" title="${r.sessionId}">${agentMark(agent)}<span>${who}</span></a></td>

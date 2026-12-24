@@ -165,10 +165,18 @@ test('workspace at a pause: reviewed revision, rail, filters, split and whitespa
       const stored = await waitDraft(H, run, (b) => b.data?.summary === 'Owner summary' && b.data.items?.find((it) => it.id === 'r3')?.title === 'Owner title for r3' && b.data.items?.find((it) => it.id === 'r1')?.dropped === true && !!b.data.viewed?.['src/app.js']);
       assert.ok(stored.rev >= 1);
       await page.locator('.rv-draft', { hasText: 'Draft saved' }).waitFor({ timeout: 10000 });
+      // The draft and the file list are two reads. The list runs Git, so on a busy machine it comes well after the draft: here it always does.
+      let release; const held = new Promise((r) => { release = r; });
+      const fileList = (u) => /\/review-files$/.test(u.pathname);
+      await page.route(fileList, async (route) => { await held; await route.continue(); });
       await page.reload(); await page.locator('.rv').waitFor();
       await page.waitForFunction(() => document.querySelector('textarea[aria-label="Summary"]')?.value === 'Owner summary', null, { timeout: 10000 });
       assert.match(await card(page, 'r3').innerText(), /Owner title for r3/); assert.match(await card(page, 'r1').innerText(), /Dropped/);
-      assert.equal(await page.locator('.rv-viewed-count').innerText(), '1 of 8 viewed');
+      assert.match(await page.locator('.rv').innerText(), /Loading the Git commit/);
+      assert.doesNotMatch(await page.locator('.rv').innerText(), /of 0 viewed|No changed files|0 files/, 'an unread list is neither counted nor called empty');
+      release();
+      assert.equal(await page.locator('.rv-viewed-count').innerText(), '1 of 8 viewed'); // the count appears with the list
+      await page.unroute(fileList);
       // keyboard: files, layout, the shortcut list, the filter, the grip
       await page.locator('.rv-files').click({ position: { x: 4, y: 4 } });
       const before = await page.locator('.rv-file.is-current').getAttribute('data-path').catch(() => null);

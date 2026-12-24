@@ -11,7 +11,8 @@ import { api, enc } from '../lib/api.js';
 import { refreshSoon, refreshSessionSoon, loadProviders, loadModels } from '../lib/ops.js';
 import { checkFlowText, jsonSpans, problemPath, spanOf, NEW_FLOW_TEMPLATE } from '../lib/flowcheck.js';
 import { paramLabel, TASK_KEYS } from '../lib/task.js';
-import { agentBadge, agentMark, statusPill, whereLine, field, btn, modelInfo, modelText } from './components.js';
+import { appOf, reachOf, reopenPhrase } from '../lib/reach.js';
+import { agentBadge, agentMark, statusPill, whereLine, field, btn, modelInfo, modelText, resumeCommand } from './components.js';
 import { flowEdges, pipelineStrip, roleLabel, stepRoutes } from './diagram.js';
 
 let seq = 0;
@@ -384,13 +385,14 @@ function sendToDialog(d) {
   const q = f.q.trim().toLowerCase();
   const live = F.sortSessions(st.sessions.filter(F.isLive)).filter((s) => !q || [s.name, s.project, s.branch, s.id].filter(Boolean).join(' ').toLowerCase().includes(q));
   const target = sessionById(f.target);
+  const waits = ['turn', 'muted'].includes(reachOf(target).key) || target?.attention ? reachOf(target) : null;
   const body = html`
     <label class="search-field search-field-wide">${icon('search', 14)}<input class="input input-sm" type="search" placeholder="Filter sessions" aria-label="Filter sessions" data-bind="ui.dialog.form.q" data-rerender value="${f.q}"${f.target ? '' : raw(' data-dialog-focus')}></label>
     <div class="target-list" role="radiogroup" aria-label="Target session">${live.length ? live.map((s) => html`<label class="${cls('target', f.target === s.id && 'is-on')}" data-key="${s.id}">
         <input type="radio" name="send-target" value="${s.id}" data-bind="ui.dialog.form.target" data-rerender${f.target === s.id ? raw(' checked') : ''}>
         ${agentBadge(s.agent, { compact: true })}<span class="target-name">${F.sessionTitle(s)}</span><span class="target-where">${whereLine(s)}</span><span class="grow"></span>${statusPill(s)}
       </label>`) : html`<p class="dim">${q ? 'No live session matches.' : 'No live sessions.'}</p>`}</div>
-    ${field('Message', html`<textarea id="send-text" class="input" rows="4" data-bind="ui.dialog.form.text" data-rerender data-enter-submit placeholder="${target ? `Instruction for ${F.sessionTitle(target)}` : 'Pick a session above, then write the instruction'}"${f.target ? raw(' data-dialog-focus') : ''}>${f.text}</textarea>`, { id: 'send-text', hint: 'The hub delivers through the best path: held Stop hook, mailbox, Codex queue, or the next prompt.', wide: true })}`;
+    ${field('Message', html`<textarea id="send-text" class="input" rows="4" data-bind="ui.dialog.form.text" data-rerender data-enter-submit placeholder="${target ? `Instruction for ${F.sessionTitle(target)}` : 'Pick a session above, then write the instruction'}"${f.target ? raw(' data-dialog-focus') : ''}>${f.text}</textarea>`, { id: 'send-text', hint: waits?.next ? html`<strong>${waits.label}</strong>: ${waits.next}` : 'The hub delivers through the best path: held Stop hook, mailbox, Codex queue, or the next prompt.', wide: true })}`;
   return frame(d, body, html`${cancelBtn()}${submitBtn(target ? `Send to ${F.clip(F.sessionTitle(target), 28)}` : 'Send', { disabled: !f.target || !f.text.trim(), busy: d.busy })}`, { wide: true });
 }
 
@@ -635,7 +637,7 @@ function startRunDialog(d) {
   const first = F.arr(flow.steps)[0];
   const firstBound = roleMode(f, first?.role) === 'existing' && f.bindings[first?.role] ? sessionById(f.bindings[first.role]) : null;
   const foot = errors.length ? errors[0] : anyFresh ? `Launches the fresh sessions, then starts at ${first?.label || 'the first step'}.`
-    : firstBound && !F.isLive(firstBound) ? `Starts at ${first?.label || 'the first step'}: its prompt is queued for the ${roleLabel(flow, first?.role).toLowerCase()} until you resume that session.`
+    : firstBound && !F.isLive(firstBound) ? `Starts at ${first?.label || 'the first step'}: its prompt is queued for the ${roleLabel(flow, first?.role).toLowerCase()} until you ${reopenPhrase(firstBound)}.`
     : `Starts at ${first?.label || 'the first step'}: its prompt goes to the ${roleLabel(flow, first?.role).toLowerCase()} right away.`;
   return frame(d, body, html`<span class="dlg-foot-note">${foot}</span><span class="grow"></span>${cancelBtn()}${submitBtn('Start run', { disabled: errors.length > 0, busy: d.busy })}`, { wide: true, extra: 'dlg-wizard' });
 }
@@ -657,25 +659,21 @@ function bindOptions({ live, inactive }, selected) {
   const opt = (s, state) => html`<option value="${s.id}"${attr('selected', s.id === selected)}>${F.agentLabel(s.agent)} · ${F.sessionTitle(s)} (${state})${s.run?.id ? ` · in run ${s.run.id}` : ''} · ${modelText(s)}</option>`;
   return html`<option value=""${attr('selected', !selected)}>Choose a session</option>
     ${live.length ? html`<optgroup label="Live">${live.map((s) => opt(s, F.STATUS[F.statusKey(s)].label.toLowerCase()))}</optgroup>` : ''}
-    ${inactive.length ? html`<optgroup label="Inactive: needs resume">${inactive.map((s) => opt(s, `inactive, needs resume · last active ${F.rel(s.lastEventAt)}`))}</optgroup>` : ''}`;
+    ${inactive.length ? html`<optgroup label="Inactive: needs resume">${inactive.map((s) => opt(s, `inactive, ${appOf(s).kind === 'terminal' ? 'needs resume' : reopenPhrase(s, 'it')} · last active ${F.rel(s.lastEventAt)}`))}</optgroup>` : ''}`;
 }
 
-function resumeCommand(s) {
-  if (!s?.sessionId) return null;
-  return s.agent === 'codex' ? `codex resume ${s.sessionId}` : s.agent === 'claude' ? `claude --resume ${s.sessionId}` : null;
-}
-
-/** Compact: a one-line status; the exact resume command, folder and end reason stay collapsed. */
+/** Compact: a one-line status; how to bring this exact chat back, its folder and end reason stay collapsed. */
 function inactiveGuidance(s) {
-  const cmd = resumeCommand(s);
+  const { command, next } = reachOf(s);
   const rows = [
-    cmd && ['Resume with', html`<span class="mono">${cmd}</span>`],
+    appOf(s).kind !== 'terminal' && next && ['Reopen', next],
+    command && ['Resume with', resumeCommand(s)],
     s.cwd && ['In folder', html`<span class="mono" title="${s.cwd}">${F.shortPath(s.cwd)}</span>`],
     ['Ended', `${F.rel(s.endedAt || s.lastEventAt)}${s.endReason ? ` (${s.endReason})` : ''}`],
     ['Delivery', 'Instructions are queued and delivered only when this same session resumes (or reopen the thread in its app). The hub never resumes or forks it; the run waits.'],
   ].filter(Boolean);
   return html`<div class="role-inactive">
-    <p class="role-inactive-status">${icon('alert', 14)}<span><span class="strong">Inactive</span> — resume this chat to receive flow instructions.</span></p>
+    <p class="role-inactive-status">${icon('alert', 14)}<span><span class="strong">Inactive</span> — ${reopenPhrase(s, 'this chat')} to receive flow instructions.</span></p>
     <details class="disclosure role-inactive-details"><summary>Resume details</summary><dl class="kv launch-kv">${rows.map(([k, v]) => html`<div class="kv-row"><dt>${k}</dt><dd>${v}</dd></div>`)}</dl></details>
   </div>`;
 }

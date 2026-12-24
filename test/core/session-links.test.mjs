@@ -681,6 +681,123 @@ test('what settles a question, and what does not', async (t) => {
   assert.deepEqual(owedOf(g, w).slice(0, 3), ['question', CALLER, 'reply']); assert.equal(rowOf(g, w).owed.deliveryId, late.deliveryId);
 });
 
+/** The request is answered. Then the target is handed two follow-ups that have nothing to do with each other. */
+const twoFollowUps = async (t) => {
+  const f = linksFixture(t);
+  const r = await f.assign(); await f.hub.prompt(TARGET);
+  await f.send(TARGET, r, { kind: 'result', text: 'The totals are right.', replyTo: r.deliveryId });
+  const first = await f.send(CALLER, r, { kind: 'follow-up', text: 'Now the rounding.' });
+  const second = await f.send(CALLER, r, { kind: 'follow-up', text: 'Apart from that, the currency.' });
+  assert.deepEqual([rowOf(f, r).owed, f.hub.stop(TARGET)], [null, [first.deliveryId, second.deliveryId]], 'not handed over yet: nobody owes anything');
+  return { f, r, first, second };
+};
+
+test('a result for one of two follow-ups leaves the other one owed, whichever it names, over a repeated call and a restart', async (t) => {
+  for (const [named, left] of [['first', 'second'], ['second', 'first']]) {
+    const { f, r, ...sent } = await twoFollowUps(t);
+    assert.deepEqual(owedOf(f, r), ['follow-up', TARGET, 'result', 2, sent.first.deliveryId], 'the oldest of the two');
+    const input = { kind: 'result', text: 'That one is done. The other is still to do.', replyTo: sent[named].deliveryId, requestId: 'one-of-two' };
+    const res = await f.send(TARGET, r, input);
+    const rest = ['follow-up', TARGET, 'result', 1, sent[left].deliveryId];
+    assert.deepEqual([owedOf(f, r), f.state(sent[named].deliveryId), f.state(sent[left].deliveryId), f.row(sent[left].deliveryId).answeredBy], [rest, 'answered', 'delivered', null], `the result names the ${named}`);
+    assert.deepEqual([(await f.send(TARGET, r, input)).replayed, owedOf(f, r)], [true, rest], 'the same call again');
+    // A result that was taken back settles nothing: both wait again. Only one nobody was handed can be taken back.
+    const taken = f.db.db.prepare('UPDATE session_deliveries SET withdrawn_at = ?, withdrawn_reason = ? WHERE id = ?');
+    f.db.tx(() => { taken.run(Date.now(), 'released', res.deliveryId); f.db.unanswerLinkDeliveries(r.assignmentId, res.deliveryId); });
+    assert.deepEqual(owedOf(f, r), ['follow-up', TARGET, 'result', 2, sent.first.deliveryId]);
+    f.db.tx(() => { taken.run(null, null, res.deliveryId); f.db.answerLinkDelivery(sent[named].deliveryId, f.row(res.deliveryId).acceptedAt, res.deliveryId); });
+    assert.deepEqual(owedOf(f, r), rest);
+    await f.send(TARGET, r, { text: 'Halfway through the other.' }); f.hub.stop(CALLER); await f.send(CALLER, r, { text: 'Thanks.' });
+    assert.deepEqual(owedOf(f, r), rest, 'updates from either side settle nothing');
+    f.hub.commit(); f.crash();
+    assert.deepEqual([owedOf(f, r), rowOf(f, r).result.deliveryId], [rest, res.deliveryId], 'after a restart');
+
+
+    // It names nothing: the oldest request that still waits.
+    const last = await f.send(TARGET, r, { kind: 'result', text: 'And the other.' });
+    assert.deepEqual([f.row(last.deliveryId).replyTo, f.row(sent[left].deliveryId).answeredBy, rowOf(f, r).owed], [sent[left].deliveryId, last.deliveryId, null]);
+  }
+});
+
+test('a result that names nothing answers the oldest request that still waits, and only that one', async (t) => {
+  const f = linksFixture(t);
+  const r = await f.assign(); await f.hub.prompt(TARGET);
+  const more = await f.send(CALLER, r, { kind: 'follow-up', text: 'Apart from that, the currency.' }); f.hub.stop(TARGET);
+  assert.deepEqual(owedOf(f, r), ['request', TARGET, 'result', 2, r.deliveryId]);
+  const one = await f.send(TARGET, r, { kind: 'result', text: 'The totals are right.' });
+  assert.deepEqual([f.row(one.deliveryId).replyTo, owedOf(f, r)], [r.deliveryId, ['follow-up', TARGET, 'result', 1, more.deliveryId]], 'the follow-up asked for something else');
+  const two = await f.send(TARGET, r, { kind: 'result', text: 'So is the currency.' });
+  assert.deepEqual([f.row(two.deliveryId).replyTo, rowOf(f, r).owed, rowOf(f, r).result.deliveryId], [more.deliveryId, null, two.deliveryId]);
+});
+
+test('a follow-up that answers a blocker is finished with its request by one result, whatever that result names, and other work stays owed', async (t) => {
+  for (const about of [false, true]) for (const names of ['nothing', 'request', 'answer', 'remark', 'note']) {
+    const f = linksFixture(t);
+    const r = await f.assign(); await f.hub.prompt(TARGET);
+    const blocker = await f.send(TARGET, r, { kind: 'blocker', text: 'Which schema?', ...(about ? { replyTo: r.deliveryId } : {}) }); f.hub.stop(CALLER);
+    const answer = await f.send(CALLER, r, { kind: 'follow-up', text: 'Version 3.', replyTo: blocker.deliveryId });
+    const other = await f.send(CALLER, r, { kind: 'follow-up', text: 'Apart from that, the currency.' });
+    const remark = await f.send(CALLER, r, { text: 'Version 3 is in the docs folder.', replyTo: blocker.deliveryId });
+    const note = await f.send(CALLER, r, { text: 'No hurry.' });
+    f.hub.stop(TARGET);
+    assert.deepEqual(owedOf(f, r), ['request', TARGET, 'result', 3, r.deliveryId]);
+    const replyTo = { request: r, answer, remark, note }[names]?.deliveryId;
+    await f.send(TARGET, r, { kind: 'result', text: 'Done with version 3.', ...(replyTo ? { replyTo } : {}) });
+    const where = `the blocker names ${about ? 'the request' : 'nothing'}, the result names ${names === 'nothing' ? names : `the ${names}`}`;
+    assert.deepEqual([owedOf(f, r), f.state(answer.deliveryId) === 'answered'], [['follow-up', TARGET, 'result', 1, other.deliveryId], names === 'answer'], where);
+    const last = await f.send(TARGET, r, { kind: 'result', text: 'The currency too.' });
+    assert.deepEqual([f.row(last.deliveryId).replyTo, rowOf(f, r).owed], [other.deliveryId, null], where);
+  }
+
+  // An answer its recipient was handed only after the result still waits: the result could not take it into account.
+  const f = linksFixture(t);
+  const r = await f.assign(); await f.hub.prompt(TARGET);
+  const blocker = await f.send(TARGET, r, { kind: 'blocker', text: 'Which schema?', replyTo: r.deliveryId }); f.hub.stop(CALLER);
+  const answer = await f.send(CALLER, r, { kind: 'follow-up', text: 'Version 3.', replyTo: blocker.deliveryId });
+  await f.send(TARGET, r, { kind: 'result', text: 'Done without it.' });
+  assert.equal(rowOf(f, r).owed, null);
+  f.hub.stop(TARGET);
+  assert.deepEqual(owedOf(f, r), ['follow-up', TARGET, 'result', 1, answer.deliveryId]);
+});
+
+test('a question about one piece of work stays open when its sender finishes another, and ends when it finishes that one', async (t) => {
+  const { f, r, first, second } = await twoFollowUps(t);
+  const q = await f.send(TARGET, r, { kind: 'question', text: 'Which currency?', replyTo: second.deliveryId }); f.hub.stop(CALLER);
+  assert.deepEqual(owedOf(f, r), ['question', CALLER, 'reply', 3, q.deliveryId]);
+  await f.send(TARGET, r, { kind: 'result', text: 'The rounding is right.', replyTo: first.deliveryId });
+  assert.deepEqual(owedOf(f, r), ['question', CALLER, 'reply', 2, q.deliveryId], 'the result was for the other follow-up');
+  await f.send(CALLER, r, { text: 'Euro.', replyTo: q.deliveryId });
+  assert.deepEqual(owedOf(f, r), ['follow-up', TARGET, 'result', 1, second.deliveryId]);
+  const stuck = await f.send(TARGET, r, { kind: 'blocker', text: 'No rates for today.', replyTo: second.deliveryId }); f.hub.stop(CALLER);
+  assert.equal(rowOf(f, r).owed.deliveryId, stuck.deliveryId);
+  await f.send(TARGET, r, { kind: 'result', text: "Done with yesterday's rates.", replyTo: second.deliveryId });
+  assert.equal(rowOf(f, r).owed, null, 'its own sender finished that work without the answer');
+
+  // One that names nothing is about the oldest request its sender had not finished.
+  const g = await twoFollowUps(t);
+  const open = await g.f.send(TARGET, g.r, { kind: 'question', text: 'Half up or half even?' }); g.f.hub.stop(CALLER);
+  await g.f.send(TARGET, g.r, { kind: 'result', text: 'The currency is right.', replyTo: g.second.deliveryId });
+  assert.deepEqual(owedOf(g.f, g.r), ['question', CALLER, 'reply', 2, open.deliveryId]);
+  await g.f.send(TARGET, g.r, { kind: 'result', text: 'Half even, as before.' });
+  assert.equal(rowOf(g.f, g.r).owed, null);
+});
+
+test('a follow-up joins only work its own recipient was asked for: one that names the other side\'s question about the request is work of its own', async (t) => {
+  const f = linksFixture(t);
+  const r = await f.assign(); await f.hub.prompt(TARGET);
+  const open = () => f.links.openOf(f.db.assignment(r.assignmentId), f.db.linkDeliveryMetas(r.assignmentId)).map((d) => d.id);
+  const progress = await f.send(TARGET, r, { text: 'Halfway.', replyTo: r.deliveryId }); f.hub.stop(CALLER);
+  const q = await f.send(CALLER, r, { kind: 'question', text: 'Which half?', replyTo: progress.deliveryId }); f.hub.stop(TARGET);
+  // The target asks the caller for two things. The second names the caller's question, which is about the target's request.
+  const other = await f.send(TARGET, r, { kind: 'follow-up', text: 'Send me the rates.' });
+  const mine = await f.send(TARGET, r, { kind: 'follow-up', text: 'And the ledger, to answer that.', replyTo: q.deliveryId }); f.hub.stop(CALLER);
+  assert.deepEqual(open(), [r.deliveryId, other.deliveryId, mine.deliveryId]);
+  await f.send(CALLER, r, { kind: 'result', text: 'The ledger.', replyTo: mine.deliveryId });
+  assert.deepEqual(open(), [r.deliveryId, other.deliveryId], 'the result for it is none for the other follow-up, and none for the request');
+  await f.send(TARGET, r, { kind: 'result', text: 'The totals are right.' });
+  assert.deepEqual(open(), [other.deliveryId]);
+});
+
 test('a request that was handed to a conversation whose turn ended, or that closed, reads as waiting for someone, with what to do', async (t) => {
   const f = linksFixture(t);
   const r = await f.assign(); await f.hub.prompt(TARGET);

@@ -218,13 +218,23 @@ export class SessionLinks {
    * yet. After a release only what the sender had been handed counts, and null means the message is refused.
    */
   repliedTo(a, from, kind, replyTo) {
-    if (!replyTo) return kind === 'result' ? this.db.unansweredLinkRequest(a.id, from) : null;
+    if (!replyTo) return kind === 'result' ? this.oldestOwed(a, from) : null;
     const d = this.db.linkDelivery(replyTo);
     const theirs = d?.assignmentId === a.id && d.toId === from;
     if (a.state === 'released') return theirs && !d.withdrawnAt ? d : null;
     if (!theirs) throw fail(400, 'reply_to', `replyTo must name a delivery that was sent to you under assignment ${a.id}`);
     this.mustHaveArrived(d);
     return d;
+  }
+
+  /**
+   * The oldest request or follow-up `from` was handed that no result answered. One that was finished with other work
+   * (a follow-up that answered a blocker has no result of its own) gives way to the oldest that still waits.
+   */
+  oldestOwed(a, from) {
+    const d = this.db.unansweredLinkRequest(a.id, from);
+    if (!d?.deliveredAt) return d;
+    return this.openOf(a, this.db.linkDeliveryMetas(a.id)).find((x) => x.toId === from && ASKING.includes(x.kind)) || d;
   }
 
   /**
@@ -409,27 +419,63 @@ export class SessionLinks {
   }
 
   /**
-   * The messages of an open assignment that were handed over and still wait for a response, in order. A request or
-   * follow-up waits for a result: the one that answered it, or any result its recipient sent after it was handed it.
+   * The messages of an open assignment that were handed over and still wait for a response, in order.
+   *
+   * A request or follow-up waits for a result, and one result finishes one piece of work. A piece of work is a request
+   * or a follow-up, with the follow-ups that answered a question or blocker about it (they name it). Any other message
+   * is about the work of what it names, else about the oldest work its sender had been handed and not finished. So a
+   * result finishes the work it names, with what its sender had been handed of that work, and a second follow-up that
+   * asked for something else still waits for its own.
+   *
    * A question or blocker waits for a reply: a message of its recipient that names it, or any other one that party
-   * sent after it was handed it, except an update; it also ends when its own sender sends a result (it finished
-   * without the answer). So an update alone settles nothing, and a result that was taken back settles nothing either.
+   * sent after it was handed it, except an update. It also ends when its own sender sends a result for the work it
+   * asked about (it finished without the answer). An update alone settles nothing, and neither does a result that was
+   * taken back.
    */
   openOf(a, rows) {
     if (a.state !== 'open') return [];
-    const newest = new Map(); const named = new Set(); // each party's newest result and newest message that is no update
-    for (const d of rows) {
-      if (d.withdrawnAt) continue;
+    const live = rows.filter((d) => !d.withdrawnAt);
+    const byId = new Map(live.map((d) => [d.id, d]));
+    const asks = (d) => ASKING.includes(d.kind);
+    const listIn = (map, key) => map.get(key) || map.set(key, []).get(key);
+    const work = new Map(); // message id -> the request or follow-up its work began with, or null
+    const named = new Set(); const word = new Map(); // what each party named, and its newest message that is no update
+    const settled = new Set(); // what a result finished: requests and follow-ups, and questions of its own sender
+    // One pass in the order written, with each handoff at its time. `held`: what a party was handed and has not finished,
+    // oldest first. `parts`: the same by work. `asked`: a party's questions and blockers by the work they are about.
+    const handed = live.filter((d) => asks(d) && d.deliveredAt).sort((x, y) => x.deliveredAt - y.deliveredAt || x.seq - y.seq);
+    const held = new Map(); const parts = new Map(); const asked = new Map(); let next = 0;
+    const hold = (d) => {
+      if (work.has(d.answeredBy)) return; // its answer was written before it counted as handed over
+      const mine = listIn(held, d.toId); let at = mine.length;
+      while (at && mine[at - 1].seq > d.seq) at -= 1; // handed over out of order
+      mine.splice(at, 0, d); listIn(parts, work.get(d.id)).push(d);
+    };
+    const oldest = (party) => { const mine = held.get(party) || []; while (mine.length && settled.has(mine[0].id)) mine.shift(); return mine.length ? work.get(mine[0].id) : null; };
+    for (const d of live) { // times only rise within an assignment, and what a message names came before it
+      while (next < handed.length && handed[next].deliveredAt < d.acceptedAt) hold(handed[next++]);
+      const about = work.get(d.replyTo) ?? null; const whose = byId.get(about)?.toId;
+      // A follow-up joins work its own recipient was asked for, and a result finishes only what its sender was asked for.
+      if (asks(d)) work.set(d.id, d.kind === 'follow-up' && QUESTIONS.includes(byId.get(d.replyTo)?.kind) && whose === d.toId ? about : d.id);
+      else work.set(d.id, (d.kind !== 'result' || whose === d.fromId ? about : null) ?? oldest(d.fromId));
+      const done = work.get(d.id);
+      if (d.kind === 'result') {
+        for (const x of parts.get(done) || []) settled.add(x.id);
+        parts.delete(done);
+        // Its own questions: about that work, or about none. A result about no work in particular ends them all.
+        const mine = asked.get(d.fromId) || new Map();
+        for (const key of done ? [done, null] : [...mine.keys()]) { for (const q of mine.get(key) || []) settled.add(q.id); mine.delete(key); }
+      }
+      if (QUESTIONS.includes(d.kind)) listIn(asked.get(d.fromId) || asked.set(d.fromId, new Map()).get(d.fromId), done).push(d);
       if (d.replyTo) named.add(`${d.fromId} ${d.replyTo}`);
-      if (d.kind === 'result') newest.set(`result ${d.fromId}`, d);
-      if (d.kind !== 'update') newest.set(`word ${d.fromId}`, d);
+      if (d.kind !== 'update') word.set(d.fromId, d);
     }
-    // Written after its sender was handed `d`. Times only rise within an assignment, so the newest message decides.
+    // Written after its sender was handed `d`.
     const since = (x, d) => !!x && x.acceptedAt > d.deliveredAt;
-    return rows.filter((d) => {
-      if (!d.deliveredAt || d.withdrawnAt) return false;
-      if (ASKING.includes(d.kind)) return !d.answeredAt && !since(newest.get(`result ${d.toId}`), d);
-      return QUESTIONS.includes(d.kind) && !named.has(`${d.toId} ${d.id}`) && !since(newest.get(`word ${d.toId}`), d) && !(newest.get(`result ${d.fromId}`)?.seq > d.seq);
+    return live.filter((d) => {
+      if (!d.deliveredAt || settled.has(d.id)) return false;
+      if (asks(d)) return !d.answeredAt;
+      return QUESTIONS.includes(d.kind) && !named.has(`${d.toId} ${d.id}`) && !since(word.get(d.toId), d);
     });
   }
   /**

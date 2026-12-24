@@ -492,7 +492,7 @@ The other session reads the placeholder, and a retry that quotes a newer proof i
 - `replyTo` names a delivery of the same assignment that was addressed to the sender: 400 `reply_to` otherwise.
 - A reply shows that its sender read what it replies to: that delivery becomes `acknowledged`. One that Codex holds or may hold in its queue also becomes `delivered`, with transport `reply`.
 - A `replyTo` that names a delivery the hub has not handed over yet is 409 `not_delivered`. Its id shows in the list before it arrives, and settled by the id alone it would never be read: read the inbox first.
-- Only a `result` answers. It answers its `replyTo`, or without one the oldest unanswered `request` or `follow-up` its sender was handed. Assistant text, tool output and a Stop never answer anything.
+- Only a `result` answers. It answers its `replyTo`, or without one the oldest `request` or `follow-up` its sender was handed that still waits for one. Only that delivery gets `answeredAt` and `answeredBy`; what else the `result` finished shows in [`owed`](#collaboration-records). Assistant text, tool output and a Stop never answer anything.
 
 **Receive and acknowledge**
 
@@ -710,8 +710,10 @@ A target that is muted, ended, busy, waiting for input or of uncertain identity 
 | `next` | What would move it, in words. Null while `side` is `working`. For `idle` it says that only `agenthub_session_send` responds, and adds the reply channel's note while that is not `ready`. For `closed` it says where to open the conversation, or to release. |
 
 - The one shown is the newest open question or blocker. Without one, it is the oldest open request or follow-up.
-- A request or follow-up is open until a `result` answers it, or until its recipient sends any `result` after it was handed it.
-- A question or blocker is open until its recipient sends a message whose `replyTo` names it, or any other message after it was handed it except an `update`. It also ends when its own sender sends a `result`.
+- A request or follow-up is open until a `result` finishes its work. One `result` finishes one piece of work, so a second follow-up that asks for something else stays open until it gets a `result` of its own.
+- A piece of work is a request or a follow-up. A follow-up whose `replyTo` names a question or blocker about work its recipient was asked for answers it and belongs to that work: the `result` for that work finishes it too, if its sender had been handed it by then. A follow-up that names anything else, or nothing, is work of its own.
+- Any other message is about the work of the message its `replyTo` names. Without a `replyTo`, or when that leads to no work, it is about the oldest work its sender had been handed and not finished. So a `result` may name the request, the follow-up that answered a blocker, an `update` or nothing, and a blocker need not name the request.
+- A question or blocker is open until its recipient sends a message whose `replyTo` names it, or any other message after it was handed it except an `update`. It also ends when its own sender sends a `result` for the work it asked about. A `result` for other work leaves it open.
 - An `update` alone settles nothing, and a withdrawn message settles nothing.
 - `reach`, `side` and `next` are a copy of the moment the row was built. A session that ends later emits no event for the assignment, so a client works `side` out from the listed session `by`.
 
@@ -2023,7 +2025,7 @@ The prompt shows as a queued delivery, not as typed text. A reply to a queue ent
   - It continues a conversation that has already reported from another window, or from outside the app.
   - No process is above it when it first reports, while the app runs the conversation the window shows.
 - Such a CLI is not recognized when the conversation is new, or an earlier one of the same window, and either a script or subshell still runs above it or the conversation shown has already closed. It then counts as the one in that window.
-- A process the hub knows only from its listener or from Claude's registry of running sessions has not said where it runs. While a desktop conversation runs in one, messages from other sessions wait. They go once a hook of that process arrives, or once the registry names the conversation's own window for it.
+- A process the hub knows only from its listener or from Claude's registry of running sessions has not said where it runs. While a desktop conversation runs in one, messages from other sessions wait until a hook of that process tells, or until the registry names the conversation's own window for it.
 - A Codex conversation carries none of Claude's variables: its `entrypoint` and `hostSessionId` are empty, and its app comes from its originator.
 
 **`nameSource`**

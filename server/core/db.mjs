@@ -220,6 +220,19 @@ const MIGRATIONS = [
    ALTER TABLE transcript_entries ADD COLUMN entry_label TEXT;
    ALTER TABLE transcript_entries ADD COLUMN prompt_from TEXT;
    ALTER TABLE transcript_cursors ADD COLUMN late_queue INTEGER NOT NULL DEFAULT 0;`,
+  // 15: read-only comparisons of existing sessions (docs/api.md: Session comparisons): the sessions the owner chose, by
+  //     stable id and in order, the title each had when chosen, and the start and first handoff confirmed for each.
+  //     Nothing references sessions, messages or runs, so forgetting a session or deleting a run leaves a comparison
+  //     in place, and deleting a comparison removes only these rows. Parallel alternatives (runs) are separate.
+  `CREATE TABLE session_comparisons (
+     id TEXT PRIMARY KEY, title TEXT NOT NULL, rev INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+   CREATE TABLE session_comparison_members (
+     comparison_id TEXT NOT NULL REFERENCES session_comparisons(id) ON DELETE CASCADE, position INTEGER NOT NULL,
+     session_id TEXT NOT NULL, agent TEXT NOT NULL, selected_title TEXT, selected_at INTEGER NOT NULL,
+     start_message_id INTEGER, start_ts INTEGER, start_confirmed_at INTEGER,
+     handoff_message_id INTEGER, handoff_ts INTEGER, handoff_confirmed_at INTEGER,
+     PRIMARY KEY (comparison_id, session_id), UNIQUE (comparison_id, position));
+   CREATE INDEX session_comparison_members_session ON session_comparison_members(session_id);`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const MIGRATION_SQL = MIGRATIONS; // read by the upgrade tests, which build older databases from the first migrations
@@ -268,7 +281,8 @@ export class Db {
       runSessions: q('SELECT run_id AS runId, role, session_id AS sessionId, bound_at AS boundAt, unbound_at AS unboundAt, launched FROM run_sessions WHERE run_id = ? ORDER BY bound_at'),
       msgInsert: q(`INSERT INTO messages (id, session_id, run_id, run_role, ts, kind, direction, text, text_chars, meta, transport, delivered_at, eval, source)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-      msgUpdate: q('UPDATE messages SET transport = coalesce(?, transport), delivered_at = coalesce(?, delivered_at), eval = coalesce(?, eval) WHERE id = ?'),
+      msgUpdate: q(`UPDATE messages SET transport = coalesce(?, transport), delivered_at = coalesce(?, delivered_at), eval = coalesce(?, eval),
+        meta = CASE WHEN ? IS NULL THEN meta ELSE json_set(coalesce(meta, '{}'), '$.deliveredAfterId', ?) END WHERE id = ?`),
       msgMaxId: q('SELECT max(id) AS id FROM messages'),
       msgWindow: q('SELECT * FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT ?'),
       msgConversationWindow: q("SELECT * FROM messages WHERE session_id = ? AND kind NOT IN ('tool', 'event') ORDER BY id DESC LIMIT ?"),
@@ -630,7 +644,7 @@ export class Db {
         const v = JSON.stringify(value);
         if (this.cache.meta.get(key) !== v) { this.q.metaSet.run(key, v); this.remember(this.cache.meta, key, v); }
       }
-      for (const [id, u] of messageUpdates || []) this.q.msgUpdate.run(n(u.transport), n(u.deliveredAt), j(u.eval), id);
+      for (const [id, u] of messageUpdates || []) this.q.msgUpdate.run(n(u.transport), n(u.deliveredAt), j(u.eval), n(u.deliveredAfterId), n(u.deliveredAfterId), id);
     });
   }
 

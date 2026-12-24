@@ -117,6 +117,11 @@ if (cfg.mode === 'silent') {
     if (resume && cfg.resumeDelayMs) await new Promise(resolve => setTimeout(resolve, cfg.resumeDelayMs));
     line('user', prompt);
     let reply = /reply with the single word READY/.test(prompt) ? 'READY' : `${cfg.reply || 'done'} (turn ${turn})`;
+    if (cfg.reviewAfterResume && reply !== 'READY') {
+      if (!resume) await new Promise(resolve => setTimeout(resolve, 60000));
+      const reviewedCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+      reply = '```json\n' + JSON.stringify({ schema: 'review.v1', subject: 'code', verdict: 'approve', summary: 'Reviewed on retry', items: [], notes: null, reviewedCommit }) + '\n```';
+    }
     const contract = prompt.match(/```git-handoff\s*\n([\s\S]*?)\n```/);
     if (reply !== 'READY' && contract) {
       const value = JSON.parse(contract[1]);

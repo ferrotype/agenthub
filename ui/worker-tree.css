@@ -1,0 +1,24 @@
+/* The worker tree under a session's usage panel (ui/views/worker-tree.js). Kept apart from styles.css. */
+.wtree { margin-top: 4px; }
+.usage-none .wtree { flex-basis: 100%; }
+.wtree-toggle { margin-left: 0; }
+.wtree-body { margin-top: 4px; }
+.wtree-scope, .wtree-status { margin: 0 0 6px; color: var(--text-3); font-size: 12px; }
+.wtree-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.wtree-table th, .wtree-table td { padding: 5px 0 5px 14px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: baseline; white-space: nowrap; }
+.wtree-table thead th { color: var(--text-3); font-size: 11px; font-weight: 600; }
+.wtree-table th:first-child, .wtree-table td:first-child { padding-left: 0; }
+.wtree-table .num { text-align: right; }
+.wtree-name { padding-left: calc(var(--wtree-depth, 0) * 16px) !important; color: var(--text); font-weight: 500; white-space: normal !important; min-width: 220px; }
+.wtree-twisty { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-right: 2px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--text-3); vertical-align: -3px; cursor: pointer; }
+.wtree-twisty:hover { background: var(--hover); color: var(--text); }
+.wtree-leaf { display: inline-block; width: 20px; }
+.wtree-sub { margin-left: 6px; color: var(--text-3); font-size: 11px; font-weight: 400; }
+.wtree-count { margin-left: 6px; padding: 0 5px; border-radius: 8px; background: var(--surface-3); color: var(--text-2); font-size: 10.5px; font-weight: 600; }
+.wtree-name .chip { margin-left: 6px; vertical-align: 1px; }
+.wtree-session .wtree-name, .wtree-session td { font-weight: 650; }
+.wtree-unknown-parent .wtree-label { color: var(--wait); }
+.wtree-state-v { display: inline-flex; align-items: center; gap: 5px; }
+.wtree-model { color: var(--text-2); }
+.wtree-time { color: var(--text-2); }
+.wtree-more td { padding-left: calc(20px + var(--wtree-depth, 0) * 16px) !important; }

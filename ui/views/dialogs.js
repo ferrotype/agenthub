@@ -168,7 +168,9 @@ function setupFlow(flow, f) {
 }
 /** Roles that only read: planners, coordinators, and the workers of a research or discussion. */
 function readOnlyRole(flow, r) {
-  return flow.collaboration && r === 'planner' || flow.comparison && (r === 'coordinator' || ['research', 'discussion'].includes(flow.comparison.mode));
+  return flow.specialists?.reviewers.some(reviewer => reviewer.role === r)
+    || flow.collaboration && r === 'planner'
+    || flow.comparison && (r === 'coordinator' || ['research', 'discussion'].includes(flow.comparison.mode));
 }
 function defaultParams(flow) {
   const out = {};
@@ -623,7 +625,8 @@ function startRunDialog(d) {
         <label class="switch"><input type="checkbox" role="switch" data-bind="ui.dialog.form.hold" data-rerender${f.hold ? raw(' checked') : ''}><span class="switch-track" aria-hidden="true"></span><span>Hold each existing session's turn open while its partner works</span></label>
         <p class="field-hint">A held session waits for its partner and gets the next step instantly; otherwise steps arrive by mailbox, Codex queue or its next prompt.${anyFresh ? ' Fresh CLI sessions are always held (they would exit between steps otherwise).' : ''}</p>
       </div>
-      ${flow.collaboration ? html`<p class="field-hint">MCP required: the planner publishes the task plan; workers claim tasks on the private run board.</p>` : field('How roles hand plans, reviews and designs over', html`<select id="run-artifacts" class="input" data-bind="ui.dialog.form.artifacts" data-rerender>
+      ${flow.specialists ? html`<p class="field-hint">Specialists return reviews in messages. Fresh CLI reviewers use read-only settings. Desktop and existing sessions keep their own permissions.</p>`
+        : flow.collaboration ? html`<p class="field-hint">MCP required: the planner publishes the task plan; workers claim tasks on the private run board.</p>` : field('How roles hand plans, reviews and designs over', html`<select id="run-artifacts" class="input" data-bind="ui.dialog.form.artifacts" data-rerender>
         <option value="message"${f.artifacts !== 'mcp' ? raw(' selected') : ''}>In the message: a fenced JSON block (default)</option>
         <option value="mcp"${f.artifacts === 'mcp' ? raw(' selected') : ''}${st.hub?.mcp?.configured ? '' : raw(' disabled')}>Through the AgentHub MCP server: published by id, read with the tools</option>
       </select>`, { id: 'run-artifacts', hint: st.hub?.mcp?.configured ? 'With the MCP server each role gets an enrollment token in its first prompt; its first instruction is released once it has connected and its probe succeeded. Plans and reviews travel as ids, not as text pasted into every handoff.' : 'The MCP server is not installed on this hub (agenthub mcp install --client codex | claude-code | claude-desktop), so runs hand artifacts over in messages.' })}
@@ -703,7 +706,7 @@ function roleSetup(flow, f, r, def, candidates, focus, d) {
         ${!p?.assisted ? effortField({ id: `rl-${r}-effort`, agent: p?.agent || 'claude', model: L.model, provider: p, bind: `ui.dialog.form.launch.${r}.efforts.${L.provider}`, value: L.effort }) : ''}
         ${p?.agent === 'codex' && !p.assisted && !comparisonReadOnly ? field('Sandbox', html`<select id="${`rl-${r}-sandbox`}" class="input" ${bindL('sandbox')}>${[['', `default (${p.defaultSandbox && p.defaultSandbox === p.configuredSandbox ? `${p.configuredSandbox}, from your config` : p.defaultSandbox || 'workspace-write'})`], ['workspace-write', 'workspace-write'], ['read-only', 'read-only (cannot edit)']].map(([v, t]) => html`<option value="${v}"${L.sandbox === v ? raw(' selected') : ''}>${t}</option>`)}</select>`, { id: `rl-${r}-sandbox`, hint: 'Never danger-full-access; approvals are not bypassed.' }) : ''}
         ${p?.agent === 'claude' && !p.assisted && !comparisonReadOnly ? field('Permission mode', html`<select id="${`rl-${r}-perm`}" class="input" ${bindL('permissionMode')}>${[['', 'auto (default)'], ['acceptEdits', 'acceptEdits'], ['plan', 'plan (read-only)'], ['dontAsk', 'dontAsk'], ['manual', 'manual']].map(([v, t]) => html`<option value="${v}"${L.permissionMode === v ? raw(' selected') : ''}>${t}</option>`)}</select>`, { id: `rl-${r}-perm`, hint: 'auto: Claude\'s safety classifier approves routine commands such as tests. acceptEdits: file edits only, other commands are denied. Never bypassPermissions.' }) : ''}
-        ${comparisonReadOnly && !p?.assisted ? html`<div class="field"><span class="field-label">Permissions</span><p class="field-hint">${p?.agent === 'codex' ? 'read-only sandbox' : f.artifacts === 'mcp' || flow.collaboration ? 'auto (plan mode cannot call the MCP tools)' : 'plan (read-only)'} — this role prepares or compares results.</p></div>` : ''}
+        ${comparisonReadOnly && !p?.assisted ? html`<div class="field"><span class="field-label">Permissions</span><p class="field-hint">${p?.agent === 'codex' ? 'read-only sandbox' : f.artifacts === 'mcp' || flow.collaboration ? 'auto (plan mode cannot call the MCP tools)' : 'plan (read-only)'} — ${flow.specialists ? 'this role reviews the commit' : 'this role prepares or compares results'}.</p></div>` : ''}
         ${f.ws?.mode === 'folder' || !f.ws ? field('Working directory', html`<input id="${`rl-${r}-cwd`}" class="input mono" type="text" list="rw-cwd-list" ${bindL('cwd')} data-rerender value="${L.cwdOverride}" placeholder="${f.cwd || 'same as above'}" autocomplete="off" spellcheck="false">`, { id: `rl-${r}-cwd`, hint: 'Optional override for this role.', wide: true })
           : html`<div class="field field-wide"><span class="field-label">Working directory</span><p class="mono ws-role-path">${(() => { const t = F.arr(d?.plan?.trees).find((x) => F.arr(x.roles).includes(r)); return t ? html`<span title="${t.path}">${F.shortPath(t.path)}</span> <span class="dim">(new worktree, branch ${t.branch})</span>` : html`<span class="dim">the new worktree (see Workspace)</span>`; })()}</p></div>`}
       </div>
@@ -739,13 +742,13 @@ async function submitStartRun(d) {
     if (providerById(L.provider)?.assisted) continue;
     if (L.model) launch[r].model = L.model;
     if (L.effort) launch[r].effort = L.effort;
-    if (L.sandbox) launch[r].sandbox = L.sandbox;
+    if (L.sandbox && !readOnlyRole(flow, r)) launch[r].sandbox = L.sandbox;
     // Claude Code refuses MCP tools in plan mode, so a read-only role of an MCP run runs in auto mode and is told not to edit.
     if (readOnlyRole(flow, r)) { if (providerById(L.provider)?.agent === 'codex') launch[r].sandbox = 'read-only'; else launch[r].permissionMode = f.artifacts === 'mcp' || flow.collaboration ? 'auto' : 'plan'; }
     if (L.permissionMode && !readOnlyRole(flow, r)) launch[r].permissionMode = L.permissionMode;
   }
   const body = { flowId: flow.id, bindings, params, hold: !!f.hold, ...((flow.comparison || flow.collaboration) ? { workers: comparisonWorkers(f, flow) } : {}) };
-  if (f.artifacts === 'mcp' || flow.collaboration) body.artifacts = 'mcp';
+  if (!flow.specialists && (f.artifacts === 'mcp' || flow.collaboration)) body.artifacts = 'mcp';
   if (Object.keys(launch).length) body.launch = launch;
   // The previewed commit goes along: the hub refuses the start if the base moved since the preview.
   if (Object.keys(launch).length && f.ws && f.ws.mode !== 'folder') body.workspace = { mode: f.ws.mode, root: f.ws.root.trim(), base: f.ws.base.trim() || undefined, branch: f.ws.branch.trim() || undefined, suffix: f.ws.suffix, baseCommit: d.plan?.baseCommit || undefined };
@@ -983,6 +986,7 @@ export const dialogActions = {
     d.form.hold = flow.hold === true;
     if (flow.comparison?.mode === 'implementation') d.form.ws.mode = 'role-worktrees';
     else if (flow.collaboration) { d.form.ws.mode = 'shared-worktree'; d.form.artifacts = 'mcp'; }
+    else if (flow.specialists) { d.form.ws.mode = 'folder'; d.form.artifacts = 'message'; }
     const keep = {};
     for (const r of Object.keys(F.obj(flow.roles))) if (d.form.bindings[r]) keep[r] = d.form.bindings[r];
     d.form.bindings = keep;

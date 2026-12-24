@@ -20,6 +20,7 @@ import { openDialog, openStartRun } from './dialogs.js';
 import { reviewWorkspace, findingsToolbar, reviewOpenSection, reviewActions, visibleFinding, cardId } from './review-workspace.js';
 import { attachDraft, detachDraft, draftKeyOf, dropDraft, noteDraftEdit, reviewTarget } from '../lib/review.js';
 import { foldTools, toolFromMessage, itemsFromTranscript, toolSwitches } from './tools.js';
+import { isSpecialistGate, specialistStatus, specialistReviewers, specialistPanel, specialistGroupHead, specialistSource, specialistActions, specialistActionHandlers, specialistSubmit } from './specialist-review.js';
 
 const RUN_LAMP = { starting: 'waiting', running: 'working', done: 'done', failed: 'attention', stopped: 'ended' };
 const LAUNCH_CHIP = { pending: ['queued', 'muted'], launching: ['launching', 'live'], 'awaiting-user': ['waiting for you', 'attn'], registered: ['registered', 'done'], failed: ['failed', 'attn'], cancelled: ['cancelled', 'muted'] };
@@ -375,19 +376,22 @@ function gateSection(run, flow) {
   const tip = helpTip(`review-${run.id}`, "Amend or drop findings, add your own, then pass them on. The next role sees the kept findings; the original review and owner edits stay in the run.", { label: 'review actions' });
   const verdict = String(g.review.verdict || '').replace('_', ' ');
   const blocked = d.conflict ? 'Resolve the draft conflict (Use theirs / Keep mine) first' : d.loadError ? `The saved draft could not be loaded (${d.loadError}); retry before deciding` : !d.loaded ? 'Loading the saved draft…' : null;
-  return html`<section class="gate" data-ws="gate">
-    ${secHead('Your review', { level: 3, meta: html`${sessionChip(g.sessionId)} said <strong>${verdict}</strong> on <strong>${step?.label || g.step}</strong> · ${timeAgo(g.since)} ${tip.button}${tip.text}` })}
-    ${reviewedCommitLine(g.review, g.git)}
+  const sr = isSpecialistGate(run); // several reviewers on one commit (ui/views/specialist-review.js)
+  return html`<section class="${cls('gate', sr && 'sr-gate')}" data-ws="gate">
+    ${sr ? secHead('Your review of the specialist findings', { level: 3, meta: html`${F.plural(F.arr(g.reviewers).length, 'reviewer')} · ${timeAgo(g.since)}` }) : secHead('Your review', { level: 3, meta: html`${sessionChip(g.sessionId)} said <strong>${verdict}</strong> on <strong>${step?.label || g.step}</strong> · ${timeAgo(g.since)} ${tip.button}${tip.text}` })}
+    ${sr ? specialistReviewers(run) : reviewedCommitLine(g.review, g.git)}
     <label class="field"><span class="field-label">Summary</span><textarea class="input" rows="2" aria-label="Summary" data-bind="${`${b}.summary`}">${d.summary}</textarea></label>
     <div class="review-workspace"><div class="review-findings">
     ${findingsToolbar(run, d)}
     <ol class="gate-items">${d.items.map((it, i) => {
       if (!visibleFinding(d, it)) return '';
+      const head = sr ? specialistGroupHead(run, d, i, (x) => visibleFinding(d, x)) : '';
       const fields = `${b}.items.${i}`, editing = d.editing[it.id];
       const action = (act, label) => html`<button type="button" class="btn btn-sm ${act === 'rv-finding' && d.selected === it.id ? 'btn-primary' : 'btn-ghost'}" data-act="${act}" data-id="${run.id}" data-item="${it.id}"${act === 'rv-finding' ? raw(` aria-pressed="${d.selected === it.id}"`) : ''}${act === 'gate-edit' ? raw(` aria-expanded="${!!editing}"`) : ''}>${label}</button>`;
-      return html`<li class="${cls('gate-item', it.dropped && 'is-dropped', d.selected === it.id && 'is-selected')}" data-key="${it.id}" id="${cardId(run, d, it.id)}" tabindex="-1">
+      return html`${head}<li class="${cls('gate-item', it.dropped && 'is-dropped', d.selected === it.id && 'is-selected')}" data-key="${it.id}" id="${cardId(run, d, it.id)}" tabindex="-1">
         <div class="gate-item-head">${sevChip(it.severity)}<span class="dim">${it.kind}</span><span class="mono dim">${it.id}</span><span class="gate-keep-state">${it.dropped ? 'Dropped' : 'Kept'}</span></div>
         <h4>${it.title || 'Untitled finding'}</h4>
+        ${sr ? specialistSource(run, it) : ''}
         ${it.file ? html`<p class="mono gate-where">${it.file}${it.lines ? `:${it.lines}` : ''}</p>` : it.step ? html`<p class="dim">Step ${it.step}</p>` : html`<p class="dim gate-where">No file location</p>`}
         ${!editing ? html`${it.detail ? html`<div class="md art-detail">${raw(md(String(it.detail)))}</div>` : ''}${it.suggestion ? html`<p class="art-sugg"><span class="dim">Suggestion:</span> ${it.suggestion}</p>` : ''}` : html`
           <div class="gate-item-head">
@@ -405,12 +409,12 @@ function gateSection(run, flow) {
     ${d.items.length ? '' : html`<p class="dim">No findings in this review.</p>`}
     <div class="gate-tools">${btn('Add an item', { act: 'gate-add-item', data: { id: run.id }, ic: 'plus', size: 'sm' })}<span class="dim">${kept} kept · ${d.items.length - kept} dropped</span></div>
     </div>${reviewWorkspace(run, d)}</div>
-    <label class="field"><span class="field-label">Note to the next role (optional)</span><textarea class="input" rows="2" aria-label="Note to the next role (optional)" data-bind="${`${b}.note`}" placeholder="Context, priorities, what to skip…">${d.note}</textarea></label>
-    <div class="run-actions gate-actions">
+    <label class="field"><span class="field-label">${sr ? 'Note to the implementer (required to return)' : 'Note to the next role (optional)'}</span><textarea class="input" rows="2" aria-label="${sr ? 'Note to the implementer' : 'Note to the next role (optional)'}" data-bind="${`${b}.note`}" data-rerender placeholder="Context, priorities, what to skip…">${d.note}</textarea></label>
+    ${sr ? specialistActions(run, d, blocked) : html`<div class="run-actions gate-actions">
       ${btn(`Pass on → ${stepName(map[g.review.verdict])}`, { act: 'gate-pass', data: { id: run.id }, variant: 'primary', size: 'sm', busyKey: `gate:${run.id}`, disabled: !!blocked, title: blocked })}
       ${map.approve ? btn(`Approve → ${stepName(map.approve)}`, { act: 'gate-approve', data: { id: run.id }, size: 'sm', busyKey: `gate:${run.id}`, disabled: !!blocked, title: blocked }) : ''}
       ${btn('Return to reviewer', { act: 'gate-return', data: { id: run.id }, size: 'sm', busyKey: `gate:${run.id}`, disabled: !!blocked, title: blocked })}
-    </div>
+    </div>`}
   </section>`;
 }
 
@@ -815,7 +819,7 @@ function titleBlock(run, flow) {
 }
 
 function runActions(run, flow) {
-  if ((run.comparison || run.collaboration) && ACTIVE.has(run.status)) return html`<div class="run-actions">${btn('Stop run', { act: 'run-stop', data: { id: run.id }, ic: 'stop', size: 'sm', variant: 'danger' })}</div>`;
+  if ((run.comparison || run.collaboration || run.flow?.specialists) && ACTIVE.has(run.status)) return html`<div class="run-actions">${btn('Stop run', { act: 'run-stop', data: { id: run.id }, ic: 'stop', size: 'sm', variant: 'danger' })}</div>`;
   if (run.status === 'starting') return html`<div class="run-actions">${btn('Stop run', { act: 'run-stop', data: { id: run.id }, ic: 'stop', size: 'sm', variant: 'danger', busyKey: `stop:${run.id}`, title: 'Stops the run and the sessions it launched' })}</div>`;
   // An ended run can be started again: the run form opens with this run's parameters and role settings. (Not a worker's child run.)
   if (run.status !== 'running' && run.status !== 'paused') return FINISHED.has(run.status) && !run.parentRunId && st.flows.length ? html`<div class="run-actions">${btn('Run again', { act: 'run-again', data: { id: run.id }, ic: 'retry', size: 'sm', title: 'Start a new run with the same flow, parameters and role settings' })}</div>` : '';
@@ -919,6 +923,8 @@ function statusLine(run, flow) {
   if (run.gate?.kind === 'check-interrupted') return html`Check interrupted · outcome unknown · retry or waive in Checks`;
   if (run.collaboration && run.status === 'running' && ['workers','verify'].includes(run.step)) return html`${run.collaboration.tasks.filter(t => t.state === 'done').length} of ${run.collaboration.tasks.length} tasks done · ${run.step === 'verify' ? 'final integration and verification' : `worker round ${run.collaboration.round || 1}`}.`;
   if (run.comparison && run.status === 'paused' && run.step === 'choice') return html`Compare the results below and choose an alternative.`;
+  if (specialistStatus(run)) return specialistStatus(run);
+  if (isSpecialistGate(run)) return html`Paused for your decision on review round ${run.gate.round} ${timeAgo(run.gate.since)}${run.gate.complete ? '' : html`: <strong>approval is blocked</strong> until every reviewer has a valid review`}.`;
   if (run.comparison && run.status === 'running' && run.step === 'workers') {
     const workers = F.arr(run.comparison.workers); const settled = workers.filter(w => ['done','failed','stopped'].includes(w.status)).length;
     if (run.comparison.mode === 'discussion') return html`Round ${run.comparison.round || 1}: ${settled} of ${workers.length} contributions in. The coordinator synthesizes the round when every participant has answered or stopped.`;
@@ -1089,6 +1095,7 @@ function runDetail(run) {
     ${roleStrip(run, flow)}
     ${collaborationPanel(run)}
     ${comparisonPanel(run)}
+    ${specialistPanel(run)}
     ${taskLine(run)}
     <div class="tabs run-tabs" role="tablist" aria-label="Run">${TABS.map(tabBtn)}</div>
     <div id="run-tabpanel" class="run-tabpanel" role="tabpanel" aria-labelledby="${`runtab-${tab}`}">${panel}</div>
@@ -1154,7 +1161,8 @@ export function renderRuns() {
 async function gateSubmit(id, action) {
   const run = runById(id); if (!run?.gate) return;
   const d = gateDraft(run); if (!d) return;
-  const labels = { pass: 'Pass on', approve: 'Approve', return: 'Return to reviewer' };
+  const sr = specialistSubmit(run);
+  const labels = sr?.labels || { pass: 'Pass on', approve: 'Approve', return: 'Return to reviewer' };
   const busyKey = `gate:${id}`;
   if (isBusy(busyKey)) return;
   // The stored draft comes first: what the owner saved before (here or in another tab) is what the decision carries, so
@@ -1183,7 +1191,7 @@ async function gateSubmit(id, action) {
   }); }
   catch (err) { toast(err.message, { kind: 'error', title: 'Review location' }); return; }
   const review = { ...run.gate.review, summary: d.summary, items };
-  const r = await attempt(labels[action], () => api(`/api/runs/${enc(id)}/gate`, { method: 'POST', body: { action, review, note: d.note, since: d.since } }), { busy: busyKey, ok: action === 'return' ? 'Returned to the reviewer' : 'Passed on' });
+  const r = await attempt(labels[action], () => api(`/api/runs/${enc(id)}/gate`, { method: 'POST', body: { action, review, note: d.note, since: d.since, ...(sr ? { ...sr.body, draftRev: d.rev || 0 } : {}) } }), { busy: busyKey, ok: sr?.ok[action] || (action === 'return' ? 'Returned to the reviewer' : 'Passed on') });
   if (r.ok) {
     detachDraft(id, d); // decided: the stored draft is history now, and nothing typed meanwhile is saved over it
     // A fast reply may already have opened a new pause while this request was in flight.
@@ -1367,6 +1375,7 @@ export const runsActions = {
   'gate-pass': (el) => gateSubmit(el.dataset.id, 'pass'),
   'gate-approve': (el) => gateSubmit(el.dataset.id, 'approve'),
   'gate-return': (el) => gateSubmit(el.dataset.id, 'return'),
+  ...specialistActionHandlers({ submit: gateSubmit, draftOf: gateDraft }),
   'run-enroll': async (el) => {
     const { id, role } = el.dataset;
     const r = await attempt('Reissue enrollment', () => api(`/api/runs/${enc(id)}/enroll`, { method: 'POST', body: { role } }), { busy: `enroll:${id}` });

@@ -162,6 +162,33 @@ test('install.mjs: user-level install/uninstall against a fake HOME, idempotent'
   assert.ok(fs.existsSync(path.join(proj, '.claude', 'settings.json'))); assert.ok(!fs.existsSync(path.join(proj, '.codex', 'hooks.json')));
 });
 
+test('the installation guide lists the hooks each client gets on upgrade', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-hook-upgrade-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, AGENTHUB_HOME: path.join(home, '.agenthub') };
+  const install = () => execFileSync(process.execPath, [path.join(ROOT, 'install.mjs')], { env });
+  const files = [path.join(home, '.claude', 'settings.json'), path.join(home, '.codex', 'hooks.json')];
+  const hooks = file => JSON.parse(fs.readFileSync(file, 'utf8')).hooks;
+  install();
+  // Simulate the event lists before the native worker and turn failure hooks were added.
+  for (const [i, file] of files.entries()) {
+    const old = hooks(file);
+    delete old.SubagentStart;
+    delete old.SubagentStop;
+    if (i === 0) { delete old.StopFailure; delete old.Interrupt; }
+    fs.writeFileSync(file, JSON.stringify({ hooks: old }));
+  }
+  install();
+
+  const guide = fs.readFileSync(path.join(ROOT, 'docs/installation.md'), 'utf8').replaceAll('\r\n', '\n');
+  const table = guide.split('**Events installed**')[1].trimStart().split('\n\n')[0];
+  const rows = table.split('\n').slice(2).map(row => row.split('|').map(cell => cell.trim()));
+  for (const [i, file] of files.entries()) {
+    const expected = rows.filter(row => row[i + 2] === 'yes').map(row => row[1].replaceAll('`', ''));
+    assert.deepEqual(Object.keys(hooks(file)).sort(), expected.sort(), path.basename(file));
+  }
+});
+
 test('burst: 300 concurrent hook events keep state consistent', async (t) => {
   const H = await startHub();
   t.after(() => H.stop()); // a failed assertion must not leave the hub running

@@ -46,7 +46,7 @@ import { RunTitles } from '../brain/run-titles.mjs';
 import { observedModel, modelCatalog } from '../transport/models.mjs';
 import { BIND_GRACE_MS, readTranscript, ingestTranscript, recordStopEntry } from '../transport/transcript.mjs';
 import { providers as launchProviders, which, checkEffort, alive } from '../transport/launch.mjs';
-import { gitInfo, readClaudeRegistry, readCodexIndex, codexQueue, spawnSession, claudeTrusts, readCodexThreads, readRolloutMeta, runsInside } from '../transport/adapters.mjs';
+import { gitInfo, readClaudeRegistry, readCodexIndex, codexQueue, spawnSession, claudeTrusts, readCodexThreads, readRolloutMeta, runsInside, leftBehind } from '../transport/adapters.mjs';
 import { reviewContext } from '../flows/evidence/review-context.mjs';
 import { repoInfo, createWorktree, removeWorktree, repoRootOf, mainRootOf, canonicalPath } from '../integrations/git.mjs';
 
@@ -475,6 +475,7 @@ class Hub {
     const ev = desktopEvidence(s.agent, { entrypoint: entrypoint || (s.agent === 'codex' ? s.originator : null), hostSessionId });
     if (!ev) return;
     const t = now();
+    if (pid && s.agent === 'claude') s.appPid = pid; // the process that runs it in its app
     // `shown` false: the hook proves where this conversation lived, not that its window shows it now (the index is
     // rebuilt from `seenAt` at a restart, so neither moves).
     s.desktop = { entrypoint: s.desktop?.entrypoint || ev.entrypoint, hostSessionId: ev.hostSessionId || s.desktop?.hostSessionId || null, at: s.desktop?.at || t, seenAt: shown || !s.desktop ? t : s.desktop.seenAt };
@@ -482,18 +483,23 @@ class Hub {
   }
 
   /** Whether this process of `s`, which names a window that shows another conversation, is a CLI that inherited that window
-   * from the other one's shell. It is if it runs below the process of the one shown. It also is if the hooks of `s` have
-   * already said that it lives elsewhere, in a window of its own or outside the desktop app: the app never opens such a
-   * conversation in another one's window. That still tells when the shell is gone and nothing leads to it any more. A fork
-   * or a new conversation in the same window has said no such thing: the app starts it. `nestedPid` keeps the answer for as
-   * long as that process reports, also after the other one is gone. */
+   * from the other one's shell. It is if it runs below the process of the one shown. If that shell is gone, nothing leads
+   * there any more, and two other signs tell:
+   * - The hooks of `s` have already said that it lives elsewhere, in a window of its own or outside the desktop app. The app
+   *   never opens such a conversation in another one's window.
+   * - As the hub first hears of its process, nothing is above it, though the app runs the one shown now, with the app above
+   *   it. The app starts a fork, a new conversation or an earlier one of that window the same way. Later on this proves
+   *   nothing: a chat can lose the helper above it. Nor does another process above it, a script say: the one shown may be
+   *   such a CLI itself.
+   * `nestedPid` keeps the answer for as long as that process reports, also after the other one is gone. */
   startedInside(s, hostSessionId, pid) {
     if (!pid) return false;
     if (s.nestedPid === pid) return true;
     const shows = hostSessionId ? this.sessions[this.hostIndex.get(hostSessionId)?.sessionId] : null;
     if (!shows || shows.id === s.id) return false;
     const elsewhere = s.desktop ? !!s.desktop.hostSessionId && s.desktop.hostSessionId !== hostSessionId : !!s.proc && s.proc !== pid;
-    if (!elsewhere && !(shows.pid && runsInside(pid, shows.pid))) return false;
+    const alone = () => s.proc !== pid && shows.status !== 'ended' && !inTerminal(shows) && leftBehind(pid, shows.pid);
+    if (!elsewhere && !(shows.pid && (runsInside(pid, shows.pid) || alone()))) return false;
     s.nestedPid = pid;
     return true;
   }
@@ -502,15 +508,27 @@ class Hub {
    * Whether this id is still the conversation its desktop app shows. A host session id is supporting evidence only:
    * when the app's record of this conversation was last seen under another session id, messages for this one pause
    * until its own id reports again. A name or a folder never settles that, and a fork is another conversation.
-   * A held Stop hook or a mailbox poll under this id is its own process reporting now: no doubt while one is there.
+   * A held Stop hook or a mailbox poll under this id is its own process reporting now: no doubt while one is there, unless
+   * nothing was heard from that process itself (unheard).
    */
   identityOf(s) {
+    if (this.unheard(s)) return { state: 'uncertain', note: `This conversation is open again but has not reported to the hub yet, so it is not known whether ${interfaceOf(s).label} opened it. Messages for ${shortId(s)} wait until it does, at the latest with its next prompt.` };
     const host = s?.desktop?.hostSessionId;
     const cur = host ? this.hostIndex.get(host) : null;
     if (!cur || cur.sessionId === s.id || this.holds.has(s.id) || this.listener(s)) return { state: 'confirmed', note: null };
     const other = this.sessions[cur.sessionId];
     const app = interfaceOf(s).label;
     return { state: 'uncertain', note: `${app} last showed this conversation's window under another session id${other ? `, "${titleOf(other)}" (${shortId(other)})` : ''}. Messages for ${shortId(s)} wait until this id reports again; if the work continued under the other id, send them there.` };
+  }
+
+  /**
+   * Whether process `pid` of a conversation of the desktop app has not said where it runs: Claude's list of sessions or a
+   * listener names it, but it is neither the one that ran the conversation in the app nor the one that started or prompted
+   * it last. It may be a CLI that another conversation's shell started.
+   */
+  unheard(s, pid = s?.pid) {
+    if (s?.agent !== 'claude' || !s.desktop || s.status === 'ended' || !pid || inTerminal(s)) return false;
+    return !!(s.appPid || s.proc) && pid !== s.appPid && pid !== s.proc;
   }
 
   /**
@@ -522,11 +540,15 @@ class Hub {
     return mb && !this.listenerOver(s, mb.pid) ? mb : null;
   }
 
-  /** Why a listener of process `pid` wakes nobody: 'gone', 'replaced', or null. One installed before listeners said whose they are has no pid. */
+  /**
+   * Why a listener of process `pid` gets nothing: 'gone', 'replaced', 'unheard' (until the start hook of that process, or
+   * Claude's list, shows it), or null. One installed before listeners said whose they are has no pid.
+   */
   listenerOver(s, pid) {
     if (!pid) return null;
     if (!alive(pid)) return 'gone';
-    return s.proc && s.proc !== pid && alive(s.proc) ? 'replaced' : null;
+    if (s.proc && s.proc !== pid && alive(s.proc)) return 'replaced';
+    return pid !== s.pid && this.unheard(s, pid) ? 'unheard' : null;
   }
 
   /** How to bring a conversation back to a prompt, for alert text: never a terminal command for one that lives in a desktop app or an IDE. */
@@ -2032,14 +2054,15 @@ class Hub {
         s.cwd = r.cwd;
         this.enrich(s);
       }
-      const listedBefore = r.pid === s.pid;
+      // A process can be here before its first hook, or without one. Where the list names its window, that is judged as in a hook.
+      const inside = r.pid === s.pid ? r.pid === s.nestedPid : this.startedInside(s, r.hostSessionId, r.pid);
+      if (!inside && r.hostSessionId && r.hostSessionId === s.desktop?.hostSessionId) s.appPid = r.pid;
       s.pid = r.pid; s.sock = r.sock;
-      if (r.pid !== s.nestedPid) { s.entrypoint = r.entrypoint || s.entrypoint; s.hostSessionId = r.hostSessionId || s.hostSessionId; } // the interface seen last; a desktop home needs the session's own hook (noteInterface)
+      if (inside) s.entrypoint = 'cli';
+      else { s.entrypoint = r.entrypoint || s.entrypoint; s.hostSessionId = r.hostSessionId || s.hostSessionId; } // the interface seen last; a desktop home needs the session's own hook (noteInterface)
       s.registryStatus = r.status; s.alive = true;
       if (r.name && s.nameSource !== 'user') s.name = r.name;
-      // A new process brings its conversation back with its start hook, which also says where it runs. Its listener can be
-      // here before that, and must not get a message on the word of this list: the list speaks only if no hook came by the next pass.
-      if (s.status === 'ended' && (listedBefore || !s.hookSeen)) { s.status = 'idle'; s.endedAt = null; s.endReason = null; }
+      if (s.status === 'ended') { s.status = 'idle'; s.endedAt = null; s.endReason = null; }
       // Hooks are authoritative once seen: every turn start fires UserPromptSubmit. The registry only
       // (a) drives sessions without hooks and (b) rescues a session stuck in "working" (e.g. Esc, no Stop).
       // The registry reports "busy" while async hooks (the mailbox poller) run, so it must never flip idle→working.
@@ -2246,7 +2269,7 @@ const server = http.createServer(async (req, res) => {
       const over = hub.listenerOver(s, pid);
       if (over === 'gone') return send(res, 410, { error: 'the process of this listener is gone', final: true });
       if (s.status === 'ended') return send(res, 410, { error: 'session ended' });
-      if (over) return send(res, 410, { error: 'another process has this conversation now' });
+      if (over) return send(res, 410, { error: over === 'unheard' ? 'this process has not reported yet' : 'another process has this conversation now' });
       const by = url.searchParams.get('listener'); const listener = /^[\w-]{8,64}$/.test(by || '') ? by : null; // this listener, in all its polls
       hub.handoffs.listenerAgain(s, listener);
       // Only an idle session that is not mid-Stop may be woken by a poll; otherwise the outbox waits for its turn end.

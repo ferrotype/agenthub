@@ -441,14 +441,20 @@ export function claudeTrusts(cwd, home = HOME) {
 }
 
 const PS = { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] };
+/** The parent of every process: ids only, nobody's command line or environment. */
+const parentIds = () => new Map(execFileSync('ps', ['-axo', 'pid=,ppid='], PS).trim().split('\n').map((line) => line.trim().split(/\s+/).map(Number)));
 /** Whether process `pid` runs below process `ancestor`, as a CLI started from another conversation's shell does. */
 export function runsInside(pid, ancestor) {
-  let table;
-  try { table = execFileSync('ps', ['-axo', 'pid=,ppid='], PS); } catch { return false; }
-  const parents = new Map(table.trim().split('\n').map((line) => line.trim().split(/\s+/).map(Number)));
+  let parents;
+  try { parents = parentIds(); } catch { return false; }
   const seen = new Set(); // the table is not read in one instant: a pid reused meanwhile must not make a loop
   for (let p = parents.get(pid); p > 1 && !seen.has(p); p = parents.get(p)) { if (p === ancestor) return true; seen.add(p); }
   return false;
+}
+
+/** Whether nothing but process 1 is above process `pid`, as with a CLI whose shell has exited, while something still is above process `other`. */
+export function leftBehind(pid, other) {
+  try { const parents = parentIds(); return parents.get(pid) === 1 && parents.get(other) > 1; } catch { return false; }
 }
 
 /** When process `pid` started (ms), or null. `ps` prints its age as [[dd-]hh:]mm:ss, in every locale. */

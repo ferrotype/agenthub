@@ -17,13 +17,15 @@ const PROOF = /"(agenthub-proof:[A-Za-z0-9_.-]+)"/;
 const HEADER = /\[agenthub session\] Delivery (sd[0-9a-f]{10}) \(([a-z-]+)\)/g;
 const desktop = (host) => ({ hub_env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', CLAUDE_CODE_HOST_SESSION_ID: host } });
 
-let H, root, calls, credential, folder;
+let H, root, calls, credential, folder, parents;
 before(async () => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-session-routing-')));
   calls = path.join(root, 'cli-calls.jsonl');
   const bin = path.join(root, 'bin'); fs.mkdirSync(bin);
   // `codex queue` is accepted (Codex holds the text); every other call of a provider CLI fails. All are recorded.
   for (const name of ['claude', 'codex', 'gh']) fs.writeFileSync(path.join(bin, name), `#!${process.execPath}\nconst argv = process.argv.slice(2);\nrequire('node:fs').appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ bin: ${JSON.stringify(name)}, argv }) + '\\n');\nprocess.exit(${name === 'codex' ? "argv[0] === 'queue' ? 0 : 1" : '1'});\n`, { mode: 0o755 });
+  // `ps` shows the real processes, or the parents a test has written down.
+  parents = path.join(root, 'parents.txt'); fs.writeFileSync(path.join(bin, 'ps'), `#!/bin/sh\n[ "$1" = -axo ] && [ -f "${parents}" ] && exec cat "${parents}"\nPATH=/usr/bin:/bin exec ps "$@"\n`, { mode: 0o755 });
   const home = path.join(root, 'hub-home');
   fs.mkdirSync(path.join(home, 'hub', 'mcp'), { recursive: true });
   credential = crypto.randomBytes(32).toString('hex');
@@ -32,7 +34,19 @@ before(async () => {
   fs.writeFileSync(path.join(root, 'inventory.json'), JSON.stringify({ task: 'named-sessions session-routing', root, paths: ['bin/', 'cli-calls.jsonl', 'hub-home/', 'work/', 'repo/'], processes: ['one disposable hub, stopped in after()'], liveHubUsed: false, liveProvidersUsed: false, cleanup: 'Stop the test hub and remove this directory.' }, null, 2));
   H = await startHub({ home, env: { PATH: `${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`, AGENTHUB_HOLD_SECONDS: '2' } });
 });
-after(async () => { await H.stop(); fs.rmSync(root, { recursive: true, force: true }); });
+after(async () => { for (const p of running) p.kill(); await H.stop(); fs.rmSync(root, { recursive: true, force: true }); });
+
+/** Processes that stand for Claude chats and CLIs: none runs below another. */
+const running = new Set(); const startProcess = () => { const p = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' }); running.add(p); return p; };
+/** What the hooks of such a process say: the window of the desktop app it names, or none in a terminal. */
+const at = (p, host) => ({ cwd: folder, hub_env: { CLAUDE_CODE_ENTRYPOINT: host ? 'claude-desktop' : 'cli', ...(host ? { CLAUDE_CODE_HOST_SESSION_ID: host } : {}), CLAUDE_PID: String(p.pid) } });
+const close = async (id, p, where) => { await H.hook('claude', id, 'SessionEnd', { reason: 'other', ...where }); p.kill(); };
+/** Its entry in Claude's own list of sessions, which may name the window too. */
+const lists = (p, id, host) => { const f = path.join(H.fakeHome, '.claude', 'sessions', `${p.pid}.json`); fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, JSON.stringify({ pid: p.pid, sessionId: id, cwd: folder, status: 'idle', kind: 'interactive', entrypoint: 'claude-desktop', ...(host ? { hostSessionId: host } : {}) })); return f; };
+const hubLists = (...entries) => H.until((st) => entries.every(([p, id]) => st.sessions.find((x) => x.id === `claude:${id}`)?.pid === p.pid));
+/** What the listener that such a process runs is given. */
+const heardBy = async (p, id) => deliveredIn(await (await fetch(`${H.base}/mailbox/claude:${id}?wait=300&listener=listener-of-${p.pid}&pid=${p.pid}`)).text());
 
 /** A call as the MCP bridge makes it: the client credential, and the calling session's proof or handle. */
 const as = async (proof, p, body, method = body ? 'POST' : 'GET') => {
@@ -470,13 +484,9 @@ test('a final message is cached without its secrets and still pairs with the tra
   db.close?.(); plain.close?.();
 });
 
-test('a CLI that a Desktop chat\'s shell left behind resumes a closed chat: its message waits for the app, and the first chat keeps its window; a fork is no such CLI', async (t) => {
+test('a CLI that a Desktop chat\'s shell left behind resumes a closed chat: its message waits for the app, and the first chat keeps its window; a fork is no such CLI', async () => {
   // The shell is gone, so nothing in the process table leads from the CLI to the chat: here none of the processes runs below another.
-  const running = new Set(); const start = () => { const p = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' }); running.add(p); return p; };
-  t.after(() => { for (const p of running) p.kill(); });
-  const at = (p, host) => ({ cwd: folder, hub_env: { CLAUDE_CODE_ENTRYPOINT: host ? 'claude-desktop' : 'cli', ...(host ? { CLAUDE_CODE_HOST_SESSION_ID: host } : {}), CLAUDE_PID: String(p.pid) } });
-  const close = async (id, p, where) => { await H.hook('claude', id, 'SessionEnd', { reason: 'other', ...where }); p.kill(); };
-  const nothingIn = (res, when) => assert.deepEqual(deliveredIn(res), [], when);
+  const start = startProcess; const nothingIn = (res, when) => assert.deepEqual(deliveredIn(res), [], when);
 
   const [shell, app, terminal, cli] = [start(), start(), start(), start()]; const inherited = at(cli, 'local_shell');
   const asker = await chat('claude', 'rt-shell', at(shell, 'local_shell')); await prompt('claude', 'rt-shell', 'go on', at(shell, 'local_shell'));
@@ -485,11 +495,8 @@ test('a CLI that a Desktop chat\'s shell left behind resumes a closed chat: its 
   const sent = (await assign(asker, 'claude:rt-closed')).body; assert.equal(sent.state, 'queued');
 
   // Claude lists the CLI, and its listener asks, before its first hook has said anything. (Of `rt-listed` the hub knows nothing but its place in this list.)
-  const lists = (p, id) => { const f = path.join(H.fakeHome, '.claude', 'sessions', `${p.pid}.json`); fs.mkdirSync(path.dirname(f), { recursive: true });
-    fs.writeFileSync(f, JSON.stringify({ pid: p.pid, sessionId: id, cwd: folder, status: 'idle', kind: 'interactive', entrypoint: 'claude-desktop' })); return f; };
-  const unheard = start(); const files = [lists(cli, 'rt-closed'), lists(unheard, 'rt-listed')];
-  await H.until((st) => [['rt-closed', cli], ['rt-listed', unheard]].every(([id, p]) => st.sessions.find((x) => x.id === `claude:${id}`)?.pid === p.pid));
-  nothingIn(await (await fetch(`${H.base}/mailbox/claude:rt-closed?wait=300&listener=listener-of-the-cli&pid=${cli.pid}`)).text(), 'its listener gets nothing');
+  const unheard = start(); const files = [lists(cli, 'rt-closed'), lists(unheard, 'rt-listed')]; await hubLists([cli, 'rt-closed'], [unheard, 'rt-listed']);
+  assert.deepEqual(await heardBy(cli, 'rt-closed'), [], 'its listener gets nothing');
   nothingIn(await H.hook('claude', 'rt-closed', 'SessionStart', { source: 'resume', ...inherited }), 'nor does its start');
   nothingIn(await prompt('claude', 'rt-closed', 'ask it', inherited), 'nor its prompt'); nothingIn(await stop('claude', 'rt-closed', 'answered', inherited), 'nor its stop');
   const x = await session('claude:rt-closed'); const waiting = (await assignmentOf(sent.assignmentId)).deliveries[0];
@@ -516,4 +523,81 @@ test('a CLI that a Desktop chat\'s shell left behind resumes a closed chat: its 
   assert.equal((await session('claude:rt-shell')).identity.state, 'uncertain');
   await H.hook('claude', 'rt-shell', 'SessionStart', { source: 'resume', ...at(start(), 'local_shell') });
   const back = await session('claude:rt-shell'); assert.deepEqual([back.app.lastSeen, back.identity.state], [null, 'confirmed']);
+});
+
+test('a CLI with nothing above it, as its process starts, is no fork the app started in that window; what parent ids do not prove changes nothing', async (t) => {
+  let last = 999_999_000; const id = () => (last += 1); const table = new Map(); t.after(() => fs.rmSync(parents, { force: true }));
+  const save = () => fs.writeFileSync(parents, [...table].map(([p, parent]) => `${p} ${parent}\n`).join(''));
+  /** A process with these above it, nearest first; the parent of the last one is process 1. */
+  const under = (...above) => { const p = id(); [p, ...above].forEach((x, i, all) => table.set(x, all[i + 1] ?? 1)); save(); return p; };
+  const app = id(); const byApp = () => under(id(), app); // the app starts each chat through a helper of its own
+  const same = (p) => at({ pid: p }, 'local_same');
+  const start = (name, p, source = 'resume') => H.hook('claude', name, 'SessionStart', { source, ...same(p) }); const end = (name, p) => H.hook('claude', name, 'SessionEnd', { reason: 'other', ...same(p) });
+  const seen = async (name) => { const s = await session(`claude:${name}`); return [s.app.kind, s.app.lastSeen?.kind ?? null, s.desktop?.hostSessionId ?? null]; };
+  const [IN_APP, IN_TERMINAL, VISITED] = [['desktop', null, 'local_same'], ['terminal', null, null], ['desktop', 'terminal', 'local_same']];
+  const ownsWindow = async (name, when) => assert.equal((await session(`claude:${name}`)).identity.state, 'confirmed', when);
+
+  const before = byApp(); await chat('claude', 'pt-earlier', same(before)); await end('pt-earlier', before);
+  let shell = byApp(); const asker = await chat('claude', 'pt-shell', same(shell)); const goOn = () => prompt('claude', 'pt-shell', 'go on', same(shell)); await goOn();
+  const again = async (...above) => { shell = above.length ? under(...above) : byApp(); await start('pt-shell', shell); await goOn(); await ownsWindow('pt-shell', 'the first chat is shown again'); };
+  const sent = (await assign(asker, 'claude:pt-earlier')).body; assert.equal(sent.state, 'queued');
+
+  // A new conversation of a CLI that was left behind lives in a terminal.
+  const cli = under(); await chat('claude', 'pt-new', same(cli)); await prompt('claude', 'pt-new', 'work', same(cli)); assert.deepEqual(await seen('pt-new'), IN_TERMINAL);
+  // The conversation this window showed before, continued by one: its message waits until the app opens it again.
+  const other = under(); const got = [await start('pt-earlier', other), await prompt('claude', 'pt-earlier', 'ask it', same(other)), await stop('claude', 'pt-earlier', 'answered', same(other))];
+  assert.deepEqual([got.flatMap(deliveredIn), await seen('pt-earlier'), (await assignmentOf(sent.assignmentId)).deliveries[0].transport], [[], VISITED, 'held-terminal']);
+  await end('pt-earlier', other); await ownsWindow('pt-shell', 'the chat they came from keeps its window');
+  const back = byApp(); await start('pt-earlier', back); assert.deepEqual([deliveredIn(await prompt('claude', 'pt-earlier', 'back', same(back))), await seen('pt-earlier')], [[sent.deliveryId], IN_APP]);
+  // The app may run a chat without a helper.
+  await again(app); const direct = under(); await chat('claude', 'pt-direct', same(direct)); assert.deepEqual(await seen('pt-direct'), IN_TERMINAL);
+
+  const unproven = {
+    'a fork the app starts': byApp,
+    'a process the table does not have': id,
+    'the chat shown has nothing above it either': () => { table.set(shell, 1); return under(); },
+    'the chat shown was opened in a terminal last': async () => { await H.hook('claude', 'pt-shell', 'SessionStart', { source: 'resume', cwd: folder, hub_env: { CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_PID: String(under(id())) } }); return under(); },
+    'the chat shown has ended, and its process id belongs to another program': async () => { await end('pt-shell', shell); table.set(shell, id()); return under(); },
+  };
+  let n = 0;
+  for (const [when, make] of Object.entries(unproven)) {
+    await again(); const p = await make(); const fork = `pt-fork-${n += 1}`; await chat('claude', fork, same(p));
+    assert.deepEqual(await seen(fork), IN_APP, when); await ownsWindow(fork, when); await end(fork, p);
+  }
+
+  // A fork loses the helper above it in the middle of a turn, while the owner is back in the first chat: only the start of a process tells.
+  const p = byApp(); await chat('claude', 'pt-turn', same(p)); await again(); table.set(p, 1); save();
+  await start('pt-turn', p, 'compact'); assert.deepEqual(await seen('pt-turn'), IN_APP, 'compacted'); await goOn();
+  await stop('claude', 'pt-turn', 'done', same(p)); assert.deepEqual(await seen('pt-turn'), IN_APP, 'its turn ends'); await end('pt-turn', p);
+  // A script goes on after the first chat was closed, and its CLI takes the window: opened again, the first chat is still the app's.
+  await again(); await end('pt-shell', shell); await chat('claude', 'pt-script', same(under(id(), id()))); await again(); assert.deepEqual(await seen('pt-shell'), IN_APP, 'opened again');
+});
+
+test('a Desktop chat that so far only Claude\'s list shows running again: its messages wait until that process says where it runs, in a hook or by its window in the list', async () => {
+  const shell = startProcess(); const asker = await chat('claude', 'ls-shell', at(shell, 'local_ls')); await prompt('claude', 'ls-shell', 'go on', at(shell, 'local_ls'));
+  const sent = async (id) => { const r = await assign(asker, `claude:${id}`); assert.equal(r.body.state, 'queued', id); return r.body.deliveryId; };
+  const lastSeen = async (id) => { const s = await session(`claude:${id}`); return [s.app.kind, s.app.lastSeen?.kind ?? null, s.reach.key]; };
+  const closed = {}; for (const id of ['silent', 'foreign', 'own', 'editor']) { const p = startProcess(); await chat('claude', `ls-${id}`, at(p, `local_${id}`)); await close(`ls-${id}`, p, at(p, `local_${id}`)); closed[id] = await sent(`ls-${id}`); }
+  // This one stays open in the app while a CLI visits it, and ends.
+  const open = startProcess(); const visitor = startProcess(); await chat('claude', 'ls-open', at(open, 'local_open')); await H.hook('claude', 'ls-open', 'SessionStart', { source: 'resume', ...at(visitor, 'local_ls') }); await close('ls-open', visitor, at(visitor, 'local_ls'));
+
+  // The app's process is killed, and the listener of the next one asks before the start hook beside it has arrived.
+  const [killed, next] = [startProcess(), startProcess()]; await chat('claude', 'ls-killed', at(killed, 'local_killed')); await new Promise((r) => { killed.once('exit', r); killed.kill('SIGKILL'); });
+  const early = await sent('ls-killed'); assert.deepEqual(await heardBy(next, 'ls-killed'), [], 'nobody has heard of that process');
+  await H.hook('claude', 'ls-killed', 'SessionStart', { source: 'resume', ...at(next, 'local_killed') }); assert.deepEqual(await heardBy(next, 'ls-killed'), [early]);
+
+  await chat('claude', 'ls-nameless', desktop('local_nameless')); // its hooks name no process
+  const [silent, foreign, own, plain, nameless] = [startProcess(), startProcess(), startProcess(), startProcess(), startProcess()];
+  lists(silent, 'ls-silent'); lists(foreign, 'ls-foreign', 'local_ls'); lists(own, 'ls-own', 'local_own'); lists(open, 'ls-open'); lists(plain, 'ls-plain'); lists(nameless, 'ls-nameless');
+  await hubLists([silent, 'ls-silent'], [foreign, 'ls-foreign'], [own, 'ls-own'], [open, 'ls-open'], [plain, 'ls-plain'], [nameless, 'ls-nameless']);
+
+  assert.deepEqual([await heardBy(silent, 'ls-silent'), await lastSeen('ls-silent')], [[], ['desktop', null, 'uncertain']], 'the list names no window: nobody knows');
+  assert.deepEqual(deliveredIn(await prompt('claude', 'ls-silent', 'back', at(silent, 'local_silent'))), [closed.silent], 'its own hook ends the doubt');
+  assert.deepEqual([await heardBy(foreign, 'ls-foreign'), await lastSeen('ls-foreign')], [[], ['desktop', 'terminal', 'reopen']], 'the window of the chat whose shell started it: a CLI');
+  assert.deepEqual(await heardBy(own, 'ls-own'), [closed.own], 'its own window: the app opened it');
+  const openGets = await sent('ls-open'); assert.deepEqual(await heardBy(open, 'ls-open'), [openGets], 'the process that ran it in the app all the time');
+  for (const [id, p] of [['ls-plain', plain], ['ls-nameless', nameless]]) { const gets = await sent(id); assert.deepEqual(await heardBy(p, id), [gets], `${id}: without hooks that name a process, the list is taken at its word`); }
+  // Continued in an editor, which its hooks say.
+  const editor = startProcess(); await H.hook('claude', 'ls-editor', 'SessionStart', { source: 'resume', cwd: folder, hub_env: { CLAUDE_CODE_ENTRYPOINT: 'claude-vscode', CLAUDE_PID: String(editor.pid) } });
+  assert.deepEqual(await heardBy(editor, 'ls-editor'), [closed.editor]);
 });

@@ -1987,7 +1987,7 @@ The prompt shows as a queued delivery, not as typed text. A reply to a queue ent
 | `app` | The app the conversation lives in: `{ id, kind, label, lastSeen }`. `kind` is `desktop`, `terminal`, `ide` or `unknown`. `lastSeen` is `{ id, kind, label }` when the interface seen last is another one, else null. |
 | `activity` | `working`, `needs-input`, `idle` or `ended` |
 | `reach` | How the next message gets in: `{ key, label, next, command, open }`. See below. |
-| `identity` | `{ state, note }`. `state` is `confirmed`, or `uncertain` when the desktop app last showed this conversation under another session id. |
+| `identity` | `{ state, note }`. `state` is `confirmed`, or `uncertain` when the desktop app last showed this conversation under another session id, or when a desktop conversation is open again in a process that has not said where it runs. |
 | `collab` | `{ open, pending, total }`: its open [assignments](#session-collaboration), their waiting deliveries, and every assignment it was ever a party of |
 | `startedAt`, `endedAt`, `lastEventAt`, `lastEvent` | Lifecycle |
 | `turns`, `toolCalls`, `messageCount`, `pendingCount` | Counters. `pendingCount` counts undelivered messages in the outbox and those submitted to Codex (`queued` or `uncertain`); a submission still in flight is neither. |
@@ -2018,7 +2018,12 @@ The prompt shows as a queued delivery, not as typed text. A reply to a queue ent
 - `command` is the terminal command that continues the conversation. It is null when `app.kind` is `desktop` or `ide`: such a conversation is reopened in its app, and the hub never continues it through a CLI.
 - `open` is a verified address that reopens exactly this conversation, else null.
 - `app` comes from the session's own evidence: `desktop`, then its entrypoint or originator, then the provider its hub launch asked for. It is `unknown` otherwise, never a guess from the tool.
-- A Claude CLI started from the shell of a desktop conversation inherits that app's entrypoint and window id. The hub tells it by its process ancestry: it counts as a terminal, and the window stays with the conversation that shows it.
+- A Claude CLI started from the shell of a desktop conversation inherits that app's entrypoint and window id. It counts as a terminal, and the window stays with the conversation it shows. One of these tells the hub:
+  - It runs below the process of the conversation the window shows.
+  - It continues a conversation that has already reported from another window, or from outside the app.
+  - No process is above it when it first reports, while the app runs the conversation the window shows.
+- Such a CLI is not recognized when the conversation is new, or an earlier one of the same window, and either a script or subshell still runs above it or the conversation shown has already closed. It then counts as the one in that window.
+- A process the hub knows only from its listener or from Claude's registry of running sessions has not said where it runs. While a desktop conversation runs in one, messages from other sessions wait. They go once a hook of that process arrives, or once the registry names the conversation's own window for it.
 - A Codex conversation carries none of Claude's variables: its `entrypoint` and `hostSessionId` are empty, and its app comes from its originator.
 
 **`nameSource`**

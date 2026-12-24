@@ -1792,7 +1792,7 @@ Used by the agents, not the UI.
 | 204 | Nothing yet |
 | 404 | Unknown session |
 | 409 | Replaced by a newer poller |
-| 410 | The session ended, or another process has the conversation now. With `{ final: true }` the listener stops for good: its own process is gone, or the turn of a managed one-shot CLI is over. |
+| 410 | The session ended, another process has the conversation now, or the hub has not heard of the listener's process yet (a [desktop conversation](#sessionsummary) only): it asks again. With `{ final: true }` the listener stops for good: its own process is gone, or the turn of a managed one-shot CLI is over. |
 
 A listener whose hub is unreachable, or whose answer broke off, polls again for up to `AGENTHUB_MAILBOX_RETRY_SECONDS` and then ends quietly.
 

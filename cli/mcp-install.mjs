@@ -399,7 +399,7 @@ export async function mcpCommand(sub, rawArgs, { stdout = process.stdout, stderr
       }
       const lines = [...inst.changes.map((x) => `${dry ? 'would ' : ''}${x.action} ${x.file} (${x.note})`), `${result.changed ? (dry ? `would ${result.note}` : past(result.note)) : `${result.note}: nothing to change`}${result.file ? ` in ${result.file}` : ''}`];
       if (dry && result.diff) lines.push(result.diff);
-      if (!uninstall && !dry) lines.push(client === 'claude-desktop' ? 'Restart Claude desktop if it was running: it reads the file at start.' : client === 'codex' ? 'New Codex CLI sessions and new ChatGPT/Codex app threads see the server; restart the app if it was running.' : 'New Claude Code sessions see the server; sessions already running do not.');
+      if (!uninstall && !dry) lines.push(client === 'claude-desktop' ? 'Restart Claude desktop if it was running: it reads the file at start.' : client === 'codex' ? 'New Codex CLI sessions and new ChatGPT/Codex app threads see the server; restart the app if it was running.' : 'New Claude Code sessions see the server. In an open one, open /mcp when it is idle and choose Reconnect for agenthub; restart it if /mcp does not list agenthub.');
       if (!uninstall && !dry) lines.push(`Then: agenthub mcp doctor --client ${client}${scope !== 'user' ? ` --scope ${scope}${project ? ` --project ${project}` : ''}` : ''}`);
       emit({ client, scope, project, dry, bridge: inst, result: { ...result, before: undefined, after: undefined } }, lines.join('\n'));
       return 0;
@@ -512,7 +512,7 @@ async function status({ P, client, scope, project, c, hubUrl, env }) {
   else {
     // Clients start the installed copy: updating the checkout alone gives them no new tool.
     const [have, latest] = [versionIn(P.bridge), versionIn(BRIDGE_SOURCE)];
-    if (have !== latest) note = `${note ? `${note}; ` : ''}the installed bridge is ${have || 'of an unknown version'}, this checkout has ${latest}: install again to update it, then restart the client`;
+    if (have !== latest) note = `${note ? `${note}; ` : ''}the installed bridge is ${have || 'of an unknown version'}, this checkout has ${latest}: install again to update it, then ${client === 'claude-code' ? 'choose Reconnect for agenthub in /mcp of each open conversation' : 'restart the client'}`;
   }
   const hub = { url: hubUrl, reachable: false, version: null, error: null };
   const credential = { present: fs.existsSync(P.credential), accepted: null, error: null };
@@ -528,7 +528,7 @@ async function status({ P, client, scope, project, c, hubUrl, env }) {
     try { const owner = new HubClient({ hubUrl, credential: env.AGENTHUB_TOKEN || env.AGENT_HUB_TOKEN || null }); const s = await owner.request('GET', '/api/mcp/status', { timeoutMs: 4000 }); if (s.status === 200) verified = { count: (s.body.handles || []).length, latest: (s.body.handles || []).map((h) => h.lastUsedAt || h.createdAt).sort((x, y) => y - x)[0] || null }; }
     catch { verified = null; }
   }
-  const restart = client === 'claude-desktop' ? 'if the app was running when the entry was written (it reads the file at start)' : client === 'codex' ? 'new CLI sessions and new app threads pick it up; restart the app if it was running' : 'no (new sessions pick it up)';
+  const restart = client === 'claude-desktop' ? 'if the app was running when the entry was written (it reads the file at start)' : client === 'codex' ? 'new CLI sessions and new app threads pick it up; restart the app if it was running' : 'no: new sessions pick it up; an open one does with Reconnect for agenthub in /mcp';
   return { client, scope, project, installed, entry: entry ? { ...entry, note } : { note }, bridge: null, hub, credential, clientLoaded, verified, restart, manifest: P.manifest };
 }
 

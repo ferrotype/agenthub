@@ -367,7 +367,10 @@ export class Agents {
       // hooks from the old process must not end it or release its held Stop.
       if (pid && observation.retiredPids?.includes(pid)) return rejected('external_process_mismatch', 'hook belongs to a retired external process');
       if (observation.ambiguous && (event === 'sessionend' || (event === 'sessionstart' && pid === observation.pid))) return rejected('external_process_mismatch', 'an unidentified session restart cannot be resolved by an older process hook');
-      if (observation.pid && event !== 'sessionstart' && ((pid && pid !== observation.pid) || (!pid && event === 'sessionend'))) {
+      // The hub can miss that SessionStart (it was restarting). Once the process seen last is gone, the new one's first
+      // prompt opens it instead, as it does after a managed attempt.
+      const successor = event === 'userpromptsubmit' && !!pid && !observation.ambiguous && !this.processAlive(observation.pid);
+      if (observation.pid && event !== 'sessionstart' && !successor && ((pid && pid !== observation.pid) || (!pid && event === 'sessionend'))) {
         // SessionStart may have been lost. Reject the attempted ownership
         // change, but retain the newly observed process before deciding death.
         if (pid && pid !== observation.pid && !observation.conflictingPids?.includes(pid)) {
@@ -440,7 +443,7 @@ export class Agents {
     // process, and a retired process's delayed hook cannot restore ownership.
     const pid = suppliedPid || previous.pid || null;
     const retiredPids = [...(previous.retiredPids || [])];
-    if (event === 'sessionstart' && suppliedPid && previous.pid && suppliedPid !== previous.pid && !retiredPids.includes(previous.pid)) retiredPids.push(previous.pid);
+    if (['sessionstart', 'userpromptsubmit'].includes(event) && suppliedPid && previous.pid && suppliedPid !== previous.pid && !retiredPids.includes(previous.pid)) retiredPids.push(previous.pid);
     const overflow = !!previous.overflow || retiredPids.length > 32;
     // The old process being alive now cannot account for a second, unidentified
     // process whose SessionStart was lost. Keep that evidence after it exits.

@@ -1,7 +1,7 @@
 /**
  * Collaborations: assignments between two existing conversations, in a compact section of a conversation (its
- * own) and of the Sessions page (all of them). A row says who asked whom for what, how far the last message got
- * and what ends a wait. Opening it shows the exchange, fetched then and again when the hub changes the assignment.
+ * own) and of the Sessions page (all of them). A row says who asked whom for what, where that stands and what
+ * has to happen next. Opening it shows the exchange, fetched then and again when the hub changes the assignment.
  */
 import { html, cls } from '../lib/html.js';
 import { icon } from '../lib/icons.js';
@@ -9,7 +9,7 @@ import * as F from '../lib/format.js';
 import { st, invalidate, sessionById, loadPref, savePref } from '../lib/store.js';
 import { api, enc } from '../lib/api.js';
 import { attempt, refreshSoon } from '../lib/ops.js';
-import { openHref } from '../lib/reach.js';
+import { openHref, reopenPhrase } from '../lib/reach.js';
 import { DELIVERY, kindLabel, deliveryState, trailOf, isLate, normalizeAssignment, assignmentsOf, ordered, partyOf, statusOf, noReplies, tally, factsOf } from '../lib/collab.js';
 import { agentMark, btn, chip, convHref, lamp, messageBody, resumeCommand, stateTitle, timeAgo } from './components.js';
 import { openDialog } from './dialogs.js';
@@ -23,7 +23,8 @@ const mqSmall = window.matchMedia('(max-width: 1180px), (max-height: 800px)'); /
 mqSmall.addEventListener?.('change', () => invalidate());
 
 const party = (p) => partyOf(p, sessionById);
-const partyById = (a, sid) => party(sid === a.caller.id ? a.caller : a.target);
+const sideOf = (a, sid) => (sid === a.caller.id ? a.caller : a.target);
+const partyById = (a, sid) => party(sideOf(a, sid));
 
 // ------------------------------------------------------------------ the exchange
 async function load(id, rev = null) {
@@ -58,7 +59,7 @@ function messageItem(d, a) {
   const trail = trailOf(d, late);
   return html`<li class="${cls('collab-msg', `ag-${F.agentKey(from.agent)}`)}" data-key="${d.id}">
     <header class="msg-head"><span class="who">${agentMark(from.agent)}<span>${kindLabel(d.kind)}</span></span><span class="who-from"><span class="who-sub">from</span>${from.title}</span>
-      ${late ? chip('Sent after the release', 'muted', 'Kept in this history and handed to nobody') : chip(state.label, state.chip, state.title)}
+      ${late ? chip('Sent after the release', 'muted', 'Kept in this history and handed to nobody') : chip(state.label, state.chip, state.title)}${a.owed?.deliveryId === d.id && a.owed.wants === 'reply' ? chip('Needs an answer', 'warn') : ''}
       ${d.replyTo ? html`<span class="who-sub">replies to ${asked ? kindLabel(asked.kind).toLowerCase() : 'message'} <span class="mono">${d.replyTo}</span></span>` : ''}
       <span class="grow"></span><span class="collab-id mono" title="Message id">${d.id}</span></header>
     ${messageBody(d.id, d.text)}
@@ -66,7 +67,7 @@ function messageItem(d, a) {
   </li>`;
 }
 
-function details(a) {
+function details(a, status) {
   const e = exchangeOf(a);
   const full = e.data;
   const target = party(a.target);
@@ -74,7 +75,7 @@ function details(a) {
   const rows = [
     ['Assignment', html`<span class="mono">${a.id}</span>`],
     ...factsOf(a, target.session).map(([k, v]) => [k, html`<span class="mono path">${v}</span>`]),
-    a.state === 'open' && a.replyChannel?.state === 'unverified' && !answered ? ['Replies', a.replyChannel.note || 'Not confirmed yet.'] : null,
+    a.state === 'open' && a.replyChannel?.state === 'unverified' && !answered && status.owed?.side !== 'idle' ? ['Replies', a.replyChannel.note || 'Not confirmed yet.'] : null,
     a.state === 'released' ? ['Released', html`${timeAgo(a.releasedAt)} by ${a.releasedBy ? partyById(a, a.releasedBy).title : 'you'}${a.releaseReason ? `: ${a.releaseReason}` : ''}`] : null,
   ].filter(Boolean);
   let log;
@@ -93,18 +94,40 @@ function partyLink(p, asked = '') {
     : html`<span class="collab-link" title="${`${p.title}: the hub no longer lists this conversation`}">${name}</span>`}</span><span class="collab-sub">${p.app ? `${p.app} · ` : ''}<span class="mono">${p.short}</span></span></span>`;
 }
 
-/** What has to happen before the exchange goes on, in the hub's words, with the one action that does it when there is one. */
-function nextSteps(a, wait, mine) {
-  const lines = [];
-  if (noReplies(a)) lines.push(html`No replies can come from <strong>${party(a.target).title}</strong>. ${a.replyChannel.note || ''}`);
-  if (wait) {
-    const side = wait.on === a.caller.id ? a.caller : a.target;
-    const who = wait.on === mine ? 'this conversation' : party(side).title;
-    const { reach } = wait;
-    const href = openHref(reach);
-    const what = wait.count > 1 ? `${wait.count} messages wait, the oldest for ` : `${kindLabel(wait.kind)} waits for `;
-    lines.push(html`${what}<strong>${who}</strong>. ${wait.uncertain ? 'The hub cannot tell whether it arrived and does not send it again. Look for it in that conversation.' : reach.next} ${reach.key === 'reopen' ? resumeCommand(sessionById(wait.on) || side, reach.command) : ''}${href ? html` <a class="linkbtn" href="${href}">Open it</a>` : ''}`);
-  }
+/** What opens conversation `id` again, when the hub knows it: its command, or its own address. */
+function wayBack(a, id, reach) {
+  const href = openHref(reach);
+  return html`${reach.key === 'reopen' ? resumeCommand(sessionById(id) || sideOf(a, id), reach.command) : ''}${href ? html` <a class="linkbtn" href="${href}">Open it</a>` : ''}`;
+}
+
+/** Why a message waits and what ends that, in the hub's words. */
+function waitLine(a, wait, owed, who) {
+  const what = wait.count > 1 ? `${wait.count} messages wait${wait.result ? ', a result among them' : ''}, the oldest for ` : `${kindLabel(wait.kind)} waits for `;
+  const next = wait.uncertain ? 'The hub cannot tell whether it arrived and does not send it again. Look for it in that conversation.' : wait.reach.next;
+  const also = owed?.by === wait.on ? ` The ${kindLabel(owed.kind).toLowerCase()} it was handed before still needs ${owed.wants === 'reply' ? 'an answer' : 'a result'}.` : '';
+  return html`${what}${who(wait.on)}. ${next} ${wayBack(a, wait.on, wait.reach)}${also}`;
+}
+
+/** What a conversation still owes once it stopped working on it, and how to get it. Null while it works. */
+function owedLine(a, owed, who) {
+  const wants = owed.wants === 'reply' ? 'an answer' : 'a result';
+  const from = html`${kindLabel(owed.kind)} still needs ${wants} from ${who(owed.by)}`;
+  const listed = sessionById(owed.by);
+  if (owed.side === 'closed') return html`${from}, which ${listed ? 'is closed' : 'the hub no longer lists'}. To go on, ${reopenPhrase(listed || sideOf(a, owed.by), 'it')} and ask it for ${wants}, or release the assignment. ${wayBack(a, owed.by, owed.reach)}`;
+  if (owed.side === 'input') return html`${from}, which waits for your input. Answer it there.`;
+  const target = owed.by === a.target.id;
+  if (owed.side !== 'idle' || (target && noReplies(a))) return null; // without a reply channel, the row's first line says more
+  return html`${from}, whose turn ended. What it wrote only in its own chat stays there: ask it to send ${wants} with AgentHub. ${target && a.replyChannel?.state === 'unverified' ? a.replyChannel.note || '' : ''}`;
+}
+
+/** What has to happen before the exchange goes on. */
+function nextSteps(a, { wait, owed }, mine) {
+  const who = (id) => html`<strong>${id === mine ? 'this conversation' : partyById(a, id).title}</strong>`;
+  const lines = [
+    noReplies(a) && html`No replies can come from <strong>${party(a.target).title}</strong>. ${a.replyChannel.note || ''}`,
+    wait && waitLine(a, wait, owed, who),
+    owed && owed.by !== wait?.on && owedLine(a, owed, who), // what is on its way to that conversation moves it, too
+  ].filter(Boolean);
   return lines.map((line) => html`<p class="collab-next">${icon('clock', 14)}<span>${line}</span></p>`);
 }
 
@@ -120,8 +143,8 @@ function row(a, mine) {
       <span class="collab-side">${noReplies(a) ? chip('Reply channel unavailable', 'attn', a.replyChannel.note || null) : ''}${chip(status.label, status.tone, status.title)}${timeAgo(a.updatedAt || a.createdAt)}${a.state === 'open' ? btn('Release', { act: 'collab-release', data: { id: a.id }, size: 'sm', variant: 'ghost', title: `Release the assignment to ${target.title}. Both conversations stay as they are.` }) : ''}</span>
     </div>
     <p class="collab-task">${a.role ? html`<span class="collab-role">${a.role}</span>` : ''}${F.clip(F.plain(a.task), 240)}</p>
-    ${nextSteps(a, status.wait, mine)}
-    ${open ? details(a) : ''}
+    ${nextSteps(a, status, mine)}
+    ${open ? details(a, status) : ''}
   </li>`;
 }
 
@@ -169,11 +192,13 @@ export function assignmentChip(id) {
   return html`<button type="button" class="chip chip-run collab-chip" data-act="collab-show" data-id="${id}" title="Show the assignment this message belongs to">assignment ${id}</button>`;
 }
 
-/** What a release did with the messages that had not arrived. */
+/** What a release did with the messages that had not arrived. One that was on its way may still do so: nobody has said that it was read. */
 function releasedText(r) {
-  const queued = Number(r?.inCodexQueue) || 0;
-  return ['Released.', r?.withdrawn ? `${F.plural(r.withdrawn, 'message')} withdrawn before delivery.` : queued ? '' : 'Nothing was waiting to be delivered.',
-    queued ? `${F.plural(queued, 'message')} already given to Codex cannot be taken back.` : ''].filter(Boolean).join(' ');
+  const queued = Number(r?.inCodexQueue) || 0, unconfirmed = Number(r?.unconfirmed) || 0;
+  const result = F.arr(r?.withdrawnDeliveries).some((d) => d.kind === 'result') ? ', a result among them' : '';
+  return ['Released.', r?.withdrawn ? `${F.plural(r.withdrawn, 'message')} withdrawn before delivery${result}.` : queued || unconfirmed ? '' : 'Nothing was waiting to be delivered.',
+    queued ? `${F.plural(queued, 'message')} already given to Codex cannot be taken back.` : '',
+    unconfirmed ? `${F.plural(unconfirmed, 'message')} ${unconfirmed === 1 ? 'was already on its' : 'were already on their'} way and may still arrive.` : ''].filter(Boolean).join(' ');
 }
 const requestId = () => globalThis.crypto?.randomUUID?.() || `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 const focusRow = (id) => { st.ui.focus = `#collab-${id} .collab-toggle`; };
@@ -212,10 +237,11 @@ export const collaborationsActions = {
   'collab-release': (el) => {
     const a = st.collaborations.find((x) => x.id === el.dataset.id);
     if (!a) return;
+    const lost = a.result?.state === 'queued' ? partyById(a, a.result.to).title : null; // a session's own release waits for it
     openDialog({
       type: 'confirm', title: `Release the assignment to ${party(a.target).title}?`, confirm: 'Release', onConfirm: 'collab-release-confirm',
-      body: html`<p>${party(a.caller).title} and ${party(a.target).title} stay as they are, with their history, permissions and own teams. They can no longer message each other under this assignment.</p>
-        <p>What the hub has not handed over yet is withdrawn. A message already handed over, or in the Codex queue, cannot be recalled. A late reply is kept in the history of this assignment and handed to nobody.</p>`,
+      body: html`${lost ? html`<p><strong>A result for ${lost} has not been handed over yet.</strong> If you release now, that conversation may never get it. It stays readable here.</p>` : ''}<p>${party(a.caller).title} and ${party(a.target).title} stay as they are, with their history, permissions and own teams. They can no longer message each other under this assignment.</p>
+        <p>What still waits in the hub is withdrawn. A message already on its way, in the Codex queue or handed over cannot be recalled. A late reply is kept in the history of this assignment and handed to nobody.</p>`,
       data: { id: a.id, requestId: requestId() }, // made once: confirming again after a lost answer is the same request
     });
   },

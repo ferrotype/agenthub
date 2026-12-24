@@ -87,13 +87,35 @@ for (const runtime of ['claude', 'codex']) {
   test(`${runtime}: a lost SessionStart cannot hide a new process behind a rejected later hook`, async t => {
     const f = fixture(t, { runtime, pid: 101 });
     f.alive.add(202); f.commands.set(202, runtime);
-    const later = f.hook('UserPromptSubmit', 202);
-    assert.equal(f.agents.checkHook(runtime, later).code, 'external_process_mismatch');
+    for (const event of ['PostToolUse', 'Stop']) assert.equal(f.agents.checkHook(runtime, f.hook(event, 202)).code, 'external_process_mismatch', event);
     assert.deepEqual(f.agent.externalObservation.conflictingPids, [202]);
     await f.agents.reconcile(); assert.equal(f.resumes(), 0); assert.equal(f.agent.liveness.state, 'unknown');
     f.agents.onHook(f.s, f.hook('SessionStart', 202));
     await f.agents.reconcile(); assert.equal(f.resumes(), 0); assert.equal(f.agent.liveness.state, 'live');
     assert.equal(f.alerts.filter(a => !a.resolved).length, 0);
+  });
+
+  test(`${runtime}: after a lost SessionStart the new process's prompt opens it, once the old process is gone`, async t => {
+    const f = fixture(t, { runtime, pid: 101 });
+    f.alive.add(101); f.alive.add(202); f.commands.set(101, runtime); f.commands.set(202, runtime);
+    const prompt = f.hook('UserPromptSubmit', 202);
+    assert.equal(f.agents.checkHook(runtime, prompt).code, 'external_process_mismatch', 'two processes at once: nobody takes over');
+    assert.equal(f.agent.externalObservation.pid, 101);
+    f.alive.delete(101);
+    assert.equal(f.agents.checkHook(runtime, prompt), null); f.agents.onHook(f.s, prompt);
+    assert.deepEqual([f.agent.externalObservation.pid, f.agent.externalObservation.retiredPids, f.agent.externalObservation.conflictingPids], [202, [101], []]);
+    assert.equal(f.agents.current(f.agent).pid, 202);
+    await f.agents.reconcile(); assert.equal(f.resumes(), 0); assert.equal(f.agent.liveness.state, 'live');
+    for (const event of ['UserPromptSubmit', 'Stop', 'SessionEnd']) assert.equal(f.agents.checkHook(runtime, f.hook(event, 101)).code, 'external_process_mismatch', `a late ${event} of the old process`);
+    assert.equal(f.agents.checkHook(runtime, f.hook('Stop', 202)), null);
+  });
+
+  test(`${runtime}: a prompt does not settle which process an unidentified restart left behind`, t => {
+    const f = fixture(t, { runtime, pid: 101 });
+    f.agents.onHook(f.s, f.hook('SessionStart')); // from a process that named no pid
+    f.alive.add(202); f.commands.set(202, runtime);
+    assert.equal(f.agents.checkHook(runtime, f.hook('UserPromptSubmit', 202)).code, 'external_process_mismatch');
+    assert.equal(f.agent.externalObservation.ambiguous, true);
   });
 
   test(`${runtime}: repeated unidentified starts cannot turn one SessionEnd into proof every process exited`, async t => {

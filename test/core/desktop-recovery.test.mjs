@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { Db } from '../../server/core/db.mjs';
 import { Agents, canonical, renderDelivery } from '../../server/core/delegation.mjs';
 import { describe, interfaceOf, cliResumable, desktopEvidence, recoveryOf } from '../../server/core/reach.mjs';
@@ -30,6 +31,12 @@ before(async () => {
 after(async () => { await H.stop(); fs.rmSync(root, { recursive: true, force: true }); });
 
 const session = async (id) => (await H.api(`/api/sessions/${id}`)).body;
+/** A Codex thread's rollout, whose first line names the app it was started in. */
+const rollout = (name, originator) => {
+  const file = path.join(root, `${name}.jsonl`);
+  fs.writeFileSync(file, `${JSON.stringify({ timestamp: new Date().toISOString(), type: 'session_meta', payload: { id: name, originator, cli_version: '0.0.0-test', cwd: root } })}\n`);
+  return file;
+};
 const cliCalls = () => (fs.existsSync(launched) ? fs.readFileSync(launched, 'utf8').split('\n').filter((l) => /^(claude|codex) /.test(l) && !/^codex queue\b/.test(l)) : []);
 
 test('every session says where it lives, what it does, how a message gets in and whether its id is confirmed', async () => {
@@ -99,6 +106,47 @@ test('a later CLI attempt does not erase a Desktop home, and an inherited host i
   assert.equal((await session('claude:home-d')).identity.state, 'confirmed');
 });
 
+test('a CLI started from the shell of a Desktop chat inherits its app and window, and is a terminal conversation all the same', async (t) => {
+  // This test process stands for the chat's process: what it starts runs below it, as a CLI from the chat's shell does.
+  const child = spawn('sleep', ['120']); t.after(() => child.kill());
+  const chat = desktop('local_outer', { CLAUDE_PID: String(process.pid) }); const inside = desktop('local_outer', { CLAUDE_PID: String(child.pid) });
+  await H.hook('claude', 'outer', 'SessionStart', { source: 'startup', ...chat });
+  await H.hook('claude', 'outer', 'UserPromptSubmit', { prompt: 'start a CLI', ...chat });
+  const chatKeepsItsWindow = async (when) => assert.equal((await session('claude:outer')).identity.state, 'confirmed', when);
+  const isTerminal = (s) => assert.deepEqual([s.app.kind, s.entrypoint, s.desktop, s.reach.command], ['terminal', 'cli', undefined, `claude --resume ${s.sessionId}`]);
+
+  await H.hook('claude', 'inner', 'SessionStart', { source: 'startup', ...inside });
+  isTerminal(await session('claude:inner')); await chatKeepsItsWindow('after the CLI started');
+
+  // A conversation that lives in Claude Desktop, continued by such a CLI: its home and window stay, the terminal is what was seen last.
+  await H.hook('claude', 'visited', 'SessionStart', { source: 'startup', ...desktop('local_visited') });
+  await H.hook('claude', 'visited', 'SessionEnd', { reason: 'other' });
+  await H.hook('claude', 'visited', 'SessionStart', { source: 'resume', ...inside });
+  const visited = await session('claude:visited');
+  assert.deepEqual([visited.app.label, visited.app.lastSeen?.kind, visited.desktop.hostSessionId, visited.identity.state], ['Claude Desktop', 'terminal', 'local_visited', 'confirmed']);
+  await chatKeepsItsWindow('after a CLI continued another conversation');
+
+  // Claude's registry repeats what the process inherited.
+  const registry = path.join(H.fakeHome, '.claude', 'sessions', `${child.pid}.json`);
+  fs.writeFileSync(registry, JSON.stringify({ pid: child.pid, sessionId: 'inner', cwd: H.tmp, status: 'idle', name: 'Named by the registry', entrypoint: 'claude-desktop', hostSessionId: 'local_outer' }));
+  t.after(() => fs.rmSync(registry, { force: true }));
+  await H.until((st) => st.sessions.find((x) => x.id === 'claude:inner')?.name === 'Named by the registry');
+  isTerminal(await session('claude:inner'));
+
+  // Opened in the app later on, it lives there.
+  await H.hook('claude', 'inner', 'SessionStart', { source: 'resume', ...desktop('local_inner', { CLAUDE_PID: '999999999' }) });
+  assert.deepEqual([(await session('claude:inner')).app.kind, (await session('claude:inner')).desktop.hostSessionId], ['desktop', 'local_inner']);
+});
+
+test('a fork in the same Desktop window is its next conversation, also while the process before it is still there', async (t) => {
+  const [before, next] = [spawn('sleep', ['120']), spawn('sleep', ['120'])]; t.after(() => { before.kill(); next.kill(); }); // the app starts both
+  await H.hook('claude', 'forked', 'SessionStart', { source: 'startup', ...desktop('local_fork', { CLAUDE_PID: String(before.pid) }) });
+  await H.hook('claude', 'fork', 'SessionStart', { source: 'resume', ...desktop('local_fork', { CLAUDE_PID: String(next.pid) }) });
+  const fork = await session('claude:fork');
+  assert.deepEqual([fork.app.kind, fork.app.lastSeen, fork.identity.state, fork.reach.command], ['desktop', null, 'confirmed', null]);
+  assert.equal((await session('claude:forked')).identity.state, 'uncertain');
+});
+
 test('another session id under the same Desktop window pauses the first until it reports again', async () => {
   await H.hook('claude', 'ident-one', 'SessionStart', { source: 'startup', ...desktop('local_ident') });
   await H.hook('claude', 'ident-one', 'SessionEnd', { reason: 'clear' });
@@ -160,11 +208,6 @@ test('an ended Desktop conversation keeps its queued instruction, is not continu
 });
 
 test('a Codex thread is a desktop conversation by its own recorded origin, and a terminal one keeps its command', async () => {
-  const rollout = (name, originator) => {
-    const file = path.join(root, `${name}.jsonl`);
-    fs.writeFileSync(file, `${JSON.stringify({ timestamp: new Date().toISOString(), type: 'session_meta', payload: { id: name, originator, cli_version: '0.0.0-test', cwd: root } })}\n`);
-    return file;
-  };
   await H.hook('codex', 'cx-desktop', 'SessionStart', { source: 'startup', transcript_path: rollout('cx-desktop', 'Codex Desktop') });
   await H.hook('codex', 'cx-exec', 'SessionStart', { source: 'startup', transcript_path: rollout('cx-exec', 'codex_exec') });
   const d = await session('codex:cx-desktop');
@@ -175,6 +218,13 @@ test('a Codex thread is a desktop conversation by its own recorded origin, and a
   const e = await session('codex:cx-exec');
   assert.equal(e.app.kind, 'terminal');
   assert.equal(e.reach.command, 'codex resume cx-exec');
+
+  // Started from the shell of a Claude Desktop chat, its process has Claude's variables: they are not about this thread.
+  await H.hook('claude', 'cx-chat', 'SessionStart', { source: 'startup', ...desktop('local_cx') });
+  await H.hook('codex', 'cx-inside', 'SessionStart', { source: 'startup', transcript_path: rollout('cx-inside', 'codex_exec'), ...desktop('local_cx') });
+  const n = await session('codex:cx-inside');
+  assert.deepEqual([n.app.kind, n.entrypoint, n.hostSessionId, n.desktop, n.reach.command], ['terminal', undefined, undefined, undefined, 'codex resume cx-inside']);
+  assert.equal((await session('claude:cx-chat')).identity.state, 'confirmed', 'the chat keeps its window');
 });
 
 // ---------------------------------------------------------------------------------------------- pure rules
@@ -295,5 +345,30 @@ test('records from before the upgrade: a closed Desktop conversation is still a 
     const c = sessions.find((s) => s.id === 'claude:old-cli');
     assert.deepEqual([c.app.kind, c.reach.key, c.reach.command], ['terminal', 'reopen', 'claude --resume old-cli']);
     assert.deepEqual(cliCalls(), [], 'and starting the hub over them launched nothing');
+  } finally { await U.stop(); }
+});
+
+test('records of a Codex thread that a Claude Desktop chat\'s shell started: what Claude\'s variables claimed is dropped when the hub starts, its own origin stays', async () => {
+  const home = fs.mkdtempSync(path.join(root, 'inherited-'));
+  const env = { PATH: `${path.join(root, 'bin')}${path.delimiter}/usr/bin${path.delimiter}/bin` };
+  let U = await startHub({ home, env });
+  try {
+    await U.hook('claude', 'rec-chat', 'SessionStart', { source: 'startup', ...desktop('local_rec') });
+    await U.hook('codex', 'rec-cli', 'SessionStart', { source: 'startup', transcript_path: rollout('rec-cli', 'codex_exec') });
+    await U.hook('codex', 'rec-app', 'SessionStart', { source: 'startup', transcript_path: rollout('rec-app', 'Codex Desktop'), hub_env: {} });
+    const kept = (await U.api('/api/sessions/codex:rec-app')).body.desktop;
+    assert.equal(kept.entrypoint, 'Codex Desktop');
+    await U.stop();
+    // As 8f8ff47 stored the first thread: at home in the window of the chat it was started from.
+    const db = new DatabaseSync(path.join(home, 'hub', 'state.db'));
+    const claimed = JSON.stringify({ entrypoint: 'claude-desktop', hostSessionId: 'local_rec', at: Date.now(), seenAt: Date.now() + 60_000 });
+    const changed = db.prepare("UPDATE sessions SET data = json_set(data, '$.entrypoint', 'claude-desktop', '$.hostSessionId', 'local_rec', '$.desktop', json(?)) WHERE id = 'codex:rec-cli'").run(claimed).changes;
+    db.close(); assert.equal(Number(changed), 1);
+    U = await startHub({ home, env });
+    const of = async (id) => (await U.api(`/api/sessions/${id}`)).body;
+    const thread = await of('codex:rec-cli');
+    assert.deepEqual([thread.app.kind, thread.desktop, thread.entrypoint, thread.hostSessionId, thread.reach.command], ['terminal', undefined, undefined, undefined, 'codex resume rec-cli']);
+    assert.equal((await of('claude:rec-chat')).identity.state, 'confirmed', 'the chat has its window back');
+    assert.deepEqual([(await of('codex:rec-app')).app.label, (await of('codex:rec-app')).desktop], ['ChatGPT app', kept]);
   } finally { await U.stop(); }
 });

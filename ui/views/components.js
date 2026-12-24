@@ -144,7 +144,7 @@ export function copyBtn(id) {
 /** Short session id with a button that copies it in full. */
 export function copyId(id) {
   const full = toolId(id);
-  return html`<span class="copy-id"><span class="mono" title="${full}">${full.slice(0, 8)}</span>${copyBtn(id)}</span>`;
+  return html`<span class="copy-id"><span class="mono" title="${full}">${F.shortId({ id })}</span>${copyBtn(id)}</span>`;
 }
 
 export function sessionChip(id, { showStatus = true } = {}) {

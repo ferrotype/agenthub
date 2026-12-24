@@ -109,8 +109,9 @@ test('a closed Codex thread gets its message once, with the start that reopens i
 });
 
 // A start begins no turn in Claude Code, so it hands nothing over: the message waits for the chat's listener or its next prompt.
+// What a listener takes is handed over once the turn it wakes begins: the CLI fires the prompt hook with that text.
 for (const [taker, noted, take] of [
-  ['its listener', true, (H) => H.api('/mailbox/claude:target?wait=3000')],
+  ['its listener', true, async (H, f) => { const woken = await H.api('/mailbox/claude:target?wait=3000'); await H.hook('claude', 'target', 'UserPromptSubmit', { prompt: woken.body.text, cwd: f.root }); return woken; }],
   ['its first prompt', false, (H, f) => H.hook('claude', 'target', 'UserPromptSubmit', { prompt: 'continue', cwd: f.root })],
 ]) test(`a reopened Claude chat keeps its message through a killed hub, and ${taker} gets it once, also when the next hub is killed right after`, { timeout: 60_000 }, async (t) => {
   let { f, H } = await closed(t, 'claude:target');

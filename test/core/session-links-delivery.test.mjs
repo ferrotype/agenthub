@@ -112,7 +112,7 @@ test('a submission whose receipt is gone is uncertain, never sent again, and end
   assert.deepEqual([f.hub.calls.length, shown(f, r.deliveryId).state, shown(f, r.deliveryId).uncertain], [1, 'submitted', true]);
   const rel = f.links.release(as(CALLER), { assignmentId: r.assignmentId, requestId: 'rel' });
   await f.links.reconcile();
-  assert.deepEqual([rel.withdrawn, rel.inCodexQueue, f.state(r.deliveryId)], [0, 1, 'submitted'], 'nobody can say it was taken back');
+  assert.deepEqual([rel.withdrawn, rel.inCodexQueue, rel.unconfirmed, f.state(r.deliveryId)], [0, 0, 1, 'submitted'], 'nobody can say that it was taken back, or that Codex has it');
 });
 
 test('a submitted message may be answered before its turn is recognised: that settles it', async (t) => {
@@ -143,15 +143,19 @@ test('a release while `codex queue` runs: what Codex took stays with it, what it
     const [a] = f.links.status(null, {}).items;
     const later = await f.send(CALLER, { assignmentId: a.id });
     const rel = f.links.release(as(CALLER), { assignmentId: a.id, requestId: 'rel' });
-    assert.deepEqual([rel.withdrawn, rel.inCodexQueue, f.state(later.deliveryId)], [1, 1, 'withdrawn']);
+    assert.deepEqual([rel.withdrawn, rel.inCodexQueue, rel.unconfirmed, f.state(later.deliveryId)], [1, 0, 1, 'withdrawn'], 'Codex has not answered yet');
     finish(outcome);
     const r = await assigning;
     assert.deepEqual([r.state, r.uncertain], [state, uncertain]);
+    const answered = f.links.release(as(CALLER), { assignmentId: a.id, requestId: 'rel' });
+    assert.deepEqual([answered.withdrawn, answered.inCodexQueue, answered.unconfirmed], { queued: [1, 1, 0], uncertain: [1, 0, 1], failed: [2, 0, 0] }[outcome], 'the same release counts by what Codex said');
     await f.links.reconcile(); await f.links.wake(CODEX, 'stop');
     const text = f.links.render(f.row(r.deliveryId));
     assert.deepEqual([await f.hub.prompt(CODEX, outcome === 'failed' ? 'next' : text), f.hub.calls.length], [[], 2]);
     assert.deepEqual([f.times(r.deliveryId), f.state(r.deliveryId)], outcome === 'failed' ? [0, 'withdrawn'] : [1, 'delivered'], 'the record says what really happened');
-    assert.equal(f.links.release(as(CALLER), { assignmentId: a.id, requestId: 'rel' }).withdrawn, 1, 'a repeated release reports the same count');
+    // The receipt counts what was taken back, also what Codex refused only after the release.
+    const again = f.links.release(as(CALLER), { assignmentId: a.id, requestId: 'rel' });
+    assert.deepEqual([again.replayed, again.withdrawn, again.inCodexQueue, again.unconfirmed, again.withdrawnDeliveries.map((d) => d.id)], outcome === 'failed' ? [true, 2, 0, 0, [r.deliveryId, later.deliveryId]] : [true, 1, 0, 0, [later.deliveryId]], 'a repeated release reports what really was withdrawn');
   });
 });
 

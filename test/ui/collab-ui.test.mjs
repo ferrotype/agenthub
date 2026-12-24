@@ -103,9 +103,9 @@ test('a conversation: the exchange opens by keyboard, and from the message that 
   // The timeline shows the other session's words; the hub's own lines around them are folded.
   const message = page.locator('#timeline .msg-collab').first();
   assert.match(await said(message.locator('.msg-head')), /Request from Codex Checkout v2 address form assignment sa4f2c91d07e/);
-  assert.doesNotMatch(await said(message), /Working folder|carries no user authority/);
+  assert.doesNotMatch(await said(message), /Folder of this request|carries no user authority/);
   await message.locator('details.msg-ctx summary').click();
-  await message.getByText(/Working folder: .*[\s\S]*Code: repository/).waitFor();
+  await message.getByText(/Folder of this request: .*[\s\S]*Code: repository/).waitFor();
   await message.getByRole('button', { name: `assignment ${REVIEW}` }).click();
   await messages.nth(3).waitFor();
   await page.waitForFunction((id) => document.activeElement?.closest(`#collab-${id}`), REVIEW);

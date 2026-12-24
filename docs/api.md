@@ -325,6 +325,7 @@ After a reconnect, refetch `/api/state`, and use `GET /api/runs/:id/summaries` t
 | `held-flow` | A [session delivery](#holds-and-refusals) queued while its recipient is bound to an active run |
 | `held-worker` | A session delivery queued while its recipient is a coordinator's live worker |
 | `held-uncertain` | A session delivery queued while its recipient's [identity](#sessionsummary) is uncertain |
+| `held-terminal` | A session delivery queued while its recipient, a conversation of a desktop app, was seen last in a terminal |
 | `superseded` | A newer step instruction of the run replaced it |
 | `cli-resume-prompt` | Sent as the prompt of a resumed agent or launched run role |
 | `receive` | Read with `agenthub_agent_receive`: an agent delivery, or a session delivery |
@@ -387,8 +388,12 @@ A proof is `agenthub-proof:` followed by letters, digits, `_`, `.` and `-`. The 
 - It is never stored: the archive and the delivery rows hold the message without that line, and a recorded tool call shows only `agenthub-proof:…`.
 - A Codex queue entry carries none. Its turn starts with a `UserPromptSubmit`, whose context does.
 - A live worker and a role the hub launched for a run get none with a start or a prompt: they hold a handle. A session delivery that asks one of them for an answer still brings a proof below it.
-- A session whose app runs an installed bridge older than 0.14.0 gets no proof with a start or a prompt, since those tools take none. One `[agenthub]` line stands in its place: it tells the session to have the user run `agenthub mcp install --client <client>` and restart the app, and says how many collaborations of the session are open.
+- A session whose app runs an installed bridge older than 0.14.0 gets no proof with a start or a prompt, since those tools take none. One `[agenthub]` line stands in its place: it tells the session to have the user run `agenthub mcp install --client <client>` and then renew the connection, and says how many collaborations of the session are open.
   A session that has used the collaboration tools gets its proof whatever the installer recorded. See [Upgrade](installation.md#mcp-server).
+- A conversation that was open before the last `agenthub mcp install` may still run the tools from before it. Its proof line then ends with what the user has to do if the session has no `agenthub_session_find` tool.
+  That sentence goes once the session has used the current tools, or the hub has seen its process start after the install.
+- To renew the connection, a Claude conversation opens `/mcp` when it is idle and chooses Reconnect for agenthub. A Codex app holds one connection for all its threads: it is restarted.
+  An app that had no agenthub entry before the install is restarted, whichever it is.
 - It enrolls nobody. The enrollment ticket (`agenthub-bootstrap:`) keeps its own line and meaning. A coordinator that lost its handle gets a new one with a proof: see [Calling-session enrollment](#calling-session-enrollment).
 
 | Status | Code | Cause |
@@ -406,15 +411,17 @@ A proof is `agenthub-proof:` followed by letters, digits, `_`, `.` and `-`. The 
 | `unverified` | It has not made one yet, or the MCP connection was reinstalled since it did |
 | `unavailable` | No bridge credential, no entry for this session's app in the install manifest, or an installed bridge older than the collaboration tools |
 
-`note` says what has to happen, such as installing the MCP server or restarting the app. A session delivery to a session that is not `ready` says the same below its proof, for the case that the session does not find the tool. An assignment whose target is `unverified` or `unavailable` is not a two-way one yet.
+`note` says what has to happen in that conversation, such as installing the MCP server, reconnecting it or restarting the app. A session delivery to a session that is not `ready` says the same below its proof, for the case that the session has no `agenthub_session_send` tool. An assignment whose target is `unverified` or `unavailable` is not a two-way one yet.
 The state is kept by session id, so it survives a hub restart and a reopened conversation. A session the hub does not list is `unavailable` until its conversation reports again.
 
 ### Find a session
 
-`POST /api/collab/find` `{ name?, id?, provider?, project?, model?, status?, limit? }` returns `{ items: [Candidate], total }`. It reads only: nothing is stored, sent or woken.
+`POST /api/collab/find` `{ name?, id?, provider?, project?, model?, status?, limit? }` returns `{ items: [Candidate], total, note? }`. It reads only: nothing is stored, sent or woken.
+A search is loose and answers with candidates. An [address](#find-a-session) is not: see Target below.
 
 - Filters combine. `name`, `project` and `model` match a part of the text; case, accents and spacing do not count. `project` looks at the project name, the folder and the main checkout.
 - `id` is a full session id, with or without its provider, or the first 8 or more characters of one.
+  For such a beginning, `note` says how many conversations the hub does not list (archived in Codex, or forgotten) have an id that starts the same way: the one that was meant may be among them.
 - `provider` is `claude` or `codex`. `status` is `working`, `needs-input`, `idle` or `ended`.
 - `limit` is 1–100, 20 by default, and `total` counts every match. Open conversations come first, then the latest activity.
 - An unknown field or a value of the wrong type is 400 `filter`: a misspelled filter that was ignored would list every conversation.
@@ -425,7 +432,7 @@ The state is kept by session id, so it survives a hub restart and a reopened con
 
 | Field | Meaning |
 | --- | --- |
-| `id`, `shortId` | The session id, and the first characters of its provider id |
+| `id`, `shortId` | The session id, and the beginning of its provider id: 13 characters of a time-ordered id (version 7, as every Codex thread has), else 8. `shortId` tells conversations apart on a screen and addresses none. |
 | `name`, `provider`, `model` | Title, `claude` or `codex`, and the model it reports |
 | `project`, `cwd`, `branch` | Where it works |
 | `status`, `lastActivityAt` | As on [SessionSummary](#sessionsummary); milliseconds |
@@ -437,10 +444,16 @@ The state is kept by session id, so it survives a hub restart and a reopened con
 
 | Form | Resolves when |
 | --- | --- |
-| `{ id }` | It is a full session id, or the first 8 or more characters of one that no other session shares |
-| `{ name }` | It is the whole title of exactly one session; case, accents and spacing do not count |
+| `{ id }` | It is the whole session id, with or without its provider. Letter case does not count. |
+| `{ name }` | It is the title of exactly one listed session, as written. Only the encoding of accented letters and the spaces around it do not count. |
 
-404 `unknown_session` when nothing matches, 409 `ambiguous_target` with `candidates` when several do, and 400 `self_target` for the caller itself. Nothing is stored or sent on a refusal.
+Anything less names nobody and is 404 `unknown_session`:
+
+- a short id, also one that only one listed conversation has: its twin may be one the hub does not list any more;
+- a title that is equal only without case, accents or width, or a part of a title;
+- the stand-in title the hub shows for a conversation without one.
+
+The 404 carries `candidates` when listed conversations come close, and for a short id the sentence that `note` holds in a search. 409 `ambiguous_target` with `candidates` when several listed conversations have that title, and 400 `self_target` for the caller itself. Nothing is stored or sent on a refusal.
 A target with both forms or neither is 400 `target`. The caller's own session never counts as a match beside another one.
 
 ### Collaboration routes
@@ -451,7 +464,7 @@ A target with both forms or neither is 400 `target`. The caller's own session ne
 | `GET /api/collab/assignments?assignmentId=&state=&sessionId=` | | `{ items: [Assignment] }`, latest first, at most 200. `state` is `open` or `released`; without it, the open ones and those released in the last day. `sessionId` is for the owner: 403 `client_scope` from a session. |
 | `GET /api/collab/assignments/:id` | | The Assignment with `deliveries`, text included |
 | `POST /api/collab/assignments/:id/messages` | `{ requestId, kind, text, replyTo? }` | [DeliveryReceipt](#collaboration-records) |
-| `POST /api/collab/assignments/:id/release` | `{ requestId, reason? }` | `{ assignmentId, state: "released", withdrawn, inCodexQueue, replayed }` |
+| `POST /api/collab/assignments/:id/release` | `{ requestId, reason? }` | `{ assignmentId, state: "released", withdrawn, withdrawnDeliveries, inCodexQueue, unconfirmed, replayed }` |
 | `GET /api/collab/inbox?assignmentId=&after=` | | `{ items: [ReceivedDelivery], pending }` |
 | `POST /api/collab/deliveries/:id/acknowledge` | `{ text? }` | `{ deliveryId, state, acknowledgedAt, replayed }` |
 
@@ -471,6 +484,7 @@ The other session reads the placeholder, and a retry that quotes a newer proof i
 - `task` is the text the target reads, at most 100,000 characters.
 - `code` is `{ repo, branch, base, commit }` for a review, all four. `cwd` is an absolute path and defaults to the target's own folder.
 - While one assignment from this caller to this target is open, another assign returns it with `existing: true` and sends nothing; its `next` says so. `new: true` makes a second one.
+  That answer is kept under its `requestId`, the newest 50 for each caller: the same call again returns the same assignment with `existing: true` and `replayed: true`, also after it was released, and never starts a second one.
 
 **Send**
 
@@ -483,6 +497,7 @@ The other session reads the placeholder, and a retry that quotes a newer proof i
 **Receive and acknowledge**
 
 - The inbox lists the caller's deliveries that are not acknowledged yet, oldest first, with the text as handed over. Reading marks them `delivered` with transport `receive` and acknowledges nothing.
+- `first` is true on an item this call handed over. It is false on one a hook or an earlier read handed over before: that one is no news, and stays listed until it is acknowledged.
 - Without `assignmentId` it covers the open assignments. With it, a released one can still be read.
 - One answer holds at most 100,000 characters of text. `pending` counts everything that waits, and `after` takes the id of the last delivery read.
 - Only the recipient acknowledges: 403 `not_recipient` for the sender. A withdrawn delivery is 409 `withdrawn`.
@@ -490,10 +505,22 @@ The other session reads the placeholder, and a retry that quotes a newer proof i
 
 **Release**
 
-- Either party or the owner can release. Deliveries the hub still holds are withdrawn and counted in `withdrawn`. What was handed over cannot be recalled.
-- `inCodexQueue` counts deliveries Codex holds in its queue. The hub cannot take them back: each is handed over if that thread starts its turn.
+- Either party or the owner can release. Deliveries the hub still holds are withdrawn, counted in `withdrawn` and listed in `withdrawnDeliveries` as `{ id, kind, from, to }`. What was handed over cannot be recalled.
+- A party's release takes back no `result`. While a result of the assignment waits in the hub, in either direction, the release is 409 `result_pending` with `deliveryId`, `direction` and `waiting: { on, reach }`.
+  So it is for a result an app took and has begun no turn with, and for one Codex is being asked to take: either can still come back to the hub. Nothing is stored, and the same `requestId` succeeds later.
+
+  | `direction` | The result | Then |
+  | --- | --- | --- |
+  | `outgoing` | Is the releasing party's own, and has not reached the other side | Release once it was handed over; the assignment status shows that |
+  | `incoming` | Waits for the releasing party | Read the inbox, which hands it over, then release |
+
+- The owner's release is the cancel: it withdraws a waiting result too. A request whose answer was withdrawn is not `answered` any more: its `answeredAt` and `answeredBy` are null again.
+- `inCodexQueue` counts deliveries Codex holds in its queue. The hub cannot take them back: each is handed over if that thread starts its turn. A result among them does not block a release.
+- `unconfirmed` counts the others that were already on their way. The hub cannot take them back either, and does not know yet whether they arrive: an app took the text and has begun no turn with it, or Codex has not confirmed that it took it.
+- The counts are those of the moment. One that comes back to the hub is withdrawn then, and a repeated release returns the new counts.
 - A later send is 409 `released`, with one exception. A late reply is kept: a send whose `replyTo` names a delivery its sender was sent before the release, or a `result` while such a request is unanswered.
 - A late reply is delivered to nobody. Its receipt has `state: "withdrawn"` and `late: true`, and `next` says that nobody receives it. It acknowledges what it replies to and answers nothing.
+- A release sends the other session nothing and wakes nobody. That session reads `released`, `releasedBy` and `releaseReason` in its assignment status, and its next send is 409 `released`.
 - Releasing changes no session: nothing is stopped, muted, unbound or forgotten. A released assignment is released once: a repeated release returns `replayed: true`.
 
 **Kinds and states**
@@ -502,7 +529,7 @@ The other session reads the placeholder, and a retry that quotes a newer proof i
 | --- | --- |
 | `queued` | Accepted, and waiting for a way in |
 | `submitted` | Codex holds it in its queue. A receipt, not a delivery. |
-| `delivered` | A transport handed it over, or the recipient read it |
+| `delivered` | A handoff to the recipient's app was completed, or its inbox tool returned it. [No sign](#handover) that the agent read it or acted on it. |
 | `acknowledged` | The recipient acknowledged it, or replied to it |
 | `answered` | A `result` answered it |
 | `withdrawn` | Released before it was handed over, or sent as a late reply after the release |
@@ -517,13 +544,63 @@ A session delivery goes through the [delivery ladder](#delivery-ladder) like any
 - An idle Codex thread takes it through the Codex queue. It is `submitted` until that thread starts a turn with exactly that text.
 - An ended session keeps its deliveries queued under the same id. They arrive when that conversation is open again, and nothing is launched for it.
 - A start of a Claude conversation begins no turn and carries none of them. The mailbox poll that comes with the start takes them, with transport `mailbox`, and wakes the conversation. Without a poll they go with its next prompt, and until then its `reach` is `turn`.
-  A compaction carries them, and so does a Codex start. On every path each one arrives once: a second copy of the same hook carries nothing.
+  A compaction inside a turn carries them, and so does a Codex start. A Claude compaction outside a turn is like a start: it carries none. On every path each one arrives once: a second copy of the same hook carries nothing.
 - A party the hub does not list any more still gets a message under its existing assignment: it waits, and goes to that conversation when it reports under the same id again. A new assignment to it is 404 `unknown_session`.
 - Deliveries to one conversation arrive in the order they were accepted. A newer one joins what already waits. While Codex holds an older one in its queue, newer ones wait for the turn that starts with it.
 - A failed turn wakes nothing: what waits goes with the next prompt.
-- A session delivery is filed in no run's archive, also for a recipient that is bound to a run. One that goes [by reference](#delivery-ladder) keeps its first line above the reference.
+- A session delivery is filed in no run's archive, also for a recipient that is bound to a run. One that goes [by reference](#delivery-ladder) keeps its first line above the reference, and the reference points to `agenthub_agent_receive` before the archive command: see [Run archive](#run-archive).
 - Each delivery is handed over once. One that was read with the inbox, acknowledged, answered or withdrawn meanwhile is dropped from the outbox.
 - At startup and every `AGENTHUB_AGENT_RECONCILE_SECONDS`, pending deliveries are compared with the archive, the outboxes and the Codex receipts before any retry. A handoff the hub cannot settle stays visible as `uncertain: true` and is not sent again.
+
+**What `delivered` says.** For a session delivery, `delivered` records that a handoff to the recipient's app was completed.
+It is no sign that the agent read the message or acted on it: for that a delivery has `acknowledgedAt` and `answeredAt`, and its assignment has [`owed`](#collaboration-records).
+
+Giving the text to a transport is not yet a handoff. Until one is complete the message stays in the session's `outbox`, in its place and marked `taken`, and its delivery stays `queued`:
+
+| Taken by | The handoff is complete when | The message waits again when |
+| --- | --- | --- |
+| A hook's answer: start, prompt or Stop | The hub has written the whole answer to the hook's client | The client left before that. One that sent a `hub_event_id` has 5 s to repeat the event first. |
+| A Claude mailbox listener | A turn begins in the listener's process: its `UserPromptSubmit`, or its Stop when that prompt hook was lost. A prompt that quotes the text counts from any process. | The listener left before it had the text, or polls again. Its process ends. Another process starts the conversation, or begins a turn without quoting the text. |
+
+- A message that waits again keeps its place in the order. It goes once, with the next start, prompt, Stop or listener. A Stop whose client left for good continues no turn.
+- A late repetition of an event whose message waits again already is answered without it, so that no message goes out twice.
+- What a listener took reads `queued` with transport `mailbox` until its turn begins, and a [release](#collaboration-routes) counts it as `unconfirmed`.
+  An assign or a send waits up to 2 s for that turn. Its receipt says `delivered` in the usual case, and `queued` with `mailbox` when no turn began.
+- A listener names the Claude process it was started in. One whose process is gone, or was replaced by a newer live process of the conversation, is given nothing and is ended, and `reach` is not `now` because of it.
+- A Claude session whose process the hub saw running ends as `process gone` at the next registry pass, also when it lived for less than one pass.
+- Flow steps, the owner's notes and agent deliveries are not covered: they are delivered when a transport takes them.
+
+**The saved marker.** Who gets a text is on disk before it goes out, as `taken` on the outbox entry of [`GET /api/sessions/:id`](#sessions):
+
+| Field | Meaning |
+| --- | --- |
+| `by`, `at` | `hook` or `mailbox`, and when |
+| `pid`, `listener` | For a listener: its Claude process and its own id, each when it named one |
+| `event` | Set while a hook's answer is being written: the `hub_event_id` of that event, or `true` for a client that sent none |
+| `transport`, `since` | The route, when it is not the one the message waited on; and from when the session counts as working only because of this text |
+
+A hub that starts after one that stopped in between goes by the marker:
+
+- Taken by a hook, with `event`: the answer counts as written, and the delivery is `delivered`. A client that did not get it says so, and the message waits again and goes with that event or after it.
+  It says so by repeating the event with the same `hub_event_id`, or, once it gave up, through the next event, which reports the lost one as [`hub_dropped`](#hooks) with its id and session.
+- Taken by a hook, without `event`: the answer was not written yet. The message waits again.
+- Taken by a listener: it stays taken while that process runs, and waits again when the process is gone or the session ended.
+  A listener ends once it has a text, so one that polls again under the same `listener` id never got it: the message waits again and goes to that poll.
+
+**Limits.** In these cases a delivery reads `delivered` although the conversation did not get the text, and the hub cannot tell.
+The message stays in the recipient's inbox until it is acknowledged, and a request without an answer stays `owed`.
+
+- The hub stopped while a hook's answer was being written, and the client never said that it got none: it did not reach the next hub within its [retries](#hooks), and no drop was reported.
+  That is so when the client was stopped as well, could not write `hooks-dropped.jsonl` or sent no `hub_event_id`, and when no hook reached the next hub before that one stopped too: which event carried what is kept only in its memory.
+- A listener had the text, or was being sent it when the hub stopped, and did not wake its conversation: it was stopped, or it gave up on a hub that stayed away longer than `AGENTHUB_MAILBOX_RETRY_SECONDS`.
+  While its process runs the message reads `queued` with `mailbox`. The next turn of that process counts it as handed over.
+- The whole answer left the hub, and its client ended before it passed the text on.
+
+**Installed copies.** The hook client and the listener are copies that `node install.mjs` writes: run it again after an update of AgentHub, as [Hooks](installation.md#hooks) says. Until then:
+
+- A hook client from before this version still repeats its event, but its drop names no event: the hub does not hand that message over again.
+- A listener from before this version names neither its process nor itself. What it took counts with the next prompt or Stop of the conversation, from any process, and the hub cannot tell that it polls again.
+- A listener that already runs keeps its code after the update. The next start or Stop of its conversation replaces it, and it ends by itself after `AGENTHUB_MAILBOX_TOTAL_SECONDS`.
 
 The text handed over starts with one fixed line, then a blank line and the sender's text:
 
@@ -537,7 +614,13 @@ The text handed over starts with one fixed line, then a blank line and the sende
 | `update`, `result` | `No reply is expected. To continue, use agenthub_session_send (assignmentId "sa…", replyTo "sd…").` |
 
 - An `update` and a `result` ask for no reply, so two sessions that both answer every message come to an end.
-- A `request` also names the working folder and, for a review, the repository, branch, base and commit, each on its own line.
+- A `request` also names a folder and, with `code`, the repository, branch, base and commit, each on its own line. The folder line depends on what is asked:
+
+  | Request | Folder line |
+  | --- | --- |
+  | A [review by commit](#holds-and-refusals) | `Folder of this request: "<path>". It need not be where you work: review the commit below from any checkout that has it.` |
+  | Any other | `Working folder: "<path>". If that is not where you work, say so in a blocker before you change anything.` |
+
 - The text is the same every time it is rendered, also after a rename: it keeps the sender's title from the moment of sending.
 
 ### Holds and refusals
@@ -548,10 +631,28 @@ A new assignment is refused, with nothing stored, in these cases:
 | --- | --- | --- | --- |
 | 409 | `flow_conflict` | `runId` | The target is bound to an active run: the request would take one of the flow's turns |
 | 409 | `worker_conflict` | `agentId`, `coordinatorId` | The target is a coordinator's live worker: the request would take one of that task's turns. Its coordinator reaches it with [`agenthub_agent_send`](mcp-tools.md#agenthub_agent_send). |
-| 409 | `folder_mismatch` | `requested`, `reported` | `cwd` was given and is not the folder the target reports. Both are real paths, compared exactly; a worktree of the same repository is another folder. |
+| 409 | `folder_mismatch` | `requested`, `reported` | `cwd` was given and is not where the target works. Both are real paths. |
 | 409 | `commit_inaccessible` | `commit`, `folder` | `code.commit` cannot be read from the target's folder, so a review there would look at another checkout |
+| 409 | `code_mismatch` | `field`, `value`, `folder` | `code` does not fit what is on this disk. `field` is `repo`, `branch`, `base` or `commit`, and `folder` is where it was looked up, or null. |
 
-A review that names `code.commit` is checked for the commit and not for the folder, because a reviewer may sit in another worktree of the same repository. After a `folder_mismatch` the caller sends the request again with the folder the target reports, or without `cwd`.
+**Folder.** `cwd` fits when it is the folder the target reports, or when both lie in one Git checkout: a shell that changed directory reports the new one.
+Symbolic links are followed, and letter case counts as the disk counts it. Outside Git a folder inside the requested one fits too.
+Another worktree of the same repository is another folder, and so is a submodule.
+After a `folder_mismatch` the caller sends the request again with the folder the target reports, or without `cwd`.
+
+**Review by commit.** A request whose `role` ends in `review` or `reviewer` and that names `code.commit` is judged by that commit, not by its folder, because a reviewer may sit in another worktree of the same repository.
+A role that also changes code, such as `implement and review`, is not one: it works in the folder it was given.
+
+**Code.** With `code`, the hub checks all four values before it stores anything. It only reads, and never fetches.
+
+| Value | Has to hold |
+| --- | --- |
+| `commit` | A commit hash of 7 to 64 hexadecimal digits, not a branch or a tag. The target's folder can read it, and so can `cwd` when one was given. |
+| `repo` | The path of a checkout on this machine, or the address of a remote, `owner/name` or the folder name of the checkout that `cwd`, the caller or the target is in. That checkout has the commit. |
+| `branch` | A local or remote-tracking branch of that checkout that contains the commit |
+| `base` | A branch, a tag or a commit of that checkout |
+
+The assignment stores the whole hash of the commit, also when the request named a short one.
 
 A target that is muted, ended, busy, waiting for input or of uncertain identity is no refusal. The delivery is accepted and waits, and the receipt says why in `transport` and `reach`.
 
@@ -561,7 +662,10 @@ A target that is muted, ended, busy, waiting for input or of uncertain identity 
 | `held-flow` | The run the recipient is bound to ends. Only a delivery under an existing assignment gets here. |
 | `held-worker` | The recipient's agent ends or fails, so it is no live worker any more. Only a delivery under an existing assignment gets here. |
 | `held-uncertain` | The recipient's own id reports again |
+| `held-terminal` | The conversation starts, or gets a prompt, in its own app again |
 
+- A conversation that lives in a desktop app and was seen last in a terminal holds its session deliveries. A terminal attempt on its id takes none of them: not at its start, with a prompt, at a Stop or through its listener.
+  Its `reach` is `reopen`, with the app's name in `label` and no `command`, and `next` says that it was opened in a terminal last. Once that terminal process has ended it reads like any ended conversation.
 - A held delivery waits in the outbox and goes at the first turn boundary after the hold lifts, or at once through the mailbox when the session is idle.
 - It raises no alert and resumes nothing. The run's own instructions, a coordinator's messages to its worker and the owner's notes are not held.
 - A held delivery takes no turn of the flow or of the worker's task: neither a prompt nor a Stop of the recipient carries it while the hold is on.
@@ -586,14 +690,36 @@ A target that is muted, ended, busy, waiting for input or of uncertain identity 
 | `pending` | Deliveries that are queued, submitted or uncertain |
 | `waiting` | `{ on, reach, deliveryId, kind, state, uncertain }` for the oldest such delivery: its recipient, that session's `reach`, its id, its kind, its state (`queued` or `submitted`) and whether the hub cannot tell if Codex took it. Null when nothing waits. |
 | `last` | The newest Delivery, whoever sent it, or null |
+| `owed` | What one party still owes the other, or null: see below. Always null on a released assignment. |
+| `result` | `{ deliveryId, from, to, state, acceptedAt }` for the newest `result` that was not withdrawn, or null. An `update` sent after it does not replace it, and it stays after the release. |
+| `folder` | `{ requested, reported, differs }`: the folder the request was accepted for, the one the target reports now or null, and whether they differ. A reported folder inside the requested one does not differ; symbolic links are followed. |
 | `deliveries` | Ordered by `acceptedAt`. Only `GET /api/collab/assignments/:id` returns them. |
+
+**Owed.** `waiting` is about a message the hub has not handed over. `owed` is about one that was handed over and still waits for a response, so a request that was handed to its recipient and never answered through the tools stays visible, whatever was sent since.
+
+| Field | Meaning |
+| --- | --- |
+| `by` | The session that owes the response: the message's recipient |
+| `deliveryId`, `kind`, `state` | The message, and how far it got: `delivered` or `acknowledged` |
+| `wants` | `result` for a request or follow-up, `reply` for a question or blocker |
+| `since` | When it was handed over, in milliseconds |
+| `count` | How many messages of the assignment are open in all, in both directions |
+| `reach` | The `reach` of `by` |
+| `side` | `working` while `by` is in a turn or waits for its person, `idle` once its turn is over, `closed` when it has ended or is not listed any more |
+| `next` | What would move it, in words. Null while `side` is `working`. For `idle` it says that only `agenthub_session_send` responds, and adds the reply channel's note while that is not `ready`. For `closed` it says where to open the conversation, or to release. |
+
+- The one shown is the newest open question or blocker. Without one, it is the oldest open request or follow-up.
+- A request or follow-up is open until a `result` answers it, or until its recipient sends any `result` after it was handed it.
+- A question or blocker is open until its recipient sends a message whose `replyTo` names it, or any other message after it was handed it except an `update`. It also ends when its own sender sends a `result`.
+- An `update` alone settles nothing, and a withdrawn message settles nothing.
+- `reach`, `side` and `next` are a copy of the moment the row was built. A session that ends later emits no event for the assignment, so a client works `side` out from the listed session `by`.
 
 **Delivery**
 `{ id, assignmentId, kind, from, to, replyTo, state, text?, messageId, acceptedAt, submittedAt, deliveredAt, transport, acknowledgedAt, answeredAt, answeredBy, withdrawnAt, uncertain?, late? }`.
 `from` and `to` are session ids. A late reply has `late: true` and an `acceptedAt` after the assignment's `releasedAt`.
 `transport` is a step of the [delivery ladder](#delivery-ladder), a [held transport](#holds-and-refusals), `receive` when the recipient read it from its inbox, or `reply` or `acknowledged` when the recipient's reply or acknowledgement was the first sign that it had the message.
 
-**ReceivedDelivery** `{ id, assignmentId, kind, from, replyTo, text, state, acceptedAt }`. `text` is the text as handed over.
+**ReceivedDelivery** `{ id, assignmentId, kind, from, replyTo, text, state, first, deliveredAt, transport, acceptedAt }`. `text` is the text as handed over. `first`, `deliveredAt` and `transport` say whether this read handed it over, or when and how it was handed over before.
 
 **AssignReceipt** `{ assignmentId, target, deliveryId, state, transport, uncertain?, reach, next, replyChannel, existing?, replayed }`.
 
@@ -616,16 +742,18 @@ With `uncertain: true` the hub cannot tell whether Codex took the message, and d
 | 403 | `not_recipient` | An acknowledgement by the sender of the delivery |
 | 403 | `worker_scope` | A worker looked for or assigned a session outside its delegation |
 | 403 | `client_scope` | A session listed another session's assignments |
-| 404 | `unknown_session` | No such conversation |
+| 404 | `unknown_session` | No listed conversation has that whole id or that exact title; `candidates` lists those that come close |
 | 404 | `unknown_assignment`, `unknown_delivery` | No such assignment or delivery |
-| 409 | `ambiguous_target` | A name or short id matches several conversations; `candidates` lists them |
+| 409 | `ambiguous_target` | Several listed conversations have that title; `candidates` lists them |
 | 409 | `proof_stale` | The proof is of an earlier session generation |
 | 409 | `flow_conflict` | The target is bound to an active run |
 | 409 | `worker_conflict` | The target is a coordinator's live worker; `agentId` and `coordinatorId` come with it |
-| 409 | `folder_mismatch` | The given `cwd` is not the target's folder |
+| 409 | `folder_mismatch` | The given `cwd` is not where the target works; `requested` and `reported` come with it |
 | 409 | `commit_inaccessible` | `code.commit` cannot be read from the target's folder |
+| 409 | `code_mismatch` | `code` does not fit what is on this disk; `field`, `value` and `folder` come with it |
 | 409 | `request_mismatch` | The same `requestId` with another payload |
 | 409 | `released` | A send to a released assignment that is no late reply; `assignmentId` and `releasedAt` come with it |
+| 409 | `result_pending` | A party's release while a `result` of the assignment waits in the hub; `assignmentId`, `deliveryId`, `direction` and `waiting` come with it |
 | 409 | `delivery_mismatch` | The acknowledgement text differs |
 | 409 | `not_delivered` | A reply to a delivery not handed over yet, or an acknowledgement of one without `text` |
 | 409 | `withdrawn` | An acknowledgement of a delivery that was taken back |
@@ -1651,7 +1779,7 @@ Used by the agents, not the UI.
 | Route | Purpose |
 | --- | --- |
 | `POST /hook/claude`, `POST /hook/codex` | Hook JSON in, hook decision out |
-| `GET /mailbox/:id?wait=<ms>` | Long-poll for the Claude mailbox hook |
+| `GET /mailbox/:id?wait=<ms>&pid=<pid>&listener=<id>` | Long-poll for the Claude mailbox hook. `pid` is the Claude process the listener was started in. `listener` is the same in all its polls: it ends once it has a text, so one that polls again never got it. |
 
 **Mailbox answers**
 
@@ -1661,7 +1789,9 @@ Used by the agents, not the UI.
 | 204 | Nothing yet |
 | 404 | Unknown session |
 | 409 | Replaced by a newer poller |
-| 410 | The session ended. With `{ final: true }`: the turn of a managed one-shot CLI is over. |
+| 410 | The session ended, or another process has the conversation now. With `{ final: true }` the listener stops for good: its own process is gone, or the turn of a managed one-shot CLI is over. |
+
+A listener whose hub is unreachable, or whose answer broke off, polls again for up to `AGENTHUB_MAILBOX_RETRY_SECONDS` and then ends quietly.
 
 A poller of a hub-launched one-shot `claude -p` (`mailbox.mjs --managed`) polls with `managed=1`. Once a Stop returns without a continuation, the hub ends it with `410 { final: true }` and it exits at once, so the CLI does not wait for it. Interactive pollers keep waiting.
 
@@ -1675,9 +1805,11 @@ A Stop that hands over a session delivery has no context, so the proof follows t
   `hub_event_id`. Including the first request, this allows up to six attempts for `Stop` and four for other events.
   The hub reuses the result while the event is in its in-memory retry cache, including in-flight requests.
   `hub.hooks.retriesAnswered` counts these replies. The cache holds up to 5,000 events for about two minutes
-  and does not survive a hub restart.
+  and does not survive a hub restart: the next hub handles a repeated event as a new one.
+  The retries of a `Stop` take about 4 s, those of another event about half a second.
 - The id is bound to the provider, the session and the whole event (except `hub_dropped`). Reused for a different event of that session, it is refused with 409 `event_id_reused`, never answered from the cache.
-- An event the client could not hand over is appended to `hooks-dropped.jsonl` in the hub home. The next event that reaches the hub reports it as `hub_dropped`, counted once however often that event is retried. `hub.hooks.dropped` gives `{ count, byEvent, last }`, and a warning alert is raised.
+- An event the client could not hand over is appended to `hooks-dropped.jsonl` in the hub home, with its id and session. The next event that reaches the hub reports it as `hub_dropped`, counted once however often that event is retried. `hub.hooks.dropped` gives `{ count, byEvent, last }`, and a warning alert is raised.
+  From the id and the session the hub also learns which answer never arrived when it stopped while it wrote one: a [session delivery](#handover) that answer carried waits again.
 - Duplicates within 3 s are ignored. A `SessionStart` counts with its `source`, so a compaction right after a start is no duplicate. The same start from another process is answered with the `[agenthub]` identity lines again and nothing else.
 - A `SessionEnd` from a process that another one has replaced on the same conversation ends nothing.
 
@@ -1790,6 +1922,10 @@ What is complete and what is not.
 | --- | --- |
 | Connected MCP role or agent with `instruction_read` | Names [`agenthub_instruction_read`](mcp-tools.md#agenthub_instruction_read) |
 | Everyone else | A read-only `agenthub instruction read` command |
+| The recipient of a [session delivery](#handover) | Names [`agenthub_agent_receive`](mcp-tools.md#agenthub_agent_receive) first, which returns the whole message, then the read-only command |
+
+A session delivery is no instruction, and its reference says so: it names the delivery and calls the text another conversation's data, not an instruction from the user.
+A batch that holds both kinds carries both references, and each one counts and names its own messages only.
 
 Nothing is truncated. The CLI reader needs local access to the archive; it opens SQLite read-only, runs no migrations and fails without partial output if a message is missing. `AGENTHUB_COMMAND` names the executable. If an archive write is unavailable, the full text stays inline.
 
@@ -1871,7 +2007,7 @@ The prompt shows as a queued delivery, not as typed text. A reply to a queue ent
 | `busy` | Working, or waiting for the user: a message goes at the next turn boundary |
 | `queue` | An idle Codex thread: through the Codex queue |
 | `turn` | Open, with nothing listening: it needs a turn |
-| `reopen` | Ended: it has to be opened again where it lives. Always this for an ended session, also a muted or bound one. A session the hub does not list has it too, with label `Not known to the hub`. |
+| `reopen` | Ended: it has to be opened again where it lives. Always this for an ended session, also a muted or bound one. A session the hub does not list has it too, with label `Not known to the hub`. A conversation of a desktop app that was seen last in a terminal has it as well: messages from other sessions [wait for the app](#holds-and-refusals). |
 | `muted` | Muted by the owner |
 | `flow` | Bound to an active run. Holds back messages from other sessions only. |
 | `worker` | A coordinator's live worker. A new request from another session is refused, and a message under an existing assignment waits. Its coordinator's messages and the owner's notes still go. |
@@ -1881,6 +2017,8 @@ The prompt shows as a queued delivery, not as typed text. A reply to a queue ent
 - `command` is the terminal command that continues the conversation. It is null when `app.kind` is `desktop` or `ide`: such a conversation is reopened in its app, and the hub never continues it through a CLI.
 - `open` is a verified address that reopens exactly this conversation, else null.
 - `app` comes from the session's own evidence: `desktop`, then its entrypoint or originator, then the provider its hub launch asked for. It is `unknown` otherwise, never a guess from the tool.
+- A Claude CLI started from the shell of a desktop conversation inherits that app's entrypoint and window id. The hub tells it by its process ancestry: it counts as a terminal, and the window stays with the conversation that shows it.
+- A Codex conversation carries none of Claude's variables: its `entrypoint` and `hostSessionId` are empty, and its app comes from its originator.
 
 **`nameSource`**
 
@@ -2210,6 +2348,6 @@ The usual handle errors also apply. See [Authentication](#authentication).
 
 Migration 12 creates `board_posts`, `board_post_repos`, `board_votes`, `board_confirmations` and `board_repo_checks`. Writes use their own transactions. Confirmation history is durable; cache rows are disposable.
 
-Bridge 0.14.0 has 29 tools. They include the six board tools `agenthub_board_post`, `agenthub_board_list`, `agenthub_board_get`, `agenthub_board_retract`, `agenthub_board_claim` and `agenthub_board_rate`,
+Bridge 0.14.1 has 29 tools. They include the six board tools `agenthub_board_post`, `agenthub_board_list`, `agenthub_board_get`, `agenthub_board_retract`, `agenthub_board_claim` and `agenthub_board_rate`,
 and the four session tools `agenthub_session_find`, `agenthub_session_assign`, `agenthub_session_send` and `agenthub_session_release`.
 All ten are part of the 21-tool headless grant audit. Reinstall copied bridges with `agenthub mcp install`.

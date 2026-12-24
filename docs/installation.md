@@ -223,7 +223,7 @@ After updating the checkout:
 1. Restart the hub.
 2. [Refresh the hooks](#hooks) with `node install.mjs` and the flags you used for the original installation.
 3. Run `agenthub mcp install --client <client>` for each client. The bridge is an installed copy too.
-4. Reload the client's MCP connection or start a new session.
+4. Connect again. A new session does it by itself. In an open Claude conversation, open `/mcp` when it is idle and choose Reconnect for agenthub. The Codex app holds one connection for all its threads: restart it.
 
 Existing connections keep their original capabilities. To use a new capability, such as `agenthub_instruction_read`, a session needs a fresh enrollment.
 
@@ -233,8 +233,8 @@ The [session tools](session-collaboration.md), such as `agenthub_session_find`, 
 | --- | --- |
 | `agenthub mcp status` notes `the installed bridge is <version>, this checkout has <version>` | Step 3 is missing for that client |
 | A session's hook context says the installed AgentHub tools are too old | The same, seen by the hub: that session gets no proof until its app runs the new bridge |
-| A partner's [`replyChannel`](api.md#caller-identity) is `unavailable` | Its app has no bridge with the session tools: install it for that client, then restart the app |
-| A partner's `replyChannel` is `unverified` | The bridge is installed, and the session has not used it yet. If it does not find the tools, restart its app. |
+| A partner's [`replyChannel`](api.md#caller-identity) is `unavailable` | Its app has no bridge with the session tools: do steps 3 and 4 for that client. An app that had no agenthub entry before must be restarted. |
+| A partner's `replyChannel` is `unverified` | The bridge is installed, and the session has not used it yet. If it does not find the tools, do step 4 there. |
 
 The hub migrates its database when it starts.
 

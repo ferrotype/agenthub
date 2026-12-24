@@ -108,6 +108,8 @@ server/
     reach.mjs            where a conversation lives and how the next message reaches it; pure
     session-discovery.mjs find an existing session by name or id, resolve an assignment's target
     session-links.mjs    assignments between two existing sessions and the deliveries under them
+    handoff.mjs          a session delivery given to a hook or a listener: delivered once that handoff is complete, else it waits again
+    checkout.mjs         the folder and the code a request between sessions names, checked on disk; reads only
     board.mjs            shared learnings, private tasks, ratings and contextual Git freshness
     board-tasks.mjs      atomic typed claims and lifecycle cleanup
     board-freshness.mjs  vote rules, checkout discovery and bounded Git checks

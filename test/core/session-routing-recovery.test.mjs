@@ -186,15 +186,15 @@ test('a hub killed as a turn starts with queued text: the receipt is settled at 
   assert.equal(fx.queued('rc-thread').length, 2);
 });
 
-test('a request says how to get the tools until its recipient has used them: with its prompt as at its Stop, for an app the bridge is not installed for and for one not restarted since', async () => {
+test('a request says how to get the tools until its recipient has used them: with its prompt as at its Stop, for an app the bridge is not installed for and for a conversation that has not connected again since', async () => {
   const fx = fixture('bridge');
   // What `agenthub mcp install` recorded: which clients start the bridge, and its version.
   const manifest = (...clients) => fs.writeFileSync(path.join(fx.home, 'hub', 'mcp', 'install.json'), JSON.stringify({ version: 1, entries: Object.fromEntries(clients.map((c) => [`${c}:user:`, { client: c, scope: 'user' }])), bridgeVersion: '0.14.0' }));
   manifest('codex');
   const H = await start(fx); const c = client(H, fx);
   const contextOf = (res) => String(res.body?.hookSpecificOutput?.additionalContext ?? res.body?.reason ?? '');
-  const INSTALL = /\[agenthub\] To answer, pass proof "agenthub-proof:[\w.-]+" to agenthub_session_send\..* If you do not have that tool, tell the user to run "agenthub mcp install --client claude-code", then restart the app this conversation runs in\./;
-  const RESTART = /\[agenthub\] To answer, pass proof "agenthub-proof:[\w.-]+" to agenthub_session_send\..* If you do not have that tool, tell the user to restart the app this conversation runs in\./;
+  const INSTALL = /\[agenthub\] To answer, pass proof "agenthub-proof:[\w.-]+" to agenthub_session_send\..* If you have no agenthub_session_send tool, tell the user to run "agenthub mcp install --client claude-code", then restart the app this conversation runs in\./;
+  const RECONNECT = /\[agenthub\] To answer, pass proof "agenthub-proof:[\w.-]+" to agenthub_session_send\..* If you have no agenthub_session_send tool, tell the user to open \/mcp in this conversation when it is idle and choose Reconnect for agenthub\./;
   const caller = c.proofIn(await c.hook('codex', 'br-caller', 'SessionStart', { source: 'startup' }));
   assert.ok(caller, 'the caller\'s app has the tools');
   await c.hook('claude', 'br-claude', 'SessionStart', { source: 'startup' });
@@ -202,7 +202,7 @@ test('a request says how to get the tools until its recipient has used them: wit
   // The caller is told at once, and the request goes all the same.
   const req = await c.assign(caller, 'claude:br-claude');
   assert.deepEqual([req.status, req.body.replyChannel?.state], [200, 'unavailable'], JSON.stringify(req.body));
-  assert.match(req.body.replyChannel.note, /run "agenthub mcp install --client claude-code", then restart the app/);
+  assert.match(req.body.replyChannel.note, /run "agenthub mcp install --client claude-code", then restart the app that conversation runs in/);
   // With the recipient's prompt: the request says what to do without the tools.
   const turn = await c.prompt('claude', 'br-claude', 'go on');
   assert.deepEqual(c.deliveredIn(turn), [req.body.deliveryId]);
@@ -215,13 +215,13 @@ test('a request says how to get the tools until its recipient has used them: wit
   assert.match(contextOf(end), INSTALL);
   await c.stop('claude', 'br-claude', 'read it');
 
-  // The user installed the bridge for that app and has not restarted it: only the restart is left to say.
+  // The user installed the bridge for that app, and the conversation has not connected again: only that is left to say.
   manifest('codex', 'claude-code');
   assert.equal((await c.assignment(req.body.assignmentId)).replyChannel.state, 'unverified');
   const third = await c.say(caller, req.body.assignmentId, 'update', 'Still there?');
   const turn2 = await c.prompt('claude', 'br-claude', 'go on');
   assert.deepEqual(c.deliveredIn(turn2), [third.body.deliveryId]);
-  assert.match(contextOf(turn2), RESTART);
+  assert.match(contextOf(turn2), RECONNECT);
   assert.doesNotMatch(contextOf(turn2), /agenthub mcp install/);
 
   // It answers through the tools: from then on its hook context's proof is all a request needs.
@@ -232,7 +232,7 @@ test('a request says how to get the tools until its recipient has used them: wit
   const last = await c.say(caller, req.body.assignmentId, 'update', 'Thanks.');
   const turn3 = await c.prompt('claude', 'br-claude', 'next');
   assert.deepEqual(c.deliveredIn(turn3), [last.body.deliveryId]);
-  assert.doesNotMatch(contextOf(turn3), /To answer, pass proof|If you do not have that tool/);
+  assert.doesNotMatch(contextOf(turn3), /To answer, pass proof|If you have no agenthub_session/);
   assert.equal(contextOf(turn3).match(/agenthub-proof:/g).length, 1, 'one proof, in the hook context');
 });
 

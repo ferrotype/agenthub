@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { Db } from './db.mjs';
 import { attentionResolutions, stallActivity } from './attention.mjs';
 import { deliveryText } from './delivery.mjs';
-import { describe as describeReach, desktopEvidence, interfaceOf, recoveryOf, shortId, titleOf } from './reach.mjs';
+import { describe as describeReach, desktopEvidence, inTerminal, interfaceOf, recoveryOf, shortId, titleOf } from './reach.mjs';
 import { readInstructionPage } from './instructions.mjs';
 import { FlowEngine, SCHEMAS } from '../flows/engine.mjs';
 import { Artifacts, canonical } from '../flows/artifacts.mjs';
@@ -34,6 +34,8 @@ import { Board, BOARD_SENTENCE } from './board.mjs';
 import { SessionComparisons } from './session-comparisons.mjs';
 import { SessionDiscovery } from './session-discovery.mjs';
 import { SessionLinks } from './session-links.mjs';
+import { checkCode, reviewsByCommit, samePlace } from './checkout.mjs';
+import { Handoffs } from './handoff.mjs';
 import { gitReviewContext } from '../flows/evidence/git-context.mjs';
 import { ReviewDrafts } from '../flows/evidence/review-drafts.mjs';
 import { Brain } from '../brain/brain.mjs';
@@ -43,10 +45,10 @@ import { TaskSummaries } from '../brain/task-summaries.mjs';
 import { RunTitles } from '../brain/run-titles.mjs';
 import { observedModel, modelCatalog } from '../transport/models.mjs';
 import { BIND_GRACE_MS, readTranscript, ingestTranscript, recordStopEntry } from '../transport/transcript.mjs';
-import { providers as launchProviders, which, checkEffort } from '../transport/launch.mjs';
-import { gitInfo, readClaudeRegistry, readCodexIndex, codexQueue, spawnSession, claudeTrusts, readCodexThreads, readRolloutMeta } from '../transport/adapters.mjs';
+import { providers as launchProviders, which, checkEffort, alive } from '../transport/launch.mjs';
+import { gitInfo, readClaudeRegistry, readCodexIndex, codexQueue, spawnSession, claudeTrusts, readCodexThreads, readRolloutMeta, runsInside } from '../transport/adapters.mjs';
 import { reviewContext } from '../flows/evidence/review-context.mjs';
-import { repoInfo, createWorktree, removeWorktree, repoRootOf, mainRootOf, canonicalPath, resolveCommit } from '../integrations/git.mjs';
+import { repoInfo, createWorktree, removeWorktree, repoRootOf, mainRootOf, canonicalPath } from '../integrations/git.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -78,6 +80,7 @@ const BOARDS_ENABLED = !['false', '0'].includes(String(env('BOARDS_ENABLED', 'tr
 const BOARD_EXPIRY_MS = Number(env('BOARD_EXPIRY_DAYS', 30)) * 86_400_000; // boards (docs/api.md: Boards): a shared post expires this long after its last confirmed use
 const ASSISTED_LAUNCH_TIMEOUT_MS = Number(env('ASSISTED_LAUNCH_TIMEOUT_SECONDS', 900)) * 1000; // a desktop role: a person opens the link and presses Send
 const DEDUP_MS = 3000;
+const WAKE_CONFIRM_MS = 2000; // how long a sender waits to hear that the turn its message causes began (about 0.1 s)
 const CAPTURE_DELAYS_MS = [0, 1500, 5000, 15000]; // transcript passes after a Stop: the file is often flushed after the hook fires
 
 /** First run after the rename: move ~/.agent-hub to ~/.agenthub and leave a symlink so older hook configs keep working. */
@@ -189,6 +192,8 @@ class Hub {
     // hands its entrypoint down): it never gets a desktop home, or it would wait to be reopened there.
     const launchedHere = new Set(this.db.agents().filter((a) => a.role === 'worker' && a.sessionId).map((a) => a.sessionId));
     for (const x of Object.values(this.sessions)) if (!x.desktop && launchedHere.has(x.id)) x.hubStarted = true;
+    // Claude's variables on a Codex conversation came from the shell it was started in: neither they nor a home they proved are its own.
+    for (const x of Object.values(this.sessions)) if (x.agent === 'codex') { delete x.entrypoint; delete x.hostSessionId; if (x.desktop && x.desktop.entrypoint !== x.originator) delete x.desktop; }
     for (const x of Object.values(this.sessions).sort((a, b) => (a.desktop?.seenAt || a.lastEventAt || 0) - (b.desktop?.seenAt || b.lastEventAt || 0))) {
       if (!x.desktop && !x.hubStarted && !/-cli$/.test(x.launch?.provider || '')) { const ev = desktopEvidence(x.agent, { entrypoint: x.entrypoint || (x.agent === 'codex' ? x.originator : null), hostSessionId: x.hostSessionId }); if (ev) x.desktop = { ...ev, at: x.createdAt || now(), seenAt: x.lastEventAt || x.createdAt || now() }; }
       if (x.desktop?.hostSessionId) this.hostIndex.set(x.desktop.hostSessionId, { sessionId: x.id, at: x.desktop.seenAt || 0 });
@@ -225,6 +230,7 @@ class Hub {
     // assignments and deliveries between them. Neither starts, stops or resumes anything; delivery uses this hub's one ladder.
     this.discovery = new SessionDiscovery(this);
     this.links = new SessionLinks(this);
+    this.handoffs = new Handoffs(this); // what a hook's answer or a listener has in hand, until it was read
     // Boards (server/core/board.mjs): pull-only shared learnings and private run/tree notes; nothing here emits or delivers.
     this.board = new Board({ db: this.db, identity: this.mcp, agents: this.agents, session: (id) => this.sessions[id] || null, run: (id) => this.runs[id] || null, checkouts: () => [...Object.values(this.sessions).filter((s) => !s.helper && s.status !== 'ended').map((s) => s.cwd), ...this.repoRoots(), ...Object.values(this.repos).flatMap(r => (r.worktrees || []).map(w => w.path))], log: (t) => this.log(t), expiryMs: BOARD_EXPIRY_MS });
     let repairedEnds = 0;
@@ -262,6 +268,7 @@ class Hub {
     }
     this.startupNotes = [];
     this.recoverStartedQueue();
+    this.handoffs.recover(this.sessions);
     for (const { s, q } of this.recoveredQueue || []) if (q.state === 'uncertain') this.codexQueueUncertain(s, q);
     if (this.recoveredQueue?.length) this.save();
     this.recoveredQueue = [];
@@ -440,7 +447,7 @@ class Hub {
       pendingCount: (outbox?.length || 0) + codexHeld,
       codexQueuedCount: codexHeld,
       held: this.holds.has(s.id),
-      mailbox: this.mailboxes.has(s.id),
+      mailbox: !!this.listener(s),
       // Where it lives, what it is doing, how the next message gets in, and whether its id is still the one its app shows (server/core/reach.mjs).
       ...this.reach(s),
       collab: this.links.counts(s.id) || { open: 0, pending: 0, total: 0 },
@@ -455,8 +462,12 @@ class Hub {
    * the conversation showed first is kept apart and never rewritten: a desktop home (`s.desktop`), or a start by
    * this hub's own CLI launch (`s.hubStarted`). So a later CLI attempt on a desktop conversation does not erase
    * its home, and a CLI the hub started is a terminal conversation whatever environment it inherited.
+   * Both values are Claude's own variables, and a process started from a conversation's shell inherits them: they say
+   * nothing about a Codex conversation, nor about a CLI that runs inside another conversation (startedInside).
    */
-  noteInterface(s, { entrypoint = null, hostSessionId = null, hubLaunch = false, shown = true } = {}) {
+  noteInterface(s, { entrypoint = null, hostSessionId = null, hubLaunch = false, shown = true, pid = null } = {}) {
+    if (s.agent !== 'claude') { entrypoint = null; hostSessionId = null; }
+    else if (!hubLaunch && this.startedInside(s, hostSessionId, pid)) { entrypoint = 'cli'; hostSessionId = null; }
     if (entrypoint) s.entrypoint = entrypoint;
     if (hostSessionId) s.hostSessionId = hostSessionId;
     if (hubLaunch) { if (!s.desktop) s.hubStarted = true; return; }
@@ -470,6 +481,18 @@ class Hub {
     if (s.desktop.hostSessionId && (shown || !this.hostIndex.has(s.desktop.hostSessionId))) this.hostIndex.set(s.desktop.hostSessionId, { sessionId: s.id, at: t });
   }
 
+  /** Whether this process of `s` runs below the process of the conversation that window shows. A fork or a new
+   * conversation in the same window does not: the app starts it. `nestedPid` keeps the answer for as long as that process
+   * reports, also after the other one is gone. */
+  startedInside(s, hostSessionId, pid) {
+    if (!pid) return false;
+    if (s.nestedPid === pid) return true;
+    const shows = hostSessionId ? this.sessions[this.hostIndex.get(hostSessionId)?.sessionId] : null;
+    if (!shows?.pid || shows.id === s.id || !runsInside(pid, shows.pid)) return false;
+    s.nestedPid = pid;
+    return true;
+  }
+
   /**
    * Whether this id is still the conversation its desktop app shows. A host session id is supporting evidence only:
    * when the app's record of this conversation was last seen under another session id, messages for this one pause
@@ -479,10 +502,26 @@ class Hub {
   identityOf(s) {
     const host = s?.desktop?.hostSessionId;
     const cur = host ? this.hostIndex.get(host) : null;
-    if (!cur || cur.sessionId === s.id || this.holds.has(s.id) || this.mailboxes.has(s.id)) return { state: 'confirmed', note: null };
+    if (!cur || cur.sessionId === s.id || this.holds.has(s.id) || this.listener(s)) return { state: 'confirmed', note: null };
     const other = this.sessions[cur.sessionId];
     const app = interfaceOf(s).label;
     return { state: 'uncertain', note: `${app} last showed this conversation's window under another session id${other ? `, "${titleOf(other)}" (${shortId(other)})` : ''}. Messages for ${shortId(s)} wait until this id reports again; if the work continued under the other id, send them there.` };
+  }
+
+  /**
+   * The open poll that can wake this conversation now, or null. A listener outlives the process it was started in: one
+   * whose process is gone, or was replaced by a newer one that runs, wakes nobody.
+   */
+  listener(s) {
+    const mb = this.mailboxes.get(s.id);
+    return mb && !this.listenerOver(s, mb.pid) ? mb : null;
+  }
+
+  /** Why a listener of process `pid` wakes nobody: 'gone', 'replaced', or null. One installed before listeners said whose they are has no pid. */
+  listenerOver(s, pid) {
+    if (!pid) return null;
+    if (!alive(pid)) return 'gone';
+    return s.proc && s.proc !== pid && alive(s.proc) ? 'replaced' : null;
   }
 
   /** How to bring a conversation back to a prompt, for alert text: never a terminal command for one that lives in a desktop app or an IDE. */
@@ -504,7 +543,7 @@ class Hub {
   reach(s) {
     const run = s ? this.flows.runOf(s.id) : null;
     const worker = s ? this.workerOf(s) : null;
-    return describeReach(s, { held: !!s && this.holds.has(s.id), mailbox: !!s && this.mailboxes.has(s.id), run: run ? { id: run.id, role: this.flows.roleOf(run, s.id) } : null, worker: worker ? { id: worker.id, coordinator: this.coordinatorLabel(worker) } : null, identity: s ? this.identityOf(s) : null, behindQueue: !!s && this.codexQueueHoldsLinks(s) });
+    return describeReach(s, { held: !!s && this.holds.has(s.id), mailbox: !!s && !!this.listener(s), run: run ? { id: run.id, role: this.flows.roleOf(run, s.id) } : null, worker: worker ? { id: worker.id, coordinator: this.coordinatorLabel(worker) } : null, identity: s ? this.identityOf(s) : null, behindQueue: !!s && this.codexQueueHoldsLinks(s) });
   }
 
   /**
@@ -527,24 +566,27 @@ class Hub {
   /**
    * Why a message from another session must not go to this one now: 'flow' while it is bound to an active run
    * (the message would take one of the flow's turns), 'worker' while it is a coordinator's live worker (it would
-   * take one of that task's turns), 'uncertain' while its identity is in doubt, else null. Flow instructions, the
+   * take one of that task's turns), 'terminal' while a conversation of a desktop app is open in a terminal (the
+   * message is for the one in the app), 'uncertain' while its identity is in doubt, else null. Flow instructions, the
    * owner's notes and agent deliveries are not held by any of them.
    */
   linkHold(s) {
     if (this.flows.runOf(s.id)) return 'flow';
     if (this.workerOf(s)) return 'worker';
+    if (s.status !== 'ended' && inTerminal(s)) return 'terminal';
     return this.identityOf(s).state === 'uncertain' ? 'uncertain' : null;
   }
 
   /**
    * May `fromId` work with `toId` under an assignment (docs/api.md: Session collaboration)?
-   * → { ok: true } | { ok: false, status, code, reason, ...extra }. Besides a caller the hub does not list, only a new assignment is ever refused, before
+   * → { ok: true, code? } | { ok: false, status, code, reason, ...extra }. Besides a caller the hub does not list, only a new assignment is ever refused, before
    * anything is stored: a target bound to an active run (flow_conflict), a target that is a coordinator's live worker
-   * (worker_conflict), a working folder that is not the one the
+   * (worker_conflict), a working folder in another checkout than the one the
    * target reports (folder_mismatch, with both paths: the caller corrects it and asks again), a commit the target's
-   * checkout cannot read (commit_inaccessible). A muted, ended, busy or doubtful target is no refusal: its
-   * delivery is accepted and waits. A review that names a commit is judged by that commit alone, since a reviewer
-   * may sit in another worktree of the same repository.
+   * checkout cannot read (commit_inaccessible), a repository, branch, base or commit that do not fit (code_mismatch).
+   * A muted, ended, busy or doubtful target is no refusal: its delivery is accepted and waits. A review that names a
+   * commit is judged by that commit, since a reviewer may sit in another worktree of the same repository. `code` comes
+   * back with the whole commit hash.
    */
   async routeCheck(fromId, toId, { assign = false, role = null, cwd = null, code = null } = {}) {
     const to = this.sessions[toId];
@@ -557,31 +599,28 @@ class Hub {
     const worker = this.workerOf(to);
     if (worker) return { ok: false, status: 409, code: 'worker_conflict', reason: `"${titleOf(to)}" is worker ${worker.id} of ${this.coordinatorLabel(worker)}: a request from another session would take one of that task's turns. Nothing was sent. Ask its coordinator instead, which reaches it with agenthub_agent_send.`, agentId: worker.id, coordinatorId: worker.delegatedBy || null };
     const reported = to.cwd ? canonicalPath(to.cwd) : null;
-    const commit = code?.commit != null ? String(code.commit) : null;
-    if (cwd && !(role === 'review' && commit)) {
-      const requested = canonicalPath(String(cwd));
-      if (requested !== reported) return { ok: false, status: 409, code: 'folder_mismatch', reason: `the request names ${requested}, but "${titleOf(to)}" reports ${reported || 'no folder'}. Nothing was sent. Ask again with the folder it reports, or without one.`, requested, reported };
-    }
-    if (commit) {
-      const readable = reported && /^[0-9a-f]{7,64}$/i.test(commit) ? await resolveCommit(reported, commit) : null;
-      if (!readable) return { ok: false, status: 409, code: 'commit_inaccessible', reason: `commit ${commit.slice(0, 64)} cannot be read from ${reported || 'the folder of that session (it reports none)'}, so a review there would look at another checkout. Nothing was sent.`, commit: commit.slice(0, 64), folder: reported };
-    }
-    return { ok: true };
+    const requested = cwd ? canonicalPath(String(cwd)) : null;
+    if (requested && !(reported && samePlace(requested, reported)) && !reviewsByCommit({ role, code })) return { ok: false, status: 409, code: 'folder_mismatch', reason: `the request names ${requested}, but "${titleOf(to)}" reports ${reported || 'no folder'}. Nothing was sent. Ask again with the folder it reports, or without one.`, requested, reported };
+    if (code?.commit == null) return { ok: true };
+    const checked = await checkCode(code, { folder: requested, caller: this.sessions[fromId].cwd, target: reported, targetName: `"${titleOf(to)}"` });
+    return checked.ok ? checked : { status: 409, ...checked };
   }
 
   /**
-   * The outbox items that may be handed over now: all of them, minus session deliveries while a hold is on, or while
-   * an older one sits in this thread's Codex queue (it runs first: what follows it goes with the turn it starts).
+   * The outbox items that may be handed over now: all of them, minus session deliveries that a listener or a hook has in
+   * hand (handoff.mjs), and all session deliveries while a hold is on, or while an older one sits in this thread's Codex
+   * queue (it runs first: what follows it goes with the turn it starts).
    */
   deliverable(s, items = s.outbox) {
     if (!items?.some((it) => it.linkDeliveryId)) return items;
-    return this.linkHold(s) || this.codexQueueHoldsLinks(s) ? items.filter((it) => !it.linkDeliveryId) : items;
+    const held = this.linkHold(s) || this.codexQueueHoldsLinks(s);
+    return items.filter((it) => !it.linkDeliveryId || (!held && !it.taken));
   }
 
   /** Whether a peer delivery (agent or session) still wants handing over, and the note that a transport handed it over. */
   owed(it) {
     if (it.deliveryId) return this.agents.deliveryPending(it.deliveryId);
-    if (it.linkDeliveryId) return this.links.deliveryPending(it.linkDeliveryId);
+    if (it.linkDeliveryId) return !!it.again || this.links.deliveryPending(it.linkDeliveryId); // again: it counts as read, and was not (handoff.mjs)
     return true;
   }
 
@@ -599,6 +638,13 @@ class Hub {
     try { await this.links.wake(s.id, reason); }
     catch (err) { this.log(`${s.id}: collecting session deliveries (${reason}) failed: ${err.message}`); }
     finally { this.arriving.delete(s.id); }
+    // A hold may have begun or ended since these were queued: their route says what they wait for now.
+    const held = this.linkHold(s);
+    for (const it of s.outbox || []) {
+      if (!it.linkDeliveryId || it.taken) continue;
+      const route = held ? `held-${held}` : String(it.transport).startsWith('held-') ? 'outbox-next-prompt' : it.transport;
+      if (route !== it.transport) { it.transport = route; this.handoffs.route(s, it, route); }
+    }
   }
 
   /** A hold on this session ended (unmuted, run over, identity confirmed): hand over what waited, and ask for what never got queued. */
@@ -653,7 +699,7 @@ class Hub {
       // arrives after it ended (PostToolUse and Notification are installed async and may come late).
       const event = String(input.hook_event_name || '').toLowerCase();
       const shown = event === 'sessionstart' || event === 'userpromptsubmit' || (s.status !== 'ended' && event !== 'sessionend');
-      this.noteInterface(s, { entrypoint: e.CLAUDE_CODE_ENTRYPOINT, hostSessionId: e.CLAUDE_CODE_HOST_SESSION_ID, hubLaunch: !!e.AGENTHUB_LAUNCH_ID, shown });
+      this.noteInterface(s, { entrypoint: e.CLAUDE_CODE_ENTRYPOINT, hostSessionId: e.CLAUDE_CODE_HOST_SESSION_ID, hubLaunch: !!e.AGENTHUB_LAUNCH_ID, shown, pid: hookPid(agent, input) });
       if (e.CLAUDE_PID) s.pid = Number(e.CLAUDE_PID);
       if (e.CLAUDE_CODE_MESSAGING_SOCKET) s.sock = e.CLAUDE_CODE_MESSAGING_SOCKET;
       if (e.PPID && agent === 'codex') s.pid = Number(e.PPID);
@@ -769,24 +815,45 @@ class Hub {
     return items;
   }
 
-  takeOutbox(s, transport = null, items = s.outbox, deliveredText = null) {
+  /**
+   * What goes out now, as one text, or null. With a `mark`, what another session sent is only taken with it: it is
+   * delivered once it was read (handoff.mjs). Everything else is delivered here.
+   */
+  takeOutbox(s, transport = null, items = s.outbox, deliveredText = null, mark = null) {
     if (!items?.length || (s.muted && !transport)) return null; // muted: nothing is injected until unmuted
     const before = items.length;
     items = this.deliverable(s, this.pruneSettledOutbox(s, items)); // a held session delivery stays queued
     if (!items.length) return null;
     if (items.length !== before) deliveredText = null; // an earlier rendering may include settled or held copies
     const text = deliveredText ?? this.deliveryText(s, items);
-    const ids = new Set(items.map((it) => it.id));
+    const taken = mark ? items.filter((it) => it.linkDeliveryId) : [];
+    const ids = new Set(items.filter((it) => !taken.includes(it)).map((it) => it.id));
     s.outbox = s.outbox.filter((it) => !ids.has(it.id));
+    this.handoffs.take(s, taken, mark);
     const t = now();
     for (const it of items) {
-      this.noteMessage(it.id, { deliveredAt: t, transport: transport || it.transport || 'outbox' }, s);
+      if (ids.has(it.id)) this.noteMessage(it.id, { deliveredAt: t, transport: transport || it.transport || 'outbox' }, s);
       this.expectCompletionReply(s, it, text);
-      this.handedOver(it, transport || it.transport || 'outbox'); // a peer delivery handed over at a prompt or a Stop (docs/api.md: Agents, Session collaboration)
+      if (ids.has(it.id)) this.handedOver(it, transport || it.transport || 'outbox'); // a peer delivery handed over at a prompt or a Stop (docs/api.md: Agents, Session collaboration)
     }
     this.noteHandoff(s);
     this.save();
     return text;
+  }
+
+  /**
+   * The answer for a poll: { text, mark }, or null when nothing may go. It is on disk before the listener has it, so a
+   * hub that stops in between does not start with a message it already gave away.
+   */
+  takeForListener(s, { pid, listener }, items = s.outbox) {
+    const linked = this.deliverable(s, items)?.some((it) => it.linkDeliveryId);
+    const mark = this.handoffs.mark('mailbox', { pid, listener, transport: 'mailbox' });
+    const text = this.takeOutbox(s, 'mailbox', items, null, mark);
+    if (!text) return null;
+    this.setStatus(s, 'working');
+    mark.since = s.statusAt;
+    if (linked) this.commitSoon();
+    return { text: this.withReplyCapability(s, linked, text), mark };
   }
 
   /**
@@ -994,9 +1061,8 @@ class Hub {
     if (!s.outbox?.length || s.status !== 'idle' || s.muted || this.awaitingReady(s)) return null;
     const ready = this.deliverable(s, this.pruneSettledOutbox(s)); // a held session delivery stays where it is
     if (!ready.length) return null;
-    const linked = ready.some((it) => it.linkDeliveryId);
-    const mb = this.mailboxes.get(s.id);
-    if (mb) { const text = this.takeOutbox(s, 'mailbox', ready); if (!text) return null; mb.resolve({ id: 0, text: this.withReplyCapability(s, linked, text) }); this.setStatus(s, 'working'); this.log(`→ ${s.id} flushed ${text.length} chars via mailbox`); return 'mailbox'; }
+    const mb = this.listener(s);
+    if (mb) { const got = this.takeForListener(s, mb, ready); if (!got) return null; mb.resolve({ id: 0, ...got }); this.log(`→ ${s.id} flushed ${got.text.length} chars via mailbox`); return 'mailbox'; }
     if (s.agent === 'codex' && s.status !== 'ended' && !this.codexQueuePending(s)) {
       const items = [...ready];
       const text = this.deliveryText(s, items);
@@ -1011,6 +1077,9 @@ class Hub {
     }
     return null;
   }
+
+  /** What other sessions sent this one goes to its open poll, once the hook that is being handled was answered. */
+  flushSoon(s) { if (s.outbox?.some((it) => it.linkDeliveryId)) setTimeout(() => this.flushOutbox(s).catch((err) => this.log(`flush ${s.id}: ${err.message}`)), 0).unref(); }
 
   /**
    * Hand text to this thread's Codex queue (`codex queue`). Codex holds it until that thread next runs a turn,
@@ -1308,17 +1377,26 @@ class Hub {
     const hold = this.holds.get(sessionId);
     if (hold) {
       if (hold.dead()) { this.log(`${sessionId}: its held Stop hook is gone (client left); not using it`); hold.resolve(undefined); }
-      else { hold.resolve({ decision: 'block', reason: this.withReplyCapability(s, link, deliveredText) }); return done('stop-hook'); }
+      else {
+        const out = { decision: 'block', reason: this.withReplyCapability(s, link, deliveredText) };
+        if (!link) { hold.resolve(out); return done('stop-hook'); }
+        const mark = this.handoffs.mark('hook', { transport: 'stop-hook' });
+        const copy = { ...item, transport: 'outbox-at-stop' };
+        s.outbox.push(copy);
+        this.handoffs.take(s, [copy], mark);
+        this.expectCompletionReply(s, copy, deliveredText); this.noteHandoff(s); this.save(); this.emit('session', s);
+        hold.resolve(this.handoffs.carry(out, s, mark, { continues: true }));
+        this.log(`→ ${sessionId} via stop-hook: ${preview(text, 80)}`);
+        return this.routeOf(s, item.id, mark);
+      }
     }
 
     if (!meta.passive && !notYet) {
-      const mb = this.mailboxes.get(sessionId);
-      // What already waits goes first: a new session delivery joins it, and the open poll gets both in order.
-      if (link && mb && s.status === 'idle' && !this.stopping.has(sessionId) && this.deliverable(s).some((it) => it.linkDeliveryId)) {
-        s.outbox.push({ ...item, transport: 'outbox-next-prompt' });
-        return (await this.flushOutbox(s)) || queued('outbox-next-prompt');
-      }
-      if (mb && s.status === 'idle' && !this.stopping.has(sessionId)) { mb.resolve({ id: m.id, text: this.withReplyCapability(s, link, deliveredText) }); this.setStatus(s, 'working'); return done('mailbox'); }
+      const mb = this.listener(s);
+      // A session delivery goes through the outbox: it joins what already waits there, the open poll gets it all in
+      // order, and it stays there until the turn it causes begins.
+      if (link && mb && s.status === 'idle' && !this.stopping.has(sessionId)) return this.sendInOrder(s, item);
+      if (mb && s.status === 'idle' && !this.stopping.has(sessionId)) { mb.resolve({ id: m.id, text: deliveredText }); this.setStatus(s, 'working'); return done('mailbox'); }
     }
 
     if (s.status === 'working' || s.status === 'waiting' || this.stopping.has(sessionId) || notYet) {
@@ -1332,6 +1410,7 @@ class Hub {
     // with that turn's prompt (the hub cannot recall or reorder what Codex already holds).
     let triedQueue = false;
     if (!meta.passive && s.status !== 'ended' && s.agent === 'codex' && !this.codexQueuePending(s)) {
+      if (link && this.deliverable(s).some((it) => it.linkDeliveryId)) return this.sendInOrder(s, item); // older ones wait: one submission carries them and this one
       triedQueue = true;
       const r = await this.submitCodexQueue(s, [item], deliveredText);
       if (r.state !== 'failed') {
@@ -1345,7 +1424,9 @@ class Hub {
     // A native push already submitted before acknowledgement cannot be recalled.
     // If it fails after the delivery was settled, do not create a new queued copy.
     if ((meta.deliveryId || link) && !this.owed(item)) { if (triedQueue) this.commitSoon(); return queued('settled-before-outbox'); }
-    s.outbox.push({ ...item, transport: 'outbox-next-prompt' });
+    // While the CLI ran, newer messages were queued: this one goes back before them.
+    const newer = triedQueue ? s.outbox.findIndex((it) => it.id > item.id) : -1;
+    s.outbox.splice(newer < 0 ? s.outbox.length : newer, 0, { ...item, transport: 'outbox-next-prompt' });
     if (triedQueue) this.commitSoon(); else this.save(); // the receipt the CLI failed on is replaced by this outbox entry in one write
     this.emit('session', s);
     if (!link && !meta.passive && s.status === 'ended') { // a session delivery waits for its conversation to come back: it starts no process
@@ -1369,6 +1450,24 @@ class Hub {
     return queued('outbox-next-prompt');
   }
 
+  /** A session delivery goes out behind the older ones that still wait in the outbox. → its route */
+  async sendInOrder(s, item) {
+    s.outbox.push({ ...item, transport: 'outbox-next-prompt' });
+    this.save();
+    const sent = await this.flushOutbox(s);
+    const it = s.outbox.find((x) => x.id === item.id);
+    if (it?.taken) return this.routeOf(s, item.id, it.taken);
+    if (it) this.noteMessage(item.id, { transport: it.transport }, s);
+    return it ? it.transport : sent || 'settled-before-outbox';
+  }
+
+  /** The route of a session delivery that a listener or a held hook just took: that one, unless it is known by now that nobody read it. */
+  async routeOf(s, id, mark) {
+    await this.handoffs.settled(mark, WAKE_CONFIRM_MS);
+    const it = s.outbox.find((x) => x.id === id);
+    return it ? it.taken?.transport || it.transport : mark.transport;
+  }
+
   waitForHold(sessionId, req, res) {
     return new Promise((resolve) => {
       const entry = {
@@ -1388,6 +1487,13 @@ class Hub {
   releaseHold(sessionId, decision = null, { gone = false } = {}) {
     const h = this.holds.get(sessionId); if (h) h.resolve(decision);
     const mb = this.mailboxes.get(sessionId); if (mb) mb.resolve(gone ? { gone: true } : null);
+  }
+
+  /** The process that started or prompted this conversation last. `procSeen`: the hub saw it running, so it can tell when it is gone (not one in a container). */
+  noteProcess(s, pid) {
+    if (!pid) return;
+    s.proc = pid;
+    if (alive(pid)) s.procSeen = pid; else delete s.procSeen;
   }
 
   // ------------------------------------------------------------------ hooks
@@ -1428,14 +1534,15 @@ class Hub {
       // it is told who it is and what it takes part in. The same process twice (hooks installed twice) gets nothing.
       const pid = hookPid(agent, input);
       if (key === 'sessionstart' && pid && prev.pid && pid !== prev.pid) {
-        s.proc = pid; // the later process is the one that stays: the end of the first must not close the conversation
+        this.noteProcess(s, pid); // the later process is the one that stays: the end of the first must not close the conversation
+        this.handoffs.started(s, pid); this.flushSoon(s);
         const again = this.bootstrap.context(s);
         if (again) return { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: again } };
       }
       return {};
     }
     this.recent.set(s.id, { key: dedupKey, at: now(), warnedAt: prev?.warnedAt || 0, pid: hookPid(agent, input) });
-    if (key === 'sessionstart' || key === 'userpromptsubmit') { const pid = hookPid(agent, input); if (pid) s.proc = pid; }
+    if (key === 'sessionstart' || key === 'userpromptsubmit') this.noteProcess(s, hookPid(agent, input));
     // A new human turn, interruption or session restart must not inherit an old completion.
     // Codex queue may report the delivered instruction itself as UserPromptSubmit.
     if (s.completionReply && ((['sessionstart', 'interrupt', 'sessionend', 'stopfailure'].includes(key) && input.source !== 'compact')
@@ -1457,10 +1564,16 @@ class Hub {
     switch (key) {
       case 'sessionstart': {
         s.endedAt = null; s.endReason = null; s.source = input.source; delete s.hookEnded;
-        if (input.source !== 'compact') delete s.turnClosed; // a (re)started process: what it does next is its own
+        if (input.source !== 'compact') {
+          delete s.turnClosed; // a (re)started process: what it does next is its own
+          const pid = hookPid(agent, input);
+          this.handoffs.started(s, pid);
+          const mb = this.mailboxes.get(s.id); if (mb?.pid && pid && mb.pid !== pid) mb.resolve({ gone: true }); // the listener of the process this one replaces
+        }
         if (input.session_title && s.nameSource !== 'user') { s.name = input.session_title; s.nameSource = 'hook'; }
-        // Compaction happens inside a turn: the agent keeps working through it.
-        if (!(input.source === 'compact' && s.status === 'working')) this.setStatus(s, 'idle');
+        // A compaction inside a turn: the agent keeps working through it. One outside a turn (/compact, or Claude's own while idle) starts none.
+        const inTurn = input.source === 'compact' && s.status === 'working';
+        if (!inTurn) this.setStatus(s, 'idle');
         this.addMessage(s, { kind: 'event', text: `session start (${input.source || 'startup'})` });
         const ctx = [];
         const bootstrap = this.bootstrap.context(s);
@@ -1474,17 +1587,19 @@ class Hub {
         await this.collectLinked(s, 'sessionstart'); // what other sessions sent while it was away is in the outbox now
         // A start begins no turn, and an opened conversation is no proof of delivery. For Claude, what other sessions sent
         // stays in the outbox: the mailbox poll that comes with the start wakes the conversation with it, and without a
-        // poll it goes with the next prompt (until then the session reads "Needs a turn"). A compaction happens inside a
-        // turn, which reads this context: there it goes now. Codex has no poll: its start carries it.
-        const forPoll = s.agent === 'claude' && input.source !== 'compact';
+        // poll it goes with the next prompt (until then the session reads "Needs a turn"). A compaction inside a turn is
+        // read by that turn: there it goes now. Codex has no poll: its start carries it.
+        const forPoll = s.agent === 'claude' && !inTurn;
         const linked = !forPoll && this.deliverable(s).some((it) => it.linkDeliveryId);
-        const pending = this.awaitingReady(s) || this.codexQueueHoldsBack(s) ? null : this.takeOutbox(s, null, forPoll ? s.outbox.filter((it) => !it.linkDeliveryId) : s.outbox);
+        const mark = this.handoffs.mark('hook');
+        const pending = this.awaitingReady(s) || this.codexQueueHoldsBack(s) ? null : this.takeOutbox(s, null, forPoll ? s.outbox.filter((it) => !it.linkDeliveryId) : s.outbox, null, mark);
         if (pending) ctx.push(this.withReplyCapability(s, linked && !(bootstrap && this.replyReady(s)), pending)); // the hook context above carries a proof, but not what to do when the tools are missing
-        if (forPoll && s.outbox.some((it) => it.linkDeliveryId)) setTimeout(() => this.flushOutbox(s).catch((err) => this.log(`flush ${s.id}: ${err.message}`)), 0).unref(); // a poll that is already open
+        if (forPoll) this.flushSoon(s); // a poll that is already open
         this.save();
-        return ctx.length ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: ctx.join('\n\n') } } : {};
+        return ctx.length ? this.handoffs.carry({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: ctx.join('\n\n') } }, s, mark) : {};
       }
       case 'userpromptsubmit': {
+        this.handoffs.turnBegan(s, input.prompt || '', hookPid(agent, input));
         s.turns += 1; s.turnId = input.turn_id || null; s.attention = null; s.turnStartedAt = now(); delete s.hookEnded; delete s.turnPermission;
         this.setStatus(s, 'working');
         delete s.queuedTurn;
@@ -1507,12 +1622,13 @@ class Hub {
         // messages are not mixed in: they wait for this turn's Stop (its continuation) or the turn after it.
         const holdBack = this.awaitingReady(s) || started?.items.every((it) => it.ended || it.superseded) || this.codexQueueHoldsBack(s);
         if (!holdBack) await this.collectLinked(s, 'userpromptsubmit');
-        const linked = this.deliverable(s).some((it) => it.linkDeliveryId);
-        const pending = holdBack ? null : this.takeOutbox(s);
-        if (holdBack && !this.awaitingReady(s) && s.outbox?.length) this.log(`${s.id}: ${s.outbox.length} queued message(s) wait for this turn's Stop (${started ? 'it runs a Codex queue entry no run is owed any more' : 'an earlier message is still in its Codex queue'})`);
         const bootstrap = this.bootstrap.context(s);
+        const linked = this.deliverable(s).some((it) => it.linkDeliveryId);
+        const mark = this.handoffs.mark('hook');
+        const pending = holdBack ? null : this.takeOutbox(s, null, s.outbox, null, mark);
+        if (holdBack && !this.awaitingReady(s) && s.outbox?.length) this.log(`${s.id}: ${s.outbox.length} queued message(s) wait for this turn's Stop (${started ? 'it runs a Codex queue entry no run is owed any more' : 'an earlier message is still in its Codex queue'})`);
         const ctx = [bootstrap, this.withReplyCapability(s, linked && !(bootstrap && this.replyReady(s)), pending)].filter(Boolean);
-        return ctx.length ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: ctx.join('\n\n') } } : {};
+        return ctx.length ? this.handoffs.carry({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: ctx.join('\n\n') } }, s, mark) : {};
       }
       case 'pretooluse':
       case 'posttooluse': {
@@ -1536,6 +1652,7 @@ class Hub {
         return {};
       }
       case 'stop': {
+        this.handoffs.turnEnded(s, hookPid(agent, input));
         const text = input.last_assistant_message || '';
         const completion = s.completionReply;
         for (const q of s.codexQueued || []) if (q.state !== 'started') q.turnEnded = true; // see `passed` at UserPromptSubmit
@@ -1577,8 +1694,9 @@ class Hub {
           }
           await this.collectLinked(s, 'stop');
           const linked = this.deliverable(s).some((it) => it.linkDeliveryId);
-          const pending = this.takeOutbox(s);
-          if (pending) decision = { decision: 'block', reason: this.withReplyCapability(s, linked, pending) }; // a Stop has no hook context to carry the proof
+          const mark = this.handoffs.mark('hook');
+          const pending = this.takeOutbox(s, null, s.outbox, null, mark);
+          if (pending) decision = this.handoffs.carry({ decision: 'block', reason: this.withReplyCapability(s, linked, pending) }, s, mark, { continues: true }); // a Stop has no hook context to carry the proof
           else if (!s.muted && (relay?.hold || this.flows.idleHold(this.flows.runOf(s.id), s.id) || this.agents.idleHold(s))) {
             // Held: the partner's answer (or, for a launched one-shot CLI, its next step; for an agent with an open task, its peer's delivery) arrives through this hook.
             this.setStatus(s, 'waiting');
@@ -1602,6 +1720,7 @@ class Hub {
       }
       case 'stopfailure': {
         // Claude ended the turn on an API error instead of a Stop (docs/api.md: Hooks).
+        this.handoffs.turnEnded(s, hookPid(agent, input));
         this.turnFailed(s, { error: input.error || input.error_type || 'api_error', details: input.error_details || input.error_message || input.message || '', source: 'hook', turnId: input.turn_id || null });
         return {};
       }
@@ -1610,6 +1729,7 @@ class Hub {
         this.addMessage(s, { kind: 'event', text: `session end (${s.endReason})` });
         this.setStatus(s, 'ended');
         this.releaseHold(s.id, null, { gone: true });
+        this.handoffs.ended(s, 'the conversation was closed');
         const run = this.flows.runOf(s.id);
         if (run) this.scheduleCapture(s.id, run.id, [0, 2000]);
         if (run && s.endReason !== 'clear' && s.endReason !== 'resume') this.alert({ level: 'warn', sessionId: s.id, runId: run.id, title: `${s.agent} session in run ${run.id} ended`, detail: `role ${this.flows.roleOf(run, s.id)}; the run cannot continue until it is resumed or rebound`, key: `ended:${s.id}:${run.id}` });
@@ -1705,7 +1825,10 @@ class Hub {
     const items = list.slice(0, 200).filter((d) => d && typeof d === 'object');
     if (!items.length) return;
     const d = this.hookDrops ||= { count: 0, byEvent: {}, last: null };
-    for (const x of items) { d.count += 1; bump(d.byEvent, String(x.event || '?').slice(0, 64)); }
+    for (const x of items) {
+      d.count += 1; bump(d.byEvent, String(x.event || '?').slice(0, 64));
+      const s = this.handoffs.unanswered(`${x.agent}:${x.session}`, x.id); if (s) this.flushSoon(s);
+    }
     const last = items[items.length - 1];
     d.last = { agent, event: String(last.event || '?').slice(0, 64), at: Number(last.at) || now(), code: String(last.code || '').slice(0, 40), reportedAt: now() };
     this.log(`${agent} hook client reports ${items.length} hook event(s) it could not deliver (${d.count} since the hub started; last ${d.last.event}: ${d.last.code})`);
@@ -1888,8 +2011,12 @@ class Hub {
   syncRegistry() {
     let changed = false;
     const seen = new Set();
-    for (const r of readClaudeRegistry()) {
+    const running = readClaudeRegistry();
+    for (const r of running) {
       const id = `claude:${r.sessionId}`; seen.add(id);
+      // Open in two processes at once: the one that started or prompted it last speaks for it.
+      const proc = this.sessions[id]?.proc;
+      if (proc && r.pid !== proc && running.some((x) => x.sessionId === r.sessionId && x.pid === proc)) continue;
       let s = this.sessions[id];
       if (!s) { s = this.upsert('claude', { session_id: r.sessionId, cwd: r.cwd }, { fromRegistry: true }); changed = true; }
       const before = JSON.stringify([s.status, s.name, s.pid, s.registryStatus, s.cwd]);
@@ -1900,7 +2027,8 @@ class Hub {
         s.cwd = r.cwd;
         this.enrich(s);
       }
-      s.pid = r.pid; s.sock = r.sock; s.entrypoint = r.entrypoint || s.entrypoint; s.hostSessionId = r.hostSessionId || s.hostSessionId; // the interface seen last; a desktop home needs the session's own hook (noteInterface)
+      s.pid = r.pid; s.sock = r.sock;
+      if (r.pid !== s.nestedPid) { s.entrypoint = r.entrypoint || s.entrypoint; s.hostSessionId = r.hostSessionId || s.hostSessionId; } // the interface seen last; a desktop home needs the session's own hook (noteInterface)
       s.registryStatus = r.status; s.alive = true;
       if (r.name && s.nameSource !== 'user') s.name = r.name;
       if (s.status === 'ended') { s.status = 'idle'; s.endedAt = null; s.endReason = null; }
@@ -1912,9 +2040,12 @@ class Hub {
       if (before !== JSON.stringify([s.status, s.name, s.pid, s.registryStatus, s.cwd])) changed = true;
     }
     for (const s of Object.values(this.sessions)) {
-      if (s.agent === 'claude' && s.alive && !seen.has(s.id)) {
+      // One that came and went between two passes was never listed: its own hook showed the process.
+      const gone = s.agent === 'claude' && !seen.has(s.id) && (s.alive || (s.status !== 'ended' && s.procSeen === s.proc && !!s.proc && !alive(s.proc)));
+      if (gone) {
         s.alive = false;
         if (s.status !== 'ended') { s.status = 'ended'; s.endedAt = now(); s.endReason = 'process gone'; this.releaseHold(s.id, null); changed = true; }
+        this.handoffs.ended(s, 'its process is gone');
       }
     }
     const index = readCodexIndex();
@@ -2084,34 +2215,44 @@ const server = http.createServer(async (req, res) => {
         const out = await prior.result;
         hub.log(`${m[1]} ${input.hook_event_name || 'hook'} retried (event ${clientEvent.slice(0, 8)}): answered with its first result`);
         if (out === null) return send(res, 200, {}); // its first connection left while held: the hold is gone; never routed twice
-        return out?.error ? send(res, 400, out) : send(res, 200, out);
+        return out?.error ? send(res, 400, out) : send(res, 200, await hub.handoffs.answering(res, out, clientEvent));
       }
+      if (clientEvent) hub.handoffs.unanswered(`${m[1]}:${input.session_id}`, clientEvent); // asked again after a restart
       const handled = hub.handleHook(m[1], input, req, res);
       if (eventId) hub.rememberHookEvent(eventId, handled, digest);
       const out = await handled;
       if (out === null) return;
       if (out?.error) { hub.log(`rejected ${m[1]} hook (${input.hook_event_name || 'no event'} from ${String(input.session_id || '?').slice(0, 8)}): ${out.error}`); return send(res, 400, out); }
-      return send(res, 200, out);
+      return send(res, 200, await hub.handoffs.answering(res, out, clientEvent));
     }
 
     // ---- mailbox long-poll
     if ((m = p.match(/^\/mailbox\/([^/]+)$/)) && req.method === 'GET') {
       const sid = decodeURIComponent(m[1]); const s = safeId(sid) ? hub.sessions[sid] : null;
       if (!s) return send(res, 404, { error: 'unknown session' });
+      // `pid`: the process this listener was started in (hooks/mailbox.mjs). It outlives that process, and one that was
+      // replaced. The listener of a new process may be here before its start hook: it asks again. A process the hub
+      // cannot see (a container) is not judged.
+      const asked = Number(url.searchParams.get('pid'));
+      const pid = Number.isSafeInteger(asked) && asked > 1 && (alive(asked) || asked === s.procSeen) ? asked : null;
+      const over = hub.listenerOver(s, pid);
+      if (over === 'gone') return send(res, 410, { error: 'the process of this listener is gone', final: true });
       if (s.status === 'ended') return send(res, 410, { error: 'session ended' });
+      if (over) return send(res, 410, { error: 'another process has this conversation now' });
+      const by = url.searchParams.get('listener'); const listener = /^[\w-]{8,64}$/.test(by || '') ? by : null; // this listener, in all its polls
+      hub.handoffs.listenerAgain(s, listener);
       // Only an idle session that is not mid-Stop may be woken by a poll; otherwise the outbox waits for its turn end.
       // Never during a launched session's READY turn: its first instruction goes with that turn's Stop.
       const wakeable = s.status === 'idle' && !hub.stopping.has(sid) && !s.muted && !hub.awaitingReady(s);
-      const linked = wakeable && hub.deliverable(s).some((it) => it.linkDeliveryId);
-      const pending = wakeable ? hub.takeOutbox(s, 'mailbox') : null;
-      if (pending) { hub.setStatus(s, 'working'); hub.log(`→ ${sid} via mailbox (a poll picked up the outbox)`); return send(res, 200, { text: hub.withReplyCapability(s, linked, pending) }); }
+      const pending = wakeable ? hub.takeForListener(s, { pid, listener }) : null;
+      if (pending) { hub.log(`→ ${sid} via mailbox (a poll picked up the outbox)`); await hub.handoffs.toListener(res, s, pending.mark); return send(res, 200, { text: pending.text }); }
       // A hub-launched one-shot CLI (`claude -p`, managed hooks) exits once a Stop returns without a continuation:
       // its poller ends now instead of keeping the exiting CLI waiting for it.
       const managed = url.searchParams.get('managed') === '1';
       if (managed && hub.managedTurnOver(s)) return send(res, 410, { error: 'turn over; this one-shot CLI exits', final: true });
       const wait = Math.min(Number(url.searchParams.get('wait') || 25000), MAILBOX_MAX_MS);
       const got = await new Promise((resolve) => {
-        const entry = { managed, resolve: (v) => { clearTimeout(entry.timer); if (hub.mailboxes.get(sid) === entry) hub.mailboxes.delete(sid); resolve(v); } };
+        const entry = { managed, pid, listener, resolve: (v) => { clearTimeout(entry.timer); if (hub.mailboxes.get(sid) === entry) hub.mailboxes.delete(sid); resolve(v); } };
         entry.timer = setTimeout(() => entry.resolve(null), wait);
         req.on('close', () => entry.resolve(undefined));
         const stale = hub.mailboxes.get(sid); if (stale) stale.resolve({ replaced: true });
@@ -2125,7 +2266,9 @@ const server = http.createServer(async (req, res) => {
       if (got?.gone) return send(res, 410, { error: 'session ended' });
       if (got?.final) return send(res, 410, { error: 'turn over; this one-shot CLI exits', final: true });
       if (!got) { res.writeHead(204); return res.end(); }
-      return send(res, 200, got);
+      const { mark, ...answer } = got;
+      if (mark) await hub.handoffs.toListener(res, s, mark);
+      return send(res, 200, answer);
     }
 
     // ---- SSE

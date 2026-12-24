@@ -3,7 +3,8 @@
 // same request, how such a message reads in lists, and that nothing a session wrote becomes markup.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { reachOf as reachOfHub } from '../../server/core/reach.mjs';
+import { describe as describeSession, reachOf as reachOfHub } from '../../server/core/reach.mjs';
+import { publish } from '../../ui/mock/collaborations.mjs';
 import { T, session, text, screen } from './collab-env.mjs';
 
 const calls = [];
@@ -20,13 +21,13 @@ const { applyLiveEvent, loadState } = await import('../../ui/lib/ops.js');
 const { DELIVERY, deliveryState, trailOf, isLate, normalizeAssignment, ordered, statusOf, waitOf, tally, factsOf } = await import('../../ui/lib/collab.js');
 const { openHref, reopenPhrase } = await import('../../ui/lib/reach.js');
 const { collabDelivery, collabTitle, lastLine } = await import('../../ui/lib/message.js');
-const { deliveryPhrase } = await import('../../ui/lib/format.js');
+const { deliveryPhrase, shortId } = await import('../../ui/lib/format.js');
 const { resumeCommand, stateTitle } = await import('../../ui/views/components.js');
 const { allCollaborations, sessionCollaborations, collaborationsActions: act, collaborationsAfterRender } = await import('../../ui/views/collaborations.js');
 
 const CALLER = 'codex:019a40aa-1b2c-7e3d-9f80-a1b2c3d4e5f6', TARGET = 'claude:e8f7a6b5-c4d3-4e2f-9a1b-2c3d4e5f6a7b';
 const delivery = (n, fields = {}) => ({ id: `sd000000000${n}`, assignmentId: 'sa0000000001', kind: 'request', from: CALLER, to: TARGET, replyTo: null, state: 'queued', acceptedAt: T + n, submittedAt: null, deliveredAt: null, transport: null, acknowledgedAt: null, answeredAt: null, withdrawnAt: null, ...fields });
-const party = (id, name) => ({ id, shortId: id.split(':')[1].slice(0, 8), name, provider: id.split(':')[0], app: session(id, name).app });
+const party = (id, name) => ({ id, shortId: shortId({ id }), name, provider: id.split(':')[0], app: session(id, name).app });
 const assignment = (fields = {}) => ({ id: 'sa0000000001', state: 'open', role: 'review', task: 'Review the form', code: null, cwd: '/w/app', caller: party(CALLER, 'Checkout form'), target: party(TARGET, 'Copy pass'),
   createdAt: T, updatedAt: T, releasedAt: null, releasedBy: null, replyChannel: { state: 'ready', note: null }, pending: 0, last: null, waiting: null, ...fields });
 const waitingFor = (id, extra = {}, d = {}) => { const last = delivery(1, { to: id, ...d }); return { pending: 1, last, waiting: { on: id, reach: null, deliveryId: last.id, kind: last.kind, state: last.state, uncertain: false, ...extra } }; };
@@ -65,6 +66,7 @@ test('queued, submitted, delivered, acknowledged, answered and withdrawn are six
   assert.equal(deliveryPhrase('held-flow'), 'held until its flow run ends');
   assert.equal(deliveryPhrase('held-worker'), 'held until its worker task ends');
   assert.equal(deliveryPhrase('held-uncertain'), 'held until the original session is back');
+  assert.equal(deliveryPhrase('held-terminal'), 'held until it is open in its own app again');
 });
 
 test('a wait says why and what ends it, and marks the ones only the person can end', () => {
@@ -152,16 +154,102 @@ test('the app decides the way back: a Desktop conversation gets no terminal comm
   assert.equal(openHref({ open: 'claude://chat/1' }), 'claude://chat/1');
 });
 
-test('the status follows what the hub recorded: progress and a delivered result are not an answer to everything', () => {
-  const of = (fields, more = {}) => statusOf(normalizeAssignment(assignment({ last: delivery(1, fields), ...more })), find).label;
-  assert.equal(of({ state: 'delivered' }), 'Delivered, awaiting acknowledgement');
-  assert.equal(of({ state: 'acknowledged' }), 'Acknowledged, no result yet');
-  assert.equal(of({ kind: 'update', state: 'delivered', from: TARGET, to: CALLER }), 'Update delivered');
-  assert.equal(of({ kind: 'blocker', state: 'acknowledged', from: TARGET, to: CALLER }), 'Blocker needs an answer');
-  assert.equal(of({ kind: 'result', state: 'delivered', from: TARGET, to: CALLER }), 'Result delivered');
-  assert.equal(of({ state: 'answered' }), 'Answered');
-  assert.equal(of({ kind: 'result', state: 'delivered' }, { state: 'released', releasedAt: T }), 'Released');
-  assert.equal(statusOf(normalizeAssignment(assignment()), () => null).label, 'Open');
+/** An exchange as the hub publishes it: its own rules (session-links.mjs) over these messages and the sessions listed now. */
+let clock = 0;
+const msg = (kind, from, { way = 'read', ...fields } = {}) => {
+  const at = T + (clock += 10); const handed = way !== 'waits';
+  return { ...delivery(clock, { kind, from, to: from === CALLER ? TARGET : CALLER, acceptedAt: at }), deliveredAt: handed ? at + 1 : null, acknowledgedAt: way === 'read' ? at + 2 : null, transport: handed ? 'mailbox' : 'outbox-at-stop', ...fields };
+};
+const exchangeOf = (messages, fields = {}) => normalizeAssignment(publish({ id: 'sa0000000001', state: 'open', role: 'review', task: 'Review the form', code: null, cwd: '/w/app', caller: CALLER, target: TARGET, createdAt: T, updatedAt: T, releasedAt: null, releasedBy: null, releaseReason: null, replyChannel: { state: 'ready', note: null }, ...fields },
+  messages, { sessions: Object.fromEntries(st.sessions.map((s) => [s.id, s])), reach: (s) => s || describeSession(null) }));
+const both = (caller, target, live = {}) => { st.sessions = [session(CALLER, 'Checkout form', caller, live.caller), session(TARGET, 'Copy pass', target, live.target)]; };
+const BUSY = { status: 'working' }, CLOSED = { status: 'ended', endedAt: T };
+
+test('a later message hides neither an open question, nor an open request, nor a result', () => {
+  both(BUSY, BUSY);
+  const request = msg('request', CALLER), blocker = msg('blocker', TARGET), result = msg('result', TARGET, { way: 'handed' });
+  const answered = { ...request, answeredAt: T + 900, answeredBy: result.id };
+  const update = (from, way) => msg('update', from, { way });
+  const cases = [
+    ['Delivered, awaiting acknowledgement', 'state', [msg('request', CALLER, { way: 'handed' })]],
+    ['Acknowledged, no result yet', 'state', [request]],
+    ['Progress reported, no result yet', 'state', [request, update(TARGET, 'handed')]],
+    ['Progress reported, no result yet', 'state', [request, update(TARGET, 'waits')]],
+    ['Acknowledged, no result yet', 'state', [request, update(CALLER, 'handed')]],
+    ['Blocker needs an answer', 'warn', [request, blocker]],
+    ['Blocker needs an answer', 'warn', [request, blocker, update(TARGET, 'read')]],
+    ['Blocker needs an answer', 'warn', [request, blocker, update(TARGET, 'waits')]],
+    ['Blocker needs an answer', 'warn', [request, blocker, update(CALLER, 'waits')]],
+    ['Queued behind its current turn', 'warn', [request, blocker, msg('follow-up', CALLER, { replyTo: blocker.id, way: 'waits' })]],
+    ['Acknowledged, no result yet', 'state', [request, blocker, msg('follow-up', CALLER, { replyTo: blocker.id })]],
+    ['Queued behind its current turn', 'warn', [request, msg('result', TARGET, { way: 'waits' })]],
+    ['Result delivered', 'done', [answered, result]],
+    ['Result received', 'done', [answered, { ...result, acknowledgedAt: T + 990 }, update(CALLER, 'read')]],
+    ['Result delivered', 'done', [answered, result, update(CALLER, 'waits')]],
+    ['Delivered, awaiting acknowledgement', 'state', [answered, result, msg('follow-up', CALLER, { way: 'handed' })]],
+  ];
+  for (const [label, tone, messages] of cases) {
+    const s = statusOf(exchangeOf(messages), find);
+    assert.deepEqual([s.label, s.tone], [label, tone], messages.map((m) => m.kind).join(', '));
+  }
+  assert.equal(statusOf(exchangeOf([answered, result], { state: 'released', releasedAt: T }), find).label, 'Released');
+  // An update that only the person could get through does not call them to an exchange that is finished. Its line still says why it waits.
+  both(BUSY, CLOSED);
+  const thanks = exchangeOf([answered, result, update(CALLER, 'waits')]);
+  assert.deepEqual([statusOf(thanks, find).label, tally([thanks], find).yours], ['Result delivered', 0]);
+  assert.match(text(allFor(thanks)), /Update waits for Copy pass\. Open "Copy pass" \(e8f7a6b5\) in the Claude Desktop sidebar/);
+});
+
+test('a conversation that stopped before it answered is said to have, also when it closed after the delivery', () => {
+  const NOTE = 'It has not used the AgentHub tools yet. If it does not find them, open /mcp in that conversation when it is idle and choose Reconnect for agenthub.';
+  const open = [msg('request', CALLER, { way: 'handed' })];
+  both({}, BUSY);
+  const sent = exchangeOf(open, { replyChannel: { state: 'unverified', note: NOTE } });
+  assert.equal(sent.owed.side, 'working', 'the hub sent the row while it worked, and sends no other when it stops');
+  const cases = [
+    [BUSY, 'Delivered, awaiting acknowledgement', 'state', null],
+    [{ status: 'working', attention: { type: 'permission_prompt' } }, 'Waiting for your input', 'attn', 'which waits for your input. Answer it there.'],
+    [{}, 'Turn ended without a result', 'warn', `whose turn ended. What it wrote only in its own chat stays there: ask it to send a result with AgentHub. ${NOTE}`],
+    [CLOSED, 'Reopen in Claude Desktop', 'attn', 'which is closed. To go on, reopen it in Claude Desktop and ask it for a result, or release the assignment.'],
+    [{ ...CLOSED, entrypoint: 'cli' }, 'Resume in a terminal', 'attn', 'which is closed. To go on, resume it and ask it for a result, or release the assignment. claude --resume e8f7a6b5-c4d3-4e2f-9a1b-2c3d4e5f6a7b'],
+    [{ ...CLOSED, entrypoint: null }, 'Waiting for the original session', 'attn', 'which is closed. To go on, reopen it where it ran and ask it for a result, or release the assignment. claude --resume e8f7a6b5-c4d3-4e2f-9a1b-2c3d4e5f6a7b only if it ran in a terminal'],
+  ];
+  for (const [now, label, tone, line] of cases) {
+    both({}, now);
+    const s = statusOf(sent, find);
+    assert.deepEqual([s.label, s.tone, tally([sent], find).yours], [label, tone, tone === 'attn' ? 1 : 0]);
+    const said = text(allFor(sent));
+    if (line) assert.ok(said.includes(`Request still needs a result from Copy pass, ${line}`), `${label}: ${said}`);
+    else assert.doesNotMatch(said, /still needs|needs you/, 'nothing to do while it works');
+  }
+  st.sessions = [session(CALLER, 'Checkout form')];
+  const gone = exchangeOf(open);
+  assert.deepEqual([statusOf(gone, find).label, tally([gone], find).yours], ['Not known to the hub', 1]);
+  assert.match(text(allFor(gone)), /Request still needs a result from .*, which the hub no longer lists\. To go on, reopen it/);
+});
+
+test('a question left open by a closed conversation needs someone, and what it still owes is said once', () => {
+  const request = msg('request', CALLER), blocker = msg('blocker', TARGET, { way: 'handed' });
+  both(CLOSED, {});
+  const asked = exchangeOf([request, blocker]);
+  assert.deepEqual([statusOf(asked, find).label, tally([asked], find).yours], ['Resume in a terminal', 1]);
+  st.collaborations = [asked];
+  assert.match(text(allCollaborations()), /Blocker still needs an answer from Checkout form, which is closed\. To go on, resume it and ask it for an answer/);
+  assert.match(text(sessionCollaborations(find(CALLER))), /Blocker still needs an answer from this conversation, which is closed/);
+  // An update behind it waits for the same conversation: one line, with both.
+  const more = text(allFor(exchangeOf([request, blocker, msg('update', TARGET, { way: 'waits' })])));
+  assert.match(more, /Update waits for Checkout form\. Resume "Checkout form" .* The blocker it was handed before still needs an answer\./);
+  assert.doesNotMatch(more, /still needs an answer from/);
+  // The caller's turn is over and nobody answered: said, but not counted, because its answer may still come.
+  both({}, {});
+  const quiet = exchangeOf([request, blocker]);
+  assert.deepEqual([statusOf(quiet, find).label, tally([quiet], find).yours], ['Blocker needs an answer', 0]);
+  assert.match(text(allFor(quiet)), /Blocker still needs an answer from Checkout form, whose turn ended\./);
+  // Its own question is still on its way: the reviewer is not asked for a result meanwhile.
+  both(BUSY, CLOSED);
+  const early = exchangeOf([request, msg('question', TARGET, { way: 'waits' })]);
+  assert.deepEqual([statusOf(early, find).label, tally([early], find).yours], ['Queued behind its current turn', 0]);
+  assert.doesNotMatch(text(allFor(early)), /still needs/);
 });
 
 test('an uncertain handoff, several waiting messages and a missing reply channel are said plainly', () => {
@@ -176,6 +264,13 @@ test('an uncertain handoff, several waiting messages and a missing reply channel
   assert.match(oneWay, /1 needs you/);
   assert.match(oneWay, /Reply channel unavailable/);
   assert.ok(oneWay.includes(`No replies can come from Copy pass. ${NO_TOOLS}`), oneWay);
+  // Its turn ended too: the missing channel is why, and is not said twice.
+  const mute = text(allFor(exchangeOf([msg('request', CALLER)], { replyChannel: { state: 'unavailable', note: NO_TOOLS } })));
+  assert.match(mute, /Turn ended without a result/);
+  assert.doesNotMatch(mute, /still needs/);
+  // A result behind an update is named, whichever of the two is older.
+  both(CLOSED, {});
+  assert.match(text(allFor(exchangeOf([msg('request', CALLER), msg('update', TARGET, { way: 'waits' }), msg('result', TARGET, { way: 'waits' })]))), /2 messages wait, a result among them, the oldest for Checkout form\./);
 });
 
 test('a waiting message is read from the live session first, and from the assignment once the hub no longer lists it', () => {
@@ -188,18 +283,28 @@ test('a waiting message is read from the live session first, and from the assign
   assert.doesNotMatch(text(allFor(released)), /waits for|needs you/);
 });
 
-test('rows: open ones first and a changed status moves none, a requested folder that differs shows both, a late reply says it reached nobody', () => {
+test('rows: open ones first and a changed status moves none, a late reply says it reached nobody', () => {
   const list = [assignment({ id: 'a', createdAt: T }), assignment({ id: 'b', createdAt: T + 5 }), assignment({ id: 'c', createdAt: T + 9, state: 'released', releasedAt: T + 20 }), assignment({ id: 'd', createdAt: T + 1, state: 'released', releasedAt: T + 30 })];
   assert.deepEqual(ordered(list).map((a) => a.id), ['b', 'a', 'd', 'c']);
   assert.deepEqual(ordered(list.map((a) => (a.id === 'a' ? { ...a, updatedAt: T + 99 } : a))).map((a) => a.id), ['b', 'a', 'd', 'c']);
-  assert.deepEqual(factsOf(assignment({ cwd: '/w/app' }), { cwd: '/w/app/src' }), [['Folder', '/w/app']], 'a folder below is still inside');
-  assert.deepEqual(factsOf(assignment({ cwd: '/w/app' }), { cwd: '/w/application' }), [['Requested folder', '/w/app'], ['App reports', '/w/application']]);
   const released = assignment({ state: 'released', releasedAt: T + 10 });
   assert.equal(isLate(delivery(1, { acceptedAt: T + 11 }), released), true);
   assert.equal(isLate(delivery(1, { acceptedAt: T + 9 }), released), false);
   // The hub files a late reply as withdrawn at once. It was never on its way, so its line names one step.
   assert.deepEqual(trailOf(delivery(1, { acceptedAt: T + 11, withdrawnAt: T + 11, state: 'withdrawn', late: true })).map((t) => t.split(' ')[0]), ['Sent']);
   assert.equal(normalizeAssignment({ id: 'sa1', caller: null, target: null }), null);
+});
+
+test('two folders are shown when they are two: the hub says so, and a path decides once the conversation moved', () => {
+  const folders = (folder, cwd) => factsOf(assignment({ cwd: '/w/app', folder }), cwd ? { cwd } : null);
+  const one = [['Folder', '/w/app']], two = (reported) => [['Requested folder', '/w/app'], ['App reports', reported]];
+  assert.deepEqual(folders({ requested: '/w/app', reported: '/private/w/app', differs: false }, '/private/w/app'), one, 'one folder in two spellings');
+  assert.deepEqual(folders({ requested: '/w/app', reported: '/w/other', differs: true }, '/w/other'), two('/w/other'));
+  assert.deepEqual(folders({ requested: '/w/app', reported: '/w/other', differs: true }, null), two('/w/other'), 'a conversation no longer listed');
+  assert.deepEqual(folders({ requested: '/w/app', reported: '/w/app', differs: false }, '/w/application'), two('/w/application'), 'it moved since');
+  assert.deepEqual(folders({ requested: '/w/app', reported: '/w/other', differs: true }, '/w/app/src'), one, 'it came back: a folder below is still inside');
+  assert.deepEqual(folders(null, '/w/app/'), one);
+  assert.deepEqual(factsOf(assignment({ cwd: null }), { cwd: '/w/app' }), []);
 });
 
 test('a live change is kept when an older answer or event arrives after it', async () => {
@@ -277,6 +382,24 @@ test('an open exchange is fetched once, again when the hub changed the assignmen
   assert.equal(calls.filter((c) => c.url.endsWith(a.id)).length, 3);
 });
 
+test('an open exchange marks the question that still needs an answer, and says once how the other side gets its tools', async () => {
+  both({}, {});
+  const NOTE = 'It has not used the AgentHub tools yet.';
+  const request = msg('request', CALLER, { way: 'handed', text: 'Review it' }), blocker = msg('blocker', TARGET, { text: 'Which countries?' }), update = msg('update', TARGET, { text: 'I read on.' });
+  const open = async (messages, replyChannel) => {
+    const a = exchangeOf(messages, { id: `sa${String(seq).padStart(4, '0')}${messages.length}`, replyChannel });
+    st.collaborations = [a];
+    answer = () => ({ status: 200, body: { ...a, deliveries: messages.map((d) => ({ ...d, state: d.acknowledgedAt ? 'acknowledged' : 'delivered' })) } });
+    act['toggle-collab'](el({ id: a.id }));
+    allCollaborations(); await settle();
+    return text(allCollaborations());
+  };
+  const said = await open([request, blocker, update], { state: 'ready', note: null });
+  assert.match(said, /Blocker from Copy pass Acknowledged Needs an answer/);
+  assert.equal(said.split('Needs an answer').length, 2, 'that one only');
+  assert.equal((await open([request], { state: 'unverified', note: NOTE })).split(NOTE).length, 2);
+});
+
 test('an exchange just opened starts at the top of its list, once its messages are there, and is not moved again', async () => {
   const a = fresh({ last: delivery(1, { state: 'delivered' }) });
   st.collaborations = [normalizeAssignment(a)];
@@ -337,7 +460,7 @@ test('release: the dialog names who is released and what cannot be undone, and t
   const dlg = st.ui.dialog;
   assert.equal(dlg.title, 'Release the assignment to Copy pass?');
   assert.match(text(dlg.body), /stay as they are, with their history, permissions and own teams/);
-  assert.match(text(dlg.body), /already handed over, or in the Codex queue, cannot be recalled/);
+  assert.match(text(dlg.body), /What still waits in the hub is withdrawn\. A message already on its way, in the Codex queue or handed over cannot be recalled\./);
   answer = () => ({ status: 503, body: { error: 'restarting' } });
   assert.equal(await act['collab-release-confirm'](dlg), false, 'the dialog stays open');
   answer = () => ({ status: 200, body: { assignmentId: a.id, state: 'released', withdrawn: 1, inCodexQueue: 2, replayed: true } });
@@ -349,6 +472,34 @@ test('release: the dialog names who is released and what cannot be undone, and t
   assert.equal(st.ui.toasts.at(-1).text, 'Released. 1 message withdrawn before delivery. 2 messages already given to Codex cannot be taken back.');
   act['collab-release'](el({ id: a.id }));
   assert.notEqual(st.ui.dialog.data.requestId, sent[0].body.requestId, 'a new decision is a new request');
+});
+
+test('release: what cannot be taken back is named for what it is, and only what Codex has is called given to Codex', async () => {
+  const a = fresh(waitingFor(TARGET));
+  const said = async (receipt) => {
+    st.collaborations = [normalizeAssignment(a)];
+    act['collab-release'](el({ id: a.id }));
+    answer = () => ({ status: 200, body: { assignmentId: a.id, state: 'released', withdrawn: 0, withdrawnDeliveries: [], inCodexQueue: 0, unconfirmed: 0, replayed: false, ...receipt } });
+    assert.equal(await act['collab-release-confirm'](st.ui.dialog), true);
+    return st.ui.toasts.at(-1).text;
+  };
+  assert.equal(await said({}), 'Released. Nothing was waiting to be delivered.');
+  // Taken by the listener of a Claude conversation that has not begun a turn: neither given to Codex nor read, as far as anybody knows.
+  assert.equal(await said({ unconfirmed: 1 }), 'Released. 1 message was already on its way and may still arrive.');
+  assert.equal(await said({ inCodexQueue: 1 }), 'Released. 1 message already given to Codex cannot be taken back.');
+  assert.equal(await said({ withdrawn: 1, inCodexQueue: 1, unconfirmed: 2 }), 'Released. 1 message withdrawn before delivery. 1 message already given to Codex cannot be taken back. 2 messages were already on their way and may still arrive.');
+});
+
+test('release: a result that has not been handed over is named before it is taken back, and after', async () => {
+  both(BUSY, {});
+  const request = msg('request', CALLER), result = msg('result', TARGET, { way: 'waits' });
+  const ask = (messages) => { const a = exchangeOf(messages, { id: fresh().id }); st.collaborations = [a]; act['collab-release'](el({ id: a.id })); return st.ui.dialog; };
+  const dlg = ask([{ ...request, answeredAt: T + 900, answeredBy: result.id }, result]);
+  assert.match(text(dlg.body), /^A result for Checkout form has not been handed over yet\. If you release now, that conversation may never get it\. It stays readable here\./);
+  answer = () => ({ status: 200, body: { assignmentId: dlg.data.id, state: 'released', withdrawn: 2, withdrawnDeliveries: [{ id: 'sd1', kind: 'update', from: TARGET, to: CALLER }, { id: 'sd2', kind: 'result', from: TARGET, to: CALLER }], inCodexQueue: 0, replayed: false } });
+  assert.equal(await act['collab-release-confirm'](dlg), true);
+  assert.equal(st.ui.toasts.at(-1).text, 'Released. 2 messages withdrawn before delivery, a result among them.');
+  for (const messages of [[request], [request, { ...result, submittedAt: T + 950, transport: 'codex-queue' }], [request, { ...result, deliveredAt: T + 950 }]]) assert.doesNotMatch(text(ask(messages).body), /A result for/, 'nothing to lose, or nothing that could be taken back');
 });
 
 test('the hub header of a session delivery is split from what the other session wrote', () => {

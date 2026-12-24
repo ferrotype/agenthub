@@ -21,7 +21,14 @@ const UNKNOWN = { id: 'unknown', kind: 'unknown', label: 'app not seen yet' };
 const ide = (label) => ({ id: 'ide', kind: 'ide', label });
 const capital = (t) => t.replace(/^./, (c) => c.toUpperCase());
 
-export const shortId = (s) => String(s?.sessionId || s?.id || '').replace(/^\w+:/, '').slice(0, 8);
+/**
+ * As much of an id as tells conversations apart on a screen; it addresses none. A version 7 id, which every Codex thread
+ * has, begins with the time it was made: eight characters are the same for about a minute, thirteen for a millisecond.
+ */
+export const shortId = (s) => {
+  const id = String(s?.sessionId || s?.id || '').replace(/^\w+:/, '');
+  return id.slice(0, /^[0-9a-f]{8}-[0-9a-f]{4}-7/i.test(id) ? 13 : 8);
+};
 export const titleOf = (s) => (s?.name ? s.name : `${s?.project || 'Session'} ${shortId(s)}`.trim());
 
 /** The app one recorded origin value names (Claude's entrypoint, Codex's originator), or null for a value that names none. */
@@ -77,6 +84,9 @@ export function interfaceOf(s) {
   return { ...UNKNOWN, ...(named ? { label: named } : {}), lastSeen: null };
 }
 
+/** A conversation of a desktop app that was opened in a terminal last. */
+export const inTerminal = (s) => { const app = interfaceOf(s); return app.kind === 'desktop' && app.lastSeen?.kind === 'terminal'; };
+
 /** Only these may be continued by a command the hub runs or prints. */
 export const cliResumable = (s) => { const k = interfaceOf(s).kind; return k !== 'desktop' && k !== 'ide'; };
 
@@ -125,8 +135,9 @@ export function activityOf(s) {
  *   label  a few words;
  *   next   what has to happen before it is delivered (null when nothing has to).
  * `live` is what only the hub knows: { held, mailbox, run: { id, role } | null, worker: { id, coordinator } | null,
- * identity: { state, note }, behindQueue }. `flow`, `worker` and `uncertain` hold back messages from other sessions only; the
- * flow's own instructions, a coordinator's messages to its worker and the owner's notes still go at a turn boundary.
+ * identity: { state, note }, behindQueue }. `flow`, `worker`, `uncertain` and a desktop conversation open in a terminal hold
+ * back messages from other sessions only; the flow's own instructions, a coordinator's messages to its worker and the
+ * owner's notes still go at a turn boundary.
  */
 export function reachOf(s, live = {}) {
   // Forgotten by the owner, or never reported: nothing is sent anywhere, and nothing revives it but its own hooks.
@@ -145,6 +156,7 @@ export function reachOf(s, live = {}) {
   if (muted) return { key: 'muted', label: 'Muted', next: muted, ...none };
   if (live.run) return { key: 'flow', label: `Busy in flow run ${live.run.id}`, next: `It takes part in flow run ${live.run.id}${live.run.role ? ` as ${live.run.role}` : ''}. A message from another session waits until that run ends; the run's own instructions and your notes still go at its turn boundaries.`, ...none };
   if (live.worker) return { key: 'worker', label: 'Working for its coordinator', next: `It is worker ${live.worker.id} of ${live.worker.coordinator}. A request from another session is refused while it is: its coordinator reaches it with agenthub_agent_send, and your notes still go at its turn boundaries.`, ...none };
+  if (inTerminal(s)) return { key: 'reopen', label: capital(r.short), next: `It was opened in a terminal last. A message from another session waits until it is open in ${r.app.label} again. ${r.text} ${r.wake}`, command: r.command, open: r.open };
   if (live.held) return { key: 'now', label: 'Reachable now', next: null, ...none };
   // Codex holds a message from another session that no turn has started with (hub.codexQueueHoldsLinks). The hub
   // cannot ask Codex whether that entry is still there, so the wait says how it ends either way.

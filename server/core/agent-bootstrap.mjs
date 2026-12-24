@@ -8,6 +8,7 @@
 import crypto from 'node:crypto';
 import { fail, knownCapabilities } from './identity.mjs';
 import { newLaunchId } from '../transport/launch.mjs';
+import { processStartedAt } from '../transport/adapters.mjs';
 
 export const TICKET_PREFIX = 'agenthub-bootstrap:';
 export const PROOF_PREFIX = 'agenthub-proof:';
@@ -23,15 +24,18 @@ const receiptKey = id => `agent-bootstrap.receipt:${id}`;
 // A proof rides on every prompt too. It names its session by the generation alone, which is random and stored, so it is
 // half as long as a ticket: that generation (12 characters), when it was issued (base 36), and the truncated HMAC of both.
 const PROOF = /^agenthub-proof:(([\w-]{12})([0-9a-z]{1,11}))\.([\w-]{22})$/;
-const proofKey = id => `session-proof.session:${id}`; // { generation, pid, ended, fencedAt }
+const proofKey = id => `session-proof.session:${id}`; // { generation, pid, startedAt (of that process), ended, fencedAt }
 const channelKey = id => `session-proof.channel:${id}`; // { at, credential }: this session's last proven way back
 const NEWEST = 'the proof in the newest [agenthub] line of this conversation';
 const COLLABORATION_BRIDGE = '0.14.0'; // the first bridge with the agenthub_session_* tools, and whose enroll takes a proof
-const RESTART = 'restart the app this conversation runs in';
-const reinstall = s => `run "agenthub mcp install --client ${s.agent === 'codex' ? 'codex' : 'claude-code'}", then ${RESTART}`;
-const remedy = (s, state) => (state === 'unavailable' ? reinstall(s) : RESTART);
 /** Of what `agenthub mcp install` set up last: did it connect this session's app, and is its bridge from before the collaboration tools? */
 const connects = (have, s) => have.clients.some(c => (s.agent === 'codex' ? c === 'codex' : c.startsWith('claude-')));
+/** What its user does to give an open conversation the tools as they are installed now. A Claude conversation has a
+ * connection of its own and renews it in place. A Codex app holds one for all its threads, and an app that AgentHub was
+ * never set up for reads its new entry only when it starts. `where`: "this" conversation, or "that" one for another's eyes. */
+const restart = where => `restart the app ${where} conversation runs in`;
+const reconnect = (s, where) => (s.agent === 'claude' ? `open /mcp in ${where} conversation when it is idle and choose Reconnect for agenthub` : restart(where));
+const reinstall = (s, have, where) => `run "agenthub mcp install --client ${s.agent === 'codex' ? 'codex' : 'claude-code'}", then ${have && connects(have, s) ? reconnect(s, where) : restart(where)}`;
 const outdated = have => !!have.bridge && have.bridge.localeCompare(COLLABORATION_BRIDGE, 'en', { numeric: true }) < 0;
 const rnd = n => crypto.randomBytes(n).toString('hex');
 const pidOf = (s, input) => {
@@ -40,8 +44,8 @@ const pidOf = (s, input) => {
 };
 
 export class AgentBootstrap {
-  constructor(hub, { ttlMs = BOOTSTRAP_TTL_MS, clock = Date.now } = {}) {
-    this.hub = hub; this.ttlMs = ttlMs; this.clock = clock;
+  constructor(hub, { ttlMs = BOOTSTRAP_TTL_MS, clock = Date.now, processStart = processStartedAt } = {}) {
+    this.hub = hub; this.ttlMs = ttlMs; this.clock = clock; this.processStart = processStart;
     if (!Number.isFinite(ttlMs) || ttlMs <= 0) throw new Error('bootstrap ttlMs must be positive');
     this.db.tx(() => { if (!this.db.getMeta(KEY)) this.db.setMeta(KEY, rnd(32)); });
   }
@@ -135,7 +139,7 @@ export class AgentBootstrap {
     if (!previous || previous.ended || moved || (event === 'sessionstart' && input.source !== 'compact')) this.openGeneration(s, pid || previous?.pid);
   }
   openGeneration(s, pid) {
-    const state = { ...this.db.getMeta(proofKey(s.id)), generation: crypto.randomBytes(9).toString('base64url'), pid: pid || null, ended: false };
+    const state = { ...this.db.getMeta(proofKey(s.id)), generation: crypto.randomBytes(9).toString('base64url'), pid: pid || null, startedAt: pid ? this.processStart(pid) : null, ended: false };
     this.db.tx(() => this.db.setMeta(proofKey(s.id), state));
     return state;
   }
@@ -152,10 +156,12 @@ export class AgentBootstrap {
     const told = [];
     if (this.hasLiveHandle(s)) {
       told.push(`[agenthub] This session is coordinator ${this.agent(s).id}. If its handle is gone from your context, call agenthub_agent_enroll with proof "${proof}" for a new one with the same workers and messages. The agenthub_session_* tools take the same proof.`);
-      // An app that was not restarted since an update still runs the bridge from before it, whose enroll takes only a ticket.
-      const { state } = this.replyChannel(s);
-      if (this.justStarted(s) && state !== 'ready') told.push(`If agenthub_agent_enroll takes no proof, tell the user to ${remedy(s, state)}.`);
-    } else told.push(`[agenthub] Only to work with another existing conversation: call the agenthub_session_* tools with proof "${proof}" (this session only; the newest one counts).`);
+      // A bridge from before an update has an enroll that takes only a ticket.
+      if (this.mayRunOldTools(s) || (this.justStarted(s) && this.replyChannel(s).state !== 'ready')) told.push(`If agenthub_agent_enroll takes no proof or there is no agenthub_session_find, tell the user to ${this.remedy(s)}.`);
+    } else {
+      told.push(`[agenthub] Only to work with another existing conversation: call the agenthub_session_* tools with proof "${proof}" (this session only; the newest one counts).`);
+      if (this.mayRunOldTools(s)) told.push(`If you have no agenthub_session_find tool, tell the user to ${this.remedy(s)}.`);
+    }
     const open = this.openAtStart(s);
     if (open) told.push(`It has ${open} open collaboration${open === 1 ? '' : 's'}: agenthub_agent_status lists them, agenthub_agent_receive the messages you have not acknowledged.`);
     return told.join(' ');
@@ -166,8 +172,15 @@ export class AgentBootstrap {
     const cannot = this.hasLiveHandle(s)
       ? `This session is coordinator ${this.agent(s).id}. The installed AgentHub tools are too old to replace a lost handle or to work with another existing conversation.`
       : 'The installed AgentHub tools are too old to work with another existing conversation.';
-    return `[agenthub] ${cannot} ${open ? `This one has ${open} open collaboration${open === 1 ? '' : 's'}:` : 'Only if you need that,'} tell the user to ${reinstall(s)}.`;
+    return `[agenthub] ${cannot} ${open ? `This one has ${open} open collaboration${open === 1 ? '' : 's'}:` : 'Only if you need that,'} tell the user to ${this.remedy(s)}.`;
   }
+  /** Whether this conversation can still be on the tools from before the last install: it has not used the current ones,
+   * and nothing shows that its process started after them. Asked on every prompt, so that an open chat learns it. */
+  mayRunOldTools(s) {
+    const have = this.hub.mcp.credential.installed();
+    return !!have?.at && connects(have, s) && this.replyChannel(s).state !== 'ready' && !(this.db.getMeta(proofKey(s.id))?.startedAt > have.at);
+  }
+  remedy(s) { return this.replyChannel(s).state === 'unavailable' ? reinstall(s, this.hub.mcp.credential.installed(), 'this') : reconnect(s, 'this'); }
   /** A start or a compaction: the conversation may not remember what it was told before. */
   justStarted(s) { return s.lastEvent?.toLowerCase() === 'sessionstart'; }
   openAtStart(s) { return this.justStarted(s) ? this.hub.links?.counts(s.id).open || 0 : 0; }
@@ -176,8 +189,7 @@ export class AgentBootstrap {
   replyCapability(s) {
     const proof = this.issueProof(s, { reopen: true });
     if (!proof) return null;
-    const { state } = this.replyChannel(s);
-    const missing = state === 'ready' ? '' : ` If you do not have that tool, tell the user to ${remedy(s, state)}.`;
+    const missing = this.replyChannel(s).state === 'ready' ? '' : ` If you have no agenthub_session_send tool, tell the user to ${this.remedy(s)}.`;
     return `[agenthub] To answer, pass proof "${proof}" to agenthub_session_send. agenthub_agent_receive and agenthub_agent_acknowledge take it too (this session only; the newest one counts).${missing}`;
   }
   /** Good for ten minutes, and after that for as long as the session has not started a newer turn: a long review keeps
@@ -218,9 +230,9 @@ export class AgentBootstrap {
     const proven = this.db.getMeta(channelKey(s.id));
     if (proven && proven.credential === credential.fingerprint()) return { state: 'ready', note: null };
     const have = credential.installed();
-    if (!credential.configured() || (have && (!connects(have, s) || outdated(have)))) return { state: 'unavailable', note: `It cannot answer: ${s.agent === 'codex' ? 'Codex' : 'Claude'} has no AgentHub MCP connection with the collaboration tools. To fix that, ${reinstall(s)}.` };
-    if (proven) return { state: 'unverified', note: `The AgentHub MCP connection was reinstalled since it last answered: ${RESTART}.` };
-    return { state: 'unverified', note: `It has not used the AgentHub tools yet. If it does not find them, ${RESTART}.` };
+    if (!credential.configured() || (have && (!connects(have, s) || outdated(have)))) return { state: 'unavailable', note: `It cannot answer: ${s.agent === 'codex' ? 'Codex' : 'Claude'} has no AgentHub MCP connection with the collaboration tools. To fix that, ${reinstall(s, have, 'that')}.` };
+    if (proven) return { state: 'unverified', note: `The AgentHub MCP connection was reinstalled since it last answered: ${reconnect(s, 'that')}.` };
+    return { state: 'unverified', note: `It has not used the AgentHub tools yet. If it does not find them, ${reconnect(s, 'that')}.` };
   }
   /** The installer gave this session's app a bridge that has no use for a proof. Not so once the session has used the
    * collaboration tools, nor for a connection set up by hand: nobody recorded its version. */

@@ -468,6 +468,7 @@ export class Db {
       sdGet: q('SELECT * FROM session_deliveries WHERE id = ?'),
       sdByRequest: q('SELECT * FROM session_deliveries WHERE assignment_id = ? AND from_id = ? AND request_id = ?'),
       sdOf: q('SELECT * FROM session_deliveries WHERE assignment_id = ? ORDER BY seq'),
+      sdMetaOf: q(`SELECT ${LINK_DELIVERY_META} FROM session_deliveries WHERE assignment_id = ? ORDER BY seq`),
       sdFirst: q(`SELECT ${LINK_DELIVERY_META} FROM session_deliveries WHERE assignment_id = ? ORDER BY seq LIMIT 1`),
       sdLast: q(`SELECT ${LINK_DELIVERY_META} FROM session_deliveries WHERE assignment_id = ? ORDER BY seq DESC LIMIT 1`),
       sdUnsentOf: q(`SELECT ${LINK_DELIVERY_META} FROM session_deliveries WHERE assignment_id = ? AND delivered_at IS NULL AND withdrawn_at IS NULL ORDER BY seq`),
@@ -490,6 +491,9 @@ export class Db {
       sdDeliver: q('UPDATE session_deliveries SET delivered_at = ?, transport = ? WHERE id = ? AND delivered_at IS NULL AND withdrawn_at IS NULL'),
       sdAcknowledge: q('UPDATE session_deliveries SET acknowledged_at = ? WHERE id = ? AND acknowledged_at IS NULL AND withdrawn_at IS NULL'),
       sdAnswer: q('UPDATE session_deliveries SET answered_at = ?, answered_by = ? WHERE id = ? AND answered_at IS NULL AND withdrawn_at IS NULL'),
+      // Its answer was taken back before anyone was handed it: the request is open again.
+      sdUnanswer: q('UPDATE session_deliveries SET answered_at = NULL, answered_by = NULL WHERE assignment_id = ? AND answered_by = ?'),
+      sdUnanswerWithdrawn: q('UPDATE session_deliveries SET answered_at = NULL, answered_by = NULL WHERE answered_by IN (SELECT id FROM session_deliveries WHERE withdrawn_at IS NOT NULL)'),
       sdWithdraw: q('UPDATE session_deliveries SET withdrawn_at = ?, withdrawn_reason = ? WHERE id = ? AND delivered_at IS NULL AND withdrawn_at IS NULL'),
       bprCount: q('SELECT count(*) AS n FROM board_post_repos WHERE post_id = ?'), bprDelete: q('DELETE FROM board_post_repos WHERE post_id = ?'),
       bvCount: q('SELECT count(*) AS n FROM board_votes WHERE post_id = ?'), bvDelete: q('DELETE FROM board_votes WHERE post_id = ?'),
@@ -1006,7 +1010,9 @@ export class Db {
   linkDeliveryByRequest(assignmentId, fromId, requestId) { const r = this.q.sdByRequest.get(assignmentId, fromId, requestId); return r ? this.toLinkDelivery(r) : null; }
   /** The whole exchange in order, with its texts. */
   linkDeliveries(assignmentId) { return this.q.sdOf.all(assignmentId).map((r) => this.toLinkDelivery(r)); }
-  // The rows of the next five come without `text`.
+  // The rows of the next six come without `text`.
+  /** The whole exchange in order, for the views that list every assignment. */
+  linkDeliveryMetas(assignmentId) { return this.q.sdMetaOf.all(assignmentId).map((r) => this.toLinkDelivery(r)); }
   firstLinkDelivery(assignmentId) { const r = this.q.sdFirst.get(assignmentId); return r ? this.toLinkDelivery(r) : null; }
   lastLinkDelivery(assignmentId) { const r = this.q.sdLast.get(assignmentId); return r ? this.toLinkDelivery(r) : null; }
   unsentLinkDeliveries(assignmentId) { return this.q.sdUnsentOf.all(assignmentId).map((r) => this.toLinkDelivery(r)); }
@@ -1023,6 +1029,10 @@ export class Db {
   deliverLinkDelivery(id, at, transport) { this.linkCountsDirty = true; return Number(this.q.sdDeliver.run(at, n(transport), id).changes) > 0; }
   acknowledgeLinkDelivery(id, at) { return Number(this.q.sdAcknowledge.run(at, id).changes) > 0; }
   answerLinkDelivery(id, at, answerId) { return Number(this.q.sdAnswer.run(at, answerId, id).changes) > 0; }
+  /** The requests this message of the assignment answered are unanswered again. → how many. */
+  unanswerLinkDeliveries(assignmentId, answerId) { return Number(this.q.sdUnanswer.run(assignmentId, answerId).changes); }
+  /** The same for every request whose answer is withdrawn: rows an earlier version left behind. One statement. */
+  unanswerWithdrawnLinkDeliveries() { return Number(this.q.sdUnanswerWithdrawn.run().changes); }
   withdrawLinkDelivery(id, at, reason) { this.linkCountsDirty = true; return Number(this.q.sdWithdraw.run(at, reason, id).changes) > 0; }
   /**
    * sessionId -> { open, total, pending, unsettled }: its assignments on either side, open and ever; the messages of open

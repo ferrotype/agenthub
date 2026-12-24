@@ -137,11 +137,16 @@ test('a new assignment is refused before anything is stored: flow, folder, commi
   const right = await assign(a, 'claude:rc-folder', { role: 'implement', cwd: folder, requestId: 'rc-folder-1' });
   assert.equal(right.status, 200, JSON.stringify(right.body));
 
-  // A review is judged by its commit alone: the reviewer may sit in another checkout of the repository.
-  const repo = makeRepo(path.join(root, 'repo'));
+  // A review is judged by its commit alone: the reviewer may sit in another checkout of the repository than the one the
+  // request names, as long as that one has the commit too (session-checkout.test.mjs has the rest).
+  const repo = makeRepo(path.join(root, 'repo')); const tree = path.join(root, 'tree');
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'side', tree], { cwd: repo });
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo }).toString().trim();
   await chat('claude', 'rc-reviewer', { cwd: repo });
-  const review = await assign(a, 'claude:rc-reviewer', { role: 'review', cwd: folder, code: { repo, branch: 'main', base: 'main', commit: head } });
+  const code = { repo, branch: 'main', base: 'main', commit: head };
+  const nowhere = await assign(a, 'claude:rc-reviewer', { role: 'review', cwd: folder, code });
+  assert.deepEqual([nowhere.status, nowhere.body.code, nowhere.body.field, nowhere.body.folder], [409, 'code_mismatch', 'commit', folder]);
+  const review = await assign(a, 'claude:rc-reviewer', { role: 'review', cwd: tree, code });
   assert.equal(review.status, 200, JSON.stringify(review.body));
 });
 
@@ -153,8 +158,11 @@ test('one ladder: mailbox, turn boundary, and a closed Desktop chat that is neve
   const poll = fetch(`${H.base}/mailbox/${encodeURIComponent('claude:ld-mail')}?wait=8000`).then((r) => r.json());
   await H.until((s) => s.sessions.find((x) => x.id === 'claude:ld-mail')?.mailbox);
   assert.equal((await session('claude:ld-mail')).reach.key, 'now');
+  // The CLI starts a turn with what its listener exits with, and that turn's prompt hook quotes it: only then it is delivered.
+  const turn = poll.then((got) => prompt('claude', 'ld-mail', got.text));
   const viaMail = await assign(a, 'claude:ld-mail');
   assert.equal(viaMail.body.transport, 'mailbox'); assert.equal(viaMail.body.state, 'delivered');
+  assert.deepEqual(deliveredIn(await turn), [], 'the turn it woke has it already');
   const woke = await poll;
   assert.deepEqual(deliveredIn(woke), [viaMail.body.deliveryId]);
   assert.match(woke.text, /To answer, pass proof "agenthub-proof:/, 'a mailbox wake-up has no hook context: the capability goes with it');
@@ -193,7 +201,10 @@ test('one ladder: mailbox, turn boundary, and a closed Desktop chat that is neve
   const wake = await (await fetch(`${H.base}/mailbox/${encodeURIComponent('claude:ld-desk')}?wait=8000`)).json();
   assert.deepEqual(deliveredIn(wake), [closed.body.deliveryId]);
   assert.match(wake.text, /To answer, pass proof "agenthub-proof:/);
+  assert.deepEqual((await assignmentOf(closed.body.assignmentId)).deliveries.map((d) => [d.state, d.transport]), [['queued', 'mailbox']], 'its listener has it, no turn began yet');
+  assert.deepEqual(deliveredIn(await prompt('claude', 'ld-desk', wake.text, desktop('local_ld'))), []);
   assert.deepEqual((await assignmentOf(closed.body.assignmentId)).deliveries.map((d) => [d.state, d.transport]), [['delivered', 'mailbox']]);
+  await stop('claude', 'ld-desk');
   assert.deepEqual(deliveredIn(await prompt('claude', 'ld-desk', 'hello', desktop('local_ld'))), [], 'exactly once');
 
   // Without a poll (hooks installed without the mailbox): the next prompt carries it, once.
@@ -202,10 +213,17 @@ test('one ladder: mailbox, turn boundary, and a closed Desktop chat that is neve
   assert.deepEqual(deliveredIn(await H.hook('claude', 'ld-nopoll', 'SessionStart', { source: 'resume', cwd: folder, ...desktop('local_ld_np') })), []);
   assert.deepEqual(deliveredIn(await prompt('claude', 'ld-nopoll', 'hello', desktop('local_ld_np'))), [waiting.body.deliveryId]);
   assert.deepEqual(deliveredIn(await stop('claude', 'ld-nopoll')), [], 'exactly once');
-  // A compaction happens inside a turn, which reads its context: there it goes at once.
-  await chat('claude', 'ld-compact'); await H.hook('claude', 'ld-compact', 'SessionEnd', { reason: 'other', cwd: folder });
+  // A compaction inside a turn is read by that turn: there it goes at once. One outside a turn (/compact, or Claude's own
+  // while the chat is idle) starts none, so it carries nothing.
+  const compact = (id) => H.hook('claude', id, 'SessionStart', { source: 'compact', cwd: folder });
+  await chat('claude', 'ld-compact'); await prompt('claude', 'ld-compact');
   const mid = await assign(a, 'claude:ld-compact');
-  assert.deepEqual(deliveredIn(await H.hook('claude', 'ld-compact', 'SessionStart', { source: 'compact', cwd: folder })), [mid.body.deliveryId]);
+  assert.deepEqual(deliveredIn(await compact('ld-compact')), [mid.body.deliveryId]);
+  assert.deepEqual(deliveredIn(await stop('claude', 'ld-compact')), [], 'exactly once');
+  const later = await assign(a, 'claude:ld-compact', { new: true });
+  assert.deepEqual(deliveredIn(await compact('ld-compact')), []);
+  assert.equal((await assignmentOf(later.body.assignmentId)).deliveries[0].state, 'queued');
+  assert.deepEqual(deliveredIn(await prompt('claude', 'ld-compact')), [later.body.deliveryId]);
   assert.deepEqual(cliCalls(), [], 'no CLI was started for any of it');
 });
 

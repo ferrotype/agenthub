@@ -1,13 +1,25 @@
 /**
- * Assignments between two sessions for the standalone UI mock, in the shapes of server/core/session-links.mjs.
- * Nothing is persisted. A session's app and how a message reaches it come from the hub's own
- * server/core/reach.mjs, so the UI is checked against the words the hub really sends.
+ * Assignments between two sessions for the standalone UI mock. Nothing is persisted. What the hub publishes about one is
+ * made by its own server/core/session-links.mjs and server/core/reach.mjs, so the UI is checked against the fields and
+ * the words the hub really sends.
  */
-import { describe, reachOf, shortId, titleOf } from '../../server/core/reach.mjs';
+import { describe, titleOf } from '../../server/core/reach.mjs';
 import { SessionLinks } from '../../server/core/session-links.mjs';
 
 const DAY = 86400_000;
 const PENDING = ['queued', 'submitted'];
+
+/**
+ * One assignment as lists and events carry it (no text); `text` adds the exchange. The hub's own code makes it from
+ * these rows (`caller`, `target`, `from` and `to` are session ids), so the two cannot drift apart. `reach` is hub.reach.
+ */
+export function publish(a, deliveries, { sessions, reach, text = false }) {
+  const stored = deliveries.map((d, seq) => ({ ...d, seq, fromId: d.from, toId: d.to }));
+  const db = { linkDeliveries: () => stored, linkDeliveryMetas: () => stored.map(({ text: _, ...d }) => d), storedSession: () => null };
+  const hub = { db, sessions, reach, bootstrap: { replyChannel: () => a.replyChannel } };
+  const links = Object.assign(Object.create(SessionLinks.prototype), { hub, uncertain: (d) => !!d.uncertain });
+  return links.publicAssignment({ ...a, callerId: a.caller, targetId: a.target }, { detail: text });
+}
 
 export function createCollabMock({ sessions, runRefFor, now, ago, emit, emitSession, send, readJson, addSession, addMsg, log }) {
   const rows = new Map(); // assignment id -> { fields, deliveries }
@@ -22,20 +34,7 @@ export function createCollabMock({ sessions, runRefFor, now, ago, emit, emitSess
     const open = mine.filter(({ a }) => a.state === 'open');
     return { open: open.length, pending: open.flatMap((r) => r.deliveries).filter((d) => d.to === id && waits(d)).length, total: mine.length };
   }
-  function party(id) {
-    const s = sessions.get(id);
-    return { id, shortId: shortId(s || { id }), name: s ? titleOf(s) : null, provider: id.split(':')[0], app: describe(s || { id }).app };
-  }
-  /** One assignment as lists and events carry it (no text); `text` adds the exchange. */
-  function view({ a, deliveries }, { text = false } = {}) {
-    const bare = ({ text: _, ...d }) => d;
-    const pending = deliveries.filter(waits); // after a release too: what Codex holds already cannot be taken back
-    const oldest = pending[0];
-    const to = oldest && sessions.get(oldest.to);
-    return { ...a, taskChars: a.task.length, caller: party(a.caller), target: party(a.target), pending: pending.length, last: deliveries.length ? bare(deliveries.at(-1)) : null,
-      waiting: oldest ? { on: oldest.to, reach: reachOf(to, to && live(to)), deliveryId: oldest.id, kind: oldest.kind, state: oldest.state, uncertain: !!oldest.uncertain } : null,
-      ...(text ? { deliveries } : {}) };
-  }
+  const view = ({ a, deliveries }, { text = false } = {}) => publish(a, deliveries, { sessions: Object.fromEntries(sessions), reach: (s) => describe(s, s && live(s)), text });
   const all = () => [...rows.values()].sort((x, y) => y.a.createdAt - x.a.createdAt);
   /** As /api/state: open ones, and those released in the last day. */
   const listed = () => all().filter(({ a }) => a.state === 'open' || now() - a.releasedAt < DAY).map((r) => view(r));
@@ -46,6 +45,7 @@ export function createCollabMock({ sessions, runRefFor, now, ago, emit, emitSess
     const back = a.state === 'open' ? deliveries.filter((d) => d.state === 'queued' && !d.uncertain) : [];
     for (const d of back) {
       Object.assign(d, { state: 'withdrawn', withdrawnAt: at });
+      for (const asked of deliveries) if (asked.answeredBy === d.id) Object.assign(asked, { state: asked.acknowledgedAt ? 'acknowledged' : 'delivered', answeredAt: null, answeredBy: null });
       const s = sessions.get(d.to);
       if (!s) continue;
       s.outbox = s.outbox.filter((it) => it.linkDeliveryId !== d.id);
@@ -53,9 +53,10 @@ export function createCollabMock({ sessions, runRefFor, now, ago, emit, emitSess
       if (m) m.transport = 'withdrawn';
       emitSession(s);
     }
-    const inCodexQueue = a.state === 'open' ? deliveries.filter((d) => d.state === 'submitted').length : 0;
+    const away = a.state === 'open' ? deliveries.filter((d) => ['queued', 'submitted'].includes(d.state)) : []; // what it could not take back
+    const inCodexQueue = away.filter((d) => d.state === 'submitted' && !d.uncertain).length;
     if (a.state === 'open') Object.assign(a, { state: 'released', releasedAt: at, releasedBy: null, releaseReason: reason || null, updatedAt: at });
-    const receipt = { assignmentId: a.id, state: 'released', withdrawn: back.length, inCodexQueue };
+    const receipt = { assignmentId: a.id, state: 'released', withdrawn: back.length, withdrawnDeliveries: back.map((d) => ({ id: d.id, kind: d.kind, from: d.from, to: d.to })), inCodexQueue, unconfirmed: away.length - inCodexQueue };
     releases.set(requestId, receipt);
     log(`assignment ${a.id} released by the owner (${back.length} withdrawn)`);
     emit('collab', { assignment: view(r) });
@@ -138,7 +139,7 @@ export function createCollabMock({ sessions, runRefFor, now, ago, emit, emitSess
     ]);
     Object.assign(copy, { lastEventAt: ago(16) });
     Object.assign(checkout, { lastEventAt: ago(17) });
-    assign({ id: 'sab26c5d4e3f', caller: copy.id, target: plan.id, role: 'plan', task: 'Add an event for the new empty-cart button to your plan and send me its name.', cwd: plan.cwd, replyChannel: { state: 'unverified', note: 'It has not used the AgentHub tools yet. If it does not find them, restart the app this conversation runs in.' } }, [
+    assign({ id: 'sab26c5d4e3f', caller: copy.id, target: plan.id, role: 'plan', task: 'Add an event for the new empty-cart button to your plan and send me its name.', cwd: plan.cwd, replyChannel: { state: 'unverified', note: 'It has not used the AgentHub tools yet. If it does not find them, open /mcp in that conversation when it is idle and choose Reconnect for agenthub.' } }, [
       { id: 'sdb26c5d4e01', kind: 'request', from: copy.id, to: plan.id, acceptedAt: ago(13), transport: 'outbox-next-prompt', text: 'Add an event for the new empty-cart button to your plan and send me its name.' },
     ]);
     assign({ id: 'sa91c3e5a7b0', caller: limits.id, target: flaky.id, role: 'question', task: 'Which fixture owns the ledger-db container? The limiter tests need the same one.', cwd: flaky.cwd }, [

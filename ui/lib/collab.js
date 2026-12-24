@@ -41,7 +41,7 @@ export const isLate = (d, a) => !!d.late || (!!toMs(a.releasedAt) && (toMs(d.acc
 export function normalizeAssignment(raw) {
   const a = obj(raw);
   if (!a.id || !a.caller?.id || !a.target?.id) return null;
-  return { ...a, state: a.state === 'released' ? 'released' : 'open', last: a.last?.id ? a.last : null, waiting: a.waiting?.on ? a.waiting : null, deliveries: arr(a.deliveries).filter((d) => d?.id) };
+  return { ...a, state: a.state === 'released' ? 'released' : 'open', last: a.last?.id ? a.last : null, waiting: a.waiting?.on ? a.waiting : null, owed: a.owed?.by ? a.owed : null, result: a.result?.deliveryId ? a.result : null, deliveries: arr(a.deliveries).filter((d) => d?.id) };
 }
 
 /** The later of two copies of one assignment: a slow answer never replaces what a live event already brought. */
@@ -66,7 +66,8 @@ export function partyOf(party, sessionOf) {
 
 /**
  * Why messages of an open assignment have not been handed over, or null when none waits:
- * { on, reach, uncertain, yours, count, kind }, about the oldest one. `yours`: it ends only when the person does something.
+ * { on, reach, uncertain, yours, count, kind, result }, about the oldest one. `yours`: it ends only when the person does
+ * something. `result`: one of them is a result.
  * The session's own reach comes first: it moves with the session, the assignment's copy only with the assignment.
  */
 export function waitOf(a, sessionOf) {
@@ -76,32 +77,48 @@ export function waitOf(a, sessionOf) {
   let reach = reachOf(s?.reach ? s : a.waiting);
   // A mute, a flow or a doubt holds back what the hub still has, not what Codex took already.
   if (state === 'submitted' && !uncertain && !['reopen', 'busy'].includes(reach.key)) reach = { ...reach, key: 'queue', label: DELIVERY.submitted.label, next: 'Codex has it: it starts with that thread\'s next turn.' };
-  return { on, reach, uncertain, yours: uncertain || needsYou(reach, s?.activity), count: Math.max(1, Number(a.pending) || 0), kind };
+  return { on, reach, uncertain, yours: uncertain || needsYou(reach, s?.activity), count: Math.max(1, Number(a.pending) || 0), kind, result: !!a.result && isPending(a.result) };
+}
+
+/** All that is on its way is one update. It asks for nothing, so it is never what an exchange waits for. */
+const onlyUpdate = (a) => a.waiting?.kind === 'update' && !(Number(a.pending) > 1);
+
+const SIDES = { working: 'working', 'needs-input': 'input', idle: 'idle', ended: 'closed' };
+/**
+ * What a conversation was handed and has not responded to, or null: { by, kind, wants, state, side, reach, yours }.
+ * The hub names one message per assignment, an open question or blocker before a request (session-links.mjs openOf).
+ * side: working · input (it waits for its person) · idle (its turn ended) · closed. The listed session comes first
+ * here too: one that closes afterwards changes no assignment.
+ */
+export function owedOf(a, sessionOf) {
+  // While its own question is still on its way, nothing more is expected of it.
+  if (a.state === 'released' || !a.owed || (a.waiting && a.waiting.on !== a.owed.by && !onlyUpdate(a))) return null;
+  const s = sessionOf(a.owed.by);
+  const side = SIDES[s?.activity] || a.owed.side;
+  return { ...a.owed, side, reach: reachOf(s?.reach ? s : a.owed), yours: side === 'input' || side === 'closed' };
 }
 
 /**
- * Where an assignment stands, read from its last message: { key, label, tone, wait, title }.
+ * Where an assignment stands: { key, label, tone, title, wait, owed }. A later message does not hide an open question,
+ * an open request or a result: what only the person can move comes first, then what is still owed, then the result.
  * tone: attn (only the person can move it) · warn (waits) · state · done · muted.
  */
 export function statusOf(a, sessionOf) {
-  const out = (key, label, tone, { wait = null, title = null } = {}) => ({ key, label, tone, wait, title });
+  const wait = waitOf(a, sessionOf), owed = owedOf(a, sessionOf);
+  const out = (key, label, tone, state = null) => ({ key, label, tone, title: DELIVERY[state]?.title || null, wait, owed });
   if (a.state === 'released') return out('released', 'Released', 'muted');
-  const wait = waitOf(a, sessionOf);
-  if (wait) {
-    // "Reachable now" beside a message that has not gone yet would read as if it had.
-    const label = wait.uncertain ? 'Handoff uncertain' : wait.reach.key === 'now' ? 'Queued' : wait.reach.label || 'Queued';
-    return out('waiting', label, wait.yours ? 'attn' : 'warn', { wait });
-  }
-  const d = a.last;
-  if (!d) return out('open', 'Open', 'state');
-  const state = deliveryState(d);
-  const read = state === 'acknowledged';
-  const why = { title: DELIVERY[state].title };
-  if (state === 'answered') return out('answered', 'Answered', 'done', why);
-  if (d.kind === 'result') return out('result', read ? 'Result received' : 'Result delivered', 'done', why);
-  if (d.kind === 'question' || d.kind === 'blocker') return out(d.kind, `${kindLabel(d.kind)} needs an answer`, 'warn', why);
-  if (d.kind === 'update') return out('update', read ? 'Update received' : 'Update delivered', 'state', why);
-  return read ? out('acknowledged', 'Acknowledged, no result yet', 'state', why) : out('delivered', 'Delivered, awaiting acknowledgement', 'state', why);
+  const held = wait && !(onlyUpdate(a) && (owed ? owed.by !== wait.on : a.result)) ? wait : null;
+  // "Reachable now" beside a message that has not gone yet would read as if it had.
+  const waiting = held && out('waiting', held.uncertain ? 'Handoff uncertain' : held.reach.key === 'now' ? 'Queued' : held.reach.label || 'Queued', held.yours ? 'attn' : 'warn');
+  if (held?.yours) return waiting;
+  if (owed?.yours) return out('stopped', owed.side === 'input' ? 'Waiting for your input' : owed.reach.label || 'Closed', 'attn');
+  if (owed?.wants === 'reply') return out(owed.kind, `${kindLabel(owed.kind)} needs an answer`, 'warn', owed.state);
+  if (held) return waiting;
+  if (owed?.side === 'idle') return out('idle', 'Turn ended without a result', 'warn', owed.state);
+  if (owed && a.last?.kind === 'update' && a.last.from === owed.by) return out('progress', 'Progress reported, no result yet', 'state', owed.state);
+  if (owed) return owed.state === 'acknowledged' ? out('acknowledged', 'Acknowledged, no result yet', 'state', owed.state) : out('delivered', 'Delivered, awaiting acknowledgement', 'state', owed.state);
+  if (a.result) return out('result', a.result.state === 'acknowledged' ? 'Result received' : 'Result delivered', 'done', a.result.state);
+  return out('open', 'Open', 'state');
 }
 
 /** The target has no way to answer: a request may arrive, but this is not a two-way assignment. */
@@ -109,16 +126,18 @@ export const noReplies = (a) => a.state === 'open' && a.replyChannel?.state === 
 
 export function tally(list, sessionOf) {
   const open = list.filter((a) => a.state === 'open');
-  return { open: open.length, released: list.length - open.length, yours: open.filter((a) => noReplies(a) || waitOf(a, sessionOf)?.yours).length };
+  return { open: open.length, released: list.length - open.length, yours: open.filter((a) => noReplies(a) || statusOf(a, sessionOf).tone === 'attn').length };
 }
 
-/** What an assignment names besides its task, as [label, value] rows. */
+/**
+ * What an assignment names besides its task, as [label, value] rows. The hub compared the two folders when it sent the
+ * row (links, letter case, one checkout). A conversation that moved since is compared by its path alone.
+ */
 export function factsOf(a, target) {
-  const c = obj(a.code);
+  const c = obj(a.code), folder = obj(a.folder);
   const bare = (p) => String(p || '').replace(/\/+$/, '');
-  const asked = bare(a.cwd);
-  const reported = bare(target?.cwd);
-  // Hooks report shell directory changes too: a folder below the requested one is still inside it.
-  const differs = !!asked && !!reported && reported !== asked && !reported.startsWith(`${asked}/`);
+  const asked = bare(a.cwd), seen = bare(folder.reported);
+  const reported = bare(target?.cwd) || seen;
+  const differs = !!asked && !!reported && (reported === seen ? !!folder.differs : reported !== asked && !reported.startsWith(`${asked}/`));
   return [['Repository', c.repo], ['Branch', c.branch], ['Base', c.base], ['Commit', c.commit], [differs ? 'Requested folder' : 'Folder', asked], ['App reports', differs ? reported : null]].filter(([, v]) => v);
 }

@@ -61,13 +61,13 @@ export class ClientCredential {
   configured() { return !!this.read(); }
   matches(bearer) { const v = this.read(); return !!(v && bearer && same(v, bearer)); }
   fingerprint() { const v = this.read(); return v ? sha(v).slice(0, 12) : null; }
-  /** What `agenthub mcp install` last set up: the clients, and the version of the bridge they all start. Null without a
-   * readable manifest: a connection set up by hand has none. */
+  /** What `agenthub mcp install` last set up: the clients, the version of the bridge they all start, and when. Null
+   * without a readable manifest: a connection set up by hand has none. */
   installed() {
     try {
       const { entries, bridgeVersion } = JSON.parse(fs.readFileSync(this.manifest, 'utf8'));
-      const clients = Object.values(entries).map((e) => e.client);
-      return clients.length ? { clients, bridge: bridgeVersion || null } : null;
+      const set = Object.values(entries);
+      return set.length ? { clients: set.map((e) => e.client), bridge: bridgeVersion || null, at: Math.max(...set.map((e) => e.updatedAt || 0)) || null } : null;
     } catch { return null; }
   }
 }

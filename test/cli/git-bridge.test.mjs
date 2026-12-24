@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { TOOLS, BRIDGE_VERSION } from '../../mcp/agenthub-mcp.mjs';
 
 test('Git bridge preserves completion handoff and validates review parts before routing', async () => {
-  assert.equal(BRIDGE_VERSION, '0.14.0');
+  assert.equal(BRIDGE_VERSION, '0.14.1');
   const calls = [];
   const hub = { request: async (...args) => { calls.push(args); return { status: 200, body: {} }; } };
   const who = { runId: 'abc123' };

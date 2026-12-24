@@ -16,6 +16,8 @@ import { BRIDGE_VERSION } from '../../mcp/agenthub-mcp.mjs';
 const proofIn = (text) => String(text).match(/"(agenthub-proof:[A-Za-z0-9_.-]+)"/)?.[1];
 const ticketIn = (text) => String(text).match(/"(agenthub-bootstrap:[A-Za-z0-9_.-]+)"/)?.[1];
 const CAPABILITIES = ['instruction_read', 'session_links'];
+/** What an open conversation is told to have its user do for the tools as they are installed now. */
+const RECONNECT = { claude: 'open /mcp in this conversation when it is idle and choose Reconnect for agenthub', codex: 'restart the app this conversation runs in' };
 
 function fixture(t, { installed = true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-session-identity-'));
@@ -24,7 +26,8 @@ function fixture(t, { installed = true } = {}) {
   const credential = () => fs.writeFileSync(path.join(root, 'mcp', 'client.token'), crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
   if (installed) credential();
   /** What `agenthub mcp install` records: the clients it connected, and the bridge they start. */
-  const manifest = (bridgeVersion, ...clients) => fs.writeFileSync(path.join(root, 'mcp', 'install.json'), JSON.stringify({ version: 1, bridgeVersion, entries: Object.fromEntries(clients.map((client) => [`${client}:user:-`, { client, scope: 'user' }])) }));
+  const manifestAt = (updatedAt, bridgeVersion, ...clients) => fs.writeFileSync(path.join(root, 'mcp', 'install.json'), JSON.stringify({ version: 1, bridgeVersion, entries: Object.fromEntries(clients.map((client) => [`${client}:user:-`, { client, scope: 'user', updatedAt }])) }));
+  const manifest = (...args) => manifestAt(undefined, ...args);
   const db = new Db(path.join(root, 'state.db'));
   t.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); });
   const runs = new Map();
@@ -32,7 +35,8 @@ function fixture(t, { installed = true } = {}) {
   hub.agents = new Agents(hub, { launch: { home: root } });
   hub.mcp = new Identity(hub, { home: root });
   let now = Date.now();
-  hub.bootstrap = new AgentBootstrap(hub, { clock: () => now });
+  const started = new Map(); // pid -> when the system says that process started
+  hub.bootstrap = new AgentBootstrap(hub, { clock: () => now, processStart: (pid) => started.get(pid) ?? null });
   const session = (id = `claude:${crypto.randomUUID()}`, extra = {}) => (hub.sessions[id] = { id, agent: id.split(':')[0], sessionId: id.split(':')[1], cwd: root, status: 'idle', hookSeen: true, createdAt: now, startedAt: now, lastEventAt: now, outbox: [], messages: [], ...extra });
   /** One hook of a session, with what the hub does around it. → the context it answers with */
   const hook = (s, event, { pid = 4100, source } = {}) => {
@@ -45,7 +49,7 @@ function fixture(t, { installed = true } = {}) {
   const enroll = (args) => hub.bootstrap.enroll({ requestId: 'enroll', capabilities: CAPABILITIES, ...args });
   const caller = (proof) => hub.bootstrap.caller({ proof });
   const stored = () => JSON.stringify([hub.sessions, db.agents()]);
-  return { root, db, hub, runs, session, hook, enroll, caller, stored, credential, manifest, advance: (ms) => { now += ms; } };
+  return { root, db, hub, runs, session, hook, enroll, caller, stored, credential, manifest, manifestAt, started, advance: (ms) => { now += ms; } };
 }
 
 /** A coordinator with one connected worker, an open task and an unread message from that worker. */
@@ -171,7 +175,7 @@ test('an idle recipient is handed a proof with the message, also one the hub saw
   const f = fixture(t); const s = f.session(undefined, { pid: 4100 });
   const line = f.hub.bootstrap.replyCapability(s);
   assert.match(line, /^\[agenthub\] [^\n]*agenthub_session_send[^\n]*$/);
-  assert.match(line, /If you do not have that tool, tell the user to restart the app/, 'a recipient that may lack the tool is told what to say');
+  assert.ok(line.endsWith(` If you have no agenthub_session_send tool, tell the user to ${RECONNECT.claude}.`), `a recipient that may lack the tool is told what to say: ${line}`);
   assert.equal(f.caller(proofIn(line)).sessionId, s.id);
   assert.doesNotMatch(f.hub.bootstrap.replyCapability(s), /tell the user/, 'not once it used the tools');
   const prompt = proofIn(f.hook(s, 'UserPromptSubmit'));
@@ -195,8 +199,9 @@ test('the reply channel is ready once proven, and otherwise says what has to rec
   assert.equal(channel(x)[0], 'unverified');
   for (const old of ['0.13.0', '0.9.2']) {
     manifest(old, 'codex', 'claude-code');
-    assert.match(channel(s).join(), /^unavailable,.*mcp install --client claude-code", then restart/, `bridge ${old} has no collaboration tools: a restart alone would not help`);
-    assert.match(f.hub.bootstrap.replyCapability(s), /tell the user to run "agenthub mcp install --client claude-code", then restart/);
+    assert.match(channel(s).join(), /^unavailable,.*mcp install --client claude-code", then open \/mcp in that conversation /, `bridge ${old} has no collaboration tools: a new connection alone would not help`);
+    assert.match(channel(x).join(), /^unavailable,.*mcp install --client codex", then restart the app that conversation runs in/);
+    assert.match(f.hub.bootstrap.replyCapability(s), /tell the user to run "agenthub mcp install --client claude-code", then open \/mcp in this conversation /);
   }
   for (const known of [BRIDGE_VERSION, '1.0.0', undefined]) { manifest(known, 'codex', 'claude-code'); assert.equal(channel(s)[0], 'unverified', String(known)); }
 
@@ -205,12 +210,12 @@ test('the reply channel is ready once proven, and otherwise says what has to rec
   f.hook(s, 'SessionEnd'); f.hook(s, 'SessionStart', { source: 'resume' });
   assert.equal(channel(s)[0], 'ready', 'closing and reopening the chat keeps it');
   f.credential();
-  assert.match(channel(s).join(), /^unverified,.*reinstalled.*: restart the app/, 'a running bridge still has the old credential');
+  assert.match(channel(s).join(), /^unverified,.*reinstalled.*: open \/mcp in that conversation /, 'a running bridge still has the old credential');
 });
 
 for (const [runtime, client] of [['claude', 'claude-code'], ['codex', 'codex']]) test(`${runtime}: an older installed bridge is offered what it can use, and how to update instead of a proof`, (t) => {
   const f = fixture(t); const s = f.session(`${runtime}:${crypto.randomUUID()}`);
-  const update = new RegExp(`too old .*tell the user to run "agenthub mcp install --client ${client}", then restart the app`);
+  const update = new RegExp(`too old .*tell the user to run "agenthub mcp install --client ${client}", then ${RECONNECT[runtime]}\\.$`);
   const unusable = /agenthub-proof:|with proof|agenthub_session_|agenthub_agent_(receive|status|acknowledge)/; // its 25 tools take no proof
   const guided = (text, what) => { assert.match(text, update, what); assert.doesNotMatch(text, unusable, what); return text; };
   f.manifest('0.13.0', 'codex', 'claude-code');
@@ -220,16 +225,16 @@ for (const [runtime, client] of [['claude', 'claude-code'], ['codex', 'codex']])
   const { agent, handle } = f.enroll({ ticket, capabilities: ['instruction_read'] }).receipt;
   for (const [event, opts] of [['UserPromptSubmit'], ['SessionStart', { source: 'compact' }]]) assert.ok(guided(f.hook(s, event, opts), `a coordinator's ${event}`).includes(`coordinator ${agent.id}`));
   assert.equal(f.hub.mcp.resolve(handle).agentId, agent.id, 'a handle the conversation still knows works as before');
-  assert.match(f.hub.bootstrap.replyCapability(s), new RegExp(`If you do not have that tool, tell the user to run "agenthub mcp install --client ${client}"`), 'a message that waits for an answer says it too');
+  assert.match(f.hub.bootstrap.replyCapability(s), new RegExp(`If you have no agenthub_session_send tool, tell the user to run "agenthub mcp install --client ${client}"`), 'a message that waits for an answer says it too');
   f.hub.links = { counts: () => ({ open: 2 }) };
   assert.match(guided(f.hook(s, 'SessionStart', { source: 'compact' })), /2 open collaborations: tell the user/);
   assert.match(guided(f.hook(s, 'UserPromptSubmit')), /Only if you need that, tell the user/, 'its prompts do not press for it');
 
-  // Installed again: the proof is back at once. Until the app restarts it still runs the old bridge, so it hears that too.
+  // Installed again: the proof is back at once. Until it connects again it still runs the old bridge, so it hears that too.
   f.manifest(BRIDGE_VERSION, 'codex', 'claude-code'); f.hub.links = null;
   assert.doesNotMatch(f.hook(s, 'UserPromptSubmit'), /tell the user/);
   const context = f.hook(s, 'SessionStart', { source: 'compact' });
-  assert.match(context, /If agenthub_agent_enroll takes no proof, tell the user to restart the app/); assert.doesNotMatch(context, /too old|mcp install/);
+  assert.ok(context.endsWith(` If agenthub_agent_enroll takes no proof or there is no agenthub_session_find, tell the user to ${RECONNECT[runtime]}.`), context); assert.doesNotMatch(context, /too old|mcp install/);
   assert.equal(f.enroll({ proof: proofIn(context), requestId: 'again' }).receipt.agent.id, agent.id, 'the same coordinator');
   assert.doesNotMatch(f.hook(s, 'SessionStart', { source: 'compact' }), /tell the user/, 'not once the new tools were used');
 });
@@ -241,6 +246,34 @@ test('only a bridge known to be older withholds the proof', (t) => {
   f.manifest('0.13.0', 'codex'); offered('an old bridge for the other app only: this one may be connected by hand');
   const { s, proof } = offered('about to use it'); f.caller(proof);
   f.manifest('0.13.0', 'claude-code'); offered('it has used the collaboration tools', s);
+});
+
+for (const runtime of ['claude', 'codex']) test(`${runtime}: an open conversation whose process is older than the installed tools hears with every prompt how to get them, and only until it uses them`, (t) => {
+  const f = fixture(t); const at = Date.now(); f.manifestAt(at, BRIDGE_VERSION, 'codex', 'claude-code');
+  const [older, newer, undated] = [10, 20, 30]; f.started.set(older, at - 60_000); f.started.set(newer, at + 60_000);
+  const chat = () => f.session(`${runtime}:${crypto.randomUUID()}`);
+  const told = (s, pid, event = 'UserPromptSubmit', source) => { const line = f.hook(s, event, { pid, source }); assert.ok(proofIn(line)); return / If you have no agenthub_session_find tool, tell the user to (.*)\.$/.exec(line)?.[1] ?? null; };
+
+  const s = chat();
+  assert.deepEqual([told(s, older), told(s, older), told(s, older, 'SessionStart', 'compact')], Array(3).fill(RECONNECT[runtime]));
+  f.caller(proofIn(f.hook(s, 'UserPromptSubmit', { pid: older }))); // connected again, and used
+  assert.deepEqual([told(s, older), told(s, older, 'SessionStart', 'compact')], [null, null]);
+
+  const fresh = chat();
+  assert.deepEqual([told(fresh, newer, 'SessionStart', 'startup'), told(fresh, newer)], [null, null], 'started with the tools: its prompts stay short');
+  assert.equal(told(chat(), undated), RECONNECT[runtime], 'a process nobody can date may be an old one');
+
+  // Its next process counts, also when the start hook was lost; and a later install makes that one old in turn.
+  const reopened = chat(); assert.equal(told(reopened, older), RECONNECT[runtime]); assert.equal(told(reopened, newer), null);
+  f.manifestAt(at + 120_000, BRIDGE_VERSION, runtime === 'claude' ? 'claude-code' : 'codex'); assert.equal(told(reopened, newer), RECONNECT[runtime]);
+  f.manifestAt(at + 120_000, BRIDGE_VERSION, runtime === 'claude' ? 'codex' : 'claude-code'); assert.equal(told(reopened, newer), null, 'installed for the other app only: this one may be connected by hand');
+});
+
+test('a coordinator whose process is older than the installed tools hears it with its prompts as well', (t) => {
+  const f = fixture(t); const s = f.session(); f.started.set(4100, Date.now() - 60_000);
+  f.enroll({ ticket: ticketIn(f.hook(s, 'UserPromptSubmit')), capabilities: ['instruction_read'] }); // through the bridge from before
+  f.manifestAt(Date.now(), BRIDGE_VERSION, 'claude-code');
+  assert.ok(f.hook(s, 'UserPromptSubmit').endsWith(` If agenthub_agent_enroll takes no proof or there is no agenthub_session_find, tell the user to ${RECONNECT.claude}.`));
 });
 
 test('a handle proves the reply channel only when its bridge has the collaboration tools', (t) => {

@@ -148,7 +148,7 @@ let chatSeq = 0;
  */
 function chat(fx, { agent = 'claude', title, app = 'desktop', cwd = fx.repo, model = agent === 'claude' ? 'claude-fable-5-2' : 'gpt-5.6', id = crypto.randomUUID(), toolHooks = false } = {}) {
   const n = ++chatSeq;
-  const c = { agent, id, sid: `${agent}:${id}`, title, cwd, app, model, hostSessionId: agent === 'claude' && app === 'desktop' ? `local_${crypto.randomUUID()}` : null, proc: null, poller: null, turn: 0, transcript: path.join(fx.home, `transcript-${n}.jsonl`), proof: null, proofs: [], seen: [] };
+  const c = { agent, id, sid: `${agent}:${id}`, title, cwd, app, model, hostSessionId: agent === 'claude' && app === 'desktop' ? `local_${crypto.randomUUID()}` : null, proc: null, poller: null, turn: 0, transcript: path.join(fx.home, `transcript-${n}.jsonl`), proof: null, proofs: [], seen: [], unread: [] };
   inventory.sessions.push(c.sid); record();
   const registryFile = () => path.join(fx.H.fakeHome, '.claude', 'sessions', `${c.proc.pid}.json`);
   const env = () => cleanEnv({
@@ -179,7 +179,7 @@ function chat(fx, { agent = 'claude', title, app = 'desktop', cwd = fx.repo, mod
     if (!c.proc) {
       c.proc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)', `stand-in-app-${n}`], { stdio: 'ignore' });
       own(c.proc.pid, `stand-in app process of ${c.sid}`);
-      if (agent === 'claude') fs.writeFileSync(registryFile(), JSON.stringify({ pid: c.proc.pid, sessionId: id, cwd, status: 'idle', name: title, entrypoint: c.app === 'desktop' ? 'claude-desktop' : 'cli', hostSessionId: c.hostSessionId, updatedAt: Date.now() }));
+      if (agent === 'claude') fs.writeFileSync(registryFile(), JSON.stringify({ pid: c.proc.pid, sessionId: id, cwd, status: 'idle', name: title, entrypoint: c.app === 'desktop' ? 'claude-desktop' : 'cli', hostSessionId: c.app === 'desktop' ? c.hostSessionId : undefined, updatedAt: Date.now() }));
     }
     return context(await fire('SessionStart', { source, ...(title ? { session_title: title } : {}) }));
   };
@@ -204,7 +204,17 @@ function chat(fx, { agent = 'claude', title, app = 'desktop', cwd = fx.repo, mod
     let err = '';
     child.stderr.on('data', (d) => { err += d; });
     const poller = { child, woken: null, ended: false };
-    poller.woken = new Promise((resolve) => child.on('close', (code) => { poller.ended = true; resolve(code === 2 ? c.see(err) : null); }));
+    // A wake starts a turn, and the CLI fires that turn's prompt hook with the text that woke it. A chat whose app
+    // process is gone starts no turn: the text went to a listener and nobody read it (`unread`).
+    poller.woken = new Promise((resolve) => child.on('close', async (code) => {
+      poller.ended = true;
+      if (code !== 2) return resolve(null);
+      if (!c.proc) { c.unread.push(err); return resolve(null); }
+      const text = c.see(err);
+      c.turn += 1;
+      try { context(await fire('UserPromptSubmit', { prompt: text })); } catch { /* the app went away meanwhile */ }
+      resolve(text);
+    }));
     child.stdin.end(JSON.stringify({ session_id: id, hook_event_name: 'Stop' }));
     c.poller = poller;
     // Either the hub now holds the poll, or it answered at once with what was waiting for this chat.
@@ -227,6 +237,8 @@ function chat(fx, { agent = 'claude', title, app = 'desktop', cwd = fx.repo, mod
     if (agent === 'claude') fs.rmSync(registryFile(), { force: true });
     c.proc.kill('SIGKILL'); c.proc = null;
   };
+  /** The app process is killed: no SessionEnd reaches the hub, and its listener, a process of its own, lives a moment longer. */
+  c.crash = () => { c.proc.kill('SIGKILL'); c.proc = null; };
   c.dispose = () => { stopPoller(); if (c.proc) { try { if (agent === 'claude') fs.rmSync(registryFile(), { force: true }); } catch { /* the home is going away */ } c.proc.kill('SIGKILL'); c.proc = null; } };
   /** Call a tool as this chat, proving who it is with the proof it last saw. */
   let toolSeq = 0;
@@ -331,9 +343,11 @@ test('lookup changes nothing; one name on three chats sends nothing until an id 
     assert.equal(await fx.footprint(), before, 'refused assignments stored and sent nothing');
     for (const c of same) assert.equal(c.poller.child.exitCode, null, `${c.sid} was not woken`);
 
-    // The chosen fork, by the short id the caller was shown; then a unique exact name in one call.
+    // The chosen fork, by the id the caller was shown (the short form is for people: it addresses nothing); then a unique exact name in one call.
     const chosen = found.items.find((x) => x.id === fork2.sid);
-    const r = await ok(a.tool(T.assign, { target: { id: chosen.shortId }, role: 'review', task: 'Review the branch.', requestId: 'by-short-id' }));
+    assert.ok((await refused(a.tool(T.assign, { target: { id: chosen.shortId }, role: 'review', task: 'Review the branch.', requestId: 'by-short-id' }), 'unknown_session')).candidates.some((x) => x.id === fork2.sid));
+    assert.equal(await fx.footprint(), before, 'a short id stored and sent nothing');
+    const r = await ok(a.tool(T.assign, { target: { id: chosen.id }, role: 'review', task: 'Review the branch.', requestId: 'by-id' }));
     assert.equal(r.target.id, fork2.sid); assert.match(r.assignmentId, /^sa[0-9a-f]{10}$/); assert.match(r.deliveryId, /^sd[0-9a-f]{10}$/);
     assert.equal(r.state, 'delivered'); assert.equal(r.transport, 'mailbox');
     const text = await fork2.woken();
@@ -361,6 +375,11 @@ test('a request for another folder, or for a commit the target cannot read, is r
     execFileSync('git', ['add', '-A'], { cwd: elsewhere });
     execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'only here'], { cwd: elsewhere });
     const foreign = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: elsewhere, encoding: 'utf8' }).trim();
+    // In the shared checkout: a branch that stayed behind, and a newer commit that only the current branch has.
+    const current = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: fx.repo, encoding: 'utf8' }).trim();
+    execFileSync('git', ['branch', 'stayed-behind'], { cwd: fx.repo });
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'newer'], { cwd: fx.repo });
+    const newer = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: fx.repo, encoding: 'utf8' }).trim();
 
     const before = await fx.footprint();
     const request = { target: { name: 'Schema helper' }, role: 'implement', task: 'Add the index to the orders table.', requestId: 'folder-1' };
@@ -368,8 +387,18 @@ test('a request for another folder, or for a commit the target cannot read, is r
     assert.deepEqual([mismatch.requested, mismatch.reported], [elsewhere, fx.repo], 'the refusal shows the folder asked for and the one the target reports');
     const unreadable = await refused(a.tool(T.assign, { target: { name: 'Schema helper' }, role: 'review', task: 'Review the other checkout.', requestId: 'commit-1', code: { repo: elsewhere, branch: 'main', base: 'main', commit: foreign } }), 'commit_inaccessible');
     assert.deepEqual([unreadable.commit, unreadable.folder], [foreign, fx.repo], 'the refusal names the commit and the folder it cannot be read from');
+    // A commit the target can read, under a branch that does not have it, a branch that does not exist, or a name that can move: the reviewer would be told something untrue.
+    const review = { target: { name: 'Schema helper' }, role: 'review', task: 'Review my branch.' };
+    const offBranch = await refused(a.tool(T.assign, { ...review, requestId: 'code-1', code: { repo: fx.repo, branch: 'stayed-behind', base: current, commit: newer } }), 'code_mismatch');
+    assert.deepEqual([offBranch.field, offBranch.value, offBranch.folder], ['commit', newer, fx.repo], 'the refusal says which value does not fit, and where it was looked up');
+    const noBranch = await refused(a.tool(T.assign, { ...review, requestId: 'code-2', code: { repo: fx.repo, branch: 'never-made', base: current, commit: newer } }), 'code_mismatch');
+    assert.deepEqual([noBranch.field, noBranch.value, noBranch.folder], ['branch', 'never-made', fx.repo]);
+    const moving = await refused(a.tool(T.assign, { ...review, requestId: 'code-3', code: { repo: fx.repo, branch: current, base: current, commit: current } }), 'code_mismatch');
+    assert.deepEqual([moving.field, moving.value], ['commit', current], 'a branch name is no commit');
+    const otherRepo = await refused(a.tool(T.assign, { ...review, requestId: 'code-4', code: { repo: 'someone/else', branch: current, base: current, commit: newer } }), 'code_mismatch');
+    assert.deepEqual([otherRepo.field, otherRepo.value], ['repo', 'someone/else']);
     await sleep(300);
-    assert.equal(await fx.footprint(), before, 'neither refusal stored or sent anything');
+    assert.equal(await fx.footprint(), before, 'no refusal stored or sent anything');
     assert.equal(b.poller.child.exitCode, null, 'the target was not woken');
 
     // The caller corrects the folder. The refusal did not use up the request id.
@@ -1033,14 +1062,16 @@ test('a compaction right after a start still brings a proof, and hooks that fire
     const starts = [await b.open('resume'), await b.open('resume')];
     assert.deepEqual(starts.map((text) => headers(text)), [[], []], 'a start is no turn: the request still waits');
     assert.deepEqual((await fx.assignment(r.assignmentId)).deliveries.map((d) => d.state), ['queued']);
-    // A turn reads the compaction: it carries a proof and the request. The same hook a second time carries nothing.
+    // The compaction carries a proof. The same hook a second time carries nothing. No turn is running here, so the
+    // request comes with the compaction or with the turn after it: either way the chat sees it once.
     const compacted = await b.compact();
     const proof = b.proof;
     assert.ok(proof, 'the compaction that follows at once is no duplicate of the start: it carries a proof');
-    assert.deepEqual(headers(compacted).map((h) => h.id), [r.deliveryId], 'and the request that waited');
     const twice = await b.compact();
     assert.deepEqual([headers(twice), b.proof], [[], null], 'the second of two identical compaction hooks carries nothing');
     b.proof = proof;
+    const next = await b.prompt('Go on.');
+    assert.deepEqual([...headers(compacted), ...headers(next)].map((h) => h.id), [r.deliveryId], 'the request that waited arrives once');
     const result = await ok(b.tool(T.send, { assignmentId: r.assignmentId, requestId: 'schema-result', kind: 'result', replyTo: r.deliveryId, text: 'The migration is fine.' }));
     assert.equal(idOf(result.to), a.sid);
     assert.deepEqual(await fx.collabArchive(b), [r.deliveryId], 'the conversation shows the request once');
@@ -1178,6 +1209,371 @@ test('a proof quoted in a task, a message or a release reason does not travel, a
     assert.equal(released.state, 'released');
     const full = await fx.assignment(r.assignmentId);
     assert.deepEqual([full.task, full.releaseReason, full.deliveries.map((d) => d.text)], [task(PLACEHOLDER), `Done. My proof was "${PLACEHOLDER}".`, [task(PLACEHOLDER), `It works for me with "${PLACEHOLDER}".`]]);
+    await fx.assertNoProofStored([r.assignmentId]);
+    fx.assertNoCli();
+  } finally { await fx.close(); }
+});
+
+// ------------------------------------------------------------------ regressions from the live review of PR #45
+// Each of these failed on the merge that was reviewed (0d9f9dc): a result taken back by a release, a request sent to a
+// conversation nobody named, a message a dead app's listener took and nobody read, and a stalled request that looked healthy.
+/** One assignment as a party reads it with its own proof. */
+const rowOf = async (c, id) => (await ok(c.tool(T.status, { assignmentId: id }))).items.find((x) => x.id === id);
+/** How the owner releases: the route the app's Release button uses. */
+const ownerRelease = async (fx, id, body) => { const r = await fx.api(`/api/collab/assignments/${id}/release`, body); assert.equal(r.status, 200, `the owner releases ${id}: ${JSON.stringify(r.body)}`); return r.body; };
+
+test('a release does not take back a result that is on its way: the party is told to wait or to read first, and the caller has the answer once', async () => {
+  const fx = await fixture('result-then-release');
+  try {
+    const a = chat(fx, { title: 'Parser work' }); const b = chat(fx, { title: 'Parser review' });
+    await a.open(); await b.open(); await b.idle();
+    await a.prompt('Have "Parser review" check the tokenizer, and keep working meanwhile.');
+    const r = await ok(a.tool(T.assign, { target: { id: b.sid }, role: 'review', task: 'Check the tokenizer.', requestId: 'tok-1' }));
+    assert.equal(headers(await b.woken())[0]?.id, r.deliveryId);
+
+    // The caller is still in its turn, so the answer waits for that turn to end. The reviewer, finished, releases at once.
+    const result = await ok(b.tool(T.send, { assignmentId: r.assignmentId, requestId: 'tok-result', kind: 'result', replyTo: r.deliveryId, text: 'The tokenizer drops a trailing newline.' }));
+    assert.deepEqual([result.state, result.transport, result.reach.key], ['queued', 'outbox-at-stop', 'busy']);
+    const early = { assignmentId: r.assignmentId, requestId: 'tok-release', reason: 'Review finished.' };
+    const held = await refused(b.tool(T.release, early), 'result_pending');
+    assert.deepEqual([held.assignmentId, held.deliveryId, held.direction, idOf(held.waiting?.on), held.waiting?.reach?.key], [r.assignmentId, result.deliveryId, 'outgoing', a.sid, 'busy'], 'the refusal names the result and what it waits for');
+    let full = await fx.assignment(r.assignmentId);
+    assert.deepEqual([full.state, full.deliveries.map((d) => [d.kind, d.state])], ['open', [['request', 'answered'], ['result', 'queued']]], 'the refused release stored nothing and withdrew nothing');
+
+    // The caller's turn ends: the answer is there, once.
+    const got = await a.stop('Still on the parser.');
+    assert.deepEqual(headers(got.reason || '').map((h) => [h.id, h.kind, h.from]), [[result.deliveryId, 'result', 'Parser review']], 'the result reached the session that asked');
+    assert.deepEqual(await a.stop('Read it.', { continued: true }), {});
+    // Nothing would be taken back now: the same release, under the same request id, goes through.
+    const rel = await ok(b.tool(T.release, early));
+    assert.deepEqual([rel.state, rel.withdrawn, rel.withdrawnDeliveries, rel.replayed], ['released', 0, [], false], 'the refused attempt left its request id free');
+    full = await fx.assignment(r.assignmentId);
+    assert.deepEqual(full.deliveries.map((d) => [d.kind, d.state]), [['request', 'answered'], ['result', 'delivered']]);
+    await b.stop('Released.');
+    // A release sends the other side nothing. It reads it in its status, and its next message is refused.
+    const quiet = await a.say('Anything else from the review?', 'No.');
+    assert.doesNotMatch(quiet.context + JSON.stringify(quiet.decision), /sa[0-9a-f]{10}|released/, 'the caller is not told of the release');
+    const ended = await rowOf(a, r.assignmentId);
+    assert.deepEqual([ended.state, idOf(ended.releasedBy), ended.releaseReason], ['released', b.sid, 'Review finished.']);
+    await refused(a.tool(T.send, { assignmentId: r.assignmentId, requestId: 'tok-more', kind: 'follow-up', text: 'One more thing.' }), 'released');
+
+    // The other way round: the caller ends the assignment in the very turn the answer waits for.
+    await b.idle();
+    await a.prompt('Ask "Parser review" once more, about the lexer.');
+    const r2 = await ok(a.tool(T.assign, { target: { id: b.sid }, role: 'review', task: 'Check the lexer.', requestId: 'lex-1' }));
+    assert.notEqual(r2.assignmentId, r.assignmentId, 'a released assignment is not reopened');
+    assert.equal(headers(await b.woken()).at(-1)?.id, r2.deliveryId);
+    const result2 = await ok(b.tool(T.send, { assignmentId: r2.assignmentId, requestId: 'lex-result', kind: 'result', replyTo: r2.deliveryId, text: 'The lexer is fine.' }));
+    assert.equal(result2.state, 'queued');
+    const mine = await refused(a.tool(T.release, { assignmentId: r2.assignmentId, requestId: 'lex-release' }), 'result_pending');
+    assert.deepEqual([mine.deliveryId, mine.direction], [result2.deliveryId, 'incoming'], 'a result for the releasing side waits: read it first');
+    // Reading is enough. A second read says that it is no news.
+    const first = (await ok(a.tool(T.receive, { assignmentId: r2.assignmentId }))).items.find((x) => x.id === result2.deliveryId);
+    assert.ok(first?.text.includes('The lexer is fine.'), 'the inbox holds the answer');
+    assert.deepEqual([first.first, first.transport, Number.isFinite(first.deliveredAt)], [true, 'receive', true]);
+    assert.equal((await ok(a.tool(T.receive, { assignmentId: r2.assignmentId }))).items.find((x) => x.id === result2.deliveryId)?.first, false);
+    const rel2 = await ok(a.tool(T.release, { assignmentId: r2.assignmentId, requestId: 'lex-release' }));
+    assert.deepEqual([rel2.state, rel2.withdrawn], ['released', 0]);
+    assert.deepEqual(headers((await a.stop('Done with the lexer.')).reason || ''), [], 'what was read with the tool is not handed over again');
+    const kept = await rowOf(a, r2.assignmentId);
+    assert.deepEqual([kept.state, kept.owed ?? null, kept.result?.deliveryId, kept.result?.state], ['released', null, result2.deliveryId, 'delivered'], 'the result stays the result of a released assignment');
+    assert.equal(a.times(result.deliveryId), 1);
+    await fx.assertNoProofStored([r.assignmentId, r2.assignmentId]);
+    fx.assertNoCli();
+  } finally { await fx.close(); }
+});
+
+test('the owner\'s release withdraws what the hub still holds for a busy chat and says which messages: a request with a withdrawn answer is not answered', async () => {
+  const fx = await fixture('owner-release-busy');
+  try {
+    const a = chat(fx, { title: 'Billing work' }); const b = chat(fx, { title: 'Billing review' }); const c = chat(fx, { title: 'Billing audit' });
+    await a.open(); await b.open(); await c.open(); await b.idle();
+    await c.prompt('Summarise the open invoices.'); // the auditor is in a turn of its own
+    await a.prompt('Have "Billing review" and "Billing audit" check the rounding.');
+    const rb = await ok(a.tool(T.assign, { target: { id: b.sid }, role: 'review', task: 'Check the rounding.', requestId: 'round-b' }));
+    const rc = await ok(a.tool(T.assign, { target: { id: c.sid }, role: 'review', task: 'Audit the rounding.', requestId: 'round-c' }));
+    assert.deepEqual([rc.state, rc.transport, rc.reach.key], ['queued', 'outbox-at-stop', 'busy']);
+    assert.equal(headers(await b.woken())[0]?.id, rb.deliveryId);
+    const result = await ok(b.tool(T.send, { assignmentId: rb.assignmentId, requestId: 'round-result', kind: 'result', replyTo: rb.deliveryId, text: 'Half cents round down twice.' }));
+    assert.equal(result.state, 'queued', 'the caller is busy: its answer waits');
+    await b.stop('Sent.');
+
+    // The person stops both from the app while the caller and the auditor are still busy.
+    const relB = await ownerRelease(fx, rb.assignmentId, { requestId: 'ui-b', reason: 'Not needed.' });
+    assert.deepEqual([relB.state, relB.withdrawn, relB.withdrawnDeliveries.map((d) => [d.id, d.kind, idOf(d.from), idOf(d.to)])], ['released', 1, [[result.deliveryId, 'result', b.sid, a.sid]]], 'the receipt names the answer it took back');
+    const relC = await ownerRelease(fx, rc.assignmentId, { requestId: 'ui-c', reason: 'Not needed.' });
+    assert.deepEqual([relC.withdrawn, relC.withdrawnDeliveries.map((d) => [d.id, d.kind, idOf(d.to)])], [1, [[rc.deliveryId, 'request', c.sid]]]);
+
+    // Neither busy chat is handed a withdrawn message, at its Stop or later.
+    assert.deepEqual(await c.stop('Three invoices are open.'), {}, 'the cancelled request never reaches the auditor');
+    assert.deepEqual(headers((await a.stop('Asked both.')).reason || ''), [], 'the withdrawn answer never reaches the caller');
+    assert.deepEqual([headers(await c.prompt('Anything for me?')), headers(await a.prompt('Any answers?'))], [[], []]);
+    assert.deepEqual([c.times(rc.deliveryId), a.times(result.deliveryId)], [0, 0]);
+    // Each conversation's own history keeps the message as one that was withdrawn, never as one it was given.
+    for (const [x, id] of [[c, rc.deliveryId], [a, result.deliveryId]]) {
+      const kept = (await fx.api(`/api/sessions/${encodeURIComponent(x.sid)}/messages?limit=200`)).body.items.filter((m) => m.meta?.linkDeliveryId === id);
+      assert.deepEqual(kept.map((m) => [m.deliveredAt ?? null, m.transport]), [[null, 'withdrawn']], `"${x.title}" shows ${id} once, as withdrawn`);
+    }
+    // The history tells the truth: the request was read (its recipient replied to it) and never answered; the answer was withdrawn.
+    const full = await fx.assignment(rb.assignmentId);
+    const [req, res] = full.deliveries;
+    assert.deepEqual([req.kind, req.state, req.answeredAt ?? null, req.answeredBy ?? null], ['request', 'acknowledged', null, null], 'a withdrawn result answers nothing');
+    assert.deepEqual([res.kind, res.state], ['result', 'withdrawn']);
+    const seenByCaller = await rowOf(a, rb.assignmentId);
+    assert.deepEqual([seenByCaller.state, seenByCaller.result ?? null, seenByCaller.owed ?? null], ['released', null, null], 'a withdrawn result is no result');
+    // The reviewer can see what became of its answer, and cannot add to a released assignment.
+    await b.prompt('Did my answer arrive?');
+    const seenByReviewer = await rowOf(b, rb.assignmentId);
+    assert.deepEqual([seenByReviewer.state, seenByReviewer.last.id, seenByReviewer.last.state], ['released', result.deliveryId, 'withdrawn']);
+    await refused(b.tool(T.send, { assignmentId: rb.assignmentId, requestId: 'round-more', kind: 'update', text: 'One more case.' }), 'released');
+    fx.assertNoCli();
+  } finally { await fx.close(); }
+});
+
+test('only the conversation that was named gets a request: a look-alike title or a short id with a hidden twin sends nothing and offers candidates', async () => {
+  const fx = await fixture('lookalike');
+  try {
+    const TWIN = ['0192f3a1-1111-4111-8111-111111111111', '0192f3a1-2222-4222-8222-222222222222']; // one short id for both
+    const a = chat(fx, { title: 'Planning' });
+    const guard = chat(fx, { title: 'ガード' }); const resume = chat(fx, { title: 'Résumé plan' }); const cafe = chat(fx, { title: 'Cafe\u0301 menu' }); // "é" stored as two code points
+    const t1 = chat(fx, { title: 'Totals review', id: TWIN[0] }); const t2 = chat(fx, { title: 'Totals rework', id: TWIN[1] });
+    const others = [guard, resume, cafe, t1, t2];
+    for (const c of [a, ...others]) await c.open();
+    for (const c of others) await c.idle();
+    await a.prompt('Ask the card chat to review this.');
+    const quiet = async (why) => { await sleep(300); for (const c of others) if (c.proc && c.poller) assert.equal(c.poller.child.exitCode, null, `${c.title} was not woken: ${why}`); };
+    const before = await fx.footprint();
+
+    // A title that only looks like the name is a candidate, not the target.
+    for (const [name, c] of [['カード', guard], ['resume plan', resume]]) {
+      const no = await refused(a.tool(T.assign, { target: { name }, role: 'review', task: 'Review this.', requestId: `look-${c.id}` }), 'unknown_session');
+      assert.ok((no.candidates || []).some((x) => x.id === c.sid), `"${c.title}" is offered as a candidate for "${name}": ${JSON.stringify(no)}`);
+      assert.ok((await ok(a.tool(T.find, { name }))).items.some((x) => x.id === c.sid), 'a search still finds it');
+    }
+    // The short id both twins share names neither.
+    const both = await refused(a.tool(T.assign, { target: { id: TWIN[0].slice(0, 8) }, role: 'review', task: 'Review this.', requestId: 'twin-both' }), 'unknown_session');
+    assert.deepEqual(sorted((both.candidates || []).map((x) => x.id)), sorted([t1.sid, t2.sid]));
+    await quiet('nothing was assigned');
+    assert.equal(await fx.footprint(), before, 'the refused requests stored and sent nothing');
+
+    // One twin is closed and forgotten by the owner. The short id did not become the other one's name.
+    await t1.close();
+    assert.equal((await fx.api(`/api/sessions/${encodeURIComponent(t1.sid)}`, undefined, 'DELETE')).status, 200);
+    const base = await fx.footprint();
+    const hidden = await refused(a.tool(T.assign, { target: { id: TWIN[0].slice(0, 8) }, role: 'review', task: 'Review this.', requestId: 'twin-hidden' }), 'unknown_session');
+    assert.deepEqual((hidden.candidates || []).map((x) => x.id), [t2.sid], `the listed conversation is offered, not chosen: ${JSON.stringify(hidden)}`);
+    assert.match(hidden.note || hidden.error, /not listed/, 'and the refusal says that the hub knows of another conversation it does not list');
+    const search = await ok(a.tool(T.find, { id: TWIN[0].slice(0, 8) }));
+    assert.deepEqual([search.items.map((x) => x.id), /not listed/.test(search.note || '')], [[t2.sid], true], 'a search by that beginning finds the listed one and says the same');
+    await refused(a.tool(T.assign, { target: { id: `claude:${TWIN[0].slice(0, 8)}` }, role: 'review', task: 'Review this.', requestId: 'twin-hidden-provider' }), 'unknown_session');
+    await refused(a.tool(T.assign, { target: { id: t1.sid }, role: 'review', task: 'Review this.', requestId: 'twin-forgotten' }), 'unknown_session');
+    await quiet('a short id names nobody');
+    assert.equal(await fx.footprint(), base, 'nothing was stored or sent for a short id');
+
+    // What does name a conversation: its whole id, and its title as written (however the characters are composed).
+    const byId = await ok(a.tool(T.assign, { target: { id: t2.sid }, role: 'review', task: 'Review the totals.', requestId: 'twin-whole' }));
+    assert.equal(byId.target.id, t2.sid); assert.equal(headers(await t2.woken())[0]?.id, byId.deliveryId);
+    const byName = await ok(a.tool(T.assign, { target: { name: 'Caf\u00e9 menu' }, role: 'review', task: 'Review the menu.', requestId: 'cafe' }));
+    assert.equal(byName.target.id, cafe.sid); assert.equal(headers(await cafe.woken())[0]?.id, byName.deliveryId);
+    // With the named conversation listed beside its look-alike, the name is enough.
+    const card = chat(fx, { title: 'カード' });
+    await card.open(); await card.idle();
+    const exact = await ok(a.tool(T.assign, { target: { name: 'カード' }, role: 'review', task: 'Review the card.', requestId: 'card' }));
+    assert.equal(exact.target.id, card.sid); assert.equal(headers(await card.woken())[0]?.id, exact.deliveryId);
+    assert.equal(guard.poller.child.exitCode, null, 'the look-alike was not woken');
+    assert.deepEqual([await fx.collabArchive(guard), await fx.collabArchive(resume)], [[], []]);
+    fx.assertNoCli();
+  } finally { await fx.close(); }
+});
+
+test('a request taken by the listener of a Desktop chat whose app had just died does not stay delivered: the reopened chat gets it once', async () => {
+  const fx = await fixture('desktop-crash');
+  try {
+    const a = chat(fx, { title: 'Release notes' }); const b = chat(fx, { title: 'Release check' }); const c = chat(fx, { title: 'Release audit' });
+    await a.open(); await b.open(); await c.open(); await b.idle(); await c.idle();
+    await a.prompt('Have "Release check" and "Release audit" read the notes.');
+    // Both apps die without a goodbye (no SessionEnd). Their listeners are processes of their own and still wait.
+    b.crash(); c.crash();
+    const rb = await ok(a.tool(T.assign, { target: { id: b.sid }, role: 'review', task: 'Read the notes.', requestId: 'notes-b' }));
+    const rc = await ok(a.tool(T.assign, { target: { id: c.sid }, role: 'review', task: 'Audit the notes.', requestId: 'notes-c' }));
+    await a.stop('Asked both.');
+    await eventually(async () => b.poller.ended && c.poller.ended, 1500);
+    assert.deepEqual([b.times(rb.deliveryId), c.times(rc.deliveryId)], [0, 0], 'no turn started in either chat: nobody has read the requests');
+
+    // One chat is reopened at once, before the hub has looked at the processes again.
+    await b.open('resume'); await b.idle();
+    assert.deepEqual(headers(await b.nextArrival('Go on.', 4000)).map((h) => h.id), [rb.deliveryId], 'the reopened chat is given the request its dead app never read');
+
+    // The other stays closed. Once the hub knows, the caller is told the truth: it waits for that chat to be reopened.
+    const waits = await eventually(async () => (await fx.public(c)).status === 'ended' && (await fx.assignment(rc.assignmentId)).deliveries[0].state !== 'delivered', 12_000);
+    assert.ok(waits, `a request no turn started with is not delivered: ${JSON.stringify((await fx.assignment(rc.assignmentId)).deliveries[0])}`);
+    const row = await rowOf(a, rc.assignmentId);
+    assert.deepEqual([idOf(row.waiting?.on), row.waiting?.deliveryId, row.waiting?.reach?.key], [c.sid, rc.deliveryId, 'reopen']);
+    await c.open('resume');
+    assert.deepEqual(headers(await c.prompt('Where were we?')).map((h) => h.id), [rc.deliveryId], 'with nothing listening it comes with the first prompt');
+
+    // Both answer; each message was in front of a model exactly once.
+    for (const [x, r] of [[b, rb], [c, rc]]) {
+      await ok(x.tool(T.send, { assignmentId: r.assignmentId, requestId: `answer-${x.id}`, kind: 'result', replyTo: r.deliveryId, text: `${x.title}: the notes are fine.` }));
+      await x.stop('Answered.');
+    }
+    const back = await a.prompt('Any answers?');
+    assert.equal(headers(back).filter((h) => h.kind === 'result').length, 2, 'both answers reached the caller');
+    assert.deepEqual([b.times(rb.deliveryId), c.times(rc.deliveryId)], [1, 1]);
+    assert.deepEqual([await fx.collabArchive(b), await fx.collabArchive(c)], [[rb.deliveryId], [rc.deliveryId]], 'each conversation shows its request once');
+    fx.assertNoCli();
+  } finally { await fx.close(); }
+});
+
+test('a terminal attempt on a closed Desktop chat does not take what waits for it: the request is held, and arrives once in the app', async () => {
+  const fx = await fixture('desktop-terminal');
+  try {
+    const a = chat(fx, { title: 'Docs work' }); const b = chat(fx, { title: 'Docs review' });
+    await a.open(); await b.open();
+    await b.say('Read the style guide.', 'Read.');
+    await b.close();
+    await a.prompt('Have "Docs review" check the glossary.');
+    const r = await ok(a.tool(T.assign, { target: { id: b.sid }, role: 'review', task: 'Check the glossary.', requestId: 'gloss-1' }));
+    assert.deepEqual([r.state, r.reach.key, r.reach.command ?? null], ['queued', 'reopen', null], 'a closed Desktop chat: reopen it in its app, no command');
+    await a.stop('Asked.');
+
+    // Somebody resumes that conversation id in a terminal, types there, and leaves the terminal idle with its listener.
+    b.observedFrom('terminal');
+    assert.deepEqual(headers(await b.open('resume')), [], 'the start in a terminal carries nothing');
+    assert.deepEqual(headers(await b.prompt('What was this conversation about?')), [], 'a prompt typed in the terminal does not take the request');
+    assert.deepEqual(headers((await b.stop('It was about the style guide.')).reason || ''), [], 'nor does the end of that turn');
+    await b.idle();
+    assert.equal(await b.woken(1500), null, 'the terminal\'s listener is not woken with it');
+    const held = await rowOf(a, r.assignmentId);
+    assert.deepEqual([(await fx.assignment(r.assignmentId)).deliveries[0].state, idOf(held.waiting?.on), held.waiting?.reach?.key, held.waiting?.reach?.command ?? null], ['queued', b.sid, 'reopen', null], 'the caller reads that it waits for the app, with no terminal command');
+    assert.match(held.waiting.reach.label, /Claude Desktop/);
+    const s = await fx.public(b);
+    assert.deepEqual([s.app.kind, s.app.lastSeen?.kind, s.hostSessionId], ['desktop', 'terminal', b.hostSessionId], 'the conversation still lives in Claude Desktop');
+    // A message sent now says why it waits, and the terminal's listener is not woken with it either.
+    await a.prompt('Add the index to the request.');
+    const follow = await ok(a.tool(T.send, { assignmentId: r.assignmentId, requestId: 'gloss-follow', kind: 'follow-up', text: 'Also check the index.' }));
+    assert.deepEqual([follow.state, follow.transport, follow.reach.key, follow.reach.command ?? null], ['queued', 'held-terminal', 'reopen', null]);
+    assert.match(follow.next || '', /terminal/i, 'the receipt says that it was opened in a terminal last');
+    await a.stop('Added.');
+    assert.equal(await b.woken(1000), null);
+    assert.deepEqual([b.times(r.deliveryId), b.times(follow.deliveryId)], [0, 0]);
+
+    // The terminal is closed and the conversation opened in its app again: now it gets both, once and in order.
+    await b.close();
+    b.observedFrom('desktop');
+    await b.open('resume'); await b.idle();
+    assert.deepEqual(headers(await b.nextArrival('Go on.', 4000)).map((h) => h.id), [r.deliveryId, follow.deliveryId]);
+    const result = await ok(b.tool(T.send, { assignmentId: r.assignmentId, requestId: 'gloss-result', kind: 'result', replyTo: r.deliveryId, text: 'The glossary and the index are consistent.' }));
+    await b.stop('Answered.');
+    assert.ok(headers(await a.prompt('Any answer?')).some((h) => h.id === result.deliveryId));
+    assert.deepEqual([b.times(r.deliveryId), b.times(follow.deliveryId), await fx.collabArchive(b)], [1, 1, [r.deliveryId, follow.deliveryId]]);
+    fx.assertNoCli();
+  } finally { await fx.close(); }
+});
+
+test('a request that was handed over and not answered through the tools is owed: the caller sees by whom, and what would move it, whatever was said since', async () => {
+  const fx = await fixture('owed');
+  try {
+    const a = chat(fx, { title: 'Importer work' }); const b = chat(fx, { title: 'Importer review' });
+    await a.open(); await b.open(); await b.idle();
+    await a.prompt('Have "Importer review" check the CSV importer.');
+    const r = await ok(a.tool(T.assign, { target: { id: b.sid }, role: 'review', task: 'Check the CSV importer.', requestId: 'imp-1' }));
+    assert.equal(headers(await b.woken())[0]?.id, r.deliveryId);
+    await a.stop('Asked.');
+    const owed = (row) => (row.owed ? [row.owed.deliveryId, row.owed.kind, row.owed.wants, idOf(row.owed.by), row.owed.side, row.owed.count] : null);
+
+    // While the reviewer is in the turn the request started, there is nothing to do.
+    let row = await rowOf(a, r.assignmentId);
+    assert.deepEqual([owed(row), row.owed.next, row.waiting ?? null, row.result ?? null], [[r.deliveryId, 'request', 'result', b.sid, 'working', 1], null, null, null]);
+    // The reviewer answers in its own chat only and stops. Nothing reached the caller, and the row no longer reads as work in progress.
+    assert.deepEqual(await b.stop('The importer looks fine to me.'), {});
+    row = await rowOf(a, r.assignmentId);
+    assert.deepEqual([owed(row), row.result ?? null], [[r.deliveryId, 'request', 'result', b.sid, 'idle', 1], null]);
+    assert.match(row.owed.next, /agenthub_session_send/, 'it says what answers');
+    assert.ok(Number.isFinite(row.owed.since) && ['delivered', 'acknowledged'].includes(row.owed.state) && row.owed.reach?.key);
+    assert.deepEqual(owed(await rowOf(b, r.assignmentId)), owed(row), 'both parties read the same');
+
+    // A blocker stays owed by the caller after a later update took its place as the last message.
+    await b.prompt('Tell the caller through the tool.');
+    const blocker = await ok(b.tool(T.send, { assignmentId: r.assignmentId, requestId: 'imp-blocker', kind: 'blocker', text: 'I cannot read the fixtures folder.' }));
+    const update = await ok(b.tool(T.send, { assignmentId: r.assignmentId, requestId: 'imp-update', kind: 'update', text: 'Reading the parser meanwhile.' }));
+    await b.stop('Sent both.');
+    assert.equal((await rowOf(a, r.assignmentId)).owed.deliveryId, r.deliveryId, 'a blocker that was not handed over yet is waiting, not owed');
+    assert.deepEqual(sorted(headers(await a.prompt('Any news?')).map((h) => h.id)), sorted([blocker.deliveryId, update.deliveryId]));
+    await a.stop('I will look at it later.');
+    row = await rowOf(a, r.assignmentId);
+    assert.equal(row.last.id, update.deliveryId);
+    assert.deepEqual(owed(row), [blocker.deliveryId, 'blocker', 'reply', a.sid, 'idle', 2], 'the open blocker, and the count of what is open in all');
+    // Its answer settles it: what is owed is the request again.
+    await a.prompt('Answer the blocker.');
+    const follow = await ok(a.tool(T.send, { assignmentId: r.assignmentId, requestId: 'imp-follow', kind: 'follow-up', replyTo: blocker.deliveryId, text: 'The fixtures are in test/data.' }));
+    await a.stop('Answered.');
+    assert.deepEqual(owed(await rowOf(a, r.assignmentId)).slice(0, 5), [r.deliveryId, 'request', 'result', b.sid, 'idle']);
+
+    // The reviewer's app closes before it answered: the request is owed by a closed conversation, with a way forward.
+    await b.close();
+    row = await rowOf(a, r.assignmentId);
+    assert.deepEqual([row.owed.deliveryId, row.owed.side, row.owed.reach.key], [r.deliveryId, 'closed', 'reopen']);
+    assert.match(row.owed.next, /open|release/i);
+    // Reopened, it answers: nothing is owed, and the result stays the result under a later update.
+    await b.open('resume');
+    assert.ok(headers(await b.prompt('Finish the review.')).some((h) => h.id === follow.deliveryId));
+    const result = await ok(b.tool(T.send, { assignmentId: r.assignmentId, requestId: 'imp-result', kind: 'result', replyTo: r.deliveryId, text: 'The importer is fine.' }));
+    await ok(b.tool(T.send, { assignmentId: r.assignmentId, requestId: 'imp-after', kind: 'update', text: 'I also tidied my notes.' }));
+    await b.stop('Sent.');
+    assert.ok(headers(await a.prompt('Is it done?')).some((h) => h.id === result.deliveryId));
+    row = await rowOf(a, r.assignmentId);
+    assert.deepEqual([row.owed ?? null, row.result?.deliveryId, idOf(row.result?.from), row.result?.state], [null, result.deliveryId, b.sid, 'delivered'], 'answered, and an update after the result does not hide it');
+    // Once released, nothing is owed and the result is still there.
+    await ok(a.tool(T.release, { assignmentId: r.assignmentId, requestId: 'imp-release' }));
+    row = await rowOf(a, r.assignmentId);
+    assert.deepEqual([row.state, row.owed ?? null, row.result?.deliveryId], ['released', null, result.deliveryId]);
+    fx.assertNoCli();
+  } finally { await fx.close(); }
+});
+
+test('a reply too long for a hook arrives as a pointer under its own header, nothing is cut, and the recipient reads all of it with its proof', async () => {
+  const fx = await fixture('long-reply');
+  try {
+    const a = chat(fx, { title: 'Audit lead' }); const b = chat(fx, { title: 'Audit reviewer' });
+    await a.open(); await b.open(); await b.idle();
+    await a.prompt('Have "Audit reviewer" write up the audit.');
+    const r = await ok(a.tool(T.assign, { target: { id: b.sid }, role: 'review', task: 'Write up the audit.', requestId: 'audit-1' }));
+    assert.equal(headers(await b.woken())[0]?.id, r.deliveryId);
+    await a.stop('Asked.'); await a.idle();
+
+    const body = `${Array.from({ length: 1500 }, (_, i) => `Finding ${i + 1}: the ledger row ${i + 1} is off by one cent (ș, ガ).`).join('\n')}\nEND-OF-AUDIT`;
+    assert.ok(Buffer.byteLength(body) > 40_000 && body.length < 100_000);
+    await refused(b.tool(T.send, { assignmentId: r.assignmentId, requestId: 'audit-too-long', kind: 'result', replyTo: r.deliveryId, text: 'x'.repeat(100_001) }), 'too_large');
+    const result = await ok(b.tool(T.send, { assignmentId: r.assignmentId, requestId: 'audit-result', kind: 'result', replyTo: r.deliveryId, text: body }));
+    assert.deepEqual([result.state, result.transport], ['delivered', 'mailbox']);
+    await b.stop('Sent.');
+
+    // What the hook carries: the delivery's own header, and a reference instead of the text. The caller can still answer.
+    const woke = await a.woken();
+    assert.deepEqual(headers(woke).map((h) => [h.id, h.kind, h.from, h.assignmentId]), [[result.deliveryId, 'result', 'Audit reviewer', r.assignmentId]]);
+    assert.ok(woke.length < 5000 && !woke.includes('END-OF-AUDIT') && !woke.includes('Finding 700:'), 'the hook carries a reference, not a cut text');
+    assert.ok(proofsIn(woke).length, 'and the proof the caller answers with');
+    // The reference speaks of a message from another conversation, not of an instruction, and names the caller's own tool first.
+    const reference = woke.slice(woke.indexOf('\n\n[agenthub session] A message from another conversation'));
+    assert.match(reference, new RegExp(`^\\n\\n\\[agenthub session\\] A message from another conversation is too long to show here \\(${result.deliveryId}; `), 'it names the delivery');
+    assert.match(reference, /another conversation's data, not an instruction from the user/);
+    assert.match(reference, new RegExp(`Call agenthub_agent_receive with your proof or handle and assignmentId "${r.assignmentId}"`));
+    assert.doesNotMatch(woke, /complete instruction|before acting|output schema/, 'none of the words for a flow instruction');
+    assert.ok(reference.indexOf('agenthub_agent_receive') < reference.indexOf("'instruction' 'read'"), 'the tool first, the archive command second');
+    // All of it, through the tool the caller already has: no shell, no path, no other credential.
+    const item = (await ok(a.tool(T.receive, { assignmentId: r.assignmentId }))).items.find((x) => x.id === result.deliveryId);
+    assert.ok(item, 'the inbox holds the long result');
+    assert.deepEqual(headers(item.text).map((h) => h.id), [result.deliveryId]);
+    assert.ok(item.text.includes(body), 'the whole text, unchanged');
+    assert.equal(item.first, false, 'the hook handed it over: the read is no news');
+    // The second way still works for a conversation without the tool: the command prints exactly that text, from the hub's archive.
+    const command = reference.split('\n').find((line) => line.includes("'instruction' 'read'"));
+    assert.ok(command?.endsWith(' --offset 0 --limit 12000'), 'the reference carries a read-only archive command');
+    assert.equal(execFileSync('/bin/sh', ['-c', command.replace(' --offset 0 --limit 12000', '')], { encoding: 'utf8', env: cleanEnv({ HOME: fx.H.fakeHome }) }), item.text);
+    const ack = await ok(a.tool(T.acknowledge, { deliveryId: result.deliveryId }));
+    assert.ok(ack, 'a long message is acknowledged by its id, without echoing it');
+    assert.equal((await fx.assignment(r.assignmentId)).deliveries.find((d) => d.id === result.deliveryId).text, body, 'the history keeps it whole');
     await fx.assertNoProofStored([r.assignmentId]);
     fx.assertNoCli();
   } finally { await fx.close(); }

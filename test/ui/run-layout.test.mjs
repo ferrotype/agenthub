@@ -736,7 +736,9 @@ test('swapped roles: provider, model, launch details, resume command and hold fo
   await page.locator('#runtab-roles').click();
   for (const role of ['Left', 'Right']) await card(role).locator('.disc-btn').click();
   for (const [desktop, terminal] of [['Left', 'Right'], ['Right', 'Left']]) {
-    await card(desktop).locator('.launch-info:not([hidden])', { hasText: desk.id }).waitFor();
+    // The page redraws shortly after a click or a swap, so one card may still be closed when the other is ready: each
+    // has to show its own conversation before either is read.
+    for (const [role, s] of [[desktop, desk], [terminal, codex]]) await card(role).locator('.launch-info:not([hidden])', { hasText: s.id }).waitFor();
     assert.doesNotMatch(await card(desktop).innerText(), /--resume|codex resume/);
     assert.match(await card(terminal).innerText(), new RegExp(`codex resume ${codex.id.split(':')[1]}`));
     await post(`/api/runs/${mixed.id}/swap`, { a: 'left', b: 'right' });

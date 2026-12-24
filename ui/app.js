@@ -16,6 +16,7 @@ import { lamp } from './views/components.js';
 import { renderOverview, overviewActions, attentionItems } from './views/overview.js';
 import { renderSessions, sessionsActions, persistSessionFilters } from './views/sessions.js';
 import { renderConversations, conversationsActions, transcriptDrawer } from './views/conversations.js';
+import { collaborationsActions, collaborationsAfterRender } from './views/collaborations.js';
 import { renderFlows, flowsActions } from './views/flows.js';
 import { renderRuns, runsActions, filteredRuns, isActiveRun, runTabsKey, runPicked, runsListToggle } from './views/runs.js';
 import { toolActions } from './views/tools.js';
@@ -44,6 +45,7 @@ const ACTIONS = {
   ...overviewActions,
   ...sessionsActions,
   ...conversationsActions,
+  ...collaborationsActions,
   ...flowsActions,
   ...runsActions,
   ...toolActions,
@@ -276,6 +278,7 @@ function afterRender() {
   const on = document.querySelector('.pal-item.is-on');
   if (on) on.scrollIntoView({ block: 'nearest' });
   syncEditorGutter(); // the flow editor's line numbers follow its text
+  collaborationsAfterRender(); // an exchange just opened: its messages come into view
   reviewAfterRender(); // the review workspace: scroll to a finding, load patches that came into view, the rail's grip
   ensureRouteData();
 }
@@ -331,7 +334,7 @@ function onRoute() {
   if (r.view === 'runs' && r.id && (prev.view !== 'runs' || prev.id !== r.id)) { loadRun(r.id); runPicked(); }
   if (r.view === 'activity' && prev.view !== 'activity') loadLlm();
   if (r.view === 'board') boardRoute({ entered: prev.view !== 'board' });
-  if (r.view !== 'conversations' && (navView(prev) !== navView(r) || prev.id !== r.id)) document.getElementById('view')?.scrollTo?.(0, 0);
+  if (navView(prev) !== navView(r) || prev.id !== r.id) document.querySelector(r.view === 'conversations' ? '.conv-main' : '#view')?.scrollTo?.(0, 0); // on a small window a conversation scrolls in its column
   invalidate();
 }
 

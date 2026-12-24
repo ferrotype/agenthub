@@ -227,6 +227,17 @@ After updating the checkout:
 
 Existing connections keep their original capabilities. To use a new capability, such as `agenthub_instruction_read`, a session needs a fresh enrollment.
 
+The [session tools](session-collaboration.md), such as `agenthub_session_find`, need bridge 0.14.0 and no enrollment. A client keeps the bridge it started with, so steps 3 and 4 decide when a session has them:
+
+| Sign | Meaning |
+| --- | --- |
+| `agenthub mcp status` notes `the installed bridge is <version>, this checkout has <version>` | Step 3 is missing for that client |
+| A session's hook context says the installed AgentHub tools are too old | The same, seen by the hub: that session gets no proof until its app runs the new bridge |
+| A partner's [`replyChannel`](api.md#caller-identity) is `unavailable` | Its app has no bridge with the session tools: install it for that client, then restart the app |
+| A partner's `replyChannel` is `unverified` | The bridge is installed, and the session has not used it yet. If it does not find the tools, restart its app. |
+
+The hub migrates its database when it starts.
+
 ## The agenthub command
 
 Without any setup, run the CLI from the checkout:

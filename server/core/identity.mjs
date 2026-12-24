@@ -20,7 +20,10 @@ import { BOARD_SENTENCE } from './board.mjs';
 export const PROTOCOL = 'agenthub-mcp/1';
 export const OPERATIONS = ['session_probe', 'instruction_read', 'run_context', 'artifact_publish', 'artifact_get', 'artifact_list_findings', 'artifact_get_finding', 'step_complete',
   'agent_enroll', 'agent_spawn', 'agent_cancel', 'agent_peers', 'agent_send', 'agent_receive', 'agent_complete', 'agent_acknowledge', 'agent_status',
+  'session_find', 'session_assign', 'session_send', 'session_release',
   'board_post', 'board_list', 'board_get', 'board_retract', 'board_claim', 'board_rate'];
+/** What a bridge says it can do when it connects; recorded in the receipt, because an older bridge keeps running until its app restarts. */
+const CLIENT_CAPABILITIES = ['instruction_read', 'session_links'];
 export const PROBE_TTL_MS = 10 * 60_000;
 export const PROBE_MAX_BYTES = 4096;
 export const ENROLL_TTL_MS = 15 * 60_000;
@@ -31,13 +34,21 @@ const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const rnd = (n) => crypto.randomBytes(n).toString('hex');
 export const fail = (status, code, msg, extra = {}) => Object.assign(new Error(msg), { status, code, body: { code, ...extra } });
 const same = (a, b) => { const x = Buffer.from(String(a || '')); const y = Buffer.from(String(b || '')); return x.length === y.length && x.length > 0 && crypto.timingSafeEqual(x, y); };
+export const knownCapabilities = (list) => CLIENT_CAPABILITIES.filter((c) => Array.isArray(list) && list.includes(c));
 const parseSecret = (prefix, value) => { if (typeof value !== 'string' || !value.startsWith(prefix)) return null; const m = value.slice(prefix.length).match(/^([A-Za-z0-9_-]+)\.([0-9a-f]{16,})$/); return m ? { id: m[1], secret: m[2] } : null; };
+
+/**
+ * Text for an archive, a log or a screen: session handles, enrollment tickets and session proofs are cut to their kind.
+ * A tool call carries them as arguments, so a recorded call would otherwise hand them to whoever reads the record.
+ * Enrollment tokens stay: a long startup message is read back from the archive, token included.
+ */
+export const redactSecrets = (text) => String(text).replace(/\bagenthub-(session|bootstrap|proof):[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, 'agenthub-$1:…');
 
 export const credentialFile = (home) => path.join(home, 'mcp', 'client.token');
 
 /** The bridge's client credential: `<home>/mcp/client.token` (written by `agenthub mcp install`, mode 0600), re-read when the file changes. */
 export class ClientCredential {
-  constructor(home) { this.file = credentialFile(home); this.cache = null; }
+  constructor(home) { this.file = credentialFile(home); this.manifest = path.join(path.dirname(this.file), 'install.json'); this.cache = null; }
   read() {
     try {
       const st = fs.statSync(this.file);
@@ -50,6 +61,15 @@ export class ClientCredential {
   configured() { return !!this.read(); }
   matches(bearer) { const v = this.read(); return !!(v && bearer && same(v, bearer)); }
   fingerprint() { const v = this.read(); return v ? sha(v).slice(0, 12) : null; }
+  /** What `agenthub mcp install` last set up: the clients, and the version of the bridge they all start. Null without a
+   * readable manifest: a connection set up by hand has none. */
+  installed() {
+    try {
+      const { entries, bridgeVersion } = JSON.parse(fs.readFileSync(this.manifest, 'utf8'));
+      const clients = Object.values(entries).map((e) => e.client);
+      return clients.length ? { clients, bridge: bridgeVersion || null } : null;
+    } catch { return null; }
+  }
 }
 
 /** The text a role gets with its first prompt in an MCP run: how to enroll, probe and hand artifacts over. */
@@ -141,6 +161,12 @@ export class Identity {
     return { ...this.featureReceipt(receipt), tasks: receipt.tasks || this.hub.agents.tasksOf(agent).map(t => this.hub.agents.publicTask(t)), instructions: agentCoordinationText(agent, this.hub.agents.taskFor(agent), this.hub.boardsEnabled) };
   }
 
+  /** What an agent has on its hands now: the task it is about, and all of them. */
+  work(agent) {
+    const A = this.hub.agents, t = A.taskFor(agent);
+    return { task: t ? { id: t.id, state: t.state, workerId: t.workerId, coordinatorId: t.coordinatorId } : null, tasks: A.tasksOf(agent).map(x => A.publicTask(x)) };
+  }
+
   /** The agent branch of connect: the token must belong to the agent's current attempt, which must have registered. */
   connectAgent(e, requestId, clientCapabilities, { agent: pendingAgent = null } = {}) {
     const A = this.hub.agents;
@@ -162,13 +188,14 @@ export class Identity {
     const now = Date.now();
     const hid = `h${rnd(6)}`; const secret = rnd(24);
     const handle = `${HANDLE_PREFIX}${hid}.${secret}`;
-    const task = A.taskFor(agent);
-    const receipt = { handle, handleId: hid, agent: { id: agent.id, role: agent.role, runtime: agent.runtime, label: agent.label, delegatedBy: agent.delegatedBy }, task: task ? { id: task.id, state: task.state, workerId: task.workerId, coordinatorId: task.coordinatorId } : null, tasks: A.tasksOf(agent).map(t => A.publicTask(t)), sessionId, protocol: PROTOCOL, operations: this.operations, clientCapabilities, requirements: { probe: false }, instructions: agentCoordinationText(agent, task, this.hub.boardsEnabled), issuedAt: now };
+    const { task, tasks } = this.work(agent);
+    const receipt = { handle, handleId: hid, agent: { id: agent.id, role: agent.role, runtime: agent.runtime, label: agent.label, delegatedBy: agent.delegatedBy }, task, tasks, sessionId, protocol: PROTOCOL, operations: this.operations, clientCapabilities, requirements: { probe: false }, instructions: agentCoordinationText(agent, task, this.hub.boardsEnabled), issuedAt: now };
     let used = false;
     this.db.tx(() => {
       used = this.db.useEnrollment(e.id, { at: now, sessionId, requestId, receipt });
       if (!used) return;
       this.db.insertHandle({ id: hid, agentId: agent.id, attemptId: e.attemptId, sessionId, generation: e.generation, enrollmentId: e.id, handleHash: sha(secret), createdAt: now });
+      if (clientCapabilities.includes('session_links')) this.hub.bootstrap?.noteChannel(sessionId);
       A.noteConnected(agent, { handleId: hid, at: now });
     });
     if (!used) { const again = this.db.enrollment(e.id); if (again?.requestId === requestId && again.receipt) return { receipt: this.agentReceipt(again.receipt, agent), replayed: true }; throw fail(409, 'already_used', 'this enrollment token was already used by another connect request'); }
@@ -181,7 +208,7 @@ export class Identity {
    * the same token with the same requestId again returns the recorded receipt; any other reuse is refused.
    */
   connect({ token, requestId, capabilities }) {
-    const clientCapabilities = Array.isArray(capabilities) && capabilities.includes('instruction_read') ? ['instruction_read'] : [];
+    const clientCapabilities = knownCapabilities(capabilities);
     if (typeof requestId !== 'string' || !requestId.trim() || requestId.length > 128) throw fail(400, 'request_id', 'requestId required: a string (at most 128 characters) that identifies this connect request, reused on a retry');
     const parsed = parseSecret(TOKEN_PREFIX, token);
     const e = parsed ? this.db.enrollment(parsed.id) : null;
@@ -209,6 +236,7 @@ export class Identity {
       used = this.db.useEnrollment(e.id, { at: now, sessionId, requestId, receipt });
       if (!used) return;
       this.db.insertHandle({ id: hid, runId: run.id, role: e.role, sessionId, generation: e.generation, enrollmentId: e.id, handleHash: sha(secret), createdAt: now });
+      if (clientCapabilities.includes('session_links')) this.hub.bootstrap?.noteChannel(sessionId);
       run.enrollment[e.role] = { ...run.enrollment[e.role], state: 'connected', usedAt: now, handleId: hid, sessionId };
       this.db.saveRun(run);
     });

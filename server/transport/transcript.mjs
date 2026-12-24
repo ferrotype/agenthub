@@ -297,7 +297,7 @@ export function attributor(bindings, now = Date.now()) {
  * or { error }. With onProgress, new assistant progress text is also cached outside runs and copied
  * by that callback inside the same transaction; callers publish it only after commit.
  */
-export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = INGEST_CHUNK_BYTES, maxLineBytes = MAX_LINE_BYTES, onProgress = null, onFailure = null, provenance = null } = {}) {
+export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = INGEST_CHUNK_BYTES, maxLineBytes = MAX_LINE_BYTES, onProgress = null, onFailure = null, provenance = null, redact = null } = {}) {
   const file = session.transcriptPath;
   if (!file) return { added: 0, error: 'no transcript path yet' };
   if (!fs.existsSync(file)) return { added: 0, error: 'transcript not found' };
@@ -306,7 +306,10 @@ export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = ING
   const byRun = {};
   let added = 0; let rotated = false; let more = false;
   const put = (b, e, progress = false) => {
-    const entry = { sessionId: session.id, agent, runId: b?.runId || null, runRole: b?.role || null, source: 'transcript', file, ...e };
+    // `redact`: what the caller keeps out of every record. A provider's transcript holds tool arguments and hook
+    // context in full, session secrets included.
+    const text = redact ? redact(e.text) : e.text;
+    const entry = { sessionId: session.id, agent, runId: b?.runId || null, runRole: b?.role || null, source: 'transcript', file, ...e, ...(text !== e.text ? { text, chars: text.length } : {}) };
     if (!db.insertTranscriptEntry(entry)) return;
     added += 1;
     if (b) byRun[b.runId] = (byRun[b.runId] || 0) + 1;
@@ -370,8 +373,9 @@ export function ingestTranscript(db, session, { maxPasses = 64, chunkBytes = ING
 }
 
 /** The Stop hook's final message as a cache entry, in full: present even when the transcript never flushes it. */
-export function recordStopEntry(db, session, { messageId, text, runId = null, role = null }) {
+export function recordStopEntry(db, session, { messageId, text, runId = null, role = null, redact = null }) {
   if (!text) return false;
+  if (redact) text = redact(text); // the same rule as the transcript's copy, or the two would not match
   const added = db.insertTranscriptEntry({ sessionId: session.id, agent: session.agent, runId, runRole: role, source: 'stop-hook', file: null, pos: null, dedupKey: `stop:${messageId}`, ts: Date.now(), entryRole: 'assistant', kind: 'text', text, chars: text.length });
   if (added) db.matchStopEntries(session.id);
   return added;

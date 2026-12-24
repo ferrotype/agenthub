@@ -72,7 +72,7 @@ test('bridge enrolls the calling Claude and Codex sessions from hook tickets, re
       const r = await call('agenthub_agent_enroll', { ticket, requestId: `enroll-${runtime}` });
       assert.equal(r.error, false, JSON.stringify(r.body));
       assert.equal(r.body.sessionId, `${runtime}:${sid}`); assert.equal(r.body.agent.role, 'coordinator');
-      assert.equal(r.body.requirements.probe, false); assert.deepEqual(r.body.clientCapabilities, ['instruction_read']);
+      assert.equal(r.body.requirements.probe, false); assert.deepEqual(r.body.clientCapabilities, ['instruction_read', 'session_links']);
       assert.deepEqual(r.body.tasks, []);
       assert.match(r.body.instructions, /agenthub_agent_peers/);
       assert.match(r.body.instructions, /agenthub_agent_cancel/);
@@ -276,6 +276,7 @@ test('bridge round trip over stdio with the MCP SDK client: tools, connect, prob
     const tools = (await mcp.listTools()).tools.map((t) => t.name);
     assert.deepEqual(tools, ['agenthub_session_connect', 'agenthub_session_probe', 'agenthub_instruction_read', 'agenthub_run_context', 'agenthub_artifact_publish', 'agenthub_artifact_get', 'agenthub_artifact_list_findings', 'agenthub_artifact_get_finding', 'agenthub_step_complete', 'agenthub_review_get',
       'agenthub_agent_enroll', 'agenthub_agent_spawn', 'agenthub_agent_cancel', 'agenthub_agent_peers', 'agenthub_agent_send', 'agenthub_agent_receive', 'agenthub_agent_complete', 'agenthub_agent_acknowledge', 'agenthub_agent_status',
+      'agenthub_session_find', 'agenthub_session_assign', 'agenthub_session_send', 'agenthub_session_release',
       'agenthub_board_post', 'agenthub_board_list', 'agenthub_board_get', 'agenthub_board_retract', 'agenthub_board_claim', 'agenthub_board_rate']);
     const call = async (name, args) => { const r = await mcp.callTool({ name, arguments: args }); return { isError: !!r.isError, body: r.structuredContent ?? JSON.parse(r.content[0].text) }; };
     // the implementer connects and probes through the bridge; its instruction is released

@@ -23,6 +23,7 @@ import { initialTitle } from '../brain/run-titles.mjs';
 import { summaryOf } from './artifacts.mjs';
 import { planGitHandoff, validateGitHandoff, parseGitHandoff, existingGitHandoff, gitInstructions } from './git-handoff.mjs';
 import { enrollmentText } from '../core/identity.mjs';
+import { cliResumable } from '../core/reach.mjs';
 import { Comparisons, expandComparison, MODES as COMPARISON_MODES } from './comparisons.mjs';
 import { Collaborations, expandCollaboration, collaborationPlanErrors } from './collaborations.mjs';
 import { Specialists, specialistErrors } from './specialists.mjs';
@@ -599,13 +600,14 @@ export class FlowEngine {
     if (!active || !['running', 'paused'].includes(active.status)) return null;
     const L = this.launchOf(active, s.id);
     if (!L || L.assisted || !L.sessionId || this.resuming.has(s.id)) return null;
+    if (!cliResumable(s)) return null; // a conversation that lives in a desktop app or an IDE is reopened there, never continued through a CLI
     if (L.pid && !L.exit && !L.killed && alive(L.pid) && commandOf(L.pid).includes(L.agent)) return null;
     // The parent owns a launched worker across all its child attempts, including retries.
     const run = Object.values(active.launch || {}).includes(L) ? active : this.run(active.parentRunId);
     if (!run || !['running', 'paused'].includes(run.status)) return null;
     const key = Object.keys(run.launch || {}).find((k) => run.launch[k] === L);
     if (key == null) return null;
-    const items = this.hub.pruneSettledOutbox(s);
+    const items = this.hub.deliverable(s, this.hub.pruneSettledOutbox(s)); // what another session sent it waits for the run to end: never part of a role's prompt
     if (!items.length) return null;
     const text = this.hub.deliveryText(s, items);
     const resume = { sessionId: L.sessionId.split(':').slice(1).join(':') };
@@ -986,6 +988,9 @@ export class FlowEngine {
       if (s && s.runId === run.id) s.runId = null;
       if (release && !this.heldByParent(run, sid)) this.hub.releaseHold(sid, null);
     }
+    // What other sessions sent these while the run had them waited in their outboxes: it goes now, or at their next turn boundary.
+    const freed = Object.values(run.bindings).map((sid) => this.hub.sessions[sid]).filter((s) => s && !this.runOf(s.id));
+    if (freed.length && this.hub.releaseLinked) setImmediate(() => { for (const s of freed) this.hub.releaseLinked(s, 'run-ended').catch((err) => this.hub.log(`run ${run.id}: releasing held session deliveries of ${s.id} failed: ${err.message}`)); });
     this.hub.db?.unbindRun(run.id, run.endedAt || Date.now());
     this.touch(run);
     // A specialist reviewer's run ended: its parent gathers the round now rather than at the next tick.
@@ -1002,8 +1007,10 @@ export class FlowEngine {
     if (!run) return null;
     const message = (text || '').trim();
     if (!message) return null;
-    // Snapshot before waiting: the Stop handler can drain this queue while delivery settles.
-    const hadQueuedInput = !!session.outbox?.length;
+    // Snapshot before waiting: the Stop handler can drain this queue while delivery settles. What another session sent
+    // this role stays in its outbox until the run ends (hub.deliverable): this Stop does not hand it over, so it is no queued input.
+    const queuedInput = () => !!(this.hub.deliverable ? this.hub.deliverable(session) : session.outbox)?.length;
+    const hadQueuedInput = queuedInput();
     // The step's prompt is still queued for this session: this turn is an unrelated one, not the answer.
     if (this.entering.has(run.id)) {
       // The step prompt for this session is being handed over right now (e.g. `codex queue` has
@@ -1022,7 +1029,7 @@ export class FlowEngine {
     // The Stop hook delivers queued input before letting the agent finish. Its current response
     // cannot include that input yet: keep the workspace with this role until its next response,
     // whether the queue holds a step prompt, an owner note or a direct session message.
-    if (hadQueuedInput || session.outbox?.length) { this.hub.log(`run ${run.id}: ${session.id} ended a turn before its queued input was delivered; not routed`); return null; }
+    if (hadQueuedInput || queuedInput()) { this.hub.log(`run ${run.id}: ${session.id} ended a turn before its queued input was delivered; not routed`); return null; }
     // Its step message was submitted to Codex's queue and no turn has started with it: this turn is another one.
     if (this.hub.codexQueuePending?.(session, run.id)) { this.hub.log(`run ${run.id}: ${session.id} ended a turn while its step message waits in the Codex queue (not started yet); not routed`); return null; }
     // A turn Codex started from an entry this run is no longer owed (submitted by a run that ended, or a superseded step).

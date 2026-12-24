@@ -127,10 +127,20 @@ test('helper, worker, flow-role and ended sessions cannot self-promote', t => {
   f.hub.flows.runOf = () => ({ id: 'flow' });
   assert.throws(() => f.enroll(ticket), { code: 'bootstrap_ineligible' });
   f.hub.flows.runOf = () => null;
-  const a = { id: 'ag-worker', role: 'worker', sessionId: s.id, state: 'ended' };
+  const a = { id: 'ag-worker', role: 'worker', sessionId: s.id, state: 'working' };
   f.hub.agents.agents.set(a.id, a); s.agentId = a.id;
-  assert.equal(f.hub.bootstrap.context(s), null);
-  assert.throws(() => f.enroll(ticket), { code: 'bootstrap_ineligible' }, 'even a terminal worker cannot promote itself');
+  assert.equal(f.hub.bootstrap.context(s), null, 'a live worker\'s prompts carry nothing');
+  a.state = 'ended';
+  // Its conversation goes on as an ordinary one and can answer other conversations. That is all: neither secret enrolls it.
+  const context = f.hub.bootstrap.context(s), proof = context.match(/"(agenthub-proof:[\w.-]+)"/)?.[1];
+  assert.equal(ticketIn(context), undefined);
+  assert.equal(context.split('\n').length, 1); assert.doesNotMatch(context, /agent_enroll/);
+  for (const state of ['ended', 'working']) {
+    a.state = state;
+    assert.throws(() => f.enroll(ticket), { code: 'bootstrap_ineligible' }, 'even a terminal worker cannot promote itself');
+    assert.throws(() => f.hub.bootstrap.enroll({ proof, requestId: 'promote' }), { code: 'not_coordinator' }, `nor can a worker that is ${state} do it with its proof`);
+  }
+  assert.equal(f.hub.agents.list().filter(x => x.role === 'coordinator').length, 0);
 });
 
 test('stop immediately fences old tickets; a fresh human turn can create a new coordinator', async t => {
@@ -265,9 +275,16 @@ test('the hook text stays short: every prompt of every eligible session carries 
   const s = f.hub.sessions[id] = { ...f.session(), id, sessionId: id.slice(7) };
   f.hub.bootstrap.observe(s, { hook_event_name: 'SessionStart', hub_env: { CLAUDE_PID: '123456' } });
   const text = f.hub.bootstrap.context(s), ticket = ticketIn(text);
-  assert.ok(text.length <= 340, `the hook adds ${text.length} characters`);
+  // Two purposes, two lines, and nothing else: the ticket as before, and the proof in much less.
+  const [enrollment, identity, ...more] = text.split('\n');
+  assert.deepEqual(more, []);
+  assert.ok(enrollment.length <= 340, `the enrollment line adds ${enrollment.length} characters`);
+  assert.ok(identity.length <= 215, `the proof line adds ${identity.length} characters`);
   assert.ok(ticket.length <= 180, `the ticket is ${ticket.length} characters`);
+  assert.ok(identity.match(/"(agenthub-proof:[^"]+)"/)[1].length <= 60, 'the proof does not carry the session id');
   assert.match(text, /agenthub_agent_enroll/);
   assert.equal(f.enroll(ticket).receipt.sessionId, id);
+  const connected = f.hub.bootstrap.context(s);
+  assert.equal(connected.split('\n').length, 1); assert.ok(connected.length <= 290, `a connected coordinator's prompts carry ${connected.length} characters`);
   assert.throws(() => f.enroll(`${TICKET_PREFIX}${Buffer.from(JSON.stringify({ v: 1, id: 'x', sessionId: id, expiresAt: Date.now() + 1000 })).toString('base64url')}.${'a'.repeat(22)}`), { code: 'bootstrap_ticket' });
 });

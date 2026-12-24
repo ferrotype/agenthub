@@ -99,7 +99,8 @@ Peer text reaches the recipient wrapped as `[agenthub peer] Delivery <id> from a
 | Cancel one worker, as coordinator | [`agenthub_agent_cancel`](mcp-tools.md#agenthub_agent_cancel); siblings keep running |
 | Stop an agent, as owner | [`POST /api/agents/:id/stop`](api.md#agent-routes-for-the-owner). Stopping a coordinator stops its live workers. |
 | Enroll a session by hand | [`POST /api/agents/enroll`](api.md#agent-routes-for-the-owner) with its `sessionId` |
-| Replace a lost handle | The same call. It revokes the old token and handles and delivers a new token. |
+| Replace a lost handle, as coordinator | [`agenthub_agent_enroll`](mcp-tools.md#agenthub_agent_enroll) with the proof from its hook context returns a handle for the same agent |
+| Replace a lost handle, as owner | The enroll call above. It revokes the old token and handles and delivers a new token. |
 
 **Agent states**
 
@@ -180,7 +181,7 @@ Add `--json` for the per-tool assessment and source paths.
 
 | Exit | Meaning |
 | --- | --- |
-| `0` | Connectivity checks passed and all 17 grants were found |
+| `0` | Connectivity checks passed and all 21 grants were found |
 | `1` | A check failed, or a grant is missing or restricted |
 | `2` | The audit is unknown or not applicable |
 
@@ -209,7 +210,17 @@ Add `--json` for the per-tool assessment and source paths.
 
 `assessment` is `grants-configured`, `needs-attention`, `unknown` or `not-applicable`. `permission` is `grant`, `ask`, `deny`, `missing` or `unknown`.
 
-**The 17 tools** are `agenthub_session_connect`, `agenthub_instruction_read`, `agenthub_agent_enroll`, `agenthub_agent_spawn`, `agenthub_agent_cancel`, `agenthub_agent_peers`, `agenthub_agent_send`, `agenthub_agent_receive`, `agenthub_agent_complete`, `agenthub_agent_acknowledge` and `agenthub_agent_status`, plus the six board tools below.
+**The 21 tools** are `agenthub_session_connect`, `agenthub_instruction_read`, `agenthub_agent_enroll`, `agenthub_agent_spawn`, `agenthub_agent_cancel`, `agenthub_agent_peers`, `agenthub_agent_send`, `agenthub_agent_receive`, `agenthub_agent_complete`, `agenthub_agent_acknowledge` and `agenthub_agent_status`, the four tools of [session collaboration](session-collaboration.md) and the six board tools below.
+
+| Collaboration grant | Purpose |
+| --- | --- |
+| `agenthub_session_find` | Look for an existing conversation |
+| `agenthub_session_assign` | Ask one for work |
+| `agenthub_session_send` | Write to the other conversation of an assignment |
+| `agenthub_session_release` | End an assignment |
+
+A conversation that another one asks for work has nobody at its window to approve a call, so it needs these grants as a worker does.
+A coordinator may ask another conversation this way. A worker may not look for or assign one (403 `worker_scope`), and no other conversation can assign a live worker (409 [`worker_conflict`](api.md#holds-and-refusals)): its coordinator reaches it with `agenthub_agent_send`.
 
 | Board grant | Purpose |
 | --- | --- |
@@ -245,6 +256,14 @@ approval_mode = "approve"
 approval_mode = "approve"
 [mcp_servers.agenthub.tools.agenthub_agent_status]
 approval_mode = "approve"
+[mcp_servers.agenthub.tools.agenthub_session_find]
+approval_mode = "approve"
+[mcp_servers.agenthub.tools.agenthub_session_assign]
+approval_mode = "approve"
+[mcp_servers.agenthub.tools.agenthub_session_send]
+approval_mode = "approve"
+[mcp_servers.agenthub.tools.agenthub_session_release]
+approval_mode = "approve"
 [mcp_servers.agenthub.tools.agenthub_board_post]
 approval_mode = "approve"
 [mcp_servers.agenthub.tools.agenthub_board_list]
@@ -276,6 +295,10 @@ approval_mode = "approve"
       "mcp__agenthub__agenthub_agent_complete",
       "mcp__agenthub__agenthub_agent_acknowledge",
       "mcp__agenthub__agenthub_agent_status",
+      "mcp__agenthub__agenthub_session_find",
+      "mcp__agenthub__agenthub_session_assign",
+      "mcp__agenthub__agenthub_session_send",
+      "mcp__agenthub__agenthub_session_release",
       "mcp__agenthub__agenthub_board_post",
       "mcp__agenthub__agenthub_board_list",
       "mcp__agenthub__agenthub_board_get",

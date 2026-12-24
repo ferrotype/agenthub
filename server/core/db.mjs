@@ -233,12 +233,38 @@ const MIGRATIONS = [
      handoff_message_id INTEGER, handoff_ts INTEGER, handoff_confirmed_at INTEGER,
      PRIMARY KEY (comparison_id, session_id), UNIQUE (comparison_id, position));
    CREATE INDEX session_comparison_members_session ON session_comparison_members(session_id);`,
+  // 16: collaborations between two existing sessions (server/core/session-links.mjs): the assignment one session gave
+  //     another, by their stable ids, and every message exchanged under it with the time it reached each delivery state.
+  //     Process ids, handles and proofs never enter these rows, and they reference neither sessions nor messages:
+  //     forgetting a session or losing an archive write leaves the exchange in place. `request_hash` tells a retry from a
+  //     changed payload; the first request has none of its own, the assignment's request created it. `from_title` is the
+  //     sender's title when it wrote, so a rename does not change the text an acknowledgement is checked against.
+  `CREATE TABLE session_assignments (
+     id TEXT PRIMARY KEY, caller_id TEXT NOT NULL, target_id TEXT NOT NULL, role TEXT NOT NULL, task TEXT NOT NULL, cwd TEXT, code TEXT,
+     request_id TEXT NOT NULL, request_hash TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('open', 'released')),
+     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+     released_at INTEGER, released_by TEXT, release_request_id TEXT, release_reason TEXT, withdrawn INTEGER,
+     CHECK (caller_id <> target_id), CHECK ((state = 'released') = (released_at IS NOT NULL)));
+   CREATE UNIQUE INDEX session_assignments_request ON session_assignments(caller_id, request_id);
+   CREATE INDEX session_assignments_target ON session_assignments(target_id, state);
+   CREATE TABLE session_deliveries (
+     seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, assignment_id TEXT NOT NULL REFERENCES session_assignments(id),
+     from_id TEXT NOT NULL, from_title TEXT NOT NULL, to_id TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL,
+     request_id TEXT, request_hash TEXT, reply_to TEXT REFERENCES session_deliveries(id), message_id INTEGER,
+     accepted_at INTEGER NOT NULL, submitted_at INTEGER, delivered_at INTEGER, transport TEXT, acknowledged_at INTEGER,
+     answered_at INTEGER, answered_by TEXT REFERENCES session_deliveries(id), withdrawn_at INTEGER, withdrawn_reason TEXT,
+     CHECK (withdrawn_at IS NULL OR delivered_at IS NULL));
+   CREATE UNIQUE INDEX session_deliveries_request ON session_deliveries(assignment_id, from_id, request_id);
+   CREATE INDEX session_deliveries_assignment ON session_deliveries(assignment_id, seq);
+   CREATE INDEX session_deliveries_unread ON session_deliveries(to_id, seq) WHERE acknowledged_at IS NULL AND withdrawn_at IS NULL;
+   CREATE INDEX session_deliveries_unsent ON session_deliveries(to_id, seq) WHERE delivered_at IS NULL AND withdrawn_at IS NULL;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const MIGRATION_SQL = MIGRATIONS; // read by the upgrade tests, which build older databases from the first migrations
 /** Tables a migration rebuilds (other tables reference them): their foreign keys are checked before the version moves on. */
 const REBUILT_TABLES = { 10: ['enrollments', 'role_handles'] };
 const LISTING_META_CHARS = 4000;
+const LINK_DELIVERY_META = 'seq, id, assignment_id, from_id, from_title, to_id, kind, request_id, request_hash, reply_to, message_id, accepted_at, submitted_at, delivered_at, transport, acknowledged_at, answered_at, answered_by, withdrawn_at, withdrawn_reason';
 const ARTIFACT_META = 'id, run_id, execution_id, step, role, session_id, kind, schema, hash, bytes, summary, parent_id, source, message_id, idempotency_key, audit, created_at';
 
 const n = (v) => (v === undefined || v === null || Number.isNaN(v) ? null : typeof v === 'boolean' ? Number(v) : v);
@@ -425,12 +451,53 @@ export class Db {
       brcPut: q(`INSERT OR REPLACE INTO board_repo_checks (post_id, remote, checkout_root, head_commit, confirmation_revision, baseline_commit, baseline_at, freshness, checked_at, drift, reason)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
       brcTrim: q('DELETE FROM board_repo_checks WHERE rowid IN (SELECT rowid FROM board_repo_checks ORDER BY checked_at DESC, rowid DESC LIMIT -1 OFFSET ?)'),
+      // ---- collaborations (docs/api.md: Session collaboration): written in their own transactions as they change, never through persist().
+      // Every step of a delivery is a compare-and-set: it applies once, and never to a message that was taken back.
+      sessionStored: q('SELECT data FROM sessions WHERE id = ?'),
+      saInsert: q(`INSERT INTO session_assignments (id, caller_id, target_id, role, task, cwd, code, request_id, request_hash, state, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`),
+      saGet: q('SELECT * FROM session_assignments WHERE id = ?'),
+      saByRequest: q('SELECT * FROM session_assignments WHERE caller_id = ? AND request_id = ?'),
+      saOpenBetween: q("SELECT * FROM session_assignments WHERE caller_id = ? AND target_id = ? AND state = 'open' ORDER BY created_at DESC, rowid DESC LIMIT 1"),
+      saTouch: q('UPDATE session_assignments SET updated_at = max(?, updated_at + 1) WHERE id = ?'),
+      saRelease: q("UPDATE session_assignments SET state = 'released', released_at = ?, released_by = ?, release_request_id = ?, release_reason = ?, withdrawn = ? WHERE id = ? AND state = 'open'"),
+      saCounts: q(`SELECT caller_id AS id, count(*) AS n, sum(state = 'open') AS open FROM session_assignments GROUP BY caller_id
+        UNION ALL SELECT target_id AS id, count(*) AS n, sum(state = 'open') AS open FROM session_assignments GROUP BY target_id`),
+      sdInsert: q(`INSERT INTO session_deliveries (id, assignment_id, from_id, from_title, to_id, kind, text, request_id, request_hash, reply_to, accepted_at, withdrawn_at, withdrawn_reason)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      sdGet: q('SELECT * FROM session_deliveries WHERE id = ?'),
+      sdByRequest: q('SELECT * FROM session_deliveries WHERE assignment_id = ? AND from_id = ? AND request_id = ?'),
+      sdOf: q('SELECT * FROM session_deliveries WHERE assignment_id = ? ORDER BY seq'),
+      sdFirst: q(`SELECT ${LINK_DELIVERY_META} FROM session_deliveries WHERE assignment_id = ? ORDER BY seq LIMIT 1`),
+      sdLast: q(`SELECT ${LINK_DELIVERY_META} FROM session_deliveries WHERE assignment_id = ? ORDER BY seq DESC LIMIT 1`),
+      sdUnsentOf: q(`SELECT ${LINK_DELIVERY_META} FROM session_deliveries WHERE assignment_id = ? AND delivered_at IS NULL AND withdrawn_at IS NULL ORDER BY seq`),
+      sdUnsentTo: q(`SELECT ${LINK_DELIVERY_META} FROM session_deliveries WHERE to_id = ? AND delivered_at IS NULL AND withdrawn_at IS NULL ORDER BY seq`),
+      sdUnsentCounts: q(`SELECT d.to_id AS id, count(*) AS n, sum(a.state = 'open') AS open FROM session_deliveries d JOIN session_assignments a ON a.id = d.assignment_id
+        WHERE d.delivered_at IS NULL AND d.withdrawn_at IS NULL GROUP BY d.to_id`),
+      sdUnread: q(`SELECT d.* FROM session_deliveries d JOIN session_assignments a ON a.id = d.assignment_id
+        WHERE d.to_id = ? AND d.acknowledged_at IS NULL AND d.withdrawn_at IS NULL AND a.state = 'open' ORDER BY d.seq`),
+      sdUnreadOf: q('SELECT * FROM session_deliveries WHERE to_id = ? AND assignment_id = ? AND acknowledged_at IS NULL AND withdrawn_at IS NULL ORDER BY seq'),
+      // What a result without a reply-to answers: the oldest request the recipient was handed. One it has not seen yet is not
+      // answered; only the first request may count while it is in the Codex queue, since nothing else reveals the assignment.
+      sdUnanswered: q(`SELECT ${LINK_DELIVERY_META} FROM session_deliveries WHERE assignment_id = ? AND to_id = ? AND kind IN ('request', 'follow-up')
+        AND answered_at IS NULL AND withdrawn_at IS NULL AND (delivered_at IS NOT NULL OR (submitted_at IS NOT NULL AND kind = 'request')) ORDER BY seq LIMIT 1`),
+      // Handed over or taken back, and the recipient's archived message does not say so.
+      sdStaleMessages: q(`SELECT d.* FROM session_deliveries d JOIN messages m ON m.id = d.message_id
+        WHERE (d.delivered_at IS NOT NULL AND m.delivered_at IS NULL) OR (d.withdrawn_at IS NOT NULL AND m.transport IS NOT 'withdrawn') ORDER BY d.seq`),
+      sdMessage: q('UPDATE session_deliveries SET message_id = ? WHERE id = ?'),
+      sdRoute: q('UPDATE session_deliveries SET transport = ? WHERE id = ? AND transport IS NOT ? AND delivered_at IS NULL AND withdrawn_at IS NULL'),
+      sdSubmit: q('UPDATE session_deliveries SET submitted_at = ?, transport = ? WHERE id = ? AND submitted_at IS NULL AND delivered_at IS NULL AND withdrawn_at IS NULL'),
+      sdDeliver: q('UPDATE session_deliveries SET delivered_at = ?, transport = ? WHERE id = ? AND delivered_at IS NULL AND withdrawn_at IS NULL'),
+      sdAcknowledge: q('UPDATE session_deliveries SET acknowledged_at = ? WHERE id = ? AND acknowledged_at IS NULL AND withdrawn_at IS NULL'),
+      sdAnswer: q('UPDATE session_deliveries SET answered_at = ?, answered_by = ? WHERE id = ? AND answered_at IS NULL AND withdrawn_at IS NULL'),
+      sdWithdraw: q('UPDATE session_deliveries SET withdrawn_at = ?, withdrawn_reason = ? WHERE id = ? AND delivered_at IS NULL AND withdrawn_at IS NULL'),
       bprCount: q('SELECT count(*) AS n FROM board_post_repos WHERE post_id = ?'), bprDelete: q('DELETE FROM board_post_repos WHERE post_id = ?'),
       bvCount: q('SELECT count(*) AS n FROM board_votes WHERE post_id = ?'), bvDelete: q('DELETE FROM board_votes WHERE post_id = ?'),
       bcCount: q('SELECT count(*) AS n FROM board_confirmations WHERE post_id = ?'), bcDelete: q('DELETE FROM board_confirmations WHERE post_id = ?'),
       brcCount: q('SELECT count(*) AS n FROM board_repo_checks WHERE post_id = ?'), brcDelete: q('DELETE FROM board_repo_checks WHERE post_id = ?'),
     };
     this.sessionRunsDirty = true; this.sessionRunsCache = new Map();
+    this.linkCountsDirty = true; this.linkCountsCache = new Map();
     this.lastSummaryAt = this.q.sumMaxUpdated.get().t || 0;
   }
 
@@ -910,6 +977,72 @@ export class Db {
   insertProbe(p) { this.q.pInsert.run(p.id, p.runId, p.role, n(p.handleId), p.generation, p.purpose, p.payload, p.hash, p.createdAt, p.expiresAt); }
   probe(id) { const r = this.q.pGet.get(String(id)); return r ? { id: r.id, runId: r.run_id, role: r.role, handleId: r.handle_id, generation: r.generation, purpose: r.purpose, payload: r.payload, hash: r.hash, createdAt: r.created_at, expiresAt: r.expires_at } : null; }
   sweepProbes(now = Date.now()) { return Number(this.q.pSweep.run(now).changes); }
+
+  // ------------------------------------------------------------ collaborations between existing sessions (docs/api.md: Session collaboration)
+  /** A session's last saved row, also after it was forgotten: what is left to name a party the hub no longer lists. */
+  storedSession(id) { const s = parse(this.q.sessionStored.get(String(id))?.data ?? null); return s && typeof s === 'object' ? { ...s, id } : null; }
+  insertAssignment(a) { this.q.saInsert.run(a.id, a.callerId, a.targetId, a.role, a.task, n(a.cwd), j(a.code), a.requestId, a.requestHash, a.createdAt, a.createdAt); this.linkCountsDirty = true; }
+  assignment(id) { const r = this.q.saGet.get(String(id)); return r ? this.toAssignment(r) : null; }
+  assignmentByRequest(callerId, requestId) { const r = this.q.saByRequest.get(callerId, requestId); return r ? this.toAssignment(r) : null; }
+  /** The newest one, when the caller asked for several. */
+  openAssignmentBetween(callerId, targetId) { const r = this.q.saOpenBetween.get(callerId, targetId); return r ? this.toAssignment(r) : null; }
+  /** Newest first. `sessionId`: either party. `state`: open or released; without one, open ones and those released since `releasedSince`. */
+  assignments({ sessionId = null, state = null, releasedSince = 0, limit = 200 } = {}) {
+    const where = []; const args = [];
+    if (sessionId) { where.push('(caller_id = ? OR target_id = ?)'); args.push(sessionId, sessionId); }
+    if (state) { where.push('state = ?'); args.push(state); } else { where.push("(state = 'open' OR released_at >= ?)"); args.push(releasedSince); }
+    return this.db.prepare(`SELECT * FROM session_assignments WHERE ${where.join(' AND ')} ORDER BY created_at DESC, rowid DESC LIMIT ?`).all(...args, limit).map((r) => this.toAssignment(r));
+  }
+  /** Something about the assignment or its messages changed. Strictly increasing, so a client can tell two copies of the same millisecond apart. */
+  touchAssignment(id, at = Date.now()) { this.q.saTouch.run(at, id); }
+  /** True when this call released it. */
+  releaseAssignment(id, { at, by = null, requestId, reason = null, withdrawn = 0 }) { this.linkCountsDirty = true; return Number(this.q.saRelease.run(at, n(by), requestId, n(reason), withdrawn, id).changes) > 0; }
+  toAssignment(r) {
+    return { id: r.id, callerId: r.caller_id, targetId: r.target_id, role: r.role, task: r.task, cwd: r.cwd, code: parse(r.code), requestId: r.request_id, requestHash: r.request_hash,
+      state: r.state, createdAt: r.created_at, updatedAt: r.updated_at, releasedAt: r.released_at, releasedBy: r.released_by, releaseRequestId: r.release_request_id, releaseReason: r.release_reason, withdrawn: r.withdrawn };
+  }
+  insertLinkDelivery(d) { this.q.sdInsert.run(d.id, d.assignmentId, d.fromId, d.fromTitle, d.toId, d.kind, d.text, n(d.requestId), n(d.requestHash), n(d.replyTo), d.acceptedAt, n(d.withdrawnAt), n(d.withdrawnReason)); this.linkCountsDirty = true; }
+  linkDelivery(id) { const r = this.q.sdGet.get(String(id)); return r ? this.toLinkDelivery(r) : null; }
+  linkDeliveryByRequest(assignmentId, fromId, requestId) { const r = this.q.sdByRequest.get(assignmentId, fromId, requestId); return r ? this.toLinkDelivery(r) : null; }
+  /** The whole exchange in order, with its texts. */
+  linkDeliveries(assignmentId) { return this.q.sdOf.all(assignmentId).map((r) => this.toLinkDelivery(r)); }
+  // The rows of the next five come without `text`.
+  firstLinkDelivery(assignmentId) { const r = this.q.sdFirst.get(assignmentId); return r ? this.toLinkDelivery(r) : null; }
+  lastLinkDelivery(assignmentId) { const r = this.q.sdLast.get(assignmentId); return r ? this.toLinkDelivery(r) : null; }
+  unsentLinkDeliveries(assignmentId) { return this.q.sdUnsentOf.all(assignmentId).map((r) => this.toLinkDelivery(r)); }
+  unsentLinkDeliveriesTo(sessionId) { return this.q.sdUnsentTo.all(sessionId).map((r) => this.toLinkDelivery(r)); }
+  unansweredLinkRequest(assignmentId, toId) { const r = this.q.sdUnanswered.get(assignmentId, toId); return r ? this.toLinkDelivery(r) : null; }
+  /** Not acknowledged yet, oldest first, with their texts: of one assignment, else of every open one. */
+  unreadLinkDeliveries(toId, assignmentId = null) { return (assignmentId ? this.q.sdUnreadOf.all(toId, assignmentId) : this.q.sdUnread.all(toId)).map((r) => this.toLinkDelivery(r)); }
+  /** Settled messages whose archived copy still looks as if it waited: a crash came between the two writes. */
+  staleLinkMessages() { return this.q.sdStaleMessages.all().map((r) => this.toLinkDelivery(r)); }
+  setLinkMessage(id, messageId) { this.q.sdMessage.run(messageId, id); }
+  // Each step returns true when this call made it.
+  routeLinkDelivery(id, transport) { return Number(this.q.sdRoute.run(n(transport), id, n(transport)).changes) > 0; }
+  submitLinkDelivery(id, at, transport) { return Number(this.q.sdSubmit.run(at, n(transport), id).changes) > 0; }
+  deliverLinkDelivery(id, at, transport) { this.linkCountsDirty = true; return Number(this.q.sdDeliver.run(at, n(transport), id).changes) > 0; }
+  acknowledgeLinkDelivery(id, at) { return Number(this.q.sdAcknowledge.run(at, id).changes) > 0; }
+  answerLinkDelivery(id, at, answerId) { return Number(this.q.sdAnswer.run(at, answerId, id).changes) > 0; }
+  withdrawLinkDelivery(id, at, reason) { this.linkCountsDirty = true; return Number(this.q.sdWithdraw.run(at, reason, id).changes) > 0; }
+  /**
+   * sessionId -> { open, total, pending, unsettled }: its assignments on either side, open and ever; the messages of open
+   * assignments it has not been handed yet, and those of released ones too. Recomputed after a change, so publishing a
+   * session costs a lookup.
+   */
+  linkCounts() {
+    if (!this.linkCountsDirty) return this.linkCountsCache;
+    const map = new Map();
+    const of = (id) => { let c = map.get(id); if (!c) { c = { open: 0, total: 0, pending: 0, unsettled: 0 }; map.set(id, c); } return c; };
+    for (const r of this.q.saCounts.all()) { const c = of(r.id); c.open += r.open; c.total += r.n; }
+    for (const r of this.q.sdUnsentCounts.all()) { const c = of(r.id); c.pending = r.open; c.unsettled = r.n; }
+    if (!this.inTx) { this.linkCountsCache = map; this.linkCountsDirty = false; } // an open transaction may still roll back
+    return map;
+  }
+  toLinkDelivery(r) {
+    return { id: r.id, seq: r.seq, assignmentId: r.assignment_id, fromId: r.from_id, fromTitle: r.from_title, toId: r.to_id, kind: r.kind, ...(r.text === undefined ? {} : { text: r.text }),
+      requestId: r.request_id, requestHash: r.request_hash, replyTo: r.reply_to, messageId: r.message_id, acceptedAt: r.accepted_at, submittedAt: r.submitted_at, deliveredAt: r.delivered_at,
+      transport: r.transport, acknowledgedAt: r.acknowledged_at, answeredAt: r.answered_at, answeredBy: r.answered_by, withdrawnAt: r.withdrawn_at, withdrawnReason: r.withdrawn_reason };
+  }
 
   // ------------------------------------------------------------ boards (docs/api.md: Boards)
   claimBoardPost(id, key, owner, at) { return Number(this.q.bpClaim.run(key, JSON.stringify(owner), at, id).changes) > 0; }

@@ -1,40 +1,47 @@
 # MCP tools
 
-The AgentHub MCP server gives agents 25 tools. Flow roles use them to hand artifacts over by id; sessions use them to [delegate](delegation.md). To install the server, see [Installation](installation.md#mcp-server).
+The AgentHub MCP server gives agents 29 tools. Flow roles use them to hand artifacts over by id. Sessions use them to [delegate](delegation.md) and to [work with each other](session-collaboration.md).
+To install the server, see [Installation](installation.md#mcp-server).
 
-[Overview](#overview) · [Conventions](#conventions) · [Connection](#connection) · [Flow steps](#flow-steps) · [Artifacts](#artifacts) · [Git review source](#git-review-source) · [Delegation tools](#delegation-tools) · [Boards](#boards) · [The bridge](#the-bridge)
+[Overview](#overview) · [Conventions](#conventions) · [Connection](#connection) · [Flow steps](#flow-steps) · [Artifacts](#artifacts) · [Git review source](#git-review-source) · [Delegation tools](#delegation-tools) · [Session collaboration](#session-collaboration) · [Boards](#boards) · [The bridge](#the-bridge)
 
 ## Overview
 
 ![Tool call order for a flow role, a coordinator and a worker](assets/mcp-lifecycle.svg)
 
-| Tool | Flow role | Coordinator | Worker |
-| --- | --- | --- | --- |
-| [`agenthub_session_connect`](#agenthub_session_connect) | yes | yes | yes |
-| [`agenthub_session_probe`](#agenthub_session_probe) | yes |  |  |
-| [`agenthub_instruction_read`](#agenthub_instruction_read) | yes | yes | yes |
-| [`agenthub_run_context`](#agenthub_run_context) | yes |  |  |
-| [`agenthub_artifact_publish`](#agenthub_artifact_publish) | yes |  |  |
-| [`agenthub_artifact_get`](#agenthub_artifact_get) | yes |  |  |
-| [`agenthub_artifact_list_findings`](#agenthub_artifact_list_findings) | yes |  |  |
-| [`agenthub_artifact_get_finding`](#agenthub_artifact_get_finding) | yes |  |  |
-| [`agenthub_step_complete`](#agenthub_step_complete) | yes |  |  |
-| [`agenthub_review_get`](#agenthub_review_get) | yes |  |  |
-| [`agenthub_agent_enroll`](#agenthub_agent_enroll) |  | yes |  |
-| [`agenthub_agent_spawn`](#agenthub_agent_spawn) |  | yes |  |
-| [`agenthub_agent_cancel`](#agenthub_agent_cancel) |  | yes |  |
-| [`agenthub_agent_peers`](#agenthub_agent_peers) |  | yes | yes |
-| [`agenthub_agent_send`](#agenthub_agent_send) |  | yes | yes |
-| [`agenthub_agent_receive`](#agenthub_agent_receive) |  | yes | yes |
-| [`agenthub_agent_complete`](#agenthub_agent_complete) |  |  | yes |
-| [`agenthub_agent_acknowledge`](#agenthub_agent_acknowledge) |  | yes | yes |
-| [`agenthub_agent_status`](#agenthub_agent_status) |  | yes | yes |
-| [`agenthub_board_post`](#agenthub_board_post) | yes | yes | yes |
-| [`agenthub_board_list`](#agenthub_board_list) | yes | yes | yes |
-| [`agenthub_board_get`](#agenthub_board_get) | yes | yes | yes |
-| [`agenthub_board_retract`](#agenthub_board_retract) | yes | yes | yes |
-| [`agenthub_board_claim`](#agenthub_board_claim) | yes | yes | yes |
-| [`agenthub_board_rate`](#agenthub_board_rate) | yes | yes | yes |
+| Tool | Flow role | Coordinator | Worker | Plain session |
+| --- | --- | --- | --- | --- |
+| [`agenthub_session_connect`](#agenthub_session_connect) | yes | yes | yes |  |
+| [`agenthub_session_probe`](#agenthub_session_probe) | yes |  |  |  |
+| [`agenthub_instruction_read`](#agenthub_instruction_read) | yes | yes | yes |  |
+| [`agenthub_run_context`](#agenthub_run_context) | yes |  |  |  |
+| [`agenthub_artifact_publish`](#agenthub_artifact_publish) | yes |  |  |  |
+| [`agenthub_artifact_get`](#agenthub_artifact_get) | yes |  |  |  |
+| [`agenthub_artifact_list_findings`](#agenthub_artifact_list_findings) | yes |  |  |  |
+| [`agenthub_artifact_get_finding`](#agenthub_artifact_get_finding) | yes |  |  |  |
+| [`agenthub_step_complete`](#agenthub_step_complete) | yes |  |  |  |
+| [`agenthub_review_get`](#agenthub_review_get) | yes |  |  |  |
+| [`agenthub_agent_enroll`](#agenthub_agent_enroll) |  | yes |  | yes |
+| [`agenthub_agent_spawn`](#agenthub_agent_spawn) |  | yes |  |  |
+| [`agenthub_agent_cancel`](#agenthub_agent_cancel) |  | yes |  |  |
+| [`agenthub_agent_peers`](#agenthub_agent_peers) |  | yes | yes |  |
+| [`agenthub_agent_send`](#agenthub_agent_send) |  | yes | yes |  |
+| [`agenthub_agent_receive`](#agenthub_agent_receive) | under an assignment | yes | yes | yes |
+| [`agenthub_agent_complete`](#agenthub_agent_complete) |  |  | yes |  |
+| [`agenthub_agent_acknowledge`](#agenthub_agent_acknowledge) | under an assignment | yes | yes | yes |
+| [`agenthub_agent_status`](#agenthub_agent_status) | under an assignment | yes | yes | yes |
+| [`agenthub_session_find`](#agenthub_session_find) | yes | yes |  | yes |
+| [`agenthub_session_assign`](#agenthub_session_assign) | yes | yes |  | yes |
+| [`agenthub_session_send`](#agenthub_session_send) | yes | yes | yes | yes |
+| [`agenthub_session_release`](#agenthub_session_release) | yes | yes | yes | yes |
+| [`agenthub_board_post`](#agenthub_board_post) | yes | yes | yes |  |
+| [`agenthub_board_list`](#agenthub_board_list) | yes | yes | yes |  |
+| [`agenthub_board_get`](#agenthub_board_get) | yes | yes | yes |  |
+| [`agenthub_board_retract`](#agenthub_board_retract) | yes | yes | yes |  |
+| [`agenthub_board_claim`](#agenthub_board_claim) | yes | yes | yes |  |
+| [`agenthub_board_rate`](#agenthub_board_rate) | yes | yes | yes |  |
+
+A plain session is an ordinary conversation with the AgentHub hooks. It holds no handle and needs none: its hooks bring it a proof.
 
 ## Conventions
 
@@ -45,9 +52,16 @@ The AgentHub MCP server gives agents 25 tools. Flow roles use them to hand artif
 | Client credential | `<AGENTHUB_HOME>/mcp/client.token` | Held by the bridge; never enters a prompt |
 | Enrollment token | `agenthub-enroll:<id>.<secret>` | One use. 15 minutes by default (`AGENTHUB_ENROLL_SECONDS`); launched roles and workers get their startup window plus ten minutes. |
 | Enrollment ticket | `agenthub-bootstrap:…` | 10 minutes; bound to one session |
+| Session proof | `agenthub-proof:…` | Many calls. 10 minutes, and after that until its session starts a newer turn. A restart or the end of the session ends it. |
 | Session handle | `agenthub-session:<id>.<secret>` | Until revoked, or the run or agent ends |
 
-**Handles.** Every tool except `agenthub_session_connect` and `agenthub_agent_enroll` takes a `handle`. Nothing about the current role is kept on the connection, so several threads can share one bridge process. A swap, a reissue, a resume or the end of the run revokes a handle.
+**Who is calling.** Every call names its caller, and nothing about it is kept on the connection, so several conversations can share one bridge process.
+
+- A `handle` stands for a flow role or an agent. Every tool takes one except `agenthub_session_connect` and `agenthub_agent_enroll`, which return one. A swap, a reissue, a resume, a reconnect or the end of the run revokes it.
+- A `proof` stands for a conversation. The hub puts it in one `[agenthub]` line at every start, compaction and prompt, and below a message that asks for an answer. The newest one counts.
+  While the installed bridge is an older one, which takes no proof, the start and prompt line says how to update it instead.
+- The [session collaboration](#session-collaboration) tools take either. One is enough; when both are given, the proof counts.
+- Both are secrets. Pass them in these parameters only, never in a message, a file or a command. Records the hub keeps show `agenthub-proof:…` instead.
 
 **Retries.** A `requestId` is your id for one request, at most 128 characters. While your handle is valid, reusing it avoids repeating the operation. The answer is marked `replayed` or `repeated`; agent and delivery fields may reflect their current state. Reuse it when an answer is lost.
 
@@ -60,6 +74,10 @@ The AgentHub MCP server gives agents 25 tools. Flow roles use them to hand artif
 | `hub_unreachable` | Bridge | The hub did not answer |
 | `bridge_error` | Bridge | Anything else that failed in the bridge |
 | `handle_required` | Hub (401) | The call needs a handle |
+| `identity_required` | Bridge or hub (401) | A collaboration call has neither proof nor handle |
+| `proof_invalid` | Hub (403) | Not a proof this hub issued, or not copied exactly |
+| `proof_stale` | Hub (409) | The session was restarted since, or the proof expired in an earlier turn. Use the newest one. |
+| `session_ended` | Hub (410) | The conversation has ended. Its next prompt brings a new proof. |
 | `unknown_handle` | Hub (401) | The handle is not known |
 | `handle_revoked` | Hub (403) | The handle was revoked |
 | `role_reassigned` | Hub (403) | The session no longer holds the role |
@@ -349,16 +367,21 @@ substituted. [API limits and errors](api.md#git-review-handoffs) apply.
 ### agenthub_agent_enroll
 
 Enroll the calling session as a coordinator, using the ticket from its own hook context. Returns your handle directly: no connect or probe.
+A coordinator whose handle is gone from its context, after a compaction for example, passes `proof` instead and gets a new one.
 
 | Parameter | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `ticket` | string | yes | The ticket from this session's own hook context |
+| `ticket` | string |  | To enroll: the ticket from this session's own hook context |
+| `proof` | string |  | To reconnect: the proof in this session's newest `[agenthub]` line |
 | `requestId` | string | yes | Your id for this request; reuse it on a retry |
 
-**Returns** `{ handle, handleId, agent, task, tasks, sessionId, protocol, operations, clientCapabilities, requirements: { probe: false }, instructions, issuedAt, replayed }`.
+**Returns** `{ handle, handleId, agent, task, tasks, sessionId, protocol, operations, clientCapabilities, requirements: { probe: false }, instructions, issuedAt, replayed }`, and `reconnected: true` after a reconnect.
 
+- Pass one of the two. With both, a connected coordinator reconnects and any other session enrolls.
 - Repeating the request returns the original receipt, and creates or revokes nothing.
-- An enrolled session gets no new tickets. Keep your handle, or ask the owner to reissue a lost one.
+- An enrolled session gets no new tickets. Keep your handle.
+- A reconnect keeps the agent with its workers, tasks and unread deliveries. `tasks` lists what is under way. Only the lost handle is revoked.
+- A proof never enrolls a session.
 
 **Errors**
 
@@ -369,9 +392,11 @@ Enroll the calling session as a coordinator, using the ticket from its own hook 
 | 400 | `request_id` | `requestId` is missing or too long |
 | 400 | `mcp_not_installed` | The bridge credential is not installed |
 | 403 | `bootstrap_ineligible` | Workers, helpers and flow roles cannot enroll |
+| 403 | `not_coordinator` | The proof's session is no live coordinator. Enroll it with its ticket. |
 | 409 | `bootstrap_generation` | The session restarted or its PID changed; use the latest ticket |
-| 409 | `bootstrap_connected` | This coordinator already has a live handle |
+| 409 | `bootstrap_connected` | This coordinator already has a live handle. If it is lost, reconnect with `proof`. |
 | 409 | `already_used` | The ticket was used by another request |
+| 409 | `proof_stale` | The proof is from before the current enrollment, for example before the owner reissued it |
 | 410 | `bootstrap_expired` | Start a new user turn |
 
 **HTTP** `POST /api/mcp/agent-enroll`
@@ -482,18 +507,22 @@ Send a finding or question to your coordinator, your worker or a sibling. See [w
 
 ### agenthub_agent_receive
 
-Your deliveries not yet acknowledged, oldest first, with the exact text to echo.
+Your deliveries not yet acknowledged, oldest first, with the exact text to echo. With your handle alone they come from the agents you work with.
+With `proof` or `assignmentId` they come from other conversations.
 
 | Parameter | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `handle` | string | yes | Your session handle |
+| `handle` | string |  | Your session handle; not needed with `proof` |
+| `proof` | string |  | Your conversation's proof |
+| `assignmentId` | string |  | Only this assignment. Without it, all your open ones. |
 | `after` | string |  | Continue after this delivery id |
 
 **Returns** `{ items: [{ id, kind, from, taskId, text, state, acceptedAt, injectedAt }], pending }`. `kind` is `message` or `result`.
+From other conversations each item is a [ReceivedDelivery](api.md#collaboration-records).
 
-- Reading marks a delivery injected. It does not acknowledge it.
+- Reading marks a delivery injected, or `delivered` under an assignment. It does not acknowledge it.
 
-**HTTP** `GET /api/agents/inbox`
+**HTTP** `GET /api/agents/inbox`, or `GET /api/collab/inbox` for other conversations
 
 ### agenthub_agent_complete
 
@@ -528,48 +557,209 @@ Workers only. Finish your task with its result as text, then end your turn. The 
 
 ### agenthub_agent_acknowledge
 
-Acknowledge a delivery you have read, with its whole text exactly as sent. Until you do, each new attempt gets it again, up to the hub's resume limit, after which the owner is alerted.
+Acknowledge a delivery you have read. One from an agent takes its whole text exactly as sent.
+Until you do, each new attempt gets it again, up to the hub's resume limit, after which the owner is alerted.
 
 | Parameter | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `handle` | string | yes | Your session handle |
-| `deliveryId` | string | yes | The delivery id |
-| `text` | string | yes | Its whole text, exactly as received |
+| `handle` | string |  | Your session handle. Required for a delivery from an agent. |
+| `proof` | string |  | Your conversation's proof, for a delivery from another conversation |
+| `deliveryId` | string | yes | The delivery id. One from another conversation starts with `sd`. |
+| `text` | string |  | Its whole text, exactly as received. Required for a delivery from an agent. |
 
-**Returns** `{ deliveryId, state: "consumed", consumedAt, pending, replayed }`. Repeating is safe.
+**Returns** `{ deliveryId, state: "consumed", consumedAt, pending, replayed }`, or `{ deliveryId, state, acknowledgedAt, replayed }` for `sd…`. Repeating is safe.
 
 - Text is compared after normalising line endings and line-end whitespace.
+- Answering with [`agenthub_session_send`](#agenthub_session_send) and `replyTo` acknowledges the delivery too.
 
 **Errors**
 
 | Status | Code | Meaning |
 | --- | --- | --- |
 | 403 | `wrong_agent` | Not addressed to you |
+| 403 | `not_recipient` | You sent this message; only the other conversation acknowledges it |
 | 404 | `unknown_delivery` | No such delivery |
-| 409 | `delivery_mismatch` | The text differs; the body names `expectedChars` and `givenChars` |
+| 409 | `delivery_mismatch` | The text differs; for an agent's delivery the body names `expectedChars` and `givenChars` |
 | 409 | `delivery_dropped` | It was dropped when the agent was stopped |
+| 409 | `not_delivered` | It has not reached you yet. Read it with [`agenthub_agent_receive`](#agenthub_agent_receive) first. |
+| 409 | `withdrawn` | It was taken back before it reached you |
 
-**HTTP** `POST /api/agents/deliveries/:id/acknowledge`
+**HTTP** `POST /api/agents/deliveries/:id/acknowledge`, or `POST /api/collab/deliveries/:id/acknowledge` for `sd…`
 
 ### agenthub_agent_status
 
 Inspect yourself or a worker you launched: state, session, current attempt, tasks and pending deliveries.
+With `proof` or `assignmentId`, list your assignments with other conversations instead.
 
 | Parameter | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `handle` | string | yes | Your session handle |
-| `agentId` | string |  | Default: yourself |
+| `handle` | string |  | Your session handle; not needed with `proof` |
+| `proof` | string |  | Your conversation's proof |
+| `assignmentId` | string |  | Only this assignment |
+| `agentId` | string |  | With your handle alone. Default: yourself |
 
 **Returns** The [agent record](api.md#agents) with `attempts`, `pendingDeliveries` and `history`. A worker asking about its coordinator sees only its own task. Siblings cannot read each other.
+For assignments, `{ items: [Assignment] }`: the open ones and those released in the last 24 hours. See [Collaboration records](api.md#collaboration-records).
+
+- `agentId` together with `proof` or `assignmentId` is refused as `invalid_arguments`: they are two different questions.
 
 **Errors**
 
 | Status | Code | Meaning |
 | --- | --- | --- |
 | 403 | `wrong_agent` | Not related to you |
+| 403 | `not_party` | The assignment is between two other conversations |
 | 404 | `unknown_agent` | No such agent |
+| 404 | `unknown_assignment` | No such assignment |
 
-**HTTP** `GET /api/agents/:id`
+**HTTP** `GET /api/agents/:id`, or `GET /api/collab/assignments` for assignments
+
+## Session collaboration
+
+One existing conversation asks another for work. Both keep their own history, folder, model and permissions, and nothing is started or resumed.
+For use, see [Session collaboration](session-collaboration.md). For records, states and delivery, see the [API](api.md#session-collaboration).
+
+Each tool takes `proof` or `handle`: see [who is calling](#conventions). [`agenthub_agent_receive`](#agenthub_agent_receive), [`agenthub_agent_acknowledge`](#agenthub_agent_acknowledge)
+and [`agenthub_agent_status`](#agenthub_agent_status) serve assignments as well.
+
+### agenthub_session_find
+
+Find an existing conversation. A lookup only: it contacts nobody and changes nothing.
+
+| Parameter | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `proof` | string |  | Your conversation's proof |
+| `handle` | string |  | Your session handle; not needed with `proof` |
+| `name` | string |  | Part of the title. Case, accents and extra spaces do not count. |
+| `id` | string |  | The id, with or without `claude:` or `codex:`, or at least its first eight characters |
+| `provider` | string |  | `claude` or `codex` |
+| `project` | string |  | Part of the project name, the working folder or the main checkout, so a worktree is found under its repository |
+| `model` | string |  | Part of the model name |
+| `status` | string |  | `working`, `needs-input`, `idle` or `ended` |
+| `limit` | integer |  | 1 to 100; default 20 |
+
+**Returns** `{ items: [Candidate], total }`. `total` counts every match. A [Candidate](api.md#find-a-session) shows what tells it apart, whether a message can reach it now (`reach`), its open assignments, and `self` for the caller.
+
+- Filters combine. Open conversations come first, then those with the latest activity.
+- Names repeat, among forks above all. When several fit, ask the user which one is meant.
+- Helper threads and threads archived in Codex are never listed.
+
+**Errors**
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `filter` | An unknown filter, or a value it cannot take |
+| 403 | `worker_scope` | A live worker reaches only its coordinator and teammates |
+
+**HTTP** `POST /api/collab/find`
+
+### agenthub_session_assign
+
+Ask an existing conversation for work, under an assignment both sides write to until it is released.
+
+| Parameter | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `proof` | string |  | Your conversation's proof |
+| `handle` | string |  | Your session handle; not needed with `proof` |
+| `requestId` | string | yes | Your id for this request; reuse it on a retry |
+| `target` | object | yes | `{ id }` from [`agenthub_session_find`](#agenthub_session_find), or `{ name }` with the exact title when only one conversation has it |
+| `role` | string | yes | What it does here, such as `review` or `implement`; at most 60 characters. It grants no permissions. |
+| `task` | string | yes | The request, in full; at most 100000 characters. The other conversation cannot see yours. |
+| `code` | object |  | For a code review: `{ repo, branch, base, commit }`, all four |
+| `cwd` | string |  | The folder the work must happen in. Default: the target's own. |
+| `new` | boolean |  | A second assignment beside the one that is open |
+
+**Returns** An [AssignReceipt](api.md#collaboration-records): `{ assignmentId, target, deliveryId, state, transport, reach, next, replyChannel, existing?, replayed }`.
+
+- `state`, `reach` and `next` say whether the request was handed over or what it waits for. Tell the user when `next` asks something of them.
+- `replyChannel` says whether the other side can answer: `ready`, `unverified` or `unavailable`, with a `note` on what to do.
+- `existing: true` returns the assignment you already have open with that conversation. Nothing was sent.
+- A name that fits several conversations sends nothing. The refusal lists them in `candidates`.
+
+**Errors**
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `request_id`, `target`, `role`, `task`, `code`, `cwd` | That argument is missing or unusable |
+| 400 | `self_target` | The target is the calling conversation |
+| 403 | `worker_scope` | A live worker reaches only its coordinator and teammates |
+| 404 | `unknown_session` | No conversation has that id or exact title |
+| 409 | `ambiguous_target` | Several conversations fit; choose one of `candidates` by its id |
+| 409 | `flow_conflict` | The target is bound to an active run |
+| 409 | `worker_conflict` | The target is a coordinator's live worker. Ask that coordinator instead. |
+| 409 | `folder_mismatch` | It works in another folder; the body names `requested` and `reported` |
+| 409 | `commit_inaccessible` | Its folder cannot read `code.commit` |
+| 409 | `request_mismatch` | The same `requestId` with another request |
+| 413 | `too_large` | Over 100000 characters |
+
+**HTTP** `POST /api/collab/assignments`
+
+### agenthub_session_send
+
+Write to the other conversation of an assignment, in answer or unasked. Either side can, as long as the assignment is open.
+
+| Parameter | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `proof` | string |  | Your conversation's proof |
+| `handle` | string |  | Your session handle; not needed with `proof` |
+| `assignmentId` | string | yes | The assignment |
+| `requestId` | string | yes | Your id for this request; reuse it on a retry |
+| `kind` | string | yes | See below |
+| `text` | string | yes | The message, in full; at most 100000 characters |
+| `replyTo` | string |  | The delivery this answers. It must have been sent to you under this assignment. |
+
+| `kind` | Use it to |
+| --- | --- |
+| `result` | Answer a request: its `replyTo`, or without one the oldest open request you were handed. Nothing else answers it. |
+| `question` | Ask for something you need |
+| `blocker` | Say that you cannot go on, and why |
+| `update` | Give news that needs no answer |
+| `follow-up` | Ask for more. The assignment stays open after a result. |
+
+**Returns** A [DeliveryReceipt](api.md#collaboration-records): `{ deliveryId, assignmentId, kind, to, replyTo, state, transport, reach, next, replayed }`.
+
+- What you write in your own conversation never reaches the other one as an answer.
+- After the release, a reply to something you were handed is still kept in the history (`late: true`), and nobody receives it. Any other message is refused.
+
+**Errors**
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `request_id`, `kind`, `text`, `reply_to` | That argument is missing or unusable |
+| 403 | `not_party` | The assignment is between two other conversations |
+| 404 | `unknown_assignment` | No such assignment |
+| 409 | `released` | The assignment was released, and this replies to nothing you were handed |
+| 409 | `not_delivered` | The message `replyTo` names has not reached you yet. Read it with [`agenthub_agent_receive`](#agenthub_agent_receive) first. |
+| 409 | `request_mismatch` | The same `requestId` with another message |
+| 413 | `too_large` | Over 100000 characters |
+
+**HTTP** `POST /api/collab/assignments/:id/messages`
+
+### agenthub_session_release
+
+End an assignment when its work is finished. Both conversations stay as they are.
+
+| Parameter | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `proof` | string |  | Your conversation's proof |
+| `handle` | string |  | Your session handle; not needed with `proof` |
+| `assignmentId` | string | yes | The assignment |
+| `requestId` | string | yes | Your id for this request; reuse it on a retry |
+| `reason` | string |  | At most 500 characters |
+
+**Returns** `{ assignmentId, state: "released", withdrawn, inCodexQueue, replayed }`. `withdrawn` counts messages taken back before they were handed over. `inCodexQueue` counts those Codex already holds and will still show.
+
+- An answer does not end an assignment. Keep it open while follow-ups may come.
+
+**Errors**
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `request_id`, `reason` | That argument is missing or unusable |
+| 403 | `not_party` | The assignment is between two other conversations |
+| 404 | `unknown_assignment` | No such assignment |
+
+**HTTP** `POST /api/collab/assignments/:id/release`
 
 ## Boards
 
@@ -696,7 +886,8 @@ Rate a shared post after reading it with this handle. One vote per author key; v
 
 | Fact | Value |
 | --- | --- |
-| Version | 0.13.0 |
+| Version | 0.14.0 |
+| Capabilities | `instruction_read`, `session_links` (the collaboration tools) |
 | Hub protocol | `agenthub-mcp/1` |
 | Transport | JSON-RPC 2.0, one message per line on stdio. Logs go to stderr. |
 | Methods | `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `prompts/list` |
@@ -709,6 +900,10 @@ Rate a shared post after reading it with this handle. One vote per author key; v
 | `--version` | Print the version |
 
 `AGENTHUB_URL` and `AGENTHUB_MCP_CREDENTIAL_FILE` override the profile.
+
+Clients start the copy in `<AGENTHUB_HOME>/mcp`. After updating AgentHub, run `agenthub mcp install --client <client>` again and restart the client.
+`agenthub mcp status --client <client>` names a copy of another version. A conversation that runs one older than 0.14.0 cannot answer another conversation: its `replyChannel` is `unavailable`.
+Its enrollment ticket and a handle it already has keep working.
 
 **Other ways to do the same**
 

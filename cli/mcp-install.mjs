@@ -78,10 +78,12 @@ const fingerprintOf = (c) => sha(JSON.stringify([c.command, ...c.args])).slice(0
 const writeAtomic = (file, text, mode) => { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, text, mode !== undefined ? { mode } : undefined); fs.renameSync(tmp, file); };
 
 // ------------------------------------------------------------------ the installed bridge, profile and credential
+const BRIDGE_SOURCE = path.join(ROOT, 'mcp', 'agenthub-mcp.mjs');
+const versionIn = (file) => { try { return (fs.readFileSync(file, 'utf8').match(/BRIDGE_VERSION = '([^']+)'/) || [])[1] || null; } catch { return null; } };
 /** Copy the bridge, write the profile and make sure a credential exists. Returns what changed. */
 export function ensureInstalled(P, { hubUrl = 'http://127.0.0.1:4777', dry = false } = {}) {
-  const src = fs.readFileSync(path.join(ROOT, 'mcp', 'agenthub-mcp.mjs'), 'utf8');
-  const version = (src.match(/BRIDGE_VERSION = '([^']+)'/) || [])[1] || '0';
+  const src = fs.readFileSync(BRIDGE_SOURCE, 'utf8');
+  const version = versionIn(BRIDGE_SOURCE) || '0';
   const changes = [];
   const fallback = process.execPath.replaceAll("'", "'\\''");
   const launcher = `#!/bin/bash\nAGENTHUB_NODE_FALLBACK='${fallback}'\n${fs.readFileSync(path.join(ROOT, 'shared', 'node24.sh'), 'utf8')}\nexec node "$@"\n`;
@@ -507,6 +509,11 @@ async function status({ P, client, scope, project, c, hubUrl, env }) {
   else { const bin = claudeBin(env); if (!bin) { installed = null; note = 'claude is not on PATH'; } else { const have = claudeEntry(bin, c, scope === 'local' ? project : undefined); installed = have.present && have.ours; note = have.present ? (have.ours ? 'claude mcp get lists it' : 'a different agenthub entry is there') : 'claude mcp get does not list it'; clientLoaded = installed || null; } }
   if (process.platform !== 'win32' && !fs.existsSync(P.launcher)) { installed = false; note = `${note ? `${note}; ` : ''}the Node launcher is missing; install again`; }
   if (!fs.existsSync(P.bridge)) { installed = false; note = `${note ? `${note}; ` : ''}the bridge is not installed at ${P.bridge}`; }
+  else {
+    // Clients start the installed copy: updating the checkout alone gives them no new tool.
+    const [have, latest] = [versionIn(P.bridge), versionIn(BRIDGE_SOURCE)];
+    if (have !== latest) note = `${note ? `${note}; ` : ''}the installed bridge is ${have || 'of an unknown version'}, this checkout has ${latest}: install again to update it, then restart the client`;
+  }
   const hub = { url: hubUrl, reachable: false, version: null, error: null };
   const credential = { present: fs.existsSync(P.credential), accepted: null, error: null };
   let verified = null;

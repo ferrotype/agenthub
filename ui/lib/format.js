@@ -181,12 +181,21 @@ const TRANSPORTS = {
   'outbox-muted': 'held while muted',
   'cli-resume-prompt': 'resumed with it as the prompt',
   muted: 'held while muted',
+  'held-flow': 'held until its flow run ends',
+  'held-worker': 'held until its worker task ends',
+  'held-uncertain': 'held until the original session is back',
+  receive: 'its own receive call',
+  reply: 'its own reply',
+  acknowledged: 'its own acknowledgement',
   cancelled: 'cancelled (run ended)',
   outbox: 'outbox',
   superseded: 'superseded',
 };
 export const transportLabel = (t) => TRANSPORTS[t] || humanize(t || '');
-export const isQueuedTransport = (t) => /^outbox/.test(t || '') || t === 'muted';
+/** An outbox transport names where a message waited; once delivered, how it went out. Null for a direct transport. */
+const WENT_OUT = { 'outbox-at-stop': 'at its next Stop', 'outbox-next-prompt': 'with its next prompt', 'outbox-muted': 'after unmute', 'held-flow': 'after its flow run', 'held-worker': 'after its worker task', 'held-uncertain': 'once its session was back', outbox: 'from the outbox' };
+export const wentOut = (t) => WENT_OUT[t] || null;
+export const isQueuedTransport = (t) => /^(outbox|held-)/.test(t || '') || t === 'muted';
 /** "delivered via the held Stop hook" / "queued for its next Stop" / "sent". */
 export function deliveryPhrase(t) {
   if (!t) return 'sent';
@@ -224,7 +233,7 @@ export function routeLabel(key, pattern) {
   return p ? `${humanize(key).toLowerCase()}: ${p}` : humanize(key).toLowerCase();
 }
 
-export const KIND_LABEL = { user: 'Prompt', assistant: 'Reply', progress: 'Progress', tool: 'Tool', event: 'Event', partner: 'Partner', hub: 'Hub' };
+export const KIND_LABEL = { user: 'Prompt', assistant: 'Reply', progress: 'Progress', tool: 'Tool', event: 'Event', partner: 'Partner', collab: 'Collaboration', hub: 'Hub' };
 
 export function countBy(list, fn) {
   const out = {};

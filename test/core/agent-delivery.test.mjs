@@ -274,7 +274,8 @@ for (const transport of ['codex-queue', 'mailbox']) test(`unmuting a settled-onl
   f.db.close();
   const bin = path.join(f.root, 'bin'), called = path.join(f.root, 'queue-called');
   fs.mkdirSync(bin); f.inventory.paths.push('bin/', 'queue-called'); f.saveInventory();
-  fs.writeFileSync(path.join(bin, 'codex'), `#!/bin/sh\nprintf called > '${called}'\nexit 0\n`, { mode: 0o700 });
+  // Only a queue submission counts: the hub also starts `codex app-server` once to name the worker's thread.
+  fs.writeFileSync(path.join(bin, 'codex'), `#!/bin/sh\n[ "$1" = queue ] && printf called > '${called}'\nexit 0\n`, { mode: 0o700 });
   f.H = await startHub({ home: f.root, env: { PATH: `${bin}:/usr/bin:/bin`, AGENTHUB_CODEX_DISCOVER_DAYS: '0', AGENTHUB_AGENT_RECONCILE_SECONDS: '3600' } });
   f.inventory.processes.push({ pid: f.H.child.pid, kind: 'test-hub' }); f.saveInventory();
   let poll;

@@ -494,7 +494,8 @@ h3.sec-title { font-size: 13px; }
 .picker-ended > summary .count { margin-left: 6px; }
 .picker-empty { padding: 10px 12px; color: var(--text-3); font-size: 12.5px; list-style: none; }
 
-.conv-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* on a small window its parts do not all fit: then the column scrolls */
+.conv-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden auto; }
 .conv-main > * { flex: none; }
 .conv-main > .tl { flex: 1 1 0; }
 /* the title keeps room: the actions move under it when both do not fit on one line */
@@ -1038,6 +1039,7 @@ a.pr:hover { border-color: var(--line-strong); }
 .dlg-error { display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px; border-radius: 8px; background: color-mix(in srgb, var(--need) 11%, transparent); color: var(--need); font-size: 12.5px; }
 .dlg-error .ic { margin-top: 2px; }
 .dlg-text { color: var(--text-2); line-height: 1.6; }
+.dlg-text p + p { margin-top: 8px; }
 .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .field-label { padding: 0; color: var(--text); font-size: 12.5px; font-weight: 640; }
 .field-hint { color: var(--text-3); font-size: 12px; }

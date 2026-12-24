@@ -1,4 +1,6 @@
 import { ACTIVE_SUMMARY_INTERVAL_MS } from './constants.js';
+import { plain } from './format.js';
+import { kindLabel } from './collab.js';
 
 /** Archive labels use persisted provenance, never a prefix in the message text. */
 export function messagePresentation(it) {
@@ -122,6 +124,27 @@ export function peerDelivery(text) {
   if (!m) return null;
   return { id: m[1], from: m[2], task: m[3] || m[4] || null, result: !!m[3], header, body: nl < 0 ? '' : t.slice(nl + 1).trim() };
 }
+
+/**
+ * A message another session sent under an assignment (server/core/session-links.mjs render): the hub wrote everything
+ * up to the first blank line (who sent it, the folder, the commit), that session the rest. Who and which kind come
+ * from `meta`.
+ */
+export function collabDelivery(text) {
+  const t = String(text ?? '');
+  if (!/^\[agenthub session\] Delivery \S+ /.test(t)) return { header: null, body: t };
+  const end = t.indexOf('\n\n');
+  return end < 0 ? { header: t, body: '' } : { header: t.slice(0, end), body: t.slice(end + 2).trim() };
+}
+
+/** "Request from Checkout form", read from the header of such a delivery, also when that was cut short; '' for other text. */
+export function collabTitle(text) {
+  const m = /^\[agenthub session\] Delivery \S+ \(([a-z-]+)\) from "([^"]*)/.exec(String(text ?? ''));
+  return m ? `${kindLabel(m[1])} from ${m[2]}` : '';
+}
+
+/** A session's last message as one line for lists. The hub's preview of a session delivery ends inside the hub's own header. */
+export const lastLine = (last) => (last?.kind === 'collab' && collabTitle(last.preview)) || plain(last?.preview);
 
 export function summaryIsStale(session, at = Date.now()) {
   const sum = session.summary;

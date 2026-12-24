@@ -5,8 +5,9 @@
 import { api, enc, eventsUrl, token } from './api.js';
 import { st, invalidate, toast, savePref, sessionById, setBusy } from './store.js';
 import { arr, obj, oneLine, sessionTitle, toMs } from './format.js';
+import { laterOf, normalizeAssignment } from './collab.js';
 
-const CONVERSATIONAL = new Set(['user', 'assistant', 'partner', 'hub']);
+const CONVERSATIONAL = new Set(['user', 'assistant', 'partner', 'collab', 'hub']);
 
 // ------------------------------------------------------------------ state
 export function normalizeState(raw) {
@@ -22,6 +23,7 @@ export function normalizeState(raw) {
     digest: s.digest && typeof s.digest === 'object' && s.digest.text ? s.digest : null,
     alerts: arr(s.alerts).filter((x) => x && x.id),
     pairs: arr(s.pairs),
+    collaborations: arr(s.collaborations).map(normalizeAssignment).filter(Boolean),
   };
 }
 
@@ -31,6 +33,7 @@ let stateAgain = false;
 async function doLoadState({ quiet }) {
   try {
     const next = normalizeState(await api('/api/state'));
+    next.collaborations = next.collaborations.map((a) => laterOf(a, st.collaborations.find((x) => x.id === a.id)));
     Object.assign(st, next);
     for (const r of st.runs) { reconcileTaskSummary(r.id, r.taskSummary); reconcileRunTitle(r.id, r.title); }
     if (next.hub.llm && typeof next.hub.llm === 'object') st.llm = { ...(st.llm || {}), ...next.hub.llm };
@@ -542,6 +545,17 @@ function onRun(run) {
   refreshSoon();
 }
 
+/** An assignment between two sessions changed. The event carries no message text: an open exchange fetches its own. */
+function onCollab(d) {
+  const a = normalizeAssignment(d?.assignment);
+  if (!a) return;
+  const i = st.collaborations.findIndex((x) => x.id === a.id);
+  if (i < 0) st.collaborations.push(a);
+  else st.collaborations[i] = laterOf(a, st.collaborations[i]);
+  invalidate();
+  refreshSoon();
+}
+
 function onArchive(d) { if (d?.runId) refreshArchiveSoon(d.runId); }
 
 function onRepo(repo) {
@@ -591,7 +605,7 @@ function resync() {
 // its own EventSource and releases it while hidden, resyncing when shown again.
 const LIVE_EVENTS = {
   agent: onAgent, session: onSession, message: onMessage, run: onRun, archive: onArchive, summary: onSummary, repo: onRepo,
-  digest: onDigest, alert: onAlert, log: onLog, state: () => refreshSoon(), pair: () => refreshSoon(),
+  digest: onDigest, alert: onAlert, log: onLog, collab: onCollab, state: () => refreshSoon(), pair: () => refreshSoon(),
 };
 const WORKER_URL = new URL('./live-worker.js?v=1', import.meta.url); // bump v when the port protocol changes
 let mode = typeof SharedWorker === 'function' ? 'shared' : 'direct';

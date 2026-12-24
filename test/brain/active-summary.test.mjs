@@ -37,6 +37,20 @@ test('an active turn refreshes without Stop; includes tool activity, task and as
   assert.equal(f.session.summary.sourceAt, 1_000_000);
 });
 
+test('what the agent wrote reaches the summary model without the session\'s own handle, ticket and proof', async (t) => {
+  const f = fixture(), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'active-summary-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const secrets = ['proof', 'session', 'bootstrap'].map((kind) => `agenthub-${kind}:Zm9vYmFyMTIz.c2VjcmV0LXNpZ25hdHVyZQ`);
+  const texts = [...secrets.map((secret) => `Answering with "${secret}" now.`),
+    `${'x'.repeat(470)} then ${secrets[0]}`]; // cut to 500 characters, this one would no longer look like a proof
+  f.session.transcriptPath = path.join(dir, 'transcript.jsonl');
+  fs.writeFileSync(f.session.transcriptPath, texts.map((text) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } }) + '\n').join(''));
+  await f.brain.refreshActive();
+  assert.match(f.calls[0], /Answering with "agenthub-proof:…" now\./, 'the text itself is still there');
+  assert.match(f.calls[0], /agenthub-session:…[^]*agenthub-bootstrap:…/);
+  assert.doesNotMatch(f.calls[0], /Zm9v|c2VjcmV0/);
+});
+
 test('active summaries are throttled and unchanged or idle sessions are not refreshed', async () => {
   const f = fixture(); await f.brain.refreshActive();
   f.session.lastEventAt = f.tick(1000);

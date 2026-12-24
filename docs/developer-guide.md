@@ -12,7 +12,7 @@ One Node process listens on loopback HTTP. Everything else talks to it over that
 
 | Module | Holds |
 | --- | --- |
-| `server/core` | Sessions, messages, alerts, delivery, HTTP routes, SQLite, MCP identity, delegation, usage |
+| `server/core` | Sessions, messages, alerts, delivery, HTTP routes, SQLite, MCP identity, delegation, collaboration between sessions, usage |
 | `server/transport` | What the hub knows about each agent runtime: launching, registries, catalogs, transcripts, models |
 | `server/flows` | The flow engine, checks, artifacts, comparisons, review evidence |
 | `server/brain` | Every LLM feature; all off without a model |
@@ -67,7 +67,10 @@ The Stop hook can stay open: the hub holds the HTTP response and answers with `{
 | Template rendering | `render`, `ctxFor` in `server/flows/engine.mjs` |
 | Flow validation | `validateFlow` in `server/flows/engine.mjs` |
 | Agent recovery | `Agents.reconcile` in `server/core/delegation.mjs` |
-| Ticket enrollment | `server/core/agent-bootstrap.mjs` |
+| Ticket enrollment and session proofs | `server/core/agent-bootstrap.mjs` |
+| Where a conversation lives and how a message reaches it | `describe` in `server/core/reach.mjs`, published as `Hub.reach` |
+| Finding a session by name | `SessionDiscovery` in `server/core/session-discovery.mjs` |
+| Assignments between sessions | `SessionLinks` in `server/core/session-links.mjs`; refusals in `Hub.routeCheck` |
 | MCP tool table | `TOOLS` in `mcp/agenthub-mcp.mjs` |
 
 **Timers started at boot**
@@ -81,7 +84,7 @@ The Stop hook can stay open: the hub holds the HTTP response and answers with `{
 | 60 s | Stall checks |
 | 10 min | Expired probes removed |
 
-Agent reconcile runs every `AGENTHUB_AGENT_RECONCILE_SECONDS`.
+Agent reconcile and the reconcile of [session deliveries](api.md#handover) run every `AGENTHUB_AGENT_RECONCILE_SECONDS`.
 
 ## Repository layout
 
@@ -91,7 +94,7 @@ server/
     hub.mjs              composition root, HTTP server, hooks, delivery, holds, SSE, registry sync
     db.mjs               SQLite state and archive, migrations
     identity.mjs         client credential, enrollment tokens, handles, probes
-    agent-bootstrap.mjs  hook-ticket coordinator enrollment
+    agent-bootstrap.mjs  hook-ticket coordinator enrollment, session proofs
     delegation.mjs       agents, tasks, attempts, deliveries, recovery
     delivery.mjs         oversized payloads become archive references
     instructions.mjs     scoped, paged reads of archived instructions
@@ -102,6 +105,9 @@ server/
     usage-prices.mjs     published fallback rates for usage estimates
     worker-tree.mjs      a session's native workers as a tree, each with direct and combined usage
     session-comparisons.mjs read-only comparisons of existing sessions: markers, windows, direct usage
+    reach.mjs            where a conversation lives and how the next message reaches it; pure
+    session-discovery.mjs find an existing session by name or id, resolve an assignment's target
+    session-links.mjs    assignments between two existing sessions and the deliveries under them
     board.mjs            shared learnings, private tasks, ratings and contextual Git freshness
     board-tasks.mjs      atomic typed claims and lifecycle cleanup
     board-freshness.mjs  vote rules, checkout discovery and bounded Git checks
@@ -161,6 +167,7 @@ ui/
   worker-tree.css        styles for native workers
   session-compare.css    styles for comparing existing sessions
   specialist-review.css  styles for the specialist review gate
+  collaborations.css     styles for collaborations between sessions
   lib/                   state store, API, markdown, DOM morphing, diffs, highlighting
   views/                 one module per view, plus dialogs and the review workspace
   mock/server.mjs        mock API for UI work
@@ -229,6 +236,10 @@ npm test
 
 Most browser tests skip when `playwright-core` or its Chromium is unavailable. `test/ui/comparison-ui.test.mjs` and `test/ui/review-workspace.test.mjs` import `playwright-core` directly, and the second launches an installed Google Chrome.
 
+**Collaboration end to end.** `test/core/named-sessions-acceptance.test.mjs` plays existing chats against a disposable hub
+with what a real conversation has: the hook scripts, run as the provider runs them, and one stdio bridge. `claude`, `codex` and `gh`
+on the hub's `PATH` are stubs that record their calls, so a CLI fallback fails the test that caused it. Tool and proof names are bound once, at the top of the file.
+
 **Helpers**
 
 | File | Purpose |
@@ -255,7 +266,7 @@ Most browser tests skip when `playwright-core` or its Chromium is unavailable. `
 
 ## Storage
 
-State lives in `<AGENTHUB_HOME>/state.db`, through `node:sqlite`, in WAL mode with `synchronous=NORMAL`. The schema version is in `PRAGMA user_version`, and migrations are numbered in `MIGRATIONS` in `server/core/db.mjs`. The current version is 15.
+State lives in `<AGENTHUB_HOME>/state.db`, through `node:sqlite`, in WAL mode with `synchronous=NORMAL`. The schema version is in `PRAGMA user_version`, and migrations are numbered in `MIGRATIONS` in `server/core/db.mjs`. The current version is 16.
 
 | Tables | Hold |
 | --- | --- |
@@ -272,6 +283,7 @@ State lives in `<AGENTHUB_HOME>/state.db`, through `node:sqlite`, in WAL mode wi
 | `usage_events`, `usage_cursors` | Usage ledger and read positions |
 | `session_comparisons`, `session_comparison_members` | Saved reports, ordered session IDs and confirmed start and handoff markers. Deleting a report leaves the original sessions intact. |
 | `agents`, `agent_tasks`, `agent_attempts`, `agent_deliveries` | Delegation |
+| `session_assignments`, `session_deliveries` | [Collaboration](api.md#session-collaboration) between two existing sessions: each assignment by its two session ids, and every message under it with the time of each delivery state. No process id, handle or proof is stored, and nothing references sessions or messages. |
 | `board_posts`, `board_post_repos` | Board posts, supersession links, typed task holders and immutable authoring commits |
 | `board_votes`, `board_confirmations`, `board_repo_checks` | Ratings, confirmation history and disposable checkout-specific Git checks |
 | `alerts`, `meta` | Alerts; repos, digest, message sequence, bootstrap state |
@@ -285,6 +297,7 @@ State lives in `<AGENTHUB_HOME>/state.db`, through `node:sqlite`, in WAL mode wi
 | A run and its bindings | Before `POST /api/runs` answers |
 | Step effects | One transaction per stage, with the run. `done` and `dropped` also persist changed sessions. |
 | Agents and deliveries | Their own transactions as they change, not through the flush |
+| Assignments and session deliveries | Their own transactions too. An assignment and its first delivery commit together, and each delivery step applies once. |
 | Boards | Transactional writes; claim release shares the agent-end or role-unbind transaction. Git checks never change global freshness. |
 
 Flow definitions are not in the database. Built-ins are in `flows/*.json`, and user flows in `<AGENTHUB_HOME>/flows`.
@@ -367,6 +380,8 @@ Flow definitions are not in the database. Built-ins are in `flows/*.json`, and u
 - Token and handle columns are hashed. Connect receipts, `meta`, archived enrollment text and `client.token` hold secrets in clear, so treat the hub's home as sensitive.
 - The client credential never enters a prompt.
 - Peer text is data. It is wrapped and has no user authority.
+- A conversation that lives in a desktop app or an IDE is never continued through a CLI, and no text the hub produces offers a terminal command for it.
+- Collaboration between sessions starts no process and creates no session, run, agent, branch or worktree. A session proof is never stored.
 - A hook must never break its agent: any hub error exits 0 with no output.
 
 **Git** (from `AGENTS.md`)

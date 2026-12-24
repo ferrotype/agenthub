@@ -332,10 +332,10 @@ test('the bridge lists the four board tools after the agent tools, advertises th
   try {
     mcp = new Client({ name: 'board-test', version: '1' });
     await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'mcp', 'agenthub-mcp.mjs'), '--home', hubHome], env: { ...process.env, AGENTHUB_URL: H.base }, stderr: 'pipe' }));
-    assert.equal(mcp.getServerVersion().version, BRIDGE_VERSION); assert.equal(BRIDGE_VERSION, '0.13.0');
+    assert.equal(mcp.getServerVersion().version, BRIDGE_VERSION); assert.equal(BRIDGE_VERSION, '0.14.0');
     assert.equal(mentions(mcp.getInstructions(), 'agenthub_board_post'), 1);
     const names = (await mcp.listTools()).tools.map((t) => t.name);
-    assert.equal(names.length, 25); assert.deepEqual(names.slice(-6), ['agenthub_board_post', 'agenthub_board_list', 'agenthub_board_get', 'agenthub_board_retract', 'agenthub_board_claim', 'agenthub_board_rate']); assert.equal(names.indexOf('agenthub_agent_status'), 18);
+    assert.equal(names.length, 29); assert.deepEqual(names.slice(-6), ['agenthub_board_post', 'agenthub_board_list', 'agenthub_board_get', 'agenthub_board_retract', 'agenthub_board_claim', 'agenthub_board_rate']); assert.equal(names.indexOf('agenthub_agent_status'), 18);
     const call = async (name, args) => { const r = await mcp.callTool({ name, arguments: args }); return { error: !!r.isError, body: r.structuredContent ?? JSON.parse(r.content[0].text) }; };
     C = await enrollTicket(H, client, { sid: 'bridge-coord', cwd: repo });
     const posted = await call('agenthub_board_post', { handle: C.handle, requestId: 'b1', kind: 'gotcha', title: 'Through the bridge', body: 'It works.', tags: ['bridge'] });

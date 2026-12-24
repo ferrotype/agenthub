@@ -42,22 +42,30 @@ function fixture(t, { extraSql = '' } = {}) {
 
 const tables = (db) => db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map((r) => r.name);
 
-test('migration 15 is the newest migration and adds only the comparison tables', () => {
-  assert.equal(SCHEMA_VERSION, 15);
-  assert.match(MIGRATION_SQL[14], /CREATE TABLE session_comparisons/);
-  assert.doesNotMatch(MIGRATION_SQL[14], /REFERENCES (sessions|messages|runs)\b/, 'a comparison references none of the recorded data');
+test('migration 15 adds only the comparison tables', (t) => {
+  assert.match(MIGRATION_SQL[V14], /CREATE TABLE session_comparisons/);
+  assert.doesNotMatch(MIGRATION_SQL[V14], /REFERENCES (sessions|messages|runs)\b/, 'a comparison references none of the recorded data');
+  const db = new DatabaseSync(fixture(t).file);
+  try {
+    const before = tables(db);
+    db.exec(MIGRATION_SQL[V14]);
+    assert.deepEqual(tables(db), [...before, ...NEW_TABLES].sort());
+  } finally { db.close(); }
 });
 
-test('a version 14 database upgrades to 15 with its rows intact, and reopening changes nothing', (t) => {
+test('a version 14 database upgrades with its rows intact, and reopening changes nothing', (t) => {
   const f = fixture(t);
   const before = new DatabaseSync(f.file);
   const oldTables = tables(before);
   before.close();
+  let upgraded = null;
   for (let open = 0; open < 2; open++) {
     const db = new Db(f.file);
     try {
-      assert.equal(db.db.prepare('PRAGMA user_version').get().user_version, 15);
-      assert.deepEqual(tables(db.db), [...oldTables, ...NEW_TABLES].sort());
+      assert.equal(db.db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+      const names = tables(db.db); // later migrations add their own
+      for (const name of [...oldTables, ...NEW_TABLES]) assert.ok(names.includes(name), `${name} exists`);
+      assert.deepEqual(names, upgraded ??= names, 'reopening adds nothing');
       for (const [table, row] of Object.entries(f.rows)) {
         const got = db.db.prepare(`SELECT ${Object.keys(row).join(',')} FROM ${table}`).all().map((r) => ({ ...r }));
         assert.deepEqual(got, [row], `${table} survives unchanged`);

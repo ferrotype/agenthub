@@ -42,6 +42,12 @@ const flat = (t) => t.replace(/\s+/g, ' ').trim();
 const texts = async (loc) => (await loc.allInnerTexts()).map(flat);
 /** The step whose title has the keyboard focus. */
 const focusedStep = (page) => page.evaluate(() => document.activeElement?.closest('.step')?.id || null);
+/** True when a step's title lies inside the scrolled view, where it can be seen. */
+const titleInView = (page, id) => page.evaluate((stepId) => {
+  const t = document.querySelector(`#${stepId} .step-title`).getBoundingClientRect();
+  const v = document.getElementById('view').getBoundingClientRect();
+  return t.top >= v.top && t.bottom <= v.bottom;
+}, id);
 const putFlow = (flow) => fetch(`${base}/api/flows/${flow.id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(flow) });
 /** Replace the editor's text the way typing does. */
 const setJson = (page, fn) => page.evaluate((src) => {
@@ -153,9 +159,13 @@ test('a flow shows every step: its role, its prompt on request, and its routes i
     await page.keyboard.press('Enter');
     assert.equal(await focusedStep(page), 'step-implement');
     assert.equal(await page.locator('#step-implement details.step-prompt').evaluate((d) => d.open), true);
+    // Opened, this step (a prompt and three retry prompts) is taller than the view: its title is in sight, not the middle of its prompts.
+    assert.ok(await page.locator('#step-implement').evaluate((li) => li.offsetHeight > document.getElementById('view').clientHeight), 'the opened step is taller than the view');
+    assert.equal(await titleInView(page, 'step-implement'), true, 'the title of the step that was picked is in sight');
     // A route's target goes to that step.
     await page.locator('#step-plan .rt-to', { hasText: 'Review plan' }).click();
     assert.equal(await focusedStep(page), 'step-plan-review');
+    assert.equal(await titleInView(page, 'step-plan-review'), true);
 
     // Steps without a prompt say why; ends say how the run ends.
     assert.equal(flat(await page.locator('#step-plan-review-human .step-head').innerText()), '3 Your plan review You plan-review-human');

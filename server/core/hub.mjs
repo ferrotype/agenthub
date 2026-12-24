@@ -481,14 +481,19 @@ class Hub {
     if (s.desktop.hostSessionId && (shown || !this.hostIndex.has(s.desktop.hostSessionId))) this.hostIndex.set(s.desktop.hostSessionId, { sessionId: s.id, at: t });
   }
 
-  /** Whether this process of `s` runs below the process of the conversation that window shows. A fork or a new
-   * conversation in the same window does not: the app starts it. `nestedPid` keeps the answer for as long as that process
-   * reports, also after the other one is gone. */
+  /** Whether this process of `s`, which names a window that shows another conversation, is a CLI that inherited that window
+   * from the other one's shell. It is if it runs below the process of the one shown. It also is if the hooks of `s` have
+   * already said that it lives elsewhere, in a window of its own or outside the desktop app: the app never opens such a
+   * conversation in another one's window. That still tells when the shell is gone and nothing leads to it any more. A fork
+   * or a new conversation in the same window has said no such thing: the app starts it. `nestedPid` keeps the answer for as
+   * long as that process reports, also after the other one is gone. */
   startedInside(s, hostSessionId, pid) {
     if (!pid) return false;
     if (s.nestedPid === pid) return true;
     const shows = hostSessionId ? this.sessions[this.hostIndex.get(hostSessionId)?.sessionId] : null;
-    if (!shows?.pid || shows.id === s.id || !runsInside(pid, shows.pid)) return false;
+    if (!shows || shows.id === s.id) return false;
+    const elsewhere = s.desktop ? !!s.desktop.hostSessionId && s.desktop.hostSessionId !== hostSessionId : !!s.proc && s.proc !== pid;
+    if (!elsewhere && !(shows.pid && runsInside(pid, shows.pid))) return false;
     s.nestedPid = pid;
     return true;
   }
@@ -2027,11 +2032,14 @@ class Hub {
         s.cwd = r.cwd;
         this.enrich(s);
       }
+      const listedBefore = r.pid === s.pid;
       s.pid = r.pid; s.sock = r.sock;
       if (r.pid !== s.nestedPid) { s.entrypoint = r.entrypoint || s.entrypoint; s.hostSessionId = r.hostSessionId || s.hostSessionId; } // the interface seen last; a desktop home needs the session's own hook (noteInterface)
       s.registryStatus = r.status; s.alive = true;
       if (r.name && s.nameSource !== 'user') s.name = r.name;
-      if (s.status === 'ended') { s.status = 'idle'; s.endedAt = null; s.endReason = null; }
+      // A new process brings its conversation back with its start hook, which also says where it runs. Its listener can be
+      // here before that, and must not get a message on the word of this list: the list speaks only if no hook came by the next pass.
+      if (s.status === 'ended' && (listedBefore || !s.hookSeen)) { s.status = 'idle'; s.endedAt = null; s.endReason = null; }
       // Hooks are authoritative once seen: every turn start fires UserPromptSubmit. The registry only
       // (a) drives sessions without hooks and (b) rescues a session stuck in "working" (e.g. Esc, no Stop).
       // The registry reports "busy" while async hooks (the mailbox poller) run, so it must never flip idle→working.

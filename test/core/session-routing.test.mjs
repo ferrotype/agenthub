@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { startHub, makeRepo, sleep } from '../helpers.mjs';
 import { Db } from '../../server/core/db.mjs';
 import { redactSecrets } from '../../server/core/identity.mjs';
@@ -468,4 +468,52 @@ test('a final message is cached without its secrets and still pairs with the tra
   recordStopEntry(plain, session, { messageId: 1, text: final, runId: 'r1', role: 'a' });
   assert.equal(plain.transcript({ runId: 'r1', includeMatched: true }).items[0].text, final);
   db.close?.(); plain.close?.();
+});
+
+test('a CLI that a Desktop chat\'s shell left behind resumes a closed chat: its message waits for the app, and the first chat keeps its window; a fork is no such CLI', async (t) => {
+  // The shell is gone, so nothing in the process table leads from the CLI to the chat: here none of the processes runs below another.
+  const running = new Set(); const start = () => { const p = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' }); running.add(p); return p; };
+  t.after(() => { for (const p of running) p.kill(); });
+  const at = (p, host) => ({ cwd: folder, hub_env: { CLAUDE_CODE_ENTRYPOINT: host ? 'claude-desktop' : 'cli', ...(host ? { CLAUDE_CODE_HOST_SESSION_ID: host } : {}), CLAUDE_PID: String(p.pid) } });
+  const close = async (id, p, where) => { await H.hook('claude', id, 'SessionEnd', { reason: 'other', ...where }); p.kill(); };
+  const nothingIn = (res, when) => assert.deepEqual(deliveredIn(res), [], when);
+
+  const [shell, app, terminal, cli] = [start(), start(), start(), start()]; const inherited = at(cli, 'local_shell');
+  const asker = await chat('claude', 'rt-shell', at(shell, 'local_shell')); await prompt('claude', 'rt-shell', 'go on', at(shell, 'local_shell'));
+  await chat('claude', 'rt-closed', at(app, 'local_closed')); await close('rt-closed', app, at(app, 'local_closed'));
+  await chat('claude', 'rt-term', at(terminal)); await close('rt-term', terminal, at(terminal));
+  const sent = (await assign(asker, 'claude:rt-closed')).body; assert.equal(sent.state, 'queued');
+
+  // Claude lists the CLI, and its listener asks, before its first hook has said anything. (Of `rt-listed` the hub knows nothing but its place in this list.)
+  const lists = (p, id) => { const f = path.join(H.fakeHome, '.claude', 'sessions', `${p.pid}.json`); fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, JSON.stringify({ pid: p.pid, sessionId: id, cwd: folder, status: 'idle', kind: 'interactive', entrypoint: 'claude-desktop' })); return f; };
+  const unheard = start(); const files = [lists(cli, 'rt-closed'), lists(unheard, 'rt-listed')];
+  await H.until((st) => [['rt-closed', cli], ['rt-listed', unheard]].every(([id, p]) => st.sessions.find((x) => x.id === `claude:${id}`)?.pid === p.pid));
+  nothingIn(await (await fetch(`${H.base}/mailbox/claude:rt-closed?wait=300&listener=listener-of-the-cli&pid=${cli.pid}`)).text(), 'its listener gets nothing');
+  nothingIn(await H.hook('claude', 'rt-closed', 'SessionStart', { source: 'resume', ...inherited }), 'nor does its start');
+  nothingIn(await prompt('claude', 'rt-closed', 'ask it', inherited), 'nor its prompt'); nothingIn(await stop('claude', 'rt-closed', 'answered', inherited), 'nor its stop');
+  const x = await session('claude:rt-closed'); const waiting = (await assignmentOf(sent.assignmentId)).deliveries[0];
+  assert.deepEqual([x.app.kind, x.app.lastSeen?.kind, x.desktop.hostSessionId, waiting.state, waiting.transport], ['desktop', 'terminal', 'local_closed', 'queued', 'held-terminal']);
+  for (const f of files) fs.rmSync(f); unheard.kill(); await close('rt-closed', cli, inherited);
+
+  // A chat that has always lived in a terminal is no Desktop chat after such a visit.
+  const other = start(); await H.hook('claude', 'rt-term', 'SessionStart', { source: 'resume', ...at(other, 'local_shell') });
+  const term = await session('claude:rt-term'); assert.deepEqual([term.app.kind, term.desktop], ['terminal', undefined]);
+  assert.equal((await session('claude:rt-shell')).identity.state, 'confirmed', 'the first chat still has its window');
+
+  // Reopened in the app, the closed chat gets its message, once.
+  const again = at(start(), 'local_closed'); await H.hook('claude', 'rt-closed', 'SessionStart', { source: 'resume', ...again });
+  assert.deepEqual(deliveredIn(await prompt('claude', 'rt-closed', 'back', again)), [sent.deliveryId]); nothingIn(await prompt('claude', 'rt-closed', 'more', again), 'once');
+
+  // A fork the app starts in the first window lives in the app, also while the process before it runs. So does one the hub knew without having heard where it
+  // lives (only the list named it, or its app named no window), and the first chat when the owner goes back to it.
+  const early = start(); const noWindow = { cwd: folder, hub_env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', CLAUDE_PID: String(early.pid) } };
+  await chat('claude', 'rt-windowless', noWindow); await close('rt-windowless', early, noWindow);
+  for (const id of ['rt-fork', 'rt-listed', 'rt-windowless']) {
+    await chat('claude', id, { source: 'resume', ...at(start(), 'local_shell') });
+    const fork = await session(`claude:${id}`); assert.deepEqual([fork.app.kind, fork.app.lastSeen, fork.identity.state], ['desktop', null, 'confirmed'], id);
+  }
+  assert.equal((await session('claude:rt-shell')).identity.state, 'uncertain');
+  await H.hook('claude', 'rt-shell', 'SessionStart', { source: 'resume', ...at(start(), 'local_shell') });
+  const back = await session('claude:rt-shell'); assert.deepEqual([back.app.lastSeen, back.identity.state], [null, 'confirmed']);
 });

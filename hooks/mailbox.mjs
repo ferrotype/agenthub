@@ -38,8 +38,16 @@ if (agent === 'claude' && process.env.AGENTHUB_MANAGED_HOOK_SESSION
 if (!input.session_id) process.exit(0);
 const sid = `${agent}:${input.session_id}`;
 const managed = process.argv.includes('--managed');
-// The Claude process this listener belongs to. It can outlive that process: the hub then gives it nothing.
+// The Claude process this listener belongs to. It can outlive that process.
 const claudePid = /^\d+$/.test(process.env.CLAUDE_PID || '') ? process.env.CLAUDE_PID : null;
+/**
+ * Ends this listener once that process is gone (killed): a message would wake nobody. The hub gives it none either, but
+ * cannot always tell: it knows only the latest process of a conversation, and it cannot see one in a container.
+ */
+function endWithClaude() {
+  if (!claudePid) return;
+  try { process.kill(Number(claudePid), 0); } catch (err) { if (err.code === 'ESRCH') process.exit(0); }
+}
 // This listener, in all its polls. It ends once it has a text, so when it asks again the hub knows that it never got one.
 const self = crypto.randomUUID();
 const started = Date.now();
@@ -68,7 +76,9 @@ function poll(waitMs) {
 
 let downSince = null;
 let notFound = 0;
+setInterval(endWithClaude, 2000).unref(); // a poll can last 20 minutes
 for (;;) {
+  endWithClaude();
   const left = DEADLINE_MS - (Date.now() - started);
   if (left < 5000) process.exit(0);
   const r = await poll(Math.min(POLL_MS, left - 2000));

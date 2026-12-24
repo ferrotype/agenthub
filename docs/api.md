@@ -567,6 +567,7 @@ Giving the text to a transport is not yet a handoff. Until one is complete the m
 - What a listener took reads `queued` with transport `mailbox` until its turn begins, and a [release](#collaboration-routes) counts it as `unconfirmed`.
   An assign or a send waits up to 2 s for that turn. Its receipt says `delivered` in the usual case, and `queued` with `mailbox` when no turn began.
 - A listener names the Claude process it was started in. One whose process is gone, or was replaced by a newer live process of the conversation, is given nothing and is ended, and `reach` is not `now` because of it.
+  It also looks for that process itself, before each poll and every 2 s, and ends without it. The hub cannot always tell: it knows only the latest process of a conversation, and it cannot see one in a container.
 - A Claude session whose process the hub saw running ends as `process gone` at the next registry pass, also when it lived for less than one pass.
 - Flow steps, the owner's notes and agent deliveries are not covered: they are delivered when a transport takes them.
 
